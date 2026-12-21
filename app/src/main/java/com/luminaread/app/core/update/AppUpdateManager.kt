@@ -72,14 +72,14 @@ class AppUpdateManager(
 ) {
     private val checkClient = baseOkHttpClient.newBuilder()
         .callTimeout(10, TimeUnit.SECONDS)
-        .connectTimeout(6, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
         .build()
 
     private val downloadClient = baseOkHttpClient.newBuilder()
         .callTimeout(0, TimeUnit.SECONDS)
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
         .build()
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -101,11 +101,7 @@ class AppUpdateManager(
         }
 
         val apiUrl = "https://api.github.com/repos/$githubRepo/releases/latest"
-        val candidates = if (useMirrorFallback) {
-            listOf(apiUrl, "https://gh-proxy.com/$apiUrl")
-        } else {
-            listOf(apiUrl)
-        }
+        val candidates = buildCandidateUrls(apiUrl, useMirrorFallback)
 
         var lastErr: Throwable? = null
         for (url in candidates) {
@@ -141,6 +137,16 @@ class AppUpdateManager(
         UpdateCheckResult.Error(lastErr?.message ?: "网络不可达，请稍后重试")
     }
 
+    /**
+     * 检查当前版本是否已有完整下载好的安装包缓存（用于授权返回后免重下直接安装）。
+     */
+    fun findCachedApk(release: AppReleaseInfo): File? {
+        val targetDir = File(appContext.cacheDir, "updates")
+        if (!targetDir.isDirectory) return null
+        val destFile = File(targetDir, sanitizeApkFileName(release))
+        return validateCachedApk(destFile, release.apkSizeBytes)
+    }
+
     suspend fun downloadAndPrepareApk(
         release: AppReleaseInfo,
         useMirrorFallback: Boolean,
@@ -148,21 +154,25 @@ class AppUpdateManager(
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             val targetDir = File(appContext.cacheDir, "updates").apply { mkdirs() }
-            // 清理旧安装包
-            targetDir.listFiles()?.forEach { f ->
-                if (f.name.endsWith(".apk") || f.name.endsWith(".tmp")) f.delete()
-            }
-            val safeName = release.apkFileName.ifBlank { "LuminaRead-${release.versionName}.apk" }
-                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val safeName = sanitizeApkFileName(release)
             val destFile = File(targetDir, safeName)
             val tmpFile = File(targetDir, "$safeName.tmp")
 
-            val urls = buildList {
-                add(release.apkDownloadUrl)
-                if (useMirrorFallback && release.apkDownloadUrl.startsWith("https://github.com/")) {
-                    add("https://gh-proxy.com/${release.apkDownloadUrl}")
+            // 命中当前版本完整缓存时直接秒回，避免跳转权限页返回后重下
+            validateCachedApk(destFile, release.apkSizeBytes)?.let { cached ->
+                onProgress(cached.length(), cached.length())
+                return@runCatching cached
+            }
+
+            // 仅清理其他旧版本的 .apk 与残留 .tmp，严禁误删当前版本完整安装包
+            targetDir.listFiles()?.forEach { f ->
+                val isCurrentApk = f.name == safeName
+                if (!isCurrentApk && (f.name.endsWith(".apk") || f.name.endsWith(".tmp"))) {
+                    f.delete()
                 }
             }
+
+            val urls = buildCandidateUrls(release.apkDownloadUrl, useMirrorFallback)
 
             var lastErr: Throwable? = null
             for (url in urls) {
@@ -238,6 +248,39 @@ class AppUpdateManager(
 
     companion object {
         const val CHECK_COOLDOWN_MS = 12L * 60L * 60L * 1000L
+
+        /** 实测国内免 VPN 全通的 4 路 GitHub 加速镜像（400~500ms 响应） */
+        val DOMESTIC_GH_MIRRORS: List<String> = listOf(
+            "https://edgeone.gh-proxy.org/",
+            "https://gh-proxy.org/",
+            "https://hk.gh-proxy.org/",
+            "https://gh-proxy.com/"
+        )
+
+        /**
+         * 生成候选请求 URL 列表：开启镜像加速时国内 4 路优先、直连兜底；关闭时仅直连。
+         */
+        fun buildCandidateUrls(rawUrl: String, useMirrorFallback: Boolean): List<String> {
+            val clean = rawUrl.trim()
+            if (clean.isEmpty()) return emptyList()
+            val isGitHub = clean.startsWith("https://github.com/") || clean.startsWith("https://api.github.com/")
+            return if (useMirrorFallback && isGitHub) {
+                DOMESTIC_GH_MIRRORS.map { it + clean } + clean
+            } else {
+                listOf(clean)
+            }
+        }
+
+        fun sanitizeApkFileName(release: AppReleaseInfo): String =
+            release.apkFileName.ifBlank { "LuminaRead-${release.versionName}.apk" }
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+
+        fun validateCachedApk(file: File, expectedSizeBytes: Long): File? {
+            if (!file.isFile) return null
+            val len = file.length()
+            val valid = if (expectedSizeBytes > 0L) len == expectedSizeBytes else len >= 10L * 1024L * 1024L
+            return if (valid) file else null
+        }
 
         /**
          * 纯 JVM 可测试的 GitHub Release JSON 解析器。

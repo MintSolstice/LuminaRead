@@ -1,5 +1,6 @@
 package com.luminaread.app.core.update
 
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -49,5 +50,33 @@ class AppUpdateManagerTest {
         // 旧版本或相同版本返回 null
         assertNull(AppUpdateManager.parseLatestReleaseJson(sampleJson, "1.8.0"))
         assertNull(AppUpdateManager.parseLatestReleaseJson(sampleJson.replace("\"prerelease\": false", "\"prerelease\": true"), "1.7.0"))
+    }
+
+    @Test
+    fun `buildCandidateUrls prioritizes four domestic mirrors before direct github`() {
+        val raw = "https://github.com/MintSolstice/LuminaRead/releases/download/v1.12.0/LuminaRead-v1.12.0.apk"
+        val withMirrors = AppUpdateManager.buildCandidateUrls(raw, useMirrorFallback = true)
+        assertEquals(5, withMirrors.size)
+        assertTrue(withMirrors[0].startsWith("https://edgeone.gh-proxy.org/"))
+        assertTrue(withMirrors[1].startsWith("https://gh-proxy.org/"))
+        assertTrue(withMirrors[2].startsWith("https://hk.gh-proxy.org/"))
+        assertTrue(withMirrors[3].startsWith("https://gh-proxy.com/"))
+        assertEquals(raw, withMirrors[4])
+
+        val directOnly = AppUpdateManager.buildCandidateUrls(raw, useMirrorFallback = false)
+        assertEquals(listOf(raw), directOnly)
+    }
+
+    @Test
+    fun `validateCachedApk accepts exact size and rejects partial file`() {
+        val tmp = File.createTempFile("lumina_upd_test_", ".apk")
+        try {
+            tmp.writeBytes(ByteArray(1024))
+            assertEquals(tmp, AppUpdateManager.validateCachedApk(tmp, 1024L))
+            assertNull(AppUpdateManager.validateCachedApk(tmp, 2048L))
+            assertNull(AppUpdateManager.validateCachedApk(tmp, 0L))
+        } finally {
+            tmp.delete()
+        }
     }
 }

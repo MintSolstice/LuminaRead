@@ -1781,6 +1781,24 @@ private fun LazyListScope.systemAndDictItems(
         var foundRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
         var statusNote by remember { mutableStateOf<String?>(null) }
         var downloadPct by remember { mutableStateOf<Int?>(null) }
+        var pendingInstallApk by remember { mutableStateOf<java.io.File?>(null) }
+
+        val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+        androidx.compose.runtime.DisposableEffect(lifecycleOwner, pendingInstallApk) {
+            val apkToInstall = pendingInstallApk
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME &&
+                    apkToInstall != null &&
+                    apkToInstall.isFile &&
+                    updateManager.canRequestPackageInstalls()
+                ) {
+                    pendingInstallApk = null
+                    context.startActivity(updateManager.buildInstallApkIntent(apkToInstall))
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
 
         GlassSurface(tier = GlassTier.CARD, modifier = Modifier.fillMaxWidth()) {
             Column(
@@ -1861,13 +1879,18 @@ private fun LazyListScope.systemAndDictItems(
                 }
 
                 foundRelease?.let { release ->
+                    val cachedApk = remember(release, downloadPct) { updateManager.findCachedApk(release) }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (downloadPct != null) "下载中 $downloadPct%" else "点击下载并安装 v${release.versionName}",
+                            text = when {
+                                downloadPct != null -> "下载中 $downloadPct%"
+                                cachedApk != null -> "安装包已就绪，点击立即安装"
+                                else -> "点击下载并安装 v${release.versionName}"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = palette.textPrimary
                         )
@@ -1875,6 +1898,17 @@ private fun LazyListScope.systemAndDictItems(
                             TextButton(
                                 enabled = downloadPct == null,
                                 onClick = {
+                                    val readyApk = updateManager.findCachedApk(release)
+                                    if (readyApk != null) {
+                                        if (!updateManager.canRequestPackageInstalls()) {
+                                            pendingInstallApk = readyApk
+                                            onShowMessage("请允许「安装未知应用」，返回后将自动安装")
+                                            context.startActivity(updateManager.buildInstallPermissionIntent())
+                                        } else {
+                                            context.startActivity(updateManager.buildInstallApkIntent(readyApk))
+                                        }
+                                        return@TextButton
+                                    }
                                     scope.launch {
                                         downloadPct = 0
                                         val res = updateManager.downloadAndPrepareApk(
@@ -1889,7 +1923,8 @@ private fun LazyListScope.systemAndDictItems(
                                         res.fold(
                                             onSuccess = { apk ->
                                                 if (!updateManager.canRequestPackageInstalls()) {
-                                                    onShowMessage("请先允许「安装未知应用」后重新点击安装")
+                                                    pendingInstallApk = apk
+                                                    onShowMessage("请允许「安装未知应用」，返回后将自动安装")
                                                     context.startActivity(updateManager.buildInstallPermissionIntent())
                                                 } else {
                                                     context.startActivity(updateManager.buildInstallApkIntent(apk))
@@ -1900,7 +1935,7 @@ private fun LazyListScope.systemAndDictItems(
                                     }
                                 }
                             ) {
-                                Text("立即更新", color = palette.accent)
+                                Text(if (cachedApk != null) "立即安装" else "立即更新", color = palette.accent)
                             }
                         }
                     }

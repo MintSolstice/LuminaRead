@@ -82,6 +82,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -1082,14 +1083,23 @@ private fun SearchBooksTab(
 ) {
     val palette = LocalReaderPalette.current
     val listState = rememberLazyListState()
-    LaunchedEffect(searchSessionId) {
-        if (searchSessionId > 0L) {
-            listState.scrollToItem(0)
+    var userScrolledAway by remember(searchSessionId) { mutableStateOf(false) }
+
+    LaunchedEffect(listState, searchSessionId) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            if (scrolling) {
+                if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 40) {
+                    userScrolledAway = true
+                }
+            } else if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
+                userScrolledAway = false
+            }
         }
     }
+
     val topResultKey = results.firstOrNull()?.let { "${it.sourceUrl}::${it.bookUrl}" }
-    LaunchedEffect(searchSessionId, topResultKey) {
-        if (isSearching && topResultKey != null && !listState.isScrollInProgress && listState.firstVisibleItemIndex <= 1) {
+    LaunchedEffect(searchSessionId, results.size, topResultKey, isSearching) {
+        if (!userScrolledAway && (searchSessionId > 0L || results.isNotEmpty())) {
             listState.scrollToItem(0)
         }
     }

@@ -190,6 +190,24 @@ class MainActivity : ComponentActivity() {
             var availableRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
             var showUpdateDialog by remember { mutableStateOf(false) }
             var updateDownloadPct by remember { mutableStateOf<Int?>(null) }
+            var pendingInstallApk by remember { mutableStateOf<java.io.File?>(null) }
+
+            val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+            androidx.compose.runtime.DisposableEffect(lifecycleOwner, pendingInstallApk) {
+                val apkToInstall = pendingInstallApk
+                val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                    if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME &&
+                        apkToInstall != null &&
+                        apkToInstall.isFile &&
+                        services.appUpdateManager.canRequestPackageInstalls()
+                    ) {
+                        pendingInstallApk = null
+                        startActivity(services.appUpdateManager.buildInstallApkIntent(apkToInstall))
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
 
             BackHandler(enabled = openingBookId == null && activeTab != LuminaTab.SHELF) {
                 activeTab = LuminaTab.SHELF
@@ -467,6 +485,9 @@ class MainActivity : ComponentActivity() {
 
                             val releaseToPrompt = availableRelease
                             if (showUpdateDialog && releaseToPrompt != null) {
+                                val cachedApk = remember(releaseToPrompt, updateDownloadPct) {
+                                    services.appUpdateManager.findCachedApk(releaseToPrompt)
+                                }
                                 LuminaAlertDialog(
                                     onDismissRequest = { if (updateDownloadPct == null) showUpdateDialog = false },
                                     title = { Text("发现新版本 v${releaseToPrompt.versionName}") },
@@ -500,6 +521,18 @@ class MainActivity : ComponentActivity() {
                                         Button(
                                             enabled = updateDownloadPct == null && releaseToPrompt.apkDownloadUrl.isNotBlank(),
                                             onClick = {
+                                                val readyApk = services.appUpdateManager.findCachedApk(releaseToPrompt)
+                                                if (readyApk != null) {
+                                                    showUpdateDialog = false
+                                                    if (!services.appUpdateManager.canRequestPackageInstalls()) {
+                                                        pendingInstallApk = readyApk
+                                                        showMessage("请允许「安装未知应用」，返回后将自动安装")
+                                                        startActivity(services.appUpdateManager.buildInstallPermissionIntent())
+                                                    } else {
+                                                        startActivity(services.appUpdateManager.buildInstallApkIntent(readyApk))
+                                                    }
+                                                    return@Button
+                                                }
                                                 scope.launch {
                                                     updateDownloadPct = 0
                                                     val dl = services.appUpdateManager.downloadAndPrepareApk(
@@ -515,7 +548,8 @@ class MainActivity : ComponentActivity() {
                                                         onSuccess = { apk ->
                                                             showUpdateDialog = false
                                                             if (!services.appUpdateManager.canRequestPackageInstalls()) {
-                                                                showMessage("请先允许「安装未知应用」")
+                                                                pendingInstallApk = apk
+                                                                showMessage("请允许「安装未知应用」，返回后将自动安装")
                                                                 startActivity(services.appUpdateManager.buildInstallPermissionIntent())
                                                             } else {
                                                                 startActivity(services.appUpdateManager.buildInstallApkIntent(apk))
@@ -527,7 +561,14 @@ class MainActivity : ComponentActivity() {
                                             },
                                             colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
                                         ) {
-                                            Text(if (updateDownloadPct != null) "下载中" else "立即更新", color = ReaderThemes.contrastTextOn(palette.accent))
+                                            Text(
+                                                when {
+                                                    updateDownloadPct != null -> "下载中"
+                                                    cachedApk != null -> "已下载 · 立即安装"
+                                                    else -> "立即更新"
+                                                },
+                                                color = ReaderThemes.contrastTextOn(palette.accent)
+                                            )
                                         }
                                     },
                                     dismissButton = {
