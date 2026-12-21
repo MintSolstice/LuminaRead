@@ -1,0 +1,941 @@
+package com.luminaread.app
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.view.KeyEvent
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.TextButton
+import com.luminaread.app.core.model.BookOriginType
+import com.luminaread.app.core.sync.SyncProviderType
+import com.luminaread.app.core.update.AppReleaseInfo
+import com.luminaread.app.core.update.UpdateCheckResult
+import com.luminaread.app.ui.comic.ComicReaderScreen
+import com.luminaread.app.ui.glass.LuminaAlertDialog
+import com.luminaread.app.viewmodel.AppServices
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import com.luminaread.app.ui.components.LuminaToastOverlay
+import com.luminaread.app.ui.components.LuminaToastState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.luminaread.app.data.prefs.MotionStyle
+import com.luminaread.app.data.prefs.ReaderPreferencesState
+import com.luminaread.app.data.prefs.StatusBarMode
+import com.luminaread.app.ui.adaptive.ProvideWindowLayoutState
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.luminaread.app.ui.glass.GlassSurface
+import com.luminaread.app.ui.glass.GlassTier
+import com.luminaread.app.ui.glass.glassCornerRadius
+import com.luminaread.app.ui.glass.LocalLuminaBackdrop
+import com.luminaread.app.ui.glass.LocalLuminaConfig
+import com.luminaread.app.ui.glass.LocalLuminaHazeState
+import com.luminaread.app.ui.glass.LuminaBackdrop
+import com.luminaread.app.ui.glass.LuminaMotion
+import com.luminaread.app.ui.glass.luminaPressable
+import com.luminaread.app.ui.reader.ReaderScreen
+import com.luminaread.app.ui.reader.VolumeKeyDirection
+import com.luminaread.app.ui.settings.SettingsScreen
+import com.luminaread.app.ui.shelf.BookshelfScreen
+import com.luminaread.app.ui.source.BookSourceScreen
+import com.luminaread.app.ui.stats.ReadingStatsScreen
+import com.luminaread.app.ui.theme.LocalReaderPalette
+import com.luminaread.app.ui.theme.LuminaTheme
+import com.luminaread.app.ui.theme.ReaderThemes
+import com.luminaread.app.viewmodel.BookshelfViewModel
+import com.luminaread.app.viewmodel.LuminaViewModelFactory
+import com.luminaread.app.viewmodel.ReaderViewModel
+import com.luminaread.app.viewmodel.SourceViewModel
+import com.luminaread.app.viewmodel.StatsViewModel
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.launch
+
+private enum class LuminaTab(
+    val label: String,
+    val icon: ImageVector,
+    val selectedIcon: ImageVector
+) {
+    SHELF("书架", Icons.Outlined.AutoStories, Icons.Rounded.AutoStories),
+    STATS("统计", Icons.Outlined.BarChart, Icons.Rounded.BarChart),
+    SOURCE("书源", Icons.Outlined.Explore, Icons.Rounded.Explore),
+    SETTINGS("设置", Icons.Outlined.Settings, Icons.Rounded.Settings)
+}
+
+class MainActivity : ComponentActivity() {
+
+    private val _volumeKeyEvents = MutableSharedFlow<VolumeKeyDirection>(extraBufferCapacity = 4)
+    private val volumeKeyEvents = _volumeKeyEvents.asSharedFlow()
+
+    @Volatile
+    private var interceptVolumeKeys: Boolean = false
+
+    private val pendingOpenUri = mutableStateOf<Uri?>(null)
+    private val pendingOAuthDone = mutableStateOf(false)
+    private val pendingSourceImportUrl = mutableStateOf<String?>(null)
+
+    private var lastStatusBarMode: StatusBarMode = StatusBarMode.HIDE_IN_READER
+    private var lastIsInReader: Boolean = false
+    private var lastShowReaderOverlay: Boolean = false
+    private var lastIsDarkPalette: Boolean = false
+    private var lastExtendIntoCutout: Boolean = true
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        handleIncomingIntent(intent)
+
+        setContent {
+            val app = application as LuminaApp
+            val prefState by app.container.readerPreferences.stateFlow.collectAsStateWithLifecycle(
+                initialValue = ReaderPreferencesState()
+            )
+            val factory = remember { LuminaViewModelFactory(this) }
+
+            var activeTab by rememberSaveable { mutableStateOf(LuminaTab.SHELF) }
+            var openingBookId by rememberSaveable { mutableStateOf<String?>(null) }
+            var readerOverlayVisible by remember { mutableStateOf(false) }
+            val incomingUri by pendingOpenUri
+            val oauthDone by pendingOAuthDone
+            val incomingSourceUrl by pendingSourceImportUrl
+            val services = remember { AppServices.get(this) }
+            var availableRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
+            var showUpdateDialog by remember { mutableStateOf(false) }
+            var updateDownloadPct by remember { mutableStateOf<Int?>(null) }
+
+            BackHandler(enabled = openingBookId == null && activeTab != LuminaTab.SHELF) {
+                activeTab = LuminaTab.SHELF
+            }
+
+            val effectiveConfig = remember(prefState, openingBookId) {
+                prefState.effectiveConfig(openingBookId)
+            }
+            val palette = remember(effectiveConfig) {
+                ReaderThemes.resolve(effectiveConfig)
+            }
+
+            LaunchedEffect(
+                effectiveConfig.statusBarMode,
+                effectiveConfig.extendIntoCutout,
+                openingBookId,
+                readerOverlayVisible,
+                palette.isDark
+            ) {
+                applySystemBars(
+                    statusBarMode = effectiveConfig.statusBarMode,
+                    isInReader = openingBookId != null,
+                    showReaderOverlay = readerOverlayVisible,
+                    isDarkPalette = palette.isDark,
+                    extendIntoCutout = effectiveConfig.extendIntoCutout
+                )
+            }
+
+            LuminaTheme(palette = palette) {
+                CompositionLocalProvider(LocalLuminaConfig provides effectiveConfig) {
+                    ProvideWindowLayoutState { layout ->
+                        val toastState = remember { LuminaToastState() }
+                        val scope = rememberCoroutineScope()
+                        val showMessage: (String) -> Unit = remember(toastState) {
+                            { msg -> toastState.show(msg) }
+                        }
+
+                        val shelfVm: BookshelfViewModel = viewModel(factory = factory)
+
+                        LaunchedEffect(incomingSourceUrl) {
+                            val url = incomingSourceUrl ?: return@LaunchedEffect
+                            pendingSourceImportUrl.value = null
+                            openingBookId = null
+                            activeTab = LuminaTab.SOURCE
+                            showMessage("已收到一键导入书源链接，正在智能拉取…")
+                            val res = withContext(Dispatchers.IO) {
+                                services.onlineBookService.importSourcesFromUrlSmart(url)
+                            }
+                            res.onSuccess { outcome ->
+                                when (outcome) {
+                                    is com.luminaread.app.core.source.SourceImportOutcome.Imported -> {
+                                        val note = if (outcome.comicCount > 0) "（漫画源 ${outcome.comicCount}）" else ""
+                                        showMessage("已导入 ${outcome.totalCount} 个书源$note")
+                                    }
+                                    is com.luminaread.app.core.source.SourceImportOutcome.DiscoveredLinks -> {
+                                        showMessage("检测到网页含 ${outcome.links.size} 条订阅，请在书源页粘贴导入勾选")
+                                    }
+                                }
+                            }.onFailure { err ->
+                                showMessage(err.message ?: "导入失败")
+                            }
+                        }
+
+                        LaunchedEffect(oauthDone) {
+                            if (oauthDone) {
+                                pendingOAuthDone.value = false
+                                activeTab = LuminaTab.SETTINGS
+                                showMessage("已返回 LuminaRead，可在「云同步」查看授权状态")
+                            }
+                        }
+
+                        // 启动静默检查 GitHub Releases 新版（12 小时冷却）与自动同步拉取
+                        LaunchedEffect(Unit) {
+                            val cfg = app.container.readerPreferences.getSnapshot().globalConfig
+                            if (cfg.syncAutoEnabled && SyncProviderType.parse(cfg.syncProvider) != SyncProviderType.NONE) {
+                                scope.launch {
+                                    services.syncEngine.syncNow(activeBookId = null, silent = true)
+                                }
+                            }
+                            val res = services.appUpdateManager.checkLatestRelease(
+                                lastCheckedAt = cfg.updateLastCheckedAt,
+                                ignoredVersion = cfg.updateIgnoredVersion,
+                                useMirrorFallback = cfg.updateUseMirrorFallback,
+                                force = false
+                            )
+                            if (res !is UpdateCheckResult.Skipped) {
+                                app.container.readerPreferences.updateGlobalConfig {
+                                    it.copy(updateLastCheckedAt = System.currentTimeMillis())
+                                }
+                            }
+                            if (res is UpdateCheckResult.UpdateAvailable) {
+                                availableRelease = res.release
+                                showUpdateDialog = true
+                            }
+                        }
+
+                        LaunchedEffect(incomingUri) {
+                            val uri = incomingUri ?: return@LaunchedEffect
+                            pendingOpenUri.value = null
+                            shelfVm.importSingleUri(
+                                uri = uri,
+                                openAfterImport = true,
+                                onOpened = { bookId -> openingBookId = bookId }
+                            )
+                        }
+
+                        val motionMs = LuminaMotion.durationMs(LuminaMotion.STANDARD_MS, effectiveConfig)
+                        val quickMs = LuminaMotion.durationMs(LuminaMotion.QUICK_MS, effectiveConfig)
+
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            // 进书 / 退书 空间缩放转场
+                            AnimatedContent(
+                                targetState = openingBookId,
+                                transitionSpec = {
+                                    if (effectiveConfig.motionStyle == MotionStyle.OFF) {
+                                        fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                                    } else if (targetState != null) {
+                                        (scaleIn(initialScale = 0.92f, animationSpec = tween(motionMs)) + fadeIn(tween(motionMs)))
+                                            .togetherWith(scaleOut(targetScale = 0.96f, animationSpec = tween(quickMs)) + fadeOut(tween(quickMs)))
+                                    } else {
+                                        (scaleIn(initialScale = 0.96f, animationSpec = tween(motionMs)) + fadeIn(tween(motionMs)))
+                                            .togetherWith(scaleOut(targetScale = 0.94f, animationSpec = tween(quickMs)) + fadeOut(tween(quickMs)))
+                                    }.using(SizeTransform(clip = false))
+                                },
+                                label = "book_open_transition"
+                            ) { bookId ->
+                                if (bookId != null) {
+                                    var isComicBook by remember(bookId) {
+                                        mutableStateOf<Boolean?>(
+                                            if (bookId.startsWith("comic_")) true else null
+                                        )
+                                    }
+                                    LaunchedEffect(bookId) {
+                                        if (isComicBook == null) {
+                                            val origin = withContext(Dispatchers.IO) {
+                                                app.container.database.bookDao().getById(bookId)?.originType
+                                            }
+                                            isComicBook = origin == BookOriginType.LOCAL_COMIC.name ||
+                                                origin == BookOriginType.ONLINE_COMIC.name
+                                        }
+                                    }
+                                    if (isComicBook == true) {
+                                        ComicReaderScreen(
+                                            bookId = bookId,
+                                            config = effectiveConfig,
+                                            volumeKeyEvents = volumeKeyEvents,
+                                            onUpdateGlobalConfig = { transform ->
+                                                scope.launch {
+                                                    app.container.readerPreferences.updateGlobalConfig(transform)
+                                                }
+                                            },
+                                            onBack = {
+                                                interceptVolumeKeys = false
+                                                readerOverlayVisible = false
+                                                openingBookId = null
+                                            },
+                                            onShowMessage = showMessage,
+                                            onVolumeTurnEnabledChanged = { enabled ->
+                                                interceptVolumeKeys = enabled
+                                            },
+                                            onOverlayVisibilityChanged = { visible ->
+                                                readerOverlayVisible = visible
+                                            }
+                                        )
+                                    } else if (isComicBook == false) {
+                                        val readerVm: ReaderViewModel = viewModel(key = "reader_$bookId", factory = factory)
+                                        ReaderScreen(
+                                            bookId = bookId,
+                                            viewModel = readerVm,
+                                            volumeKeyEvents = volumeKeyEvents,
+                                            onBack = {
+                                                interceptVolumeKeys = false
+                                                readerOverlayVisible = false
+                                                openingBookId = null
+                                            },
+                                            onShowMessage = showMessage,
+                                            onVolumeTurnEnabledChanged = { enabled ->
+                                                interceptVolumeKeys = enabled
+                                            },
+                                            onOverlayVisibilityChanged = { visible ->
+                                                readerOverlayVisible = visible
+                                            },
+                                            onSwitchBook = { targetId ->
+                                                if (targetId != bookId) {
+                                                    readerOverlayVisible = false
+                                                    openingBookId = targetId
+                                                }
+                                            }
+                                        )
+                                    } else {
+                                        Box(modifier = Modifier.fillMaxSize().background(palette.background))
+                                    }
+                                } else {
+                                    MainAdaptiveGlassShell(
+                                        isCompact = layout.isCompact,
+                                        activeTab = activeTab,
+                                        onSelectTab = { activeTab = it },
+                                        hasAppUpdate = availableRelease != null
+                                    ) {
+                                        // 方向性空间滑动（保持底层 LuminaBackdrop 静止）
+                                        AnimatedContent(
+                                            targetState = activeTab,
+                                            transitionSpec = {
+                                                if (effectiveConfig.motionStyle == MotionStyle.OFF) {
+                                                    fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                                                } else {
+                                                    val forward = targetState.ordinal >= initialState.ordinal
+                                                    val sign = if (forward) 1 else -1
+                                                    val enter = if (layout.isCompact) {
+                                                        slideInHorizontally(tween(motionMs)) { sign * 48 } + fadeIn(tween(quickMs))
+                                                    } else {
+                                                        slideInVertically(tween(motionMs)) { sign * 42 } + fadeIn(tween(quickMs))
+                                                    }
+                                                    val exit = if (layout.isCompact) {
+                                                        slideOutHorizontally(tween(quickMs)) { -sign * 42 } + fadeOut(tween(quickMs))
+                                                    } else {
+                                                        slideOutVertically(tween(quickMs)) { -sign * 36 } + fadeOut(tween(quickMs))
+                                                    }
+                                                    enter togetherWith exit
+                                                }
+                                            },
+                                            label = "tab_directional_transition"
+                                        ) { tab ->
+                                            when (tab) {
+                                                LuminaTab.SHELF -> BookshelfScreen(
+                                                    viewModel = shelfVm,
+                                                    onOpenBook = { openingBookId = it },
+                                                    onShowMessage = showMessage,
+                                                    onGoToSource = { activeTab = LuminaTab.SOURCE },
+                                                    onGoToSettings = { activeTab = LuminaTab.SETTINGS }
+                                                )
+
+                                                LuminaTab.STATS -> {
+                                                    val statsVm: StatsViewModel = viewModel(factory = factory)
+                                                    ReadingStatsScreen(
+                                                        viewModel = statsVm,
+                                                        onOpenBook = { openingBookId = it }
+                                                    )
+                                                }
+
+                                                LuminaTab.SOURCE -> {
+                                                    // 严格懒加载：仅切至书源 Tab 时初始化 Rhino
+                                                    val sourceVm: SourceViewModel = viewModel(factory = factory)
+                                                    BookSourceScreen(
+                                                        viewModel = sourceVm,
+                                                        onOpenBook = { openingBookId = it },
+                                                        onShowMessage = showMessage
+                                                    )
+                                                }
+
+                                                LuminaTab.SETTINGS -> SettingsScreen(
+                                                    prefState = prefState,
+                                                    onShowMessage = showMessage
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            val toastSafeTop = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
+                            val toastSafeBottom = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()
+                            LuminaToastOverlay(
+                                toastState = toastState,
+                                modifier = if (openingBookId != null) {
+                                    Modifier
+                                        .align(Alignment.TopCenter)
+                                        .padding(top = toastSafeTop + 58.dp)
+                                } else {
+                                    Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(bottom = toastSafeBottom + if (layout.isCompact) 92.dp else 36.dp)
+                                }
+                            )
+
+                            val releaseToPrompt = availableRelease
+                            if (showUpdateDialog && releaseToPrompt != null) {
+                                LuminaAlertDialog(
+                                    onDismissRequest = { if (updateDownloadPct == null) showUpdateDialog = false },
+                                    title = { Text("发现新版本 v${releaseToPrompt.versionName}") },
+                                    text = {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            if (releaseToPrompt.apkSizeBytes > 0L) {
+                                                val mb = String.format(java.util.Locale.US, "%.1f MB", releaseToPrompt.apkSizeBytes / (1024f * 1024f))
+                                                Text(
+                                                    text = "安装包大小：$mb${if (releaseToPrompt.publishedAt.isNotBlank()) " · ${releaseToPrompt.publishedAt}" else ""}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = palette.textSecondary
+                                                )
+                                            }
+                                            if (releaseToPrompt.releaseNotes.isNotBlank()) {
+                                                Text(
+                                                    text = releaseToPrompt.releaseNotes.take(400),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = palette.textPrimary
+                                                )
+                                            }
+                                            updateDownloadPct?.let { pct ->
+                                                LinearProgressIndicator(
+                                                    progress = { pct / 100f },
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                                Text("正在下载安装包… $pct%", style = MaterialTheme.typography.labelSmall, color = palette.accent)
+                                            }
+                                        }
+                                    },
+                                    confirmButton = {
+                                        Button(
+                                            enabled = updateDownloadPct == null && releaseToPrompt.apkDownloadUrl.isNotBlank(),
+                                            onClick = {
+                                                scope.launch {
+                                                    updateDownloadPct = 0
+                                                    val dl = services.appUpdateManager.downloadAndPrepareApk(
+                                                        release = releaseToPrompt,
+                                                        useMirrorFallback = effectiveConfig.updateUseMirrorFallback
+                                                    ) { downloaded, total ->
+                                                        if (total > 0L) {
+                                                            updateDownloadPct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                                                        }
+                                                    }
+                                                    updateDownloadPct = null
+                                                    dl.fold(
+                                                        onSuccess = { apk ->
+                                                            showUpdateDialog = false
+                                                            if (!services.appUpdateManager.canRequestPackageInstalls()) {
+                                                                showMessage("请先允许「安装未知应用」")
+                                                                startActivity(services.appUpdateManager.buildInstallPermissionIntent())
+                                                            } else {
+                                                                startActivity(services.appUpdateManager.buildInstallApkIntent(apk))
+                                                            }
+                                                        },
+                                                        onFailure = { showMessage("下载失败：${it.message}") }
+                                                    )
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
+                                        ) {
+                                            Text(if (updateDownloadPct != null) "下载中" else "立即更新", color = ReaderThemes.contrastTextOn(palette.accent))
+                                        }
+                                    },
+                                    dismissButton = {
+                                        Row {
+                                            TextButton(
+                                                enabled = updateDownloadPct == null,
+                                                onClick = {
+                                                    showUpdateDialog = false
+                                                    scope.launch {
+                                                        app.container.readerPreferences.updateGlobalConfig {
+                                                            it.copy(updateIgnoredVersion = releaseToPrompt.versionName)
+                                                        }
+                                                    }
+                                                }
+                                            ) { Text("忽略此版", color = palette.textSecondary) }
+                                            TextButton(
+                                                enabled = updateDownloadPct == null,
+                                                onClick = { showUpdateDialog = false }
+                                            ) { Text("稍后", color = palette.textSecondary) }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applySystemBars(
+                statusBarMode = lastStatusBarMode,
+                isInReader = lastIsInReader,
+                showReaderOverlay = lastShowReaderOverlay,
+                isDarkPalette = lastIsDarkPalette,
+                extendIntoCutout = lastExtendIntoCutout
+            )
+        }
+    }
+
+    fun applySystemBars(
+        statusBarMode: StatusBarMode,
+        isInReader: Boolean,
+        showReaderOverlay: Boolean,
+        isDarkPalette: Boolean,
+        extendIntoCutout: Boolean
+    ) {
+        lastStatusBarMode = statusBarMode
+        lastIsInReader = isInReader
+        lastShowReaderOverlay = showReaderOverlay
+        lastIsDarkPalette = isDarkPalette
+        lastExtendIntoCutout = extendIntoCutout
+
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val lp = window.attributes
+            lp.layoutInDisplayCutoutMode = if (extendIntoCutout) {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            } else {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+            }
+            window.attributes = lp
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.isAppearanceLightStatusBars = !isDarkPalette
+        controller.isAppearanceLightNavigationBars = !isDarkPalette
+
+        val shouldHide = when (statusBarMode) {
+            StatusBarMode.ALWAYS_HIDE -> !(isInReader && showReaderOverlay)
+            StatusBarMode.HIDE_IN_READER -> isInReader && !showReaderOverlay
+            StatusBarMode.ALWAYS_SHOW -> false
+        }
+
+        if (shouldHide) {
+            // 仅隐藏状态栏，保留透明导航手势条，避免 Android/HyperOS 进入游戏式二次上滑回桌面锁定
+            controller.hide(WindowInsetsCompat.Type.statusBars())
+            controller.show(WindowInsetsCompat.Type.navigationBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_VIEW) {
+            intent.data?.let { uri ->
+                when (uri.scheme?.lowercase()) {
+                    "luminaread" -> if (uri.host == "oauth") pendingOAuthDone.value = true
+                    "yuedu", "legado" -> pendingSourceImportUrl.value = uri.toString()
+                    else -> pendingOpenUri.value = uri
+                }
+            }
+        }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (interceptVolumeKeys) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                    _volumeKeyEvents.tryEmit(VolumeKeyDirection.NEXT)
+                    return true
+                }
+                KeyEvent.KEYCODE_VOLUME_UP -> {
+                    _volumeKeyEvents.tryEmit(VolumeKeyDirection.PREV)
+                    return true
+                }
+            }
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+}
+
+@Composable
+private fun MainAdaptiveGlassShell(
+    isCompact: Boolean,
+    activeTab: LuminaTab,
+    onSelectTab: (LuminaTab) -> Unit,
+    hasAppUpdate: Boolean = false,
+    content: @Composable () -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    val config = LocalLuminaConfig.current
+    val hazeState = rememberHazeState()
+    val bgBackdrop = rememberLayerBackdrop()
+    val mainBackdrop = rememberLayerBackdrop()
+    val safePadding = WindowInsets.safeDrawing.asPaddingValues()
+
+    Scaffold(
+        containerColor = Color.Transparent
+    ) { _ ->
+        // 双层无环 DAG Backdrop：严格拆分为内容采样容器 + 悬浮导航栏两个兄弟分支，彻底杜绝 RenderNode 自引用递归崩溃！
+        Box(modifier = Modifier.fillMaxSize()) {
+            // (a) 内容采样容器（bgBackdrop 纯背景叶节点 + 页面内容节点，内容绝不可访问 mainBackdrop / hazeState）
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .layerBackdrop(mainBackdrop)
+                    .hazeSource(state = hazeState)
+            ) {
+                LuminaBackdrop(
+                    config = config,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .layerBackdrop(bgBackdrop)
+                )
+
+                CompositionLocalProvider(
+                    LocalLuminaBackdrop provides bgBackdrop,
+                    LocalLuminaHazeState provides null
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(
+                                top = safePadding.calculateTopPadding(),
+                                bottom = if (isCompact) 0.dp else safePadding.calculateBottomPadding()
+                            )
+                    ) {
+                        content()
+                    }
+                }
+            }
+
+            // (b) 悬浮导航栏兄弟节点（专享 mainBackdrop / hazeState 折射下方滚动内容）
+            CompositionLocalProvider(
+                LocalLuminaBackdrop provides mainBackdrop,
+                LocalLuminaHazeState provides hazeState
+            ) {
+                if (isCompact) {
+                    val bottomNavInset = 6.dp
+                    val bottomSliderShape = RoundedCornerShape(
+                        (glassCornerRadius(GlassTier.CHROME, config.cornerRadiusStyle) - bottomNavInset).coerceAtLeast(6.dp)
+                    )
+                    GlassSurface(
+                        tier = GlassTier.CHROME,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(
+                                start = 16.dp,
+                                end = 16.dp,
+                                bottom = safePadding.calculateBottomPadding() + 10.dp
+                            )
+                            .fillMaxWidth()
+                    ) {
+                        BoxWithConstraints(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottomNavInset)
+                        ) {
+                            val tabCount = LuminaTab.entries.size
+                            val itemW = maxWidth / tabCount
+                            val activeIdx = LuminaTab.entries.indexOf(activeTab).coerceAtLeast(0)
+                            val indicatorX by animateDpAsState(
+                                targetValue = itemW * activeIdx,
+                                animationSpec = spring(
+                                    dampingRatio = if (config.motionStyle == MotionStyle.FLUID) 0.72f else 1f,
+                                    stiffness = Spring.StiffnessMediumLow
+                                ),
+                                label = "bottom_nav_slide_x"
+                            )
+                            // Q 弹横向滑块指示器（纯 Box，严禁嵌套 GlassSurface）
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = indicatorX)
+                                    .width(itemW)
+                                    .height(50.dp)
+                                    .clip(bottomSliderShape)
+                                    .background(palette.accent.copy(alpha = 0.16f))
+                                    .border(0.6.dp, Color.White.copy(alpha = 0.28f), bottomSliderShape)
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                LuminaTab.entries.forEach { tab ->
+                                    val selected = tab == activeTab
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(50.dp)
+                                            .clip(bottomSliderShape)
+                                            .luminaPressable { onSelectTab(tab) }
+                                    ) {
+                                        Box {
+                                            Icon(
+                                                imageVector = if (selected) tab.selectedIcon else tab.icon,
+                                                contentDescription = tab.label,
+                                                tint = if (selected) palette.accent else palette.textSecondary,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                            if (hasAppUpdate && tab == LuminaTab.SETTINGS) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .offset(x = 3.dp, y = (-2).dp)
+                                                        .size(7.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color(0xFFD9534F))
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = tab.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (selected) palette.accent else palette.textSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    val railSliderShape = RoundedCornerShape(
+                        (glassCornerRadius(GlassTier.CHROME, config.cornerRadiusStyle) - 7.dp).coerceAtLeast(6.dp)
+                    )
+                    GlassSurface(
+                        tier = GlassTier.CHROME,
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(
+                                start = safePadding.calculateLeftPadding(LayoutDirection.Ltr) + 12.dp,
+                                top = safePadding.calculateTopPadding() + 14.dp,
+                                bottom = safePadding.calculateBottomPadding() + 14.dp
+                            )
+                            .width(66.dp)
+                            .fillMaxHeight()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(vertical = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            LuminaGeometricLogoBadge(
+                                accentColor = palette.accent,
+                                modifier = Modifier.size(36.dp)
+                            )
+
+                            val railItemH = 56.dp
+                            val railGap = 10.dp
+                            val activeIdx = LuminaTab.entries.indexOf(activeTab).coerceAtLeast(0)
+                            val indicatorY by animateDpAsState(
+                                targetValue = (railItemH + railGap) * activeIdx,
+                                animationSpec = spring(
+                                    dampingRatio = if (config.motionStyle == MotionStyle.FLUID) 0.72f else 1f,
+                                    stiffness = Spring.StiffnessMediumLow
+                                ),
+                                label = "rail_nav_slide_y"
+                            )
+                            Box(modifier = Modifier.width(52.dp)) {
+                                // Q 弹纵向滑块指示器（纯 Box，严禁嵌套 GlassSurface）
+                                Box(
+                                    modifier = Modifier
+                                        .offset(y = indicatorY)
+                                        .width(52.dp)
+                                        .height(railItemH)
+                                        .clip(railSliderShape)
+                                        .background(palette.accent.copy(alpha = 0.16f))
+                                        .border(0.6.dp, Color.White.copy(alpha = 0.28f), railSliderShape)
+                                )
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(railGap)
+                                ) {
+                                    LuminaTab.entries.forEach { tab ->
+                                        val selected = tab == activeTab
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center,
+                                            modifier = Modifier
+                                                .width(52.dp)
+                                                .height(railItemH)
+                                                .clip(railSliderShape)
+                                                .luminaPressable { onSelectTab(tab) }
+                                        ) {
+                                            Box {
+                                                Icon(
+                                                    imageVector = if (selected) tab.selectedIcon else tab.icon,
+                                                    contentDescription = tab.label,
+                                                    tint = if (selected) palette.accent else palette.textSecondary,
+                                                    modifier = Modifier.size(21.dp)
+                                                )
+                                                if (hasAppUpdate && tab == LuminaTab.SETTINGS) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopEnd)
+                                                            .offset(x = 3.dp, y = (-2).dp)
+                                                            .size(7.dp)
+                                                            .clip(CircleShape)
+                                                            .background(Color(0xFFD9534F))
+                                                    )
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.height(3.dp))
+                                            Text(
+                                                text = tab.label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (selected) palette.accent else palette.textSecondary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LuminaGeometricLogoBadge(
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(11.dp))
+            .background(accentColor.copy(alpha = 0.15f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.size(20.dp)) {
+            val w = size.width
+            val h = size.height
+            drawRoundRect(
+                color = accentColor,
+                topLeft = Offset(w * 0.12f, h * 0.14f),
+                size = Size(w * 0.36f, h * 0.72f),
+                cornerRadius = CornerRadius(3f, 3f),
+                style = Stroke(width = 2.2f)
+            )
+            drawRoundRect(
+                color = accentColor.copy(alpha = 0.65f),
+                topLeft = Offset(w * 0.52f, h * 0.14f),
+                size = Size(w * 0.36f, h * 0.72f),
+                cornerRadius = CornerRadius(3f, 3f),
+                style = Stroke(width = 2.2f)
+            )
+            val path = Path().apply {
+                moveTo(w * 0.64f, h * 0.14f)
+                lineTo(w * 0.64f, h * 0.44f)
+                lineTo(w * 0.70f, h * 0.37f)
+                lineTo(w * 0.76f, h * 0.44f)
+                lineTo(w * 0.76f, h * 0.14f)
+            }
+            drawPath(path, color = accentColor, style = Stroke(width = 1.8f, cap = StrokeCap.Round))
+        }
+    }
+}

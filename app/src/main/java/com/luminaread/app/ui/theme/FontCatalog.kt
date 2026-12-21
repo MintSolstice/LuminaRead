@@ -1,0 +1,254 @@
+package com.luminaread.app.ui.theme
+
+import android.content.Context
+import android.graphics.Typeface
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.compose.runtime.Immutable
+import androidx.compose.ui.text.font.FontFamily
+import com.luminaread.app.data.prefs.CustomFontEntry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+@Serializable
+data class BundledFontManifestEntry(
+    val id: String,
+    val displayName: String,
+    val subtitle: String,
+    val fileName: String,
+    val sizeBytes: Long,
+    val license: String,
+    val category: String
+)
+
+enum class FontSourceKind {
+    SYSTEM,
+    BUNDLED,
+    CUSTOM
+}
+
+@Immutable
+data class ReaderFontOption(
+    val id: String,
+    val displayName: String,
+    val subtitle: String,
+    val category: String,
+    val license: String,
+    val sourceKind: FontSourceKind,
+    val assetPath: String? = null,
+    val filePath: String? = null,
+    val sizeBytes: Long = 0L
+)
+
+object FontCatalog {
+    const val SYSTEM_SERIF_ID = "system_serif"
+    const val SYSTEM_SANS_ID = "system_sans"
+
+    private val json = Json { ignoreUnknownKeys = true }
+    private val typefaceCache = ConcurrentHashMap<String, Typeface>()
+    private val fontFamilyCache = ConcurrentHashMap<String, FontFamily>()
+
+    @Volatile
+    private var bundledCache: List<ReaderFontOption>? = null
+
+    private val systemOptions: List<ReaderFontOption> = listOf(
+        ReaderFontOption(
+            id = SYSTEM_SERIF_ID,
+            displayName = "系统衬线",
+            subtitle = "设备默认衬线 · 极速零开销",
+            category = "serif",
+            license = "System",
+            sourceKind = FontSourceKind.SYSTEM
+        ),
+        ReaderFontOption(
+            id = SYSTEM_SANS_ID,
+            displayName = "系统黑体",
+            subtitle = "设备默认无衬线 · 清晰干练",
+            category = "sans",
+            license = "System",
+            sourceKind = FontSourceKind.SYSTEM
+        )
+    )
+
+    fun loadBundledFonts(context: Context): List<ReaderFontOption> {
+        bundledCache?.let { return it }
+        val loaded = runCatching {
+            val raw = context.assets.open("fonts/fonts_manifest.json").bufferedReader().use { it.readText() }
+            val items = json.decodeFromString<List<BundledFontManifestEntry>>(raw)
+            items.map {
+                ReaderFontOption(
+                    id = it.id,
+                    displayName = it.displayName,
+                    subtitle = it.subtitle,
+                    category = it.category,
+                    license = it.license,
+                    sourceKind = FontSourceKind.BUNDLED,
+                    assetPath = "fonts/${it.fileName}",
+                    sizeBytes = it.sizeBytes
+                )
+            }
+        }.getOrDefault(emptyList())
+        bundledCache = loaded
+        return loaded
+    }
+
+    fun allFonts(context: Context, customFonts: List<CustomFontEntry>): List<ReaderFontOption> {
+        val bundled = loadBundledFonts(context)
+        val custom = customFonts.mapNotNull { entry ->
+            val file = File(entry.filePath)
+            if (!file.exists()) return@mapNotNull null
+            ReaderFontOption(
+                id = entry.id,
+                displayName = entry.name,
+                subtitle = "已导入本地字体",
+                category = "custom",
+                license = "Local",
+                sourceKind = FontSourceKind.CUSTOM,
+                filePath = entry.filePath,
+                sizeBytes = file.length()
+            )
+        }
+        return bundled + systemOptions + custom
+    }
+
+    fun findFont(
+        context: Context,
+        fontId: String,
+        customFonts: List<CustomFontEntry>
+    ): ReaderFontOption {
+        val list = allFonts(context, customFonts)
+        val normalizedId = when (fontId) {
+            "zhuque_fangsong", "lxgw_neozhisong" -> "noto_serif_sc"
+            else -> fontId
+        }
+        return list.firstOrNull { it.id == normalizedId } ?: systemOptions.first()
+    }
+
+    fun resolveTypeface(
+        context: Context,
+        fontId: String,
+        customFonts: List<CustomFontEntry>,
+        weight: Int = 400
+    ): Typeface {
+        val baseKey = fontId
+        val base = typefaceCache.getOrPut(baseKey) {
+            val opt = findFont(context, fontId, customFonts)
+            when (opt.sourceKind) {
+                FontSourceKind.BUNDLED -> {
+                    runCatching {
+                        Typeface.createFromAsset(context.assets, opt.assetPath!!)
+                    }.getOrElse { Typeface.SERIF }
+                }
+                FontSourceKind.CUSTOM -> {
+                    runCatching {
+                        Typeface.createFromFile(File(opt.filePath!!))
+                    }.getOrElse { Typeface.SERIF }
+                }
+                FontSourceKind.SYSTEM -> {
+                    if (opt.id == SYSTEM_SANS_ID) Typeface.SANS_SERIF else Typeface.SERIF
+                }
+            }
+        }
+        val clampedWeight = weight.coerceIn(100, 900)
+        return if (clampedWeight == 400) {
+            base
+        } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            Typeface.create(base, clampedWeight, false)
+        } else {
+            if (clampedWeight >= 600) Typeface.create(base, Typeface.BOLD) else base
+        }
+    }
+
+    fun resolveFontFamily(
+        context: Context,
+        option: ReaderFontOption
+    ): FontFamily {
+        return fontFamilyCache.getOrPut(option.id) {
+            when (option.sourceKind) {
+                FontSourceKind.SYSTEM -> {
+                    if (option.id == SYSTEM_SANS_ID) FontFamily.SansSerif else FontFamily.Serif
+                }
+                FontSourceKind.BUNDLED -> {
+                    runCatching {
+                        FontFamily(Typeface.createFromAsset(context.assets, option.assetPath!!))
+                    }.getOrElse { FontFamily.Serif }
+                }
+                FontSourceKind.CUSTOM -> {
+                    runCatching {
+                        FontFamily(Typeface.createFromFile(File(option.filePath!!)))
+                    }.getOrElse { FontFamily.Serif }
+                }
+            }
+        }
+    }
+
+    suspend fun importFontFromUri(
+        context: Context,
+        uri: Uri
+    ): Result<CustomFontEntry> = withContext(Dispatchers.IO) {
+        runCatching {
+            val resolver = context.contentResolver
+            val rawName = queryDisplayName(context, uri) ?: "自定义字体.ttf"
+            val lower = rawName.lowercase()
+            require(lower.endsWith(".ttf") || lower.endsWith(".otf") || lower.endsWith(".ttc")) {
+                "仅支持 .ttf / .otf / .ttc 字体文件"
+            }
+            val ext = rawName.substringAfterLast('.', "ttf").lowercase()
+            val fontsDir = File(context.filesDir, "fonts").apply { mkdirs() }
+            val fontId = "custom_${UUID.randomUUID().toString().take(8)}"
+            val destFile = File(fontsDir, "$fontId.$ext")
+
+            resolver.openInputStream(uri)?.use { input ->
+                destFile.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            } ?: error("无法读取所选字体文件")
+
+            // 校验文件头并确保 Android Typeface 可正常解析
+            require(destFile.length() >= 4096L) { "字体文件过小或已损坏" }
+            val header = destFile.inputStream().use {
+                val buf = ByteArray(4)
+                it.read(buf)
+                buf
+            }
+            val validMagic = (header[0] == 0x00.toByte() && header[1] == 0x01.toByte() &&
+                header[2] == 0x00.toByte() && header[3] == 0x00.toByte()) ||
+                String(header, Charsets.US_ASCII) in setOf("OTTO", "true", "ttcf")
+            require(validMagic) { "不是有效的 OpenType / TrueType 字体文件" }
+
+            Typeface.createFromFile(destFile)
+
+            val cleanName = rawName.substringBeforeLast('.').ifBlank { "自定义字体" }
+            CustomFontEntry(
+                id = fontId,
+                name = cleanName,
+                filePath = destFile.absolutePath
+            )
+        }
+    }
+
+    fun deleteCustomFontFile(entry: CustomFontEntry) {
+        typefaceCache.remove(entry.id)
+        fontFamilyCache.remove(entry.id)
+        runCatching { File(entry.filePath).delete() }
+    }
+
+    private fun queryDisplayName(context: Context, uri: Uri): String? {
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+        }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
+    }
+
+    fun formatSizeMb(bytes: Long): String {
+        if (bytes <= 0L) return ""
+        return String.format(java.util.Locale.US, "%.1f MB", bytes / (1024f * 1024f))
+    }
+}

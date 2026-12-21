@@ -1,0 +1,3403 @@
+package com.luminaread.app.viewmodel
+
+import android.content.Context
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.luminaread.app.core.ai.AiContextBuilder
+import com.luminaread.app.core.ai.AiContextScope
+import com.luminaread.app.core.ai.AiProfileCodec
+import com.luminaread.app.core.ai.AiQuickAction
+import com.luminaread.app.core.ai.AiRequestMessage
+import com.luminaread.app.core.ai.RecallSnippet
+import com.luminaread.app.core.model.BookOriginType
+import com.luminaread.app.core.model.BookSourceRule
+import com.luminaread.app.core.model.ChapterBlock
+import com.luminaread.app.core.model.ChapterContent
+import com.luminaread.app.core.model.ChapterMeta
+import com.luminaread.app.core.model.DictLookupResult
+import com.luminaread.app.core.model.InBookSearchHit
+import com.luminaread.app.core.model.OnlineBookDetail
+import com.luminaread.app.core.model.OnlineBookItem
+import com.luminaread.app.core.model.OnlineChapterItem
+import com.luminaread.app.core.model.PageElement
+import com.luminaread.app.core.model.PageModel
+import com.luminaread.app.core.model.ParsedBook
+import com.luminaread.app.core.model.ReadingStatsSummary
+import com.luminaread.app.core.model.TextSelectionRange
+import com.luminaread.app.core.reader.ChineseConverter
+import com.luminaread.app.core.reader.LayoutSpec
+import com.luminaread.app.core.reader.PageLayoutEngine
+import com.luminaread.app.core.source.ExploreCategory
+import com.luminaread.app.core.source.ExploreCategoryNormalizer
+import com.luminaread.app.core.source.OnlineBookService
+import com.luminaread.app.core.source.SniffedSourceLink
+import com.luminaread.app.core.source.SourceImportOutcome
+import com.luminaread.app.core.source.StandardExploreChannel
+import com.luminaread.app.core.source.StandardPrimaryGroup
+import com.luminaread.app.core.source.toEntity
+import com.luminaread.app.core.source.toRule
+import com.luminaread.app.data.db.AiChatMessageEntity
+import com.luminaread.app.data.db.BookEntity
+import com.luminaread.app.data.db.BookmarkEntity
+import com.luminaread.app.data.db.ChapterCacheEntity
+import com.luminaread.app.data.db.HighlightEntity
+import com.luminaread.app.data.prefs.BookReaderOverrides
+import com.luminaread.app.data.prefs.CustomFontEntry
+import com.luminaread.app.data.prefs.ReaderConfig
+import com.luminaread.app.data.prefs.ReaderPreferencesState
+import com.luminaread.app.ui.theme.FontCatalog
+import com.luminaread.app.ui.theme.ReaderThemes
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.security.MessageDigest
+import androidx.compose.ui.graphics.toArgb
+
+// ========================= 通用 Factory =========================
+
+class LuminaViewModelFactory(
+    private val context: Context
+) : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+        val services = AppServices.get(context)
+        return when {
+            modelClass.isAssignableFrom(BookshelfViewModel::class.java) ->
+                BookshelfViewModel(context.applicationContext, services) as T
+            modelClass.isAssignableFrom(ReaderViewModel::class.java) ->
+                ReaderViewModel(context.applicationContext, services) as T
+            modelClass.isAssignableFrom(StatsViewModel::class.java) ->
+                StatsViewModel(services) as T
+            modelClass.isAssignableFrom(SourceViewModel::class.java) ->
+                SourceViewModel(context.applicationContext, services) as T
+            else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
+        }
+    }
+}
+
+// ========================= 书架 ViewModel =========================
+
+enum class ShelfFilter(val label: String) {
+    ALL("全部"),
+    LOCAL("本地书"),
+    ONLINE("在线书"),
+    COMIC("漫画")
+}
+
+enum class ShelfSort(val label: String) {
+    RECENT("最近阅读"),
+    TITLE("书名排序"),
+    PROGRESS("阅读进度")
+}
+
+data class BookshelfUiState(
+    val allBooks: List<BookEntity> = emptyList(),
+    val filteredBooks: List<BookEntity> = emptyList(),
+    val recentHeroBook: BookEntity? = null,
+    val customGroups: List<String> = emptyList(),
+    val selectedFilter: ShelfFilter = ShelfFilter.ALL,
+    val selectedGroup: String? = null,
+    val selectedSort: ShelfSort = ShelfSort.RECENT,
+    val searchQuery: String = "",
+    val isGridView: Boolean = true,
+    val isImporting: Boolean = false,
+    val importStatusText: String? = null,
+    val toastMessage: String? = null,
+    val lastImportErrorTitle: String? = null,
+    val lastImportErrorDetail: String? = null
+)
+
+class BookshelfViewModel(
+    private val appContext: Context,
+    private val services: AppServices
+) : ViewModel() {
+
+    private val bookDao = services.container.database.bookDao()
+
+    private val _selectedFilter = MutableStateFlow(ShelfFilter.ALL)
+    private val _selectedGroup = MutableStateFlow<String?>(null)
+    private val _selectedSort = MutableStateFlow(ShelfSort.RECENT)
+    private val _searchQuery = MutableStateFlow("")
+    private val _isGridView = MutableStateFlow(true)
+    private val _isImporting = MutableStateFlow(false)
+    private val _importStatusText = MutableStateFlow<String?>(null)
+    private val _toastMessage = MutableStateFlow<String?>(null)
+    private val _lastImportError = MutableStateFlow<Pair<String, String>?>(null)
+
+    private data class ShelfCriteria(
+        val filter: ShelfFilter,
+        val group: String?,
+        val sort: ShelfSort,
+        val query: String,
+        val isGridView: Boolean
+    )
+
+    private val criteriaFlow = combine(
+        _selectedFilter,
+        _selectedGroup,
+        _selectedSort,
+        _searchQuery,
+        _isGridView
+    ) { filter, group, sort, query, isGrid ->
+        ShelfCriteria(filter, group, sort, query, isGrid)
+    }
+
+    val uiState: StateFlow<BookshelfUiState> = combine(
+        bookDao.observeAll(),
+        criteriaFlow,
+        _isImporting,
+        _importStatusText,
+        combine(_toastMessage, _lastImportError) { t, e -> t to e }
+    ) { books, criteria, importing, importText, toastAndErr ->
+        val toast = toastAndErr.first
+        val importErr = toastAndErr.second
+        val groups = books.map { it.groupName }
+            .filter { it.isNotBlank() && it != "默认书架" }
+            .distinct()
+            .sorted()
+
+        val hero = books.filter { it.lastReadAt > 0L }.maxByOrNull { it.lastReadAt }
+            ?: books.firstOrNull()
+
+        val q = criteria.query.trim().lowercase()
+        val filtered = books.filter { book ->
+            val isComic = book.originType == BookOriginType.LOCAL_COMIC.name ||
+                book.originType == BookOriginType.ONLINE_COMIC.name
+            val matchFilter = when (criteria.filter) {
+                ShelfFilter.ALL -> true
+                ShelfFilter.LOCAL -> !isComic && book.originType != BookOriginType.ONLINE.name
+                ShelfFilter.ONLINE -> book.originType == BookOriginType.ONLINE.name
+                ShelfFilter.COMIC -> isComic
+            }
+            val matchGroup = criteria.group == null || book.groupName == criteria.group
+            val matchQuery = q.isEmpty() ||
+                book.title.lowercase().contains(q) ||
+                book.author.lowercase().contains(q)
+            matchFilter && matchGroup && matchQuery
+        }.let { list ->
+            val pinnedComparator = compareByDescending<BookEntity> { it.isPinned }
+            when (criteria.sort) {
+                ShelfSort.RECENT -> list.sortedWith(
+                    pinnedComparator.thenByDescending { it.lastReadAt }.thenByDescending { it.addedAt }
+                )
+                ShelfSort.TITLE -> list.sortedWith(
+                    pinnedComparator.thenBy { it.title.lowercase() }
+                )
+                ShelfSort.PROGRESS -> list.sortedWith(
+                    pinnedComparator.thenByDescending { it.overallProgress }.thenByDescending { it.lastReadAt }
+                )
+            }
+        }
+
+        BookshelfUiState(
+            allBooks = books,
+            filteredBooks = filtered,
+            recentHeroBook = hero,
+            customGroups = groups,
+            selectedFilter = criteria.filter,
+            selectedGroup = criteria.group,
+            selectedSort = criteria.sort,
+            searchQuery = criteria.query,
+            isGridView = criteria.isGridView,
+            isImporting = importing,
+            importStatusText = importText,
+            toastMessage = toast,
+            lastImportErrorTitle = importErr?.first,
+            lastImportErrorDetail = importErr?.second
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = BookshelfUiState()
+    )
+
+    fun setFilter(filter: ShelfFilter) {
+        _selectedFilter.value = filter
+        _selectedGroup.value = null
+    }
+
+    fun setGroup(group: String?) {
+        _selectedGroup.value = group
+        if (group != null) _selectedFilter.value = ShelfFilter.ALL
+    }
+
+    fun setSort(sort: ShelfSort) {
+        _selectedSort.value = sort
+    }
+
+    fun setSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun toggleViewMode() {
+        _isGridView.update { !it }
+    }
+
+    fun consumeToast() {
+        _toastMessage.value = null
+    }
+
+    fun dismissImportError() {
+        _lastImportError.value = null
+    }
+
+    fun importSingleUri(
+        uri: Uri,
+        openAfterImport: Boolean = false,
+        onOpened: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isImporting.value = true
+            _importStatusText.value = "正在解析导入书籍..."
+            val fileName = queryUriFileName(appContext, uri)
+            if (com.luminaread.app.core.comic.ComicArchiveParser.isComicFileName(fileName)) {
+                _importStatusText.value = "正在导入漫画压缩包..."
+                val comicRes = com.luminaread.app.core.comic.ComicArchiveParser.importComicArchive(
+                    appContext, uri, fileName
+                )
+                comicRes.onSuccess { entity ->
+                    withContext(Dispatchers.IO) { bookDao.upsert(entity) }
+                    _toastMessage.value = "已导入漫画《${entity.title}》（${entity.chapterCount} 话）"
+                    if (openAfterImport) onOpened(entity.bookId)
+                }.onFailure { err ->
+                    _lastImportError.value = "漫画导入失败" to (err.message ?: "压缩包损坏或不含图片")
+                }
+                _isImporting.value = false
+                _importStatusText.value = null
+                return@launch
+            }
+            val result = withContext(Dispatchers.IO) {
+                services.epubParser.importLocalBook(uri.toString(), fileName)
+            }
+            result.onSuccess { parsed ->
+                persistParsedBook(parsed, uri.toString())
+                _toastMessage.value = "已导入《${parsed.title}》"
+                if (openAfterImport) {
+                    onOpened(parsed.bookId)
+                }
+            }.onFailure { err ->
+                runCatching { android.util.Log.e("LuminaImport", "导入失败 file=$fileName uri=$uri", err) }
+                val summary = err.message?.takeIf { it.isNotBlank() } ?: "文件格式不支持或已损坏"
+                val detail = buildString {
+                    appendLine("文件名：${fileName ?: "未知"}")
+                    appendLine("URI：$uri")
+                    appendLine("错误原因：$summary")
+                    appendLine("异常类型：${err::class.java.simpleName}")
+                    val trace = err.stackTraceToString().take(800)
+                    if (trace.isNotBlank()) {
+                        appendLine()
+                        append(trace)
+                    }
+                }
+                _toastMessage.value = "导入失败：$summary"
+                _lastImportError.value = "导入失败：${fileName ?: "书籍"}" to detail
+            }
+            _isImporting.value = false
+            _importStatusText.value = null
+        }
+    }
+
+    fun importFolderTree(treeUri: Uri) {
+        viewModelScope.launch {
+            _isImporting.value = true
+            _importStatusText.value = "正在扫描文件夹..."
+            val files = withContext(Dispatchers.IO) {
+                collectBookUrisFromTree(appContext, treeUri)
+            }
+            if (files.isEmpty()) {
+                _isImporting.value = false
+                _importStatusText.value = null
+                _toastMessage.value = "文件夹中未找到 EPUB 或 TXT 书籍"
+                return@launch
+            }
+            var successCount = 0
+            files.forEachIndexed { idx, (fileUri, fileName) ->
+                _importStatusText.value = "正在导入 (${idx + 1}/${files.size})：$fileName"
+                val result = withContext(Dispatchers.IO) {
+                    services.epubParser.importLocalBook(fileUri.toString(), fileName)
+                }
+                result.onSuccess { parsed ->
+                    persistParsedBook(parsed, fileUri.toString())
+                    successCount++
+                }
+            }
+            _isImporting.value = false
+            _importStatusText.value = null
+            _toastMessage.value = "扫描完成，成功导入 $successCount / ${files.size} 本书籍"
+        }
+    }
+
+    private suspend fun persistParsedBook(parsed: ParsedBook, sourceUri: String) {
+        val existing = bookDao.getById(parsed.bookId)
+        val entity = existing?.copy(
+            title = parsed.title.ifBlank { existing.title },
+            author = parsed.author.ifBlank { existing.author },
+            coverPath = parsed.coverPath ?: existing.coverPath,
+            rootDir = parsed.rootDir,
+            chapterCount = parsed.spine.size,
+            totalCharCount = parsed.totalCharCount,
+            updatedAt = System.currentTimeMillis()
+        ) ?: BookEntity(
+            bookId = parsed.bookId,
+            title = parsed.title.ifBlank { "未命名书籍" },
+            author = parsed.author,
+            language = parsed.language,
+            description = parsed.description,
+            publisher = parsed.publisher,
+            isbn = parsed.isbn,
+            coverPath = parsed.coverPath,
+            rootDir = parsed.rootDir,
+            sourceUri = sourceUri,
+            originType = parsed.originType.name,
+            chapterCount = parsed.spine.size,
+            totalCharCount = parsed.totalCharCount,
+            addedAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis()
+        )
+        bookDao.upsert(entity)
+    }
+
+    fun togglePin(book: BookEntity) {
+        viewModelScope.launch {
+            bookDao.setPinned(book.bookId, !book.isPinned)
+            _toastMessage.value = if (!book.isPinned) "已置顶《${book.title}》" else "已取消置顶"
+        }
+    }
+
+    fun toggleFinished(book: BookEntity) {
+        viewModelScope.launch {
+            bookDao.setFinished(book.bookId, !book.isFinished)
+            _toastMessage.value = if (!book.isFinished) "已标记为读完" else "已标记为在读"
+        }
+    }
+
+    fun updateBookGroup(book: BookEntity, groupName: String) {
+        viewModelScope.launch {
+            val trimmed = groupName.trim().ifBlank { "默认书架" }
+            bookDao.updateGroup(book.bookId, trimmed)
+            _toastMessage.value = "已移至分组「$trimmed」"
+        }
+    }
+
+    fun importComicFolder(treeUri: Uri) {
+        viewModelScope.launch {
+            _isImporting.value = true
+            _importStatusText.value = "正在扫描漫画图片文件夹..."
+            val res = com.luminaread.app.core.comic.ComicArchiveParser.importComicFolder(appContext, treeUri)
+            res.onSuccess { entity ->
+                withContext(Dispatchers.IO) { bookDao.upsert(entity) }
+                _toastMessage.value = "已导入漫画《${entity.title}》（${entity.chapterCount} 话）"
+            }.onFailure { err ->
+                _lastImportError.value = "漫画文件夹导入失败" to (err.message ?: "未找到可用图片")
+            }
+            _isImporting.value = false
+            _importStatusText.value = null
+        }
+    }
+
+    fun deleteBook(book: BookEntity) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val syncKey = book.syncKey.ifBlank {
+                    com.luminaread.app.core.sync.BookFingerprintMatcher.computeForBook(book)
+                }
+                services.syncEngine.recordDeletionTombstone(
+                    com.luminaread.app.core.sync.SyncEntityTypes.BOOK,
+                    syncKey
+                )
+                services.epubParser.deleteBookFiles(book.bookId)
+                bookDao.deleteById(book.bookId)
+            }
+            _toastMessage.value = "已删除《${book.title}》"
+        }
+    }
+
+    fun replaceBookCover(book: BookEntity, imageUri: Uri) {
+        viewModelScope.launch {
+            val savedPath = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = File(appContext.filesDir, "covers").apply { mkdirs() }
+                    val dest = File(dir, "${book.bookId}_${System.currentTimeMillis()}.jpg")
+                    appContext.contentResolver.openInputStream(imageUri)?.use { input ->
+                        dest.outputStream().use { output -> input.copyTo(output) }
+                    } ?: return@runCatching null
+                    dest.takeIf { it.length() > 100L }?.absolutePath
+                }.getOrNull()
+            }
+            if (savedPath != null) {
+                bookDao.update(book.copy(coverPath = savedPath, updatedAt = System.currentTimeMillis()))
+                _toastMessage.value = "已更换封面"
+            } else {
+                _toastMessage.value = "封面更换失败"
+            }
+        }
+    }
+
+    fun resetBookCover(book: BookEntity) {
+        viewModelScope.launch {
+            bookDao.update(book.copy(coverPath = null, updatedAt = System.currentTimeMillis()))
+            _toastMessage.value = "已恢复默认装帧"
+        }
+    }
+
+    private fun collectBookUrisFromTree(context: Context, treeUri: Uri): List<Pair<Uri, String>> {
+        val results = mutableListOf<Pair<Uri, String>>()
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val queue = ArrayDeque<String>()
+        queue.add(rootDocId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE
+        )
+        var visitedDirs = 0
+        while (queue.isNotEmpty() && visitedDirs < 64 && results.size < 200) {
+            val dirDocId = queue.removeFirst()
+            visitedDirs++
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, dirDocId)
+            runCatching {
+                context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                    val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                    val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    while (cursor.moveToNext()) {
+                        val docId = if (idCol >= 0) cursor.getString(idCol) ?: continue else continue
+                        val name = if (nameCol >= 0) cursor.getString(nameCol) ?: "" else ""
+                        val mime = if (mimeCol >= 0) cursor.getString(mimeCol) ?: "" else ""
+                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            queue.add(docId)
+                        } else {
+                            val lower = name.lowercase()
+                            if (lower.endsWith(".epub") || lower.endsWith(".txt") || mime == "application/epub+zip") {
+                                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                                results.add(docUri to name)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return results
+    }
+}
+
+// ========================= 阅读器 ViewModel =========================
+
+enum class SettingsScope {
+    GLOBAL,
+    BOOK
+}
+
+data class ReaderViewport(
+    val widthPx: Int = 0,
+    val heightPx: Int = 0,
+    val density: Float = 1f,
+    val scaledDensity: Float = 1f,
+    val effectiveMarginHorizontalDp: Float = 36f,
+    val useDoubleColumn: Boolean = false
+)
+
+data class ReaderUiState(
+    val bookId: String = "",
+    val bookEntity: BookEntity? = null,
+    val parsedBook: ParsedBook? = null,
+    val onlineChapters: List<OnlineChapterItem> = emptyList(),
+    val currentChapterIndex: Int = 0,
+    val currentCharOffset: Int = 0,
+    val currentChapterContent: ChapterContent? = null,
+    val loadedScrollChapters: List<ChapterContent> = emptyList(),
+    val pages: List<PageModel> = emptyList(),
+    val activeLayoutSpec: LayoutSpec? = null,
+    val recentBooks: List<BookEntity> = emptyList(),
+    val prevChapterLastPage: PageModel? = null,
+    val nextChapterFirstPage: PageModel? = null,
+    val currentPageIndex: Int = 0,
+    val overallProgress: Float = 0f,
+    val isLoading: Boolean = true,
+    val isPaginating: Boolean = false,
+    val errorMessage: String? = null,
+    val toastMessage: String? = null,
+
+    // 配置与覆盖
+    val prefsState: ReaderPreferencesState = ReaderPreferencesState(),
+    val effectiveConfig: ReaderConfig = ReaderConfig(),
+    val settingsScope: SettingsScope = SettingsScope.GLOBAL,
+    val hasBookOverride: Boolean = false,
+
+    // 交互态
+    val bookmarks: List<BookmarkEntity> = emptyList(),
+    val highlights: List<HighlightEntity> = emptyList(),
+    val searchHits: List<InBookSearchHit> = emptyList(),
+    val isSearchingInBook: Boolean = false,
+
+    // 划词 & 离线词典
+    val selectionRange: TextSelectionRange? = null,
+    val selectionAnchorX: Float = 0f,
+    val selectionAnchorY: Float = 0f,
+    val dictResult: DictLookupResult? = null,
+    val isLookingUpDict: Boolean = false,
+    val dictError: String? = null,
+    val showDictPopup: Boolean = false,
+
+    // AI 伴读与划词解析（v1.5.0）
+    val aiMessages: List<AiChatMessageEntity> = emptyList(),
+    val aiCurrentTopicId: Long = 1L,
+    val aiContextScope: AiContextScope = AiContextScope.CURRENT_CHAPTER,
+    val aiIsStreaming: Boolean = false,
+    val aiStreamingContent: String = "",
+    val aiStreamingReasoning: String = "",
+    val aiError: String? = null,
+    val aiPendingQuote: TextSelectionRange? = null,
+    val aiLastRecallCount: Int = 0,
+    val aiEstimatedContextChars: Int = 0
+)
+
+class ReaderViewModel(
+    private val appContext: Context,
+    private val services: AppServices
+) : ViewModel() {
+
+    private val bookDao = services.container.database.bookDao()
+    private val bookmarkDao = services.container.database.bookmarkDao()
+    private val highlightDao = services.container.database.highlightDao()
+    private val chapterCacheDao = services.container.database.chapterCacheDao()
+    private val bookSourceDao = services.container.database.bookSourceDao()
+    private val aiChatDao = services.container.database.aiChatDao()
+    private val readerPrefs = services.container.readerPreferences
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    private val _uiState = MutableStateFlow(ReaderUiState())
+    val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
+
+    private val chapterCache = linkedMapOf<Int, ChapterContent>()
+    private val imageAspectCache = mutableMapOf<String, Float>()
+    private var currentViewport = ReaderViewport()
+
+    private val imageAspectResolver: (String) -> Float = { path ->
+        imageAspectCache.getOrPut(path) {
+            runCatching {
+                val file = File(path).takeIf { it.exists() } ?: services.epubParser.resolveBookImageFile(_uiState.value.bookId, path)
+                if (file != null && file.exists()) {
+                    val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeFile(file.absolutePath, opts)
+                    if (opts.outWidth > 0 && opts.outHeight > 0) {
+                        opts.outWidth.toFloat() / opts.outHeight.toFloat()
+                    } else 0.75f
+                } else 0.75f
+            }.getOrDefault(0.75f)
+        }
+    }
+    private var layoutDebounceJob: Job? = null
+    private var loadChapterJob: Job? = null
+    private var prefetchJob: Job? = null
+    private var timerTickerJob: Job? = null
+    private var prefsObserveJob: Job? = null
+    private var dbObserveJob: Job? = null
+    private var searchJob: Job? = null
+    private var aiStreamJob: Job? = null
+    private var aiObserveJob: Job? = null
+    private var aiTopicInitializedForBook: String? = null
+    private var lastSavedProgressMs = 0L
+
+    // 稳定阅读记忆点与代次校验：防止改设置、横竖屏旋转、或旧异步任务将页面踢回旧章节
+    @Volatile
+    private var readingAnchorCharOffset: Int = 0
+    @Volatile
+    private var chapterLoadGeneration: Long = 0L
+
+    private var activeBookId: String? = null
+    private var activeOnlineItem: OnlineBookItem? = null
+
+    val currentPage: PageModel?
+        get() {
+            val s = _uiState.value
+            return s.pages.getOrNull(s.currentPageIndex)
+        }
+
+    val prevPage: PageModel?
+        get() {
+            val s = _uiState.value
+            return if (s.currentPageIndex > 0) {
+                s.pages.getOrNull(s.currentPageIndex - 1)
+            } else {
+                s.prevChapterLastPage
+            }
+        }
+
+    val nextPage: PageModel?
+        get() {
+            val s = _uiState.value
+            return if (s.currentPageIndex < s.pages.lastIndex) {
+                s.pages.getOrNull(s.currentPageIndex + 1)
+            } else {
+                s.nextChapterFirstPage
+            }
+        }
+
+    fun openBook(bookId: String) {
+        if (activeBookId == bookId && _uiState.value.parsedBook != null && !_uiState.value.isLoading) {
+            return
+        }
+        activeBookId = bookId
+        activeOnlineItem = null
+        chapterLoadGeneration++
+        loadChapterJob?.cancel()
+        layoutDebounceJob?.cancel()
+        prefetchJob?.cancel()
+        aiStreamJob?.cancel()
+        aiObserveJob?.cancel()
+        aiTopicInitializedForBook = null
+        chapterCache.clear()
+        imageAspectCache.clear()
+        readingAnchorCharOffset = 0
+        services.readingTimerController.onBookOpened(bookId)
+        startTimerLoop()
+
+        val initialEffective = _uiState.value.prefsState.effectiveConfig(bookId)
+        _uiState.value = ReaderUiState(
+            bookId = bookId,
+            isLoading = true,
+            prefsState = _uiState.value.prefsState,
+            effectiveConfig = initialEffective,
+            aiContextScope = AiProfileCodec.parseContextScope(initialEffective.aiDefaultContextScope)
+        )
+
+        observePreferences(bookId)
+        observeBookAnnotations(bookId)
+
+        viewModelScope.launch {
+            val entity = withContext(Dispatchers.IO) { bookDao.getById(bookId) }
+            if (entity == null) {
+                _uiState.update { it.copy(isLoading = false, errorMessage = "书籍记录不存在") }
+                return@launch
+            }
+            readingAnchorCharOffset = entity.currentCharOffset.coerceAtLeast(0)
+            withContext(Dispatchers.IO) { bookDao.touchLastRead(bookId) }
+            _uiState.update {
+                it.copy(
+                    bookEntity = entity,
+                    currentChapterIndex = entity.currentChapterIndex,
+                    currentCharOffset = entity.currentCharOffset,
+                    overallProgress = entity.overallProgress
+                )
+            }
+
+            if (entity.originType == BookOriginType.ONLINE.name && !entity.onlineBookUrl.isNullOrBlank()) {
+                loadOnlineBook(entity)
+            } else {
+                loadLocalBook(entity)
+            }
+        }
+    }
+
+    private suspend fun loadLocalBook(entity: BookEntity) {
+        val result = withContext(Dispatchers.IO) {
+            services.epubParser.loadBookMetadata(entity.bookId)
+        }
+        result.onSuccess { parsed ->
+            val safeChapterIdx = entity.currentChapterIndex.coerceIn(0, (parsed.spine.size - 1).coerceAtLeast(0))
+            _uiState.update {
+                it.copy(
+                    parsedBook = parsed,
+                    currentChapterIndex = safeChapterIdx,
+                    errorMessage = null
+                )
+            }
+            loadChapter(safeChapterIdx, entity.currentCharOffset, isInitial = true)
+        }.onFailure { err ->
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    errorMessage = "打开书籍失败：${err.message ?: "请尝试重新导入"}"
+                )
+            }
+        }
+    }
+
+    private suspend fun loadOnlineBook(entity: BookEntity) {
+        val sourceEntity = withContext(Dispatchers.IO) {
+            entity.sourceUrl?.let { bookSourceDao.getByUrl(it) }
+        }
+        val onlineItem = OnlineBookItem(
+            sourceUrl = entity.sourceUrl.orEmpty(),
+            sourceName = sourceEntity?.bookSourceName ?: "在线书源",
+            bookUrl = entity.onlineBookUrl.orEmpty(),
+            name = entity.title,
+            author = entity.author,
+            intro = entity.description,
+            coverUrl = entity.coverPath
+        )
+        activeOnlineItem = onlineItem
+
+        val cachedSummaries = withContext(Dispatchers.IO) {
+            chapterCacheDao.getCachedSummaries(entity.bookId)
+        }
+
+        val detailResult = withContext(Dispatchers.IO) {
+            services.onlineBookService.getBookDetail(onlineItem)
+        }
+
+        detailResult.onSuccess { detail ->
+            val spine = detail.chapters.map { ch ->
+                ChapterMeta(
+                    index = ch.index,
+                    id = "ch_${ch.index}",
+                    title = ch.title,
+                    href = ch.url,
+                    filePath = ch.url,
+                    charCount = 0
+                )
+            }
+            val parsed = ParsedBook(
+                bookId = entity.bookId,
+                title = entity.title,
+                author = entity.author,
+                description = entity.description,
+                coverPath = entity.coverPath,
+                rootDir = entity.rootDir,
+                spine = spine,
+                totalCharCount = entity.totalCharCount,
+                originType = BookOriginType.ONLINE
+            )
+            val safeChapter = entity.currentChapterIndex.coerceIn(0, (spine.size - 1).coerceAtLeast(0))
+            _uiState.update {
+                it.copy(
+                    parsedBook = parsed,
+                    onlineChapters = detail.chapters,
+                    currentChapterIndex = safeChapter,
+                    errorMessage = null
+                )
+            }
+            loadChapter(safeChapter, entity.currentCharOffset, isInitial = true)
+        }.onFailure { err ->
+            if (cachedSummaries.isNotEmpty()) {
+                val spine = cachedSummaries.map { s ->
+                    ChapterMeta(
+                        index = s.chapterIndex,
+                        id = "ch_${s.chapterIndex}",
+                        title = s.title,
+                        href = "",
+                        filePath = "",
+                        charCount = s.charCount
+                    )
+                }
+                val parsed = ParsedBook(
+                    bookId = entity.bookId,
+                    title = entity.title,
+                    author = entity.author,
+                    coverPath = entity.coverPath,
+                    rootDir = entity.rootDir,
+                    spine = spine,
+                    originType = BookOriginType.ONLINE
+                )
+                val safeChapter = entity.currentChapterIndex.coerceIn(0, (spine.size - 1).coerceAtLeast(0))
+                _uiState.update {
+                    it.copy(
+                        parsedBook = parsed,
+                        currentChapterIndex = safeChapter,
+                        toastMessage = "网络不可用，已切换为离线缓存章节"
+                    )
+                }
+                loadChapter(safeChapter, entity.currentCharOffset, isInitial = true)
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = "在线目录加载失败：${err.message ?: "请检查书源或网络"}"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun observePreferences(bookId: String) {
+        prefsObserveJob?.cancel()
+        prefsObserveJob = viewModelScope.launch {
+            readerPrefs.stateFlow.collect { prefState ->
+                val effective = prefState.effectiveConfig(bookId)
+                val prev = _uiState.value.effectiveConfig
+                val needsRelayout = prev.fontId != effective.fontId ||
+                    prev.fontSizeSp != effective.fontSizeSp ||
+                    prev.fontWeight != effective.fontWeight ||
+                    prev.lineHeightMultiplier != effective.lineHeightMultiplier ||
+                    prev.paragraphSpacingEm != effective.paragraphSpacingEm ||
+                    prev.letterSpacingEm != effective.letterSpacingEm ||
+                    prev.firstLineIndentEm != effective.firstLineIndentEm ||
+                    prev.marginTopDp != effective.marginTopDp ||
+                    prev.marginBottomDp != effective.marginBottomDp ||
+                    prev.marginHorizontalDp != effective.marginHorizontalDp ||
+                    prev.columnGapDp != effective.columnGapDp ||
+                    prev.justifyText != effective.justifyText ||
+                    prev.columnMode != effective.columnMode ||
+                    prev.showHeader != effective.showHeader ||
+                    prev.showFooter != effective.showFooter ||
+                    prev.chineseConvertMode != effective.chineseConvertMode
+
+                val convertModeChanged = prev.chineseConvertMode != effective.chineseConvertMode
+                if (convertModeChanged) {
+                    chapterCache.clear()
+                }
+
+                _uiState.update {
+                    val refreshedSpec = if (!needsRelayout && prev != effective && it.activeLayoutSpec != null) {
+                        buildLayoutSpecFromConfig(effective, prefState.customFonts)
+                    } else {
+                        it.activeLayoutSpec
+                    }
+                    it.copy(
+                        prefsState = prefState,
+                        effectiveConfig = effective,
+                        activeLayoutSpec = refreshedSpec,
+                        hasBookOverride = prefState.hasBookOverride(bookId)
+                    )
+                }
+                if (needsRelayout && _uiState.value.currentChapterContent != null) {
+                    if (convertModeChanged) {
+                        val curIdx = _uiState.value.currentChapterIndex
+                        val anchor = readingAnchorCharOffset
+                        loadChapter(curIdx, targetCharOffset = anchor, isInitial = false)
+                    } else {
+                        scheduleRelayout(readingAnchorCharOffset, debounceMs = 60L)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun observeBookAnnotations(bookId: String) {
+        dbObserveJob?.cancel()
+        dbObserveJob = viewModelScope.launch {
+            launch {
+                bookmarkDao.observeForBook(bookId).collect { list ->
+                    _uiState.update { it.copy(bookmarks = list) }
+                }
+            }
+            launch {
+                highlightDao.observeForBook(bookId).collect { list ->
+                    _uiState.update { it.copy(highlights = list) }
+                }
+            }
+            launch {
+                bookDao.observeRecent(20).collect { list ->
+                    _uiState.update { it.copy(recentBooks = list) }
+                }
+            }
+        }
+        aiObserveJob?.cancel()
+        aiObserveJob = viewModelScope.launch {
+            aiChatDao.observeForBook(bookId).collect { list ->
+                _uiState.update { cur ->
+                    val nextTopic = if (aiTopicInitializedForBook != bookId) {
+                        aiTopicInitializedForBook = bookId
+                        list.maxOfOrNull { it.topicId } ?: 1L
+                    } else {
+                        cur.aiCurrentTopicId
+                    }
+                    cur.copy(
+                        aiMessages = list,
+                        aiCurrentTopicId = nextTopic
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startTimerLoop() {
+        timerTickerJob?.cancel()
+        timerTickerJob = viewModelScope.launch {
+            while (isActive) {
+                delay(5000L)
+                services.readingTimerController.tick()
+            }
+        }
+    }
+
+    fun onForegroundChanged(isForeground: Boolean) {
+        services.readingTimerController.onForegroundChanged(isForeground)
+        if (!isForeground) {
+            saveProgressNow(force = true)
+        }
+    }
+
+    fun onUserInteraction() {
+        services.readingTimerController.onInteraction()
+    }
+
+    fun onViewportChanged(viewport: ReaderViewport) {
+        if (viewport.widthPx <= 0 || viewport.heightPx <= 0) return
+        val oldW = currentViewport.widthPx
+        val oldH = currentViewport.heightPx
+        val isInstantResize = oldW > 0 &&
+            (kotlin.math.abs(viewport.widthPx - oldW) > 40 || kotlin.math.abs(viewport.heightPx - oldH) > 40)
+        val changed = viewport.widthPx != oldW ||
+            viewport.heightPx != oldH ||
+            viewport.useDoubleColumn != currentViewport.useDoubleColumn ||
+            kotlin.math.abs(viewport.effectiveMarginHorizontalDp - currentViewport.effectiveMarginHorizontalDp) > 0.5f
+        val wasEmpty = oldW <= 0
+        currentViewport = viewport
+        if (changed && _uiState.value.currentChapterContent != null) {
+            // 旋转屏与 AI 分屏开合均走 0ms 立即重排消除闪白空窗；始终锚定当前稳定记忆点 readingAnchorCharOffset
+            scheduleRelayout(
+                targetCharOffset = readingAnchorCharOffset,
+                debounceMs = if (wasEmpty || isInstantResize) 0L else 120L
+            )
+        }
+    }
+
+    fun loadChapter(
+        chapterIndex: Int,
+        targetCharOffset: Int = 0,
+        goToLastPage: Boolean = false,
+        isInitial: Boolean = false
+    ) {
+        val parsed = _uiState.value.parsedBook ?: return
+        if (parsed.spine.isEmpty()) {
+            _uiState.update { it.copy(isLoading = false, errorMessage = "该书籍暂无可阅读章节") }
+            return
+        }
+        val safeIdx = chapterIndex.coerceIn(0, parsed.spine.lastIndex)
+        loadChapterJob?.cancel()
+        layoutDebounceJob?.cancel()
+        prefetchJob?.cancel()
+        val gen = ++chapterLoadGeneration
+        loadChapterJob = viewModelScope.launch {
+            if (isInitial) {
+                _uiState.update { it.copy(isLoading = true) }
+            }
+            val content = fetchChapterContent(safeIdx)
+            if (gen != chapterLoadGeneration) return@launch
+            if (content == null) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        toastMessage = "第 ${safeIdx + 1} 章加载失败"
+                    )
+                }
+                return@launch
+            }
+            val clampedOffset = targetCharOffset.coerceIn(0, content.charCount.coerceAtLeast(0))
+            readingAnchorCharOffset = clampedOffset
+            _uiState.update { state ->
+                val updatedScroll = if (state.loadedScrollChapters.any { it.chapterIndex == content.chapterIndex }) {
+                    state.loadedScrollChapters
+                } else {
+                    (state.loadedScrollChapters + content).sortedBy { it.chapterIndex }.takeLast(6)
+                }
+                state.copy(
+                    currentChapterIndex = safeIdx,
+                    currentCharOffset = clampedOffset,
+                    currentChapterContent = content,
+                    loadedScrollChapters = updatedScroll,
+                    isLoading = false,
+                    errorMessage = null
+                )
+            }
+            relayoutImmediate(
+                chapter = content,
+                targetCharOffset = clampedOffset,
+                goToLastPage = goToLastPage,
+                expectedGeneration = gen
+            )
+            if (gen == chapterLoadGeneration) {
+                saveProgressNow(force = true)
+                prefetchNeighbors(safeIdx, expectedGeneration = gen)
+            }
+        }
+    }
+
+    fun appendNextScrollChapter() {
+        val state = _uiState.value
+        val parsed = state.parsedBook ?: return
+        val maxLoaded = state.loadedScrollChapters.maxOfOrNull { it.chapterIndex } ?: state.currentChapterIndex
+        val nextIdx = maxLoaded + 1
+        if (nextIdx > parsed.spine.lastIndex) return
+        viewModelScope.launch {
+            val content = fetchChapterContent(nextIdx) ?: return@launch
+            _uiState.update { s ->
+                if (s.loadedScrollChapters.any { it.chapterIndex == content.chapterIndex }) s
+                else s.copy(loadedScrollChapters = (s.loadedScrollChapters + content).sortedBy { it.chapterIndex })
+            }
+        }
+    }
+
+    private suspend fun fetchChapterContent(chapterIndex: Int): ChapterContent? {
+        chapterCache[chapterIndex]?.let { return it }
+        val bookId = _uiState.value.bookId
+        val entity = _uiState.value.bookEntity ?: return null
+
+        val content = withContext(Dispatchers.IO) {
+            if (entity.originType == BookOriginType.ONLINE.name) {
+                val cached = chapterCacheDao.getChapter(bookId, chapterIndex)
+                if (cached != null && cached.plainText.isNotBlank()) {
+                    val blocks = runCatching {
+                        json.decodeFromString<List<ChapterBlock>>(cached.blocksJson)
+                    }.getOrElse { textToBlocks(cached.plainText) }
+                    ChapterContent(
+                        chapterIndex = chapterIndex,
+                        title = cached.title,
+                        blocks = blocks,
+                        plainText = cached.plainText,
+                        charCount = cached.charCount
+                    )
+                } else {
+                    val onlineItem = activeOnlineItem ?: return@withContext null
+                    val onlineCh = _uiState.value.onlineChapters.firstOrNull { it.index == chapterIndex }
+                        ?: return@withContext null
+                    val text = services.onlineBookService.getChapterContent(onlineItem, onlineCh).getOrNull()
+                        ?: return@withContext null
+                    val blocks = textToBlocks(text)
+                    val chContent = ChapterContent(
+                        chapterIndex = chapterIndex,
+                        title = onlineCh.title,
+                        blocks = blocks,
+                        plainText = text,
+                        charCount = text.length
+                    )
+                    runCatching {
+                        chapterCacheDao.upsert(
+                            ChapterCacheEntity(
+                                bookId = bookId,
+                                chapterIndex = chapterIndex,
+                                title = onlineCh.title,
+                                blocksJson = json.encodeToString(blocks),
+                                plainText = text,
+                                charCount = text.length
+                            )
+                        )
+                    }
+                    chContent
+                }
+            } else {
+                services.epubParser.parseChapter(bookId, chapterIndex).getOrNull()
+            }
+        }
+        if (content != null) {
+            chapterCache[chapterIndex] = content
+            while (chapterCache.size > 5) {
+                val oldestKey = chapterCache.keys.firstOrNull() ?: break
+                chapterCache.remove(oldestKey)
+            }
+        }
+        return content
+    }
+
+    private fun textToBlocks(text: String): List<ChapterBlock> {
+        return text.lines()
+            .map { it.trim().trim('\u3000') }
+            .filter { it.isNotEmpty() }
+            .mapIndexed { idx, line ->
+                ChapterBlock.Paragraph(
+                    text = line,
+                    isFirstInSection = idx == 0
+                )
+            }
+    }
+
+    private fun scheduleRelayout(targetCharOffset: Int, debounceMs: Long) {
+        layoutDebounceJob?.cancel()
+        val gen = chapterLoadGeneration
+        val expectedChapterIdx = _uiState.value.currentChapterIndex
+        layoutDebounceJob = viewModelScope.launch {
+            if (debounceMs > 0L) delay(debounceMs)
+            if (gen != chapterLoadGeneration || _uiState.value.currentChapterIndex != expectedChapterIdx) return@launch
+            val content = _uiState.value.currentChapterContent ?: return@launch
+            relayoutImmediate(content, targetCharOffset, goToLastPage = false, expectedGeneration = gen)
+            if (gen == chapterLoadGeneration && _uiState.value.currentChapterIndex == content.chapterIndex) {
+                prefetchNeighbors(content.chapterIndex, expectedGeneration = gen)
+            }
+        }
+    }
+
+    private suspend fun relayoutImmediate(
+        chapter: ChapterContent,
+        targetCharOffset: Int,
+        goToLastPage: Boolean,
+        expectedGeneration: Long = chapterLoadGeneration
+    ) {
+        if (currentViewport.widthPx <= 0 || currentViewport.heightPx <= 0) return
+        if (expectedGeneration != chapterLoadGeneration || _uiState.value.currentChapterIndex != chapter.chapterIndex) return
+        val currentBookId = _uiState.value.bookId
+        _uiState.update { it.copy(isPaginating = true) }
+
+        val spec = buildLayoutSpec()
+        val convertMode = spec.config.chineseConvertMode
+        val displayChapter = withContext(Dispatchers.Default) {
+            ChineseConverter.convertChapter(chapter, convertMode)
+        }
+        val pages = withContext(Dispatchers.Default) {
+            services.pageLayoutEngine.layoutChapter(displayChapter, spec, imageAspectResolver, bookId = currentBookId)
+        }
+        if (expectedGeneration != chapterLoadGeneration || _uiState.value.currentChapterIndex != chapter.chapterIndex) return
+        val targetPageIdx = if (goToLastPage) {
+            pages.lastIndex.coerceAtLeast(0)
+        } else {
+            services.pageLayoutEngine.findPageIndexForCharOffset(pages, targetCharOffset)
+        }
+        val activePage = pages.getOrNull(targetPageIdx)
+        val newCharOffset = activePage?.startCharOffset ?: targetCharOffset
+        if (goToLastPage) {
+            readingAnchorCharOffset = newCharOffset
+        }
+        val progress = computeOverallProgress(chapter.chapterIndex, newCharOffset, displayChapter.charCount)
+
+        _uiState.update {
+            if (expectedGeneration != chapterLoadGeneration || it.currentChapterIndex != chapter.chapterIndex) {
+                it
+            } else {
+                it.copy(
+                    pages = pages,
+                    activeLayoutSpec = spec,
+                    currentChapterContent = displayChapter,
+                    currentPageIndex = targetPageIdx,
+                    currentCharOffset = newCharOffset,
+                    overallProgress = progress,
+                    isPaginating = false
+                )
+            }
+        }
+        saveProgressNow(force = false)
+    }
+
+    fun jumpToPageForCharOffset(charOffset: Int) {
+        val state = _uiState.value
+        if (state.pages.isEmpty()) return
+        val targetIdx = services.pageLayoutEngine.findPageIndexForCharOffset(state.pages, charOffset)
+        if (targetIdx != state.currentPageIndex) {
+            val page = state.pages[targetIdx]
+            readingAnchorCharOffset = page.startCharOffset
+            _uiState.update {
+                it.copy(
+                    currentPageIndex = targetIdx,
+                    currentCharOffset = page.startCharOffset,
+                    overallProgress = computeOverallProgress(state.currentChapterIndex, page.startCharOffset, state.currentChapterContent?.charCount ?: 1)
+                )
+            }
+        }
+    }
+
+    private fun prefetchNeighbors(
+        chapterIndex: Int,
+        expectedGeneration: Long = chapterLoadGeneration
+    ) {
+        val parsed = _uiState.value.parsedBook ?: return
+        if (currentViewport.widthPx <= 0 || currentViewport.heightPx <= 0) return
+        val currentBookId = _uiState.value.bookId
+        prefetchJob?.cancel()
+        prefetchJob = viewModelScope.launch {
+            val spec = buildLayoutSpec()
+            val prevIdx = chapterIndex - 1
+            val nextIdx = chapterIndex + 1
+
+            val prevLast = if (prevIdx >= 0) {
+                fetchChapterContent(prevIdx)?.let { ch ->
+                    withContext(Dispatchers.Default) {
+                        val disp = ChineseConverter.convertChapter(ch, spec.config.chineseConvertMode)
+                        services.pageLayoutEngine.layoutChapter(disp, spec, imageAspectResolver, bookId = currentBookId).lastOrNull()
+                    }
+                }
+            } else null
+
+            if (expectedGeneration != chapterLoadGeneration || _uiState.value.currentChapterIndex != chapterIndex) return@launch
+
+            val nextFirst = if (nextIdx <= parsed.spine.lastIndex) {
+                fetchChapterContent(nextIdx)?.let { ch ->
+                    withContext(Dispatchers.Default) {
+                        val disp = ChineseConverter.convertChapter(ch, spec.config.chineseConvertMode)
+                        services.pageLayoutEngine.layoutChapter(disp, spec, imageAspectResolver, bookId = currentBookId).firstOrNull()
+                    }
+                }
+            } else null
+
+            if (expectedGeneration == chapterLoadGeneration && _uiState.value.currentChapterIndex == chapterIndex) {
+                _uiState.update {
+                    it.copy(prevChapterLastPage = prevLast, nextChapterFirstPage = nextFirst)
+                }
+            }
+        }
+    }
+
+    fun buildLayoutSpec(): LayoutSpec {
+        val state = _uiState.value
+        return buildLayoutSpecFromConfig(state.effectiveConfig, state.prefsState.customFonts)
+    }
+
+    private fun buildLayoutSpecFromConfig(
+        baseConfig: ReaderConfig,
+        customFonts: List<CustomFontEntry>
+    ): LayoutSpec {
+        val adjustedConfig = baseConfig.copy(
+            marginHorizontalDp = currentViewport.effectiveMarginHorizontalDp
+        )
+        val palette = ReaderThemes.resolve(adjustedConfig)
+        val typeface = FontCatalog.resolveTypeface(
+            context = appContext,
+            fontId = adjustedConfig.fontId,
+            customFonts = customFonts,
+            weight = adjustedConfig.fontWeight
+        )
+        return LayoutSpec(
+            widthPx = currentViewport.widthPx.coerceAtLeast(100),
+            heightPx = currentViewport.heightPx.coerceAtLeast(100),
+            density = currentViewport.density,
+            scaledDensity = currentViewport.scaledDensity,
+            config = adjustedConfig,
+            typeface = typeface,
+            useDoubleColumn = currentViewport.useDoubleColumn,
+            textColor = palette.textPrimary.toArgb(),
+            secondaryColor = palette.textSecondary.toArgb(),
+            accentColor = palette.accent.toArgb(),
+            backgroundColor = palette.background.toArgb()
+        )
+    }
+
+    fun goToNextPage() {
+        onUserInteraction()
+        clearSelection()
+        val state = _uiState.value
+        if (state.currentPageIndex < state.pages.lastIndex) {
+            val newIdx = state.currentPageIndex + 1
+            val page = state.pages[newIdx]
+            readingAnchorCharOffset = page.startCharOffset
+            val progress = computeOverallProgress(
+                state.currentChapterIndex,
+                page.startCharOffset,
+                state.currentChapterContent?.charCount ?: 1
+            )
+            _uiState.update {
+                it.copy(
+                    currentPageIndex = newIdx,
+                    currentCharOffset = page.startCharOffset,
+                    overallProgress = progress
+                )
+            }
+            saveProgressNow(force = false)
+        } else {
+            val spineSize = state.parsedBook?.spine?.size ?: return
+            if (state.currentChapterIndex < spineSize - 1) {
+                loadChapter(state.currentChapterIndex + 1, targetCharOffset = 0)
+            } else {
+                _uiState.update { it.copy(toastMessage = "已经是最后一页了") }
+            }
+        }
+    }
+
+    fun goToPrevPage() {
+        onUserInteraction()
+        clearSelection()
+        val state = _uiState.value
+        if (state.currentPageIndex > 0) {
+            val newIdx = state.currentPageIndex - 1
+            val page = state.pages[newIdx]
+            readingAnchorCharOffset = page.startCharOffset
+            val progress = computeOverallProgress(
+                state.currentChapterIndex,
+                page.startCharOffset,
+                state.currentChapterContent?.charCount ?: 1
+            )
+            _uiState.update {
+                it.copy(
+                    currentPageIndex = newIdx,
+                    currentCharOffset = page.startCharOffset,
+                    overallProgress = progress
+                )
+            }
+            saveProgressNow(force = false)
+        } else if (state.currentChapterIndex > 0) {
+            loadChapter(state.currentChapterIndex - 1, targetCharOffset = 0, goToLastPage = true)
+        } else {
+            _uiState.update { it.copy(toastMessage = "已经是第一页了") }
+        }
+    }
+
+    fun seekToOverallProgress(progress: Float) {
+        onUserInteraction()
+        val parsed = _uiState.value.parsedBook ?: return
+        if (parsed.spine.isEmpty()) return
+        val clamped = progress.coerceIn(0f, 1f)
+        val targetChapter = (clamped * parsed.spine.lastIndex).toInt().coerceIn(0, parsed.spine.lastIndex)
+        if (targetChapter != _uiState.value.currentChapterIndex) {
+            loadChapter(targetChapter, targetCharOffset = 0)
+        } else {
+            val pages = _uiState.value.pages
+            if (pages.isNotEmpty()) {
+                val chapterFrac = (clamped * parsed.spine.size) - targetChapter
+                val targetPage = (chapterFrac * pages.lastIndex).toInt().coerceIn(0, pages.lastIndex)
+                val p = pages[targetPage]
+                readingAnchorCharOffset = p.startCharOffset
+                _uiState.update {
+                    it.copy(
+                        currentPageIndex = targetPage,
+                        currentCharOffset = p.startCharOffset,
+                        overallProgress = clamped
+                    )
+                }
+                saveProgressNow(force = true)
+            }
+        }
+    }
+
+    fun onScrollPositionChanged(chapterIndex: Int, charOffset: Int) {
+        val state = _uiState.value
+        val chChanged = chapterIndex != state.currentChapterIndex
+        readingAnchorCharOffset = charOffset.coerceAtLeast(0)
+        val chLen = state.loadedScrollChapters.firstOrNull { it.chapterIndex == chapterIndex }?.charCount ?: 1
+        val progress = computeOverallProgress(chapterIndex, charOffset, chLen)
+        _uiState.update {
+            it.copy(
+                currentChapterIndex = chapterIndex,
+                currentCharOffset = charOffset,
+                overallProgress = progress
+            )
+        }
+        saveProgressNow(force = chChanged)
+    }
+
+    private fun computeOverallProgress(chapterIdx: Int, charOffset: Int, chapterCharCount: Int): Float {
+        val totalChapters = _uiState.value.parsedBook?.spine?.size?.coerceAtLeast(1) ?: 1
+        val chFrac = if (chapterCharCount > 0) (charOffset.toFloat() / chapterCharCount).coerceIn(0f, 1f) else 0f
+        return ((chapterIdx + chFrac) / totalChapters).coerceIn(0f, 1f)
+    }
+
+    fun saveProgressNow(force: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastSavedProgressMs < 2000L) return
+        lastSavedProgressMs = now
+        val state = _uiState.value
+        if (state.bookId.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                bookDao.updateProgress(
+                    bookId = state.bookId,
+                    chapterIndex = state.currentChapterIndex,
+                    charOffset = state.currentCharOffset,
+                    overallProgress = state.overallProgress,
+                    readAt = now
+                )
+            }
+        }
+    }
+
+    // ==================== 偏好设置（全局 / 单书覆盖） ====================
+
+    fun setSettingsScope(scope: SettingsScope) {
+        _uiState.update { it.copy(settingsScope = scope) }
+    }
+
+    fun updateConfig(
+        transformGlobal: (ReaderConfig) -> ReaderConfig,
+        transformOverride: (BookReaderOverrides) -> BookReaderOverrides
+    ) {
+        val state = _uiState.value
+        val bookId = state.bookId
+        viewModelScope.launch {
+            if (state.settingsScope == SettingsScope.BOOK && bookId.isNotBlank()) {
+                readerPrefs.updateBookOverrides(bookId, transformOverride)
+            } else {
+                readerPrefs.updateGlobalConfig(transformGlobal)
+            }
+        }
+    }
+
+    fun updateGlobalConfig(transform: (ReaderConfig) -> ReaderConfig) {
+        viewModelScope.launch {
+            readerPrefs.updateGlobalConfig(transform)
+        }
+    }
+
+    fun clearBookOverrides() {
+        val bookId = _uiState.value.bookId
+        if (bookId.isBlank()) return
+        viewModelScope.launch {
+            readerPrefs.clearBookOverrides(bookId)
+            _uiState.update { it.copy(toastMessage = "已恢复使用全局默认排版") }
+        }
+    }
+
+    fun toggleDarkQuickly() {
+        val state = _uiState.value
+        val current = state.effectiveConfig
+        val isDark = ReaderThemes.resolve(current).isDark
+        val bookId = state.bookId
+        val bookOverride = state.prefsState.bookOverrides[bookId]
+        val hasBookThemeOverride = bookOverride != null &&
+            (bookOverride.themeId != null || bookOverride.customBgColorHex != null)
+
+        val targetThemeId = if (isDark) current.lastLightThemeId else current.lastDarkThemeId
+        val targetBgHex = if (isDark) current.lastLightCustomBgHex else current.lastDarkCustomBgHex
+        val targetTextHex = if (isDark) current.lastLightCustomTextHex else current.lastDarkCustomTextHex
+        val targetAccentHex = if (isDark) current.lastLightCustomAccentHex else current.lastDarkCustomAccentHex
+
+        viewModelScope.launch {
+            readerPrefs.updateGlobalConfig { global ->
+                if (isDark) {
+                    global.copy(
+                        lastDarkThemeId = current.themeId,
+                        lastDarkCustomBgHex = current.customBgColorHex,
+                        lastDarkCustomTextHex = current.customTextColorHex,
+                        lastDarkCustomAccentHex = current.customAccentColorHex,
+                        themeId = targetThemeId,
+                        customBgColorHex = targetBgHex,
+                        customTextColorHex = targetTextHex,
+                        customAccentColorHex = targetAccentHex
+                    )
+                } else {
+                    global.copy(
+                        lastLightThemeId = current.themeId,
+                        lastLightCustomBgHex = current.customBgColorHex,
+                        lastLightCustomTextHex = current.customTextColorHex,
+                        lastLightCustomAccentHex = current.customAccentColorHex,
+                        themeId = targetThemeId,
+                        customBgColorHex = targetBgHex,
+                        customTextColorHex = targetTextHex,
+                        customAccentColorHex = targetAccentHex
+                    )
+                }
+            }
+            if (hasBookThemeOverride && bookId.isNotBlank()) {
+                readerPrefs.updateBookOverrides(bookId) { ov ->
+                    ov.copy(
+                        themeId = targetThemeId,
+                        customBgColorHex = targetBgHex,
+                        customTextColorHex = targetTextHex,
+                        customAccentColorHex = targetAccentHex
+                    )
+                }
+            }
+        }
+    }
+
+    fun importCustomFont(uri: Uri) {
+        viewModelScope.launch {
+            val result = FontCatalog.importFontFromUri(appContext, uri)
+            result.onSuccess { entry ->
+                readerPrefs.addCustomFont(entry)
+                updateConfig(
+                    transformGlobal = { it.copy(fontId = entry.id) },
+                    transformOverride = { it.copy(fontId = entry.id) }
+                )
+                _uiState.update { it.copy(toastMessage = "已导入并应用字体「${entry.name}」") }
+            }.onFailure { err ->
+                _uiState.update { it.copy(toastMessage = "字体导入失败：${err.message}") }
+            }
+        }
+    }
+
+    fun removeCustomFont(entry: CustomFontEntry) {
+        viewModelScope.launch {
+            readerPrefs.removeCustomFont(entry.id)
+            FontCatalog.deleteCustomFontFile(entry)
+            if (_uiState.value.effectiveConfig.fontId == entry.id) {
+                updateConfig(
+                    transformGlobal = { it.copy(fontId = FontCatalog.SYSTEM_SERIF_ID) },
+                    transformOverride = { it.copy(fontId = FontCatalog.SYSTEM_SERIF_ID) }
+                )
+            }
+            _uiState.update { it.copy(toastMessage = "已移除字体「${entry.name}」") }
+        }
+    }
+
+    // ==================== 书签 / 高亮 / 批注 / 搜书 ====================
+
+    fun toggleBookmarkAtCurrentPage() {
+        val state = _uiState.value
+        val existing = state.bookmarks.firstOrNull {
+            it.chapterIndex == state.currentChapterIndex &&
+                kotlin.math.abs(it.charOffset - state.currentCharOffset) < 60
+        }
+        viewModelScope.launch {
+            if (existing != null) {
+                bookmarkDao.deleteById(existing.id)
+                _uiState.update { it.copy(toastMessage = "已移除当前页书签") }
+            } else {
+                val chapter = state.currentChapterContent
+                val snippet = chapter?.plainText
+                    ?.drop(state.currentCharOffset.coerceIn(0, (chapter.plainText.length - 1).coerceAtLeast(0)))
+                    ?.take(48)
+                    ?.replace('\n', ' ')
+                    ?.trim()
+                    .orEmpty()
+                bookmarkDao.insert(
+                    BookmarkEntity(
+                        bookId = state.bookId,
+                        chapterIndex = state.currentChapterIndex,
+                        chapterTitle = chapter?.title ?: "第 ${state.currentChapterIndex + 1} 章",
+                        charOffset = state.currentCharOffset,
+                        snippet = snippet.ifBlank { "书签位置" }
+                    )
+                )
+                _uiState.update { it.copy(toastMessage = "已添加书签") }
+            }
+        }
+    }
+
+    fun deleteBookmark(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val bm = bookmarkDao.getById(id)
+            if (bm != null) {
+                val book = bookDao.getById(bm.bookId)
+                val syncKey = book?.syncKey?.takeIf { it.isNotBlank() }
+                    ?: book?.let { com.luminaread.app.core.sync.BookFingerprintMatcher.computeForBook(it) }
+                if (!syncKey.isNullOrBlank()) {
+                    val entityKey = com.luminaread.app.core.sync.BookFingerprintMatcher.bookmarkKey(
+                        syncKey, bm.chapterIndex, bm.charOffset, bm.snippet
+                    )
+                    services.syncEngine.recordDeletionTombstone(
+                        com.luminaread.app.core.sync.SyncEntityTypes.BOOKMARK,
+                        entityKey
+                    )
+                }
+            }
+            bookmarkDao.deleteById(id)
+        }
+    }
+
+    fun addHighlight(
+        range: TextSelectionRange,
+        colorHex: String,
+        note: String = ""
+    ) {
+        val state = _uiState.value
+        val chTitle = state.currentChapterContent?.title ?: "第 ${range.chapterIndex + 1} 章"
+        viewModelScope.launch {
+            highlightDao.insert(
+                HighlightEntity(
+                    bookId = state.bookId,
+                    chapterIndex = range.chapterIndex,
+                    chapterTitle = chTitle,
+                    startOffset = range.startOffset,
+                    endOffset = range.endOffset,
+                    selectedText = range.selectedText,
+                    note = note.trim(),
+                    colorHex = colorHex
+                )
+            )
+            _uiState.update { it.copy(toastMessage = if (note.isNotBlank()) "已保存批注" else "已添加高亮") }
+        }
+    }
+
+    fun deleteHighlight(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val hl = highlightDao.getById(id)
+            if (hl != null) {
+                val book = bookDao.getById(hl.bookId)
+                val syncKey = book?.syncKey?.takeIf { it.isNotBlank() }
+                    ?: book?.let { com.luminaread.app.core.sync.BookFingerprintMatcher.computeForBook(it) }
+                if (!syncKey.isNullOrBlank()) {
+                    val entityKey = com.luminaread.app.core.sync.BookFingerprintMatcher.highlightKey(
+                        syncKey, hl.chapterIndex, hl.startOffset, hl.endOffset, hl.selectedText
+                    )
+                    services.syncEngine.recordDeletionTombstone(
+                        com.luminaread.app.core.sync.SyncEntityTypes.HIGHLIGHT,
+                        entityKey
+                    )
+                }
+            }
+            highlightDao.deleteById(id)
+        }
+    }
+
+    fun searchInBook(query: String) {
+        val trimmed = query.trim()
+        searchJob?.cancel()
+        if (trimmed.isEmpty()) {
+            _uiState.update { it.copy(searchHits = emptyList(), isSearchingInBook = false) }
+            return
+        }
+        val state = _uiState.value
+        searchJob = viewModelScope.launch {
+            _uiState.update { it.copy(isSearchingInBook = true) }
+            val hits = withContext(Dispatchers.IO) {
+                if (state.bookEntity?.originType == BookOriginType.ONLINE.name) {
+                    chapterCacheDao.getChaptersForBook(state.bookId).flatMap { ch ->
+                        val found = mutableListOf<InBookSearchHit>()
+                        var idx = ch.plainText.indexOf(trimmed, ignoreCase = true)
+                        while (idx >= 0 && found.size < 30) {
+                            val start = (idx - 16).coerceAtLeast(0)
+                            val end = (idx + trimmed.length + 24).coerceAtMost(ch.plainText.length)
+                            found.add(
+                                InBookSearchHit(
+                                    chapterIndex = ch.chapterIndex,
+                                    chapterTitle = ch.title,
+                                    charOffset = idx,
+                                    matchLength = trimmed.length,
+                                    snippet = ch.plainText.substring(start, end).replace('\n', ' ')
+                                )
+                            )
+                            idx = ch.plainText.indexOf(trimmed, idx + trimmed.length, ignoreCase = true)
+                        }
+                        found
+                    }
+                } else {
+                    services.epubParser.searchInBook(state.bookId, trimmed, 100)
+                }
+            }
+            _uiState.update { it.copy(searchHits = hits, isSearchingInBook = false) }
+        }
+    }
+
+    // ==================== 划词与离线词典 ====================
+
+    fun onLongPressWordOnPage(x: Float, y: Float, page: PageModel) {
+        onUserInteraction()
+        val spec = buildLayoutSpec()
+        val hit = services.pageLayoutEngine.hitTestWord(page, x, y, spec) ?: return
+        _uiState.update {
+            it.copy(
+                selectionRange = hit,
+                selectionAnchorX = x,
+                selectionAnchorY = y,
+                showDictPopup = false,
+                dictResult = null,
+                dictError = null
+            )
+        }
+    }
+
+    fun selectTextManually(range: TextSelectionRange, anchorX: Float, anchorY: Float) {
+        onUserInteraction()
+        _uiState.update {
+            it.copy(
+                selectionRange = range,
+                selectionAnchorX = anchorX,
+                selectionAnchorY = anchorY,
+                showDictPopup = false,
+                dictResult = null,
+                dictError = null
+            )
+        }
+    }
+
+    fun updateSelectionOffsets(startOffset: Int, endOffset: Int, anchorX: Float, anchorY: Float) {
+        onUserInteraction()
+        val ch = _uiState.value.currentChapterContent ?: return
+        val range = PageLayoutEngine.buildSelectionRange(ch.chapterIndex, ch.plainText, startOffset, endOffset) ?: return
+        _uiState.update {
+            it.copy(
+                selectionRange = range,
+                selectionAnchorX = anchorX,
+                selectionAnchorY = anchorY,
+                showDictPopup = false,
+                dictResult = null,
+                dictError = null
+            )
+        }
+    }
+
+    fun expandSelectionToSentence() {
+        val ch = _uiState.value.currentChapterContent ?: return
+        val sel = _uiState.value.selectionRange ?: return
+        val (s, e) = PageLayoutEngine.expandToSentenceRange(ch.plainText, sel.startOffset, sel.endOffset)
+        val range = PageLayoutEngine.buildSelectionRange(ch.chapterIndex, ch.plainText, s, e) ?: return
+        _uiState.update { it.copy(selectionRange = range, showDictPopup = false) }
+    }
+
+    fun expandSelectionToParagraph() {
+        val ch = _uiState.value.currentChapterContent ?: return
+        val sel = _uiState.value.selectionRange ?: return
+        val (s, e) = PageLayoutEngine.expandToParagraphRange(ch.plainText, sel.startOffset, sel.endOffset)
+        val range = PageLayoutEngine.buildSelectionRange(ch.chapterIndex, ch.plainText, s, e) ?: return
+        _uiState.update { it.copy(selectionRange = range, showDictPopup = false) }
+    }
+
+    fun lookupSelectionInDict() {
+        val word = _uiState.value.selectionRange?.selectedText?.trim() ?: return
+        if (word.isEmpty()) return
+        _uiState.update { it.copy(showDictPopup = true, isLookingUpDict = true, dictError = null, dictResult = null) }
+        viewModelScope.launch {
+            val ready = withContext(Dispatchers.IO) { services.offlineDictManager.ensureReady() }
+            if (ready.isFailure) {
+                _uiState.update {
+                    it.copy(
+                        isLookingUpDict = false,
+                        dictError = "离线词典初始化失败：${ready.exceptionOrNull()?.message ?: "未知错误"}"
+                    )
+                }
+                return@launch
+            }
+            val result = withContext(Dispatchers.IO) {
+                services.offlineDictManager.lookup(word)
+            }
+            _uiState.update {
+                it.copy(
+                    isLookingUpDict = false,
+                    dictResult = result,
+                    dictError = if (result == null) "未在离线词库中找到「$word」" else null
+                )
+            }
+        }
+    }
+
+    fun saveDictResultAsNote() {
+        val state = _uiState.value
+        val range = state.selectionRange ?: return
+        val res = state.dictResult ?: return
+        val noteText = buildString {
+            append(res.word)
+            if (!res.phoneticUs.isNullOrBlank()) append(" [/${res.phoneticUs}/]")
+            if (res.translation.isNotBlank()) append("\n").append(res.translation)
+            if (res.definition.isNotBlank()) append("\n").append(res.definition)
+        }
+        addHighlight(range, ReaderThemes.HighlightColors.first().second, noteText)
+    }
+
+    fun clearSelection() {
+        _uiState.update {
+            it.copy(
+                selectionRange = null,
+                showDictPopup = false,
+                dictResult = null,
+                dictError = null,
+                isLookingUpDict = false
+            )
+        }
+    }
+
+    /**
+     * 在线小说一键换源：拉取新源目录 → 智能按章节名/章节号对齐 → 清理旧缓存并无缝加载目标章。
+     */
+    suspend fun switchOnlineSource(candidate: OnlineBookItem): Result<String> {
+        val entity = _uiState.value.bookEntity ?: return Result.failure(IllegalStateException("当前书籍未就绪"))
+        val curChTitle = _uiState.value.currentChapterContent?.title.orEmpty()
+        val curChIdx = _uiState.value.currentChapterIndex
+        return runCatching {
+            val detail = withContext(Dispatchers.IO) {
+                services.onlineBookService.getBookDetail(candidate).getOrThrow()
+            }
+            if (detail.chapters.isEmpty()) error("新书源目录为空")
+            val targetIdx = OnlineBookService.matchChapterIndex(curChTitle, curChIdx, detail.chapters)
+            val updatedEntity = entity.copy(
+                sourceUrl = candidate.sourceUrl,
+                onlineBookUrl = candidate.bookUrl,
+                chapterCount = detail.chapters.size,
+                currentChapterIndex = targetIdx,
+                updatedAt = System.currentTimeMillis()
+            )
+            withContext(Dispatchers.IO) {
+                chapterCacheDao.deleteForBook(entity.bookId)
+                bookDao.upsert(updatedEntity)
+            }
+            chapterCache.clear()
+            activeOnlineItem = detail.item
+            val newSpine = detail.chapters.map { ch ->
+                com.luminaread.app.core.model.ChapterMeta(
+                    index = ch.index,
+                    id = "ch_${ch.index}",
+                    title = ch.title,
+                    href = ch.url,
+                    filePath = ch.url
+                )
+            }
+            val newToc = detail.chapters.map { ch ->
+                com.luminaread.app.core.model.TocItem(
+                    title = ch.title,
+                    href = ch.url,
+                    chapterIndex = ch.index
+                )
+            }
+            val updatedParsed = _uiState.value.parsedBook?.copy(
+                spine = newSpine,
+                toc = newToc
+            ) ?: com.luminaread.app.core.model.ParsedBook(
+                bookId = entity.bookId,
+                title = entity.title,
+                author = entity.author,
+                coverPath = entity.coverPath,
+                rootDir = entity.rootDir,
+                spine = newSpine,
+                toc = newToc,
+                originType = BookOriginType.ONLINE
+            )
+            _uiState.update {
+                it.copy(
+                    bookEntity = updatedEntity,
+                    parsedBook = updatedParsed,
+                    toastMessage = "已切换至「${candidate.sourceName}」，对齐至第 ${targetIdx + 1} 章"
+                )
+            }
+            loadChapter(targetIdx, 0)
+            "已切换至「${candidate.sourceName}」"
+        }
+    }
+
+    fun consumeToast() {
+        _uiState.update { it.copy(toastMessage = null) }
+    }
+
+    fun resolveImageFile(href: String): File? {
+        val bookId = _uiState.value.bookId
+        if (bookId.isBlank()) return null
+        return services.epubParser.resolveBookImageFile(bookId, href)
+    }
+
+    // ==================== AI 伴读与划词解析（v1.5.0） ====================
+
+    fun setAiPendingQuote(range: TextSelectionRange?) {
+        _uiState.update { it.copy(aiPendingQuote = range, aiError = null) }
+        refreshAiContextEstimate()
+    }
+
+    fun clearAiPendingQuote() {
+        _uiState.update { it.copy(aiPendingQuote = null) }
+        refreshAiContextEstimate()
+    }
+
+    fun setAiContextScope(scope: AiContextScope) {
+        _uiState.update { it.copy(aiContextScope = scope) }
+        refreshAiContextEstimate()
+    }
+
+    fun clearAiError() {
+        _uiState.update { it.copy(aiError = null) }
+    }
+
+    fun refreshAiContextEstimate() {
+        val state = _uiState.value
+        val ch = state.currentChapterContent
+        val pageTextLen = currentPage?.let { extractPagePlainText(it).length } ?: 0
+        val readLen = (state.currentCharOffset + pageTextLen)
+            .coerceIn(0, ch?.plainText?.length ?: 0)
+            .let { if (it > 0) it else ch?.plainText?.length ?: 0 }
+        val cfg = state.effectiveConfig
+        val historyChars = state.aiMessages
+            .filter { it.topicId == state.aiCurrentTopicId }
+            .takeLast(cfg.aiMaxHistoryTurns.coerceIn(1, 16) * 2)
+            .sumOf { it.content.length }
+        val estimate = AiContextBuilder.estimatePromptChars(
+            scope = state.aiContextScope,
+            currentPageLen = pageTextLen,
+            currentChapterReadLen = readLen,
+            pendingQuoteLen = state.aiPendingQuote?.selectedText?.length ?: 0,
+            historyChars = historyChars
+        )
+        _uiState.update { it.copy(aiEstimatedContextChars = estimate) }
+    }
+
+    fun startNewAiTopic() {
+        stopAiStreaming()
+        val state = _uiState.value
+        val nextTopic = (state.aiMessages.maxOfOrNull { it.topicId } ?: state.aiCurrentTopicId) + 1L
+        _uiState.update {
+            it.copy(
+                aiCurrentTopicId = nextTopic,
+                aiError = null,
+                aiLastRecallCount = 0,
+                toastMessage = "已开启新话题，不再携带旧对话上下文"
+            )
+        }
+        refreshAiContextEstimate()
+    }
+
+    fun stopAiStreaming() {
+        val activeJob = aiStreamJob
+        aiStreamJob = null
+        val partialContent = _uiState.value.aiStreamingContent
+        val partialReasoning = _uiState.value.aiStreamingReasoning
+        val state = _uiState.value
+        activeJob?.cancel()
+        if (state.aiIsStreaming && partialContent.isNotBlank()) {
+            val activeProfile = AiProfileCodec.resolveActiveProfile(
+                AiProfileCodec.decodeProfiles(state.effectiveConfig.aiProfilesJson),
+                state.effectiveConfig.aiActiveProfileId
+            )
+            viewModelScope.launch(Dispatchers.IO) {
+                aiChatDao.insert(
+                    AiChatMessageEntity(
+                        bookId = state.bookId,
+                        topicId = state.aiCurrentTopicId,
+                        role = "assistant",
+                        content = partialContent.trim(),
+                        reasoning = partialReasoning.trim(),
+                        chapterIndex = state.currentChapterIndex,
+                        chapterTitle = state.currentChapterContent?.title.orEmpty(),
+                        charOffset = state.currentCharOffset,
+                        modelLabel = activeProfile?.model.orEmpty()
+                    )
+                )
+            }
+        }
+        _uiState.update {
+            it.copy(
+                aiIsStreaming = false,
+                aiStreamingContent = "",
+                aiStreamingReasoning = ""
+            )
+        }
+    }
+
+    fun sendAiMessage(userInput: String, quickAction: AiQuickAction? = null) {
+        val trimmedInput = userInput.trim().ifBlank { quickAction?.promptTemplate.orEmpty() }
+        if (trimmedInput.isEmpty()) return
+
+        val state = _uiState.value
+        if (state.aiIsStreaming) return
+
+        val cfg = state.effectiveConfig
+        val profiles = AiProfileCodec.decodeProfiles(cfg.aiProfilesJson)
+        val profile = AiProfileCodec.resolveActiveProfile(profiles, cfg.aiActiveProfileId)
+        if (profile == null) {
+            _uiState.update { it.copy(aiError = "尚未配置 AI 模型与 API Key，请点击右上角「配置」添加") }
+            return
+        }
+        if (profile.baseUrl.isBlank() || profile.model.isBlank()) {
+            _uiState.update { it.copy(aiError = "当前方案缺少 Base URL 或模型名称，请检查配置") }
+            return
+        }
+        if (profile.apiKey.isBlank() && !AiProfileCodec.isLocalEndpoint(profile.baseUrl)) {
+            _uiState.update { it.copy(aiError = "当前方案未填写 API Key，请先在配置中补全") }
+            return
+        }
+
+        val quoteRange = state.aiPendingQuote
+        val quoteText = quoteRange?.selectedText.orEmpty().trim()
+        val bookId = state.bookId
+        val topicId = state.aiCurrentTopicId
+        val chIndex = state.currentChapterIndex
+        val chContent = state.currentChapterContent
+        val chTitle = chContent?.title ?: "第 ${chIndex + 1} 章"
+        val charOffset = quoteRange?.startOffset ?: state.currentCharOffset
+        val scope = state.aiContextScope
+        val persona = AiProfileCodec.parsePersona(cfg.aiPersona)
+        val pageText = currentPage?.let { extractPagePlainText(it) }.orEmpty()
+
+        _uiState.update {
+            it.copy(
+                aiPendingQuote = null,
+                aiError = null,
+                aiIsStreaming = true,
+                aiStreamingContent = "",
+                aiStreamingReasoning = ""
+            )
+        }
+
+        aiStreamJob = viewModelScope.launch {
+            val contentBuf = StringBuilder()
+            val reasoningBuf = StringBuilder()
+            var lastUiEmitMs = 0L
+            try {
+                // 1. Snapshot prior history before inserting the new user message
+                val priorHistory = withContext(Dispatchers.IO) {
+                    aiChatDao.getForTopic(bookId, topicId).map { msg ->
+                        AiRequestMessage(
+                            role = if (msg.role == "assistant") "assistant" else "user",
+                            content = if (msg.role == "user" && msg.quoteText.isNotBlank()) {
+                                "我选中了这段原文：\n「${msg.quoteText.take(600)}」\n\n我的问题：${msg.content}"
+                            } else {
+                                msg.content
+                            }
+                        )
+                    }
+                }
+
+                // 2. Persist user message immediately so the UI shows it right away
+                withContext(Dispatchers.IO) {
+                    aiChatDao.insert(
+                        AiChatMessageEntity(
+                            bookId = bookId,
+                            topicId = topicId,
+                            role = "user",
+                            content = trimmedInput,
+                            quoteText = quoteText,
+                            chapterIndex = chIndex,
+                            chapterTitle = chTitle,
+                            charOffset = charOffset,
+                            modelLabel = profile.name.ifBlank { profile.model }
+                        )
+                    )
+                }
+
+                // 3. Build smart token-saving context + zero-cost local recall (strictly <= currentChapterIndex)
+                val built = withContext(Dispatchers.IO) {
+                    val chText = chContent?.plainText.orEmpty()
+                    val scopedContext = if (quoteRange != null && chText.isNotBlank()) {
+                        AiContextBuilder.buildSelectionSnippet(
+                            chapterText = chText,
+                            startOffset = quoteRange.startOffset,
+                            endOffset = quoteRange.endOffset
+                        )
+                    } else {
+                        val prevChapters = if (scope == AiContextScope.RECENT_3_CHAPTERS && chIndex > 0) {
+                            buildList {
+                                val fromIdx = (chIndex - 2).coerceAtLeast(0)
+                                for (idx in fromIdx until chIndex) {
+                                    val prevCh = fetchChapterContent(idx)
+                                    if (prevCh != null && prevCh.plainText.isNotBlank()) {
+                                        add(prevCh.title to prevCh.plainText)
+                                    }
+                                }
+                            }
+                        } else {
+                            emptyList()
+                        }
+                        val readEnd = (charOffset + pageText.length).coerceIn(0, chText.length)
+                        AiContextBuilder.buildScopedReadingContext(
+                            scope = scope,
+                            currentPageText = pageText,
+                            currentChapterText = chText,
+                            readEndOffset = if (readEnd > 0) readEnd else chText.length,
+                            previousChapters = prevChapters
+                        )
+                    }
+
+                    val recalls = if (cfg.aiLocalRecallEnabled) {
+                        val keywords = AiContextBuilder.extractRecallKeywords(trimmedInput, quoteText)
+                        searchLocalRecallSnippets(
+                            bookId = bookId,
+                            isOnline = state.bookEntity?.originType == BookOriginType.ONLINE.name,
+                            keywords = keywords,
+                            maxChapterIndex = chIndex
+                        )
+                    } else {
+                        emptyList()
+                    }
+
+                    AiContextBuilder.buildChatMessages(
+                        bookTitle = state.bookEntity?.title.orEmpty(),
+                        author = state.bookEntity?.author.orEmpty(),
+                        chapterTitle = chTitle,
+                        persona = persona,
+                        customSystemPrompt = cfg.aiCustomSystemPrompt,
+                        scopedContext = scopedContext,
+                        quoteText = quoteText,
+                        historyMessages = priorHistory,
+                        maxHistoryTurns = cfg.aiMaxHistoryTurns,
+                        userQuestion = trimmedInput,
+                        recallSnippets = recalls
+                    )
+                }
+
+                _uiState.update {
+                    it.copy(
+                        aiLastRecallCount = built.recallCount,
+                        aiEstimatedContextChars = built.estimatedContextChars
+                    )
+                }
+
+                // 4. Stream SSE tokens with throttled UI updates (~40ms) for 120Hz smoothness
+                services.aiClient.streamChat(profile, built.messages).collect { delta ->
+                    if (delta.reasoningDelta.isNotEmpty()) reasoningBuf.append(delta.reasoningDelta)
+                    if (delta.contentDelta.isNotEmpty()) contentBuf.append(delta.contentDelta)
+                    val now = System.currentTimeMillis()
+                    if (now - lastUiEmitMs >= 40L) {
+                        lastUiEmitMs = now
+                        _uiState.update {
+                            it.copy(
+                                aiStreamingContent = contentBuf.toString(),
+                                aiStreamingReasoning = reasoningBuf.toString()
+                            )
+                        }
+                    }
+                }
+
+                val finalContent = contentBuf.toString().trim()
+                val finalReasoning = reasoningBuf.toString().trim()
+                if (finalContent.isNotEmpty() || finalReasoning.isNotEmpty()) {
+                    withContext(Dispatchers.IO) {
+                        aiChatDao.insert(
+                            AiChatMessageEntity(
+                                bookId = bookId,
+                                topicId = topicId,
+                                role = "assistant",
+                                content = finalContent.ifEmpty { "（模型未返回正文，可展开思考过程查看）" },
+                                reasoning = finalReasoning,
+                                quoteText = quoteText,
+                                chapterIndex = chIndex,
+                                chapterTitle = chTitle,
+                                charOffset = charOffset,
+                                modelLabel = profile.model
+                            )
+                        )
+                    }
+                } else {
+                    _uiState.update { it.copy(aiError = "模型返回为空，请检查模型名或重试") }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val partial = contentBuf.toString().trim()
+                if (partial.isNotEmpty()) {
+                    withContext(Dispatchers.IO) {
+                        aiChatDao.insert(
+                            AiChatMessageEntity(
+                                bookId = bookId,
+                                topicId = topicId,
+                                role = "assistant",
+                                content = partial,
+                                reasoning = reasoningBuf.toString().trim(),
+                                quoteText = quoteText,
+                                chapterIndex = chIndex,
+                                chapterTitle = chTitle,
+                                charOffset = charOffset,
+                                modelLabel = profile.model
+                            )
+                        )
+                    }
+                }
+                _uiState.update {
+                    it.copy(aiError = "AI 回复中断：${t.message ?: "网络异常"}")
+                }
+            } finally {
+                _uiState.update {
+                    it.copy(
+                        aiIsStreaming = false,
+                        aiStreamingContent = "",
+                        aiStreamingReasoning = ""
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun searchLocalRecallSnippets(
+        bookId: String,
+        isOnline: Boolean,
+        keywords: List<String>,
+        maxChapterIndex: Int
+    ): List<RecallSnippet> {
+        if (keywords.isEmpty()) return emptyList()
+        val picked = mutableListOf<RecallSnippet>()
+        val seenKeys = mutableSetOf<String>()
+
+        for (kw in keywords) {
+            if (picked.size >= AiContextBuilder.MAX_RECALL_SNIPPETS) break
+            val hits = if (isOnline) {
+                chapterCacheDao.getChaptersForBook(bookId)
+                    .filter { it.chapterIndex <= maxChapterIndex }
+                    .flatMap { ch ->
+                        val found = mutableListOf<InBookSearchHit>()
+                        val idx = ch.plainText.indexOf(kw, ignoreCase = true)
+                        if (idx >= 0) {
+                            val start = (idx - 42).coerceAtLeast(0)
+                            val end = (idx + kw.length + 80).coerceAtMost(ch.plainText.length)
+                            found.add(
+                                InBookSearchHit(
+                                    chapterIndex = ch.chapterIndex,
+                                    chapterTitle = ch.title,
+                                    charOffset = idx,
+                                    matchLength = kw.length,
+                                    snippet = ch.plainText.substring(start, end)
+                                )
+                            )
+                        }
+                        found
+                    }
+            } else {
+                services.epubParser.searchInBook(bookId, kw, 24)
+                    .filter { it.chapterIndex <= maxChapterIndex }
+            }
+
+            if (hits.isEmpty()) continue
+            // Pick earliest hit first (usually introduces the character/clue), then latest if distinct
+            val candidates = if (hits.size == 1) listOf(hits.first()) else listOf(hits.first(), hits.last())
+            for (h in candidates) {
+                if (picked.size >= AiContextBuilder.MAX_RECALL_SNIPPETS) break
+                val dedupKey = "${h.chapterIndex}:${h.charOffset / 40}"
+                if (seenKeys.add(dedupKey)) {
+                    picked.add(
+                        RecallSnippet(
+                            chapterIndex = h.chapterIndex,
+                            chapterTitle = h.chapterTitle,
+                            snippet = AiContextBuilder.formatRecallSnippet(h.snippet)
+                        )
+                    )
+                }
+            }
+        }
+        return picked
+    }
+
+    private fun extractPagePlainText(page: PageModel): String {
+        val sb = StringBuilder()
+        page.columns.forEach { col ->
+            col.elements.forEach { el ->
+                if (el is PageElement.TextRun) {
+                    val t = el.text.trim()
+                    if (t.isNotEmpty()) sb.append(t).append('\n')
+                }
+            }
+        }
+        return sb.toString().trim()
+    }
+
+    fun saveAiReplyAsNote(message: AiChatMessageEntity) {
+        val state = _uiState.value
+        val snippet = message.quoteText.trim().ifBlank { "AI 伴读笔记" }
+        val chLen = state.currentChapterContent?.plainText?.length ?: 0
+        val safeStart = message.charOffset.coerceIn(0, chLen.coerceAtLeast(0))
+        val safeEnd = (safeStart + snippet.length).coerceIn(safeStart, maxOf(safeStart, chLen))
+        viewModelScope.launch {
+            highlightDao.insert(
+                HighlightEntity(
+                    bookId = state.bookId,
+                    chapterIndex = message.chapterIndex,
+                    chapterTitle = message.chapterTitle.ifBlank { "第 ${message.chapterIndex + 1} 章" },
+                    startOffset = safeStart,
+                    endOffset = safeEnd,
+                    selectedText = snippet.take(160),
+                    note = message.content,
+                    colorHex = ReaderThemes.HighlightColors.getOrElse(1) { ReaderThemes.HighlightColors.first() }.second
+                )
+            )
+            _uiState.update { it.copy(toastMessage = "已转存为本书笔记") }
+        }
+    }
+
+    fun deleteAiMessage(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            aiChatDao.deleteById(id)
+        }
+    }
+
+    fun clearBookAiHistory() {
+        stopAiStreaming()
+        val bookId = _uiState.value.bookId
+        if (bookId.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            aiChatDao.deleteForBook(bookId)
+        }
+        _uiState.update {
+            it.copy(
+                aiCurrentTopicId = 1L,
+                aiError = null,
+                aiLastRecallCount = 0,
+                toastMessage = "已清空本书 AI 对话"
+            )
+        }
+    }
+
+    override fun onCleared() {
+        saveProgressNow(force = true)
+        // onForegroundChanged(false) flushes safely on ReadingTimerController's own SupervisorJob scope
+        services.readingTimerController.onForegroundChanged(false)
+        layoutDebounceJob?.cancel()
+        timerTickerJob?.cancel()
+        prefsObserveJob?.cancel()
+        dbObserveJob?.cancel()
+        searchJob?.cancel()
+        aiStreamJob?.cancel()
+        aiObserveJob?.cancel()
+        super.onCleared()
+    }
+}
+
+// ========================= 统计 ViewModel =========================
+
+data class StatsUiState(
+    val summary: ReadingStatsSummary = ReadingStatsSummary(),
+    val bookProgressMap: Map<String, BookEntity> = emptyMap(),
+    val dailyGoalMinutes: Int = 30,
+    val isLoading: Boolean = true
+)
+
+class StatsViewModel(
+    private val services: AppServices
+) : ViewModel() {
+
+    private val bookDao = services.container.database.bookDao()
+    private val readerPrefs = services.container.readerPreferences
+    private val _uiState = MutableStateFlow(StatsUiState())
+    val uiState: StateFlow<StatsUiState> = _uiState.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            readerPrefs.globalConfigFlow.collect { cfg ->
+                _uiState.update { it.copy(dailyGoalMinutes = cfg.dailyReadingGoalMinutes.coerceIn(5, 360)) }
+            }
+        }
+    }
+
+    fun updateDailyGoalMinutes(minutes: Int) {
+        val safe = minutes.coerceIn(5, 360)
+        viewModelScope.launch {
+            readerPrefs.updateGlobalConfig { it.copy(dailyReadingGoalMinutes = safe) }
+        }
+    }
+
+    fun refresh() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true) }
+            val result = withContext(Dispatchers.IO) {
+                services.readingTimerController.flush()
+                val books = bookDao.getTopReadBooks(50)
+                val titleMap = books.associate { it.bookId to it.title }
+                val authorMap = books.associate { it.bookId to it.author }
+                val coverMap = books.associate { it.bookId to it.coverPath }
+                val progressMap = books.associate { it.bookId to it.overallProgress }
+                val summary = services.readingTimerController.getStatsSummary(
+                    bookTitles = titleMap,
+                    bookAuthors = authorMap,
+                    bookCovers = coverMap,
+                    bookProgress = progressMap
+                )
+                val bookMap = books.associateBy { it.bookId }
+                summary to bookMap
+            }
+            _uiState.update {
+                it.copy(
+                    summary = result.first,
+                    bookProgressMap = result.second,
+                    isLoading = false
+                )
+            }
+        }
+    }
+}
+
+// ========================= 在线书源 ViewModel =========================
+
+data class DownloadTaskState(
+    val isDownloading: Boolean = false,
+    val bookKey: String? = null,
+    val bookTitle: String = "",
+    val current: Int = 0,
+    val total: Int = 0,
+    val chapterTitle: String = "",
+    val completedBookId: String? = null,
+    val completedBookTitle: String? = null
+)
+
+data class SourceUiState(
+    val sources: List<BookSourceRule> = emptyList(),
+    val sourceMediaType: Int = 0, // 0=小说, 2=漫画
+    val selectedGroup: String? = null,
+    val testingUrls: Set<String> = emptySet(),
+    val testResults: Map<String, String> = emptyMap(),
+    val isBatchTesting: Boolean = false,
+    val batchTestDone: Int = 0,
+    val batchTestTotal: Int = 0,
+    val failedSourceUrls: Set<String> = emptySet(),
+
+    // 流式搜索
+    val searchKeyword: String = "",
+    val searchSessionId: Long = 0L,
+    val isSearching: Boolean = false,
+    val searchResults: List<OnlineBookItem> = emptyList(),
+    val searchFinishedSources: Int = 0,
+    val searchTotalSources: Int = 0,
+    val searchMatchedSources: Int = 0,
+
+    // 番茄风「发现推荐」 + 主流标准频道归并
+    val exploreBooks: List<OnlineBookItem> = emptyList(),
+    val exploreCategories: List<ExploreCategory> = emptyList(),
+    val standardChannels: List<StandardExploreChannel> = emptyList(),
+    val explorePrimaryGroups: List<StandardPrimaryGroup> = emptyList(),
+    val selectedPrimaryGroupId: String = EXPLORE_ALL_KEY,
+    val selectedSubChannelId: String? = null,
+    val selectedExploreCategoryKey: String = EXPLORE_ALL_KEY,
+    val activeExploreSourceNames: List<String> = emptyList(),
+    val isLoadingExplore: Boolean = false,
+    val explorePage: Int = 1,
+
+    // 管理页实时筛选
+    val manageSearchQuery: String = "",
+
+    // 精准搜书 / 分组搜书 / 搜索历史
+    val exactMatchOnly: Boolean = false,
+    val searchSourceGroup: String? = null,
+    val searchHistory: List<String> = emptyList(),
+
+    // 智能导入嗅探结果（粘贴导航网页时弹出勾选导入）
+    val discoveredPageTitle: String = "",
+    val discoveredLinks: List<SniffedSourceLink> = emptyList(),
+    val isImportingUrl: Boolean = false,
+
+    val selectedBookDetail: OnlineBookDetail? = null,
+    val isLoadingDetail: Boolean = false,
+    val downloadState: DownloadTaskState = DownloadTaskState(),
+    val diagnosingSource: BookSourceRule? = null,
+    val diagnosticReport: com.luminaread.app.core.model.SourceDiagnosticReport? = null,
+    val isDiagnosing: Boolean = false,
+    val toastMessage: String? = null
+)
+
+const val EXPLORE_ALL_KEY = "ALL"
+
+class SourceViewModel(
+    private val appContext: Context,
+    private val services: AppServices
+) : ViewModel() {
+
+    private val bookSourceDao = services.container.database.bookSourceDao()
+    private val bookDao = services.container.database.bookDao()
+
+    private val _uiState = MutableStateFlow(SourceUiState())
+    val uiState: StateFlow<SourceUiState> = _uiState.asStateFlow()
+
+    private var searchJob: Job? = null
+    private var exploreJob: Job? = null
+    private var batchTestJob: Job? = null
+    private var downloadJob: Job? = null
+    private var diagnosticJob: Job? = null
+    private var didAutoLoadExplore = false
+
+    init {
+        viewModelScope.launch {
+            bookSourceDao.observeAll().collect { list ->
+                val rules = list.map { it.toRule() }
+                _uiState.update { state ->
+                    state.copy(sources = rules)
+                }
+                if (!didAutoLoadExplore && rules.any { it.enabled }) {
+                    didAutoLoadExplore = true
+                    loadExploreFeed(forceRefresh = false)
+                }
+            }
+        }
+        viewModelScope.launch {
+            services.container.readerPreferences.globalConfigFlow.collect { cfg ->
+                val history = runCatching {
+                    Json.decodeFromString<List<String>>(cfg.searchHistoryJson)
+                }.getOrDefault(emptyList())
+                _uiState.update { it.copy(searchHistory = history) }
+            }
+        }
+    }
+
+    fun selectGroup(group: String?) {
+        _uiState.update { it.copy(selectedGroup = group) }
+    }
+
+    fun setManageSearchQuery(query: String) {
+        _uiState.update { it.copy(manageSearchQuery = query) }
+    }
+
+    private fun handlePostImportSwitch(
+        totalCount: Int,
+        comicCount: Int,
+        prefix: String,
+        skippedEncryptedCount: Int = 0
+    ) {
+        val currentMedia = _uiState.value.sourceMediaType
+        val allComic = totalCount > 0 && comicCount == totalCount
+        val allNovel = totalCount > 0 && comicCount == 0
+        val comicNote = when {
+            comicCount > 0 && comicCount < totalCount -> "（小说 ${totalCount - comicCount} / 漫画 $comicCount）"
+            allComic -> "（漫画源）"
+            else -> ""
+        }
+        val encNote = if (skippedEncryptedCount > 0) "，已过滤 $skippedEncryptedCount 条异次元加密源" else ""
+        if (allComic && currentMedia != 2) {
+            _uiState.update {
+                it.copy(
+                    isImportingUrl = false,
+                    toastMessage = "$prefix $totalCount 个漫画源$encNote，已自动切换至漫画频道"
+                )
+            }
+            setSourceMediaType(2)
+        } else if (allNovel && currentMedia == 2) {
+            _uiState.update {
+                it.copy(
+                    isImportingUrl = false,
+                    toastMessage = "$prefix $totalCount 个小说源$encNote，可切回小说频道查看"
+                )
+            }
+            loadExploreFeed(forceRefresh = true)
+        } else {
+            _uiState.update {
+                it.copy(
+                    isImportingUrl = false,
+                    toastMessage = "$prefix $totalCount 个书源$comicNote$encNote"
+                )
+            }
+            loadExploreFeed(forceRefresh = true)
+        }
+    }
+
+    fun importSourcesFromJson(json: String) {
+        if (json.isBlank()) {
+            _uiState.update { it.copy(toastMessage = "内容为空，请粘贴或选择有效的书源 JSON") }
+            return
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                services.onlineBookService.importSourcesFromJsonWithStats(json)
+            }
+            result.onSuccess { imported ->
+                handlePostImportSwitch(
+                    totalCount = imported.totalCount,
+                    comicCount = imported.comicCount,
+                    prefix = "成功导入",
+                    skippedEncryptedCount = imported.skippedEncryptedCount
+                )
+            }.onFailure { err ->
+                _uiState.update { it.copy(toastMessage = "导入失败：${err.message ?: "JSON 格式有误"}") }
+            }
+        }
+    }
+
+    fun importSourcesFromUrl(url: String) {
+        val trimmed = url.trim()
+        val lower = trimmed.lowercase()
+        if (!lower.startsWith("http://") && !lower.startsWith("https://") &&
+            !lower.startsWith("yuedu://") && !lower.startsWith("legado://")
+        ) {
+            _uiState.update { it.copy(toastMessage = "请输入 http(s)://、yuedu:// 或 legado:// 链接") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isImportingUrl = true, toastMessage = "正在通过国内镜像智能拉取...") }
+            val result = withContext(Dispatchers.IO) {
+                services.onlineBookService.importSourcesFromUrlSmart(trimmed)
+            }
+            result.onSuccess { outcome ->
+                when (outcome) {
+                    is SourceImportOutcome.Imported -> {
+                        handlePostImportSwitch(
+                            totalCount = outcome.totalCount,
+                            comicCount = outcome.comicCount,
+                            prefix = "成功导入",
+                            skippedEncryptedCount = outcome.skippedEncryptedCount
+                        )
+                    }
+                    is SourceImportOutcome.DiscoveredLinks -> {
+                        _uiState.update {
+                            it.copy(
+                                isImportingUrl = false,
+                                discoveredPageTitle = outcome.pageTitle,
+                                discoveredLinks = outcome.links,
+                                toastMessage = "已从网页嗅探到 ${outcome.links.size} 条书源订阅，请勾选导入"
+                            )
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isImportingUrl = false,
+                        toastMessage = err.message ?: "订阅拉取失败，请检查网络或地址"
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissDiscoveredLinks() {
+        _uiState.update { it.copy(discoveredLinks = emptyList(), discoveredPageTitle = "") }
+    }
+
+    fun importSelectedDiscoveredLinks(urls: List<String>) {
+        if (urls.isEmpty()) return
+        dismissDiscoveredLinks()
+        viewModelScope.launch {
+            _uiState.update { it.copy(isImportingUrl = true, toastMessage = "正在批量导入 ${urls.size} 条订阅...") }
+            var total = 0
+            var totalComic = 0
+            var totalSkippedEnc = 0
+            var okLinks = 0
+            for (u in urls) {
+                val res = withContext(Dispatchers.IO) {
+                    services.onlineBookService.importSourcesFromUrlSmart(u)
+                }
+                val outcome = res.getOrNull()
+                if (outcome is SourceImportOutcome.Imported) {
+                    total += outcome.totalCount
+                    totalComic += outcome.comicCount
+                    totalSkippedEnc += outcome.skippedEncryptedCount
+                    okLinks++
+                }
+            }
+            if (okLinks > 0) {
+                handlePostImportSwitch(
+                    totalCount = total,
+                    comicCount = totalComic,
+                    prefix = "已导入（成功 $okLinks/${urls.size} 条）",
+                    skippedEncryptedCount = totalSkippedEnc
+                )
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isImportingUrl = false,
+                        toastMessage = "所选链接均未返回有效明文 JSON，请换一条试试"
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleSourceType(source: BookSourceRule) {
+        val next = if (source.bookSourceType == 2) 0 else 2
+        viewModelScope.launch(Dispatchers.IO) {
+            services.onlineBookService.setSourceType(source.bookSourceUrl, next)
+        }
+        _uiState.update {
+            it.copy(toastMessage = "已将「${source.bookSourceName}」切换为${if (next == 2) "漫画源" else "小说源"}")
+        }
+    }
+
+    fun setExactMatchOnly(enabled: Boolean) {
+        _uiState.update { it.copy(exactMatchOnly = enabled) }
+    }
+
+    fun setSearchSourceGroup(group: String?) {
+        _uiState.update { it.copy(searchSourceGroup = group) }
+    }
+
+    fun clearSearchHistory() {
+        viewModelScope.launch {
+            services.container.readerPreferences.updateGlobalConfig {
+                it.copy(searchHistoryJson = "[]")
+            }
+        }
+    }
+
+    private fun recordSearchHistory(keyword: String) {
+        val clean = keyword.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            services.container.readerPreferences.updateGlobalConfig { cfg ->
+                val list = runCatching {
+                    Json.decodeFromString<MutableList<String>>(cfg.searchHistoryJson)
+                }.getOrDefault(mutableListOf())
+                list.removeAll { it.equals(clean, ignoreCase = true) }
+                list.add(0, clean)
+                val trimmed = list.take(12)
+                cfg.copy(searchHistoryJson = Json.encodeToString(trimmed))
+            }
+        }
+    }
+
+    fun importSourcesFromFileUri(uri: Uri) {
+        viewModelScope.launch {
+            val text = withContext(Dispatchers.IO) {
+                runCatching {
+                    appContext.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                }.getOrNull()
+            }
+            if (text.isNullOrBlank()) {
+                _uiState.update { it.copy(toastMessage = "无法读取所选 JSON 文件") }
+            } else {
+                importSourcesFromJson(text)
+            }
+        }
+    }
+
+    fun toggleSourceEnabled(source: BookSourceRule) {
+        viewModelScope.launch(Dispatchers.IO) {
+            bookSourceDao.setEnabled(source.bookSourceUrl, !source.enabled)
+        }
+    }
+
+    fun deleteSource(source: BookSourceRule) {
+        viewModelScope.launch(Dispatchers.IO) {
+            services.syncEngine.recordDeletionTombstone(
+                com.luminaread.app.core.sync.SyncEntityTypes.SOURCE,
+                source.bookSourceUrl
+            )
+            bookSourceDao.deleteByUrl(source.bookSourceUrl)
+        }
+        _uiState.update { it.copy(toastMessage = "已删除书源「${source.bookSourceName}」") }
+    }
+
+    fun testSource(source: BookSourceRule, keyword: String? = null) {
+        val url = source.bookSourceUrl
+        val effectiveKeyword = keyword?.takeIf { it.isNotBlank() }
+            ?: source.ruleSearch?.checkKeyWord?.takeIf { it.isNotBlank() }
+            ?: if (source.bookSourceType == 2) "海贼" else "凡人"
+        _uiState.update { it.copy(testingUrls = it.testingUrls + url) }
+        viewModelScope.launch {
+            val start = System.currentTimeMillis()
+            val result = withContext(Dispatchers.IO) {
+                services.onlineBookService.testSource(source, effectiveKeyword)
+            }
+            val elapsed = System.currentTimeMillis() - start
+            val label = result.fold(
+                onSuccess = { list -> "可用 · ${list.size} 条 · ${elapsed}ms" },
+                onFailure = { err -> "失败 · ${err.message?.take(20) ?: "超时"}" }
+            )
+            val failed = result.isFailure || result.getOrNull().isNullOrEmpty()
+            _uiState.update {
+                it.copy(
+                    testingUrls = it.testingUrls - url,
+                    testResults = it.testResults + (url to label),
+                    failedSourceUrls = if (failed) it.failedSourceUrls + url else it.failedSourceUrls - url
+                )
+            }
+        }
+    }
+
+    fun batchTestAllEnabledSources(keyword: String? = null, verifyToc: Boolean = false) {
+        if (_uiState.value.isBatchTesting) {
+            batchTestJob?.cancel()
+            _uiState.update { it.copy(isBatchTesting = false, toastMessage = "已停止批量测速") }
+            return
+        }
+        val mediaType = _uiState.value.sourceMediaType
+        val effectiveKeyword = keyword?.takeIf { it.isNotBlank() }
+            ?: if (mediaType == 2) "海贼" else "凡人"
+        val targets = _uiState.value.sources.filter { it.enabled && it.bookSourceType == mediaType }
+        if (targets.isEmpty()) {
+            _uiState.update {
+                it.copy(toastMessage = if (mediaType == 2) "当前没有已启用的漫画源" else "当前没有已启用的小说源")
+            }
+            return
+        }
+        batchTestJob?.cancel()
+        _uiState.update {
+            it.copy(
+                isBatchTesting = true,
+                batchTestDone = 0,
+                batchTestTotal = targets.size,
+                failedSourceUrls = emptySet()
+            )
+        }
+        batchTestJob = viewModelScope.launch {
+            try {
+                services.onlineBookService.batchTestSources(targets, effectiveKeyword, verifyToc = verifyToc).collect { upd ->
+                    _uiState.update { st ->
+                        st.copy(
+                            batchTestDone = upd.doneCount,
+                            batchTestTotal = upd.totalCount,
+                            testResults = st.testResults + (upd.sourceUrl to upd.label),
+                            failedSourceUrls = if (upd.success) st.failedSourceUrls - upd.sourceUrl else st.failedSourceUrls + upd.sourceUrl
+                        )
+                    }
+                }
+                val failCount = _uiState.value.failedSourceUrls.size
+                val mediaLabel = if (mediaType == 2) "漫画源" else "小说源"
+                val modeLabel = if (verifyToc) "深度体检" else "测速"
+                _uiState.update {
+                    it.copy(
+                        isBatchTesting = false,
+                        toastMessage = "${mediaLabel}${modeLabel}完成：可用 ${targets.size - failCount} 个，失效 $failCount 个"
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            }
+        }
+    }
+
+    fun retestDisabledSources() {
+        if (_uiState.value.isBatchTesting) {
+            batchTestJob?.cancel()
+            _uiState.update { it.copy(isBatchTesting = false, toastMessage = "已停止复测") }
+            return
+        }
+        val mediaType = _uiState.value.sourceMediaType
+        val effectiveKeyword = if (mediaType == 2) "海贼" else "凡人"
+        val targets = _uiState.value.sources.filter {
+            !it.enabled && it.bookSourceType == mediaType &&
+                !com.luminaread.app.core.source.LegadoSourceParser.isEncryptedYiciyuanSource(it)
+        }
+        if (targets.isEmpty()) {
+            _uiState.update { it.copy(toastMessage = "当前没有可复测的已停用源") }
+            return
+        }
+        batchTestJob?.cancel()
+        val revived = mutableListOf<String>()
+        _uiState.update {
+            it.copy(
+                isBatchTesting = true,
+                batchTestDone = 0,
+                batchTestTotal = targets.size
+            )
+        }
+        batchTestJob = viewModelScope.launch {
+            try {
+                services.onlineBookService.batchTestSources(targets, effectiveKeyword, verifyToc = false).collect { upd ->
+                    if (upd.success) revived.add(upd.sourceUrl)
+                    _uiState.update { st ->
+                        st.copy(
+                            batchTestDone = upd.doneCount,
+                            batchTestTotal = upd.totalCount,
+                            testResults = st.testResults + (upd.sourceUrl to upd.label),
+                            failedSourceUrls = if (upd.success) st.failedSourceUrls - upd.sourceUrl else st.failedSourceUrls
+                        )
+                    }
+                }
+                if (revived.isNotEmpty()) {
+                    services.onlineBookService.setSourcesEnabledByUrls(revived, true)
+                }
+                _uiState.update {
+                    it.copy(
+                        isBatchTesting = false,
+                        toastMessage = if (revived.isNotEmpty()) {
+                            "复测完成：已复活并启用 ${revived.size} 个书源"
+                        } else {
+                            "复测完成：暂无已停用源恢复可用"
+                        }
+                    )
+                }
+                if (revived.isNotEmpty()) loadExploreFeed(forceRefresh = true)
+            } catch (e: CancellationException) {
+                throw e
+            }
+        }
+    }
+
+    fun runSourceDiagnostic(source: BookSourceRule) {
+        diagnosticJob?.cancel()
+        _uiState.update {
+            it.copy(
+                diagnosingSource = source,
+                diagnosticReport = null,
+                isDiagnosing = true
+            )
+        }
+        diagnosticJob = viewModelScope.launch {
+            val report = services.onlineBookService.diagnoseSource(source)
+            _uiState.update {
+                it.copy(
+                    diagnosticReport = report,
+                    isDiagnosing = false
+                )
+            }
+        }
+    }
+
+    fun dismissSourceDiagnostic() {
+        diagnosticJob?.cancel()
+        diagnosticJob = null
+        _uiState.update {
+            it.copy(
+                diagnosingSource = null,
+                diagnosticReport = null,
+                isDiagnosing = false
+            )
+        }
+    }
+
+    fun cleanEncryptedSources() {
+        viewModelScope.launch {
+            val removedUrls = withContext(Dispatchers.IO) {
+                val urls = services.onlineBookService.deleteEncryptedSources()
+                urls.forEach { url ->
+                    services.syncEngine.recordDeletionTombstone(
+                        com.luminaread.app.core.sync.SyncEntityTypes.SOURCE,
+                        url
+                    )
+                }
+                urls
+            }
+            _uiState.update {
+                it.copy(
+                    toastMessage = if (removedUrls.isNotEmpty()) {
+                        "已清理 ${removedUrls.size} 条异次元加密不兼容源"
+                    } else {
+                        "库中未发现异次元加密源"
+                    }
+                )
+            }
+        }
+    }
+
+    fun reclassifyAllSources() {
+        viewModelScope.launch {
+            val fixed = withContext(Dispatchers.IO) {
+                services.onlineBookService.reclassifyStoredSources()
+            }
+            _uiState.update {
+                it.copy(
+                    toastMessage = if (fixed > 0) {
+                        "已智能纠正 $fixed 个误分类书源"
+                    } else {
+                        "所有书源分类已准确，无需调整"
+                    }
+                )
+            }
+            if (fixed > 0) loadExploreFeed(forceRefresh = true)
+        }
+    }
+
+    fun setFilteredSourcesEnabled(urls: List<String>, enabled: Boolean) {
+        if (urls.isEmpty()) return
+        viewModelScope.launch {
+            services.onlineBookService.setSourcesEnabledByUrls(urls, enabled)
+            _uiState.update {
+                it.copy(toastMessage = if (enabled) "已启用 ${urls.size} 个源" else "已停用 ${urls.size} 个源")
+            }
+        }
+    }
+
+    fun deleteFilteredSources(urls: List<String>) {
+        if (urls.isEmpty()) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                urls.forEach { url ->
+                    services.syncEngine.recordDeletionTombstone(
+                        com.luminaread.app.core.sync.SyncEntityTypes.SOURCE,
+                        url
+                    )
+                }
+                services.onlineBookService.deleteSourcesByUrls(urls)
+            }
+            _uiState.update { it.copy(selectedGroup = null, toastMessage = "已删除 ${urls.size} 个源") }
+        }
+    }
+
+    fun disableFailedSources() {
+        val urls = _uiState.value.failedSourceUrls
+        if (urls.isEmpty()) return
+        viewModelScope.launch {
+            services.onlineBookService.disableSourcesByUrls(urls)
+            _uiState.update {
+                it.copy(
+                    failedSourceUrls = emptySet(),
+                    toastMessage = "已停用 ${urls.size} 个失效书源，下次搜书将飞快"
+                )
+            }
+        }
+    }
+
+    fun setSourceMediaType(mediaType: Int) {
+        if (_uiState.value.sourceMediaType == mediaType) return
+        exploreJob?.cancel()
+        searchJob?.cancel()
+        _uiState.update {
+            it.copy(
+                sourceMediaType = mediaType,
+                selectedGroup = null,
+                manageSearchQuery = "",
+                searchSourceGroup = null,
+                failedSourceUrls = emptySet(),
+                exploreBooks = emptyList(),
+                exploreCategories = emptyList(),
+                standardChannels = emptyList(),
+                explorePrimaryGroups = emptyList(),
+                selectedPrimaryGroupId = EXPLORE_ALL_KEY,
+                selectedSubChannelId = null,
+                selectedExploreCategoryKey = EXPLORE_ALL_KEY,
+                activeExploreSourceNames = emptyList(),
+                searchResults = emptyList(),
+                isSearching = false,
+                selectedBookDetail = null
+            )
+        }
+        loadExploreFeed(forceRefresh = true, page = 1)
+    }
+
+    fun loadExploreFeed(forceRefresh: Boolean = false, page: Int = 1) {
+        if (!forceRefresh && _uiState.value.exploreBooks.isNotEmpty() && page == 1) return
+        val mediaType = _uiState.value.sourceMediaType
+        val enabledCount = _uiState.value.sources.count { it.enabled && it.bookSourceType == mediaType }
+        if (enabledCount == 0) {
+            _uiState.update {
+                it.copy(
+                    exploreBooks = emptyList(),
+                    exploreCategories = emptyList(),
+                    standardChannels = emptyList(),
+                    explorePrimaryGroups = emptyList(),
+                    selectedPrimaryGroupId = EXPLORE_ALL_KEY,
+                    selectedSubChannelId = null,
+                    isLoadingExplore = false
+                )
+            }
+            return
+        }
+        exploreJob?.cancel()
+        _uiState.update {
+            it.copy(
+                isLoadingExplore = true,
+                selectedExploreCategoryKey = EXPLORE_ALL_KEY,
+                selectedPrimaryGroupId = EXPLORE_ALL_KEY,
+                selectedSubChannelId = null,
+                explorePage = page,
+                exploreBooks = if (page == 1) emptyList() else it.exploreBooks
+            )
+        }
+        exploreJob = viewModelScope.launch {
+            try {
+                services.onlineBookService.loadCuratedExploreFeed(page = page, bookSourceType = mediaType).collect { res ->
+                    val primaryGroups = ExploreCategoryNormalizer.buildPrimaryGroups(res.categories, mediaType)
+                    val stdChannels = primaryGroups.flatMap { it.subChannels }
+                    _uiState.update { st ->
+                        st.copy(
+                            exploreBooks = if (res.books.isNotEmpty() || page == 1) res.books else st.exploreBooks,
+                            exploreCategories = if (res.categories.isNotEmpty() || res.books.isEmpty()) res.categories else st.exploreCategories,
+                            explorePrimaryGroups = if (primaryGroups.isNotEmpty() || res.categories.isEmpty()) primaryGroups else st.explorePrimaryGroups,
+                            standardChannels = if (stdChannels.isNotEmpty() || res.categories.isEmpty()) stdChannels else st.standardChannels,
+                            activeExploreSourceNames = if (res.activeSourceNames.isNotEmpty()) res.activeSourceNames else st.activeExploreSourceNames
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _uiState.update { it.copy(isLoadingExplore = false) }
+            }
+        }
+    }
+
+    fun selectPrimaryGroup(groupId: String) {
+        if (groupId == EXPLORE_ALL_KEY) {
+            loadExploreFeed(forceRefresh = true, page = 1)
+            return
+        }
+        val group = _uiState.value.explorePrimaryGroups.firstOrNull { it.id == groupId } ?: return
+        val currentSub = _uiState.value.selectedSubChannelId
+        val targetSub = group.subChannels.firstOrNull { it.id == currentSub } ?: group.subChannels.firstOrNull()
+        _uiState.update {
+            it.copy(
+                selectedPrimaryGroupId = group.id,
+                selectedSubChannelId = targetSub?.id
+            )
+        }
+        if (targetSub != null) {
+            selectExploreCategory(targetSub.id, page = 1)
+        }
+    }
+
+    fun selectExploreCategory(categoryKey: String, page: Int = 1) {
+        if (categoryKey == EXPLORE_ALL_KEY) {
+            loadExploreFeed(forceRefresh = true, page = page)
+            return
+        }
+        val stdChannel = _uiState.value.standardChannels.firstOrNull { it.id == categoryKey }
+        if (stdChannel != null) {
+            exploreJob?.cancel()
+            _uiState.update {
+                it.copy(
+                    selectedExploreCategoryKey = categoryKey,
+                    selectedPrimaryGroupId = stdChannel.primaryGroupId.ifBlank { it.selectedPrimaryGroupId },
+                    selectedSubChannelId = stdChannel.id,
+                    isLoadingExplore = true,
+                    explorePage = page,
+                    exploreBooks = emptyList()
+                )
+            }
+            exploreJob = viewModelScope.launch {
+                val books = try {
+                    withContext(Dispatchers.IO) {
+                        services.onlineBookService.fetchStandardChannelBooks(stdChannel, page)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                _uiState.update {
+                    it.copy(
+                        isLoadingExplore = false,
+                        exploreBooks = books,
+                        activeExploreSourceNames = stdChannel.categories.take(3).map { c -> c.sourceName }.distinct(),
+                        toastMessage = if (books.isEmpty()) "「${stdChannel.title}」暂无数据，可换一批或切按源浏览" else null
+                    )
+                }
+            }
+            return
+        }
+        val cat = _uiState.value.exploreCategories.firstOrNull { it.key == categoryKey } ?: return
+        exploreJob?.cancel()
+        _uiState.update {
+            it.copy(
+                selectedExploreCategoryKey = categoryKey,
+                isLoadingExplore = true,
+                explorePage = page,
+                exploreBooks = emptyList()
+            )
+        }
+        exploreJob = viewModelScope.launch {
+            val books = try {
+                withContext(Dispatchers.IO) {
+                    services.onlineBookService.fetchExploreBooks(cat, page)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+            _uiState.update {
+                it.copy(
+                    isLoadingExplore = false,
+                    exploreBooks = books,
+                    activeExploreSourceNames = listOf(cat.sourceName),
+                    toastMessage = if (books.isEmpty()) "该榜单暂无数据，可切换其他分类" else null
+                )
+            }
+        }
+    }
+
+    fun refreshExploreNextBatch() {
+        val nextPage = (_uiState.value.explorePage % 5) + 1
+        selectExploreCategory(_uiState.value.selectedExploreCategoryKey, page = nextPage)
+    }
+
+    fun setSearchKeyword(keyword: String) {
+        _uiState.update { it.copy(searchKeyword = keyword) }
+    }
+
+    fun stopSearch() {
+        searchJob?.cancel()
+        searchJob = null
+        _uiState.update { it.copy(isSearching = false) }
+    }
+
+    fun searchBooks() {
+        val keyword = _uiState.value.searchKeyword.trim()
+        if (keyword.isEmpty()) return
+        recordSearchHistory(keyword)
+        searchJob?.cancel()
+        val mediaType = _uiState.value.sourceMediaType
+        val exactOnly = _uiState.value.exactMatchOnly
+        val group = _uiState.value.searchSourceGroup
+        val enabledTotal = _uiState.value.sources.count {
+            it.enabled && it.bookSourceType == mediaType &&
+                (group.isNullOrBlank() || it.bookSourceGroup?.contains(group, ignoreCase = true) == true)
+        }
+        _uiState.update {
+            it.copy(
+                searchSessionId = it.searchSessionId + 1L,
+                isSearching = true,
+                searchResults = emptyList(),
+                searchFinishedSources = 0,
+                searchTotalSources = enabledTotal,
+                searchMatchedSources = 0
+            )
+        }
+        searchJob = viewModelScope.launch {
+            try {
+                services.onlineBookService.searchBooksStreaming(
+                    keyword = keyword,
+                    bookSourceType = mediaType,
+                    exactMatchOnly = exactOnly,
+                    sourceGroup = group
+                ).collect { snapshot ->
+                    _uiState.update {
+                        it.copy(
+                            searchResults = snapshot.books,
+                            searchFinishedSources = snapshot.finishedSources,
+                            searchTotalSources = snapshot.totalSources,
+                            searchMatchedSources = snapshot.matchedSources
+                        )
+                    }
+                }
+                _uiState.update { st ->
+                    st.copy(
+                        isSearching = false,
+                        toastMessage = if (st.searchResults.isEmpty()) "未搜到相关书籍，可尝试一键测速停用失效源" else null
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isSearching = false,
+                        toastMessage = "搜书出错：${e.message ?: "请检查网络"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun openBookDetail(item: OnlineBookItem) {
+        _uiState.update { it.copy(isLoadingDetail = true, selectedBookDetail = OnlineBookDetail(item)) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                services.onlineBookService.getBookDetail(item)
+            }
+            result.onSuccess { detail ->
+                _uiState.update { it.copy(isLoadingDetail = false, selectedBookDetail = detail) }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isLoadingDetail = false,
+                        toastMessage = "获取详情失败：${err.message ?: "请重试"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissBookDetail() {
+        _uiState.update { it.copy(selectedBookDetail = null, isLoadingDetail = false) }
+    }
+
+    fun addOnlineBookToShelf(
+        detail: OnlineBookDetail,
+        openReader: ((String) -> Unit)? = null,
+        startChapterIndex: Int = 0
+    ) {
+        val item = detail.item
+        val bookId = stableOnlineBookId(item)
+        val isComic = item.bookSourceType == 2
+        val safeChapterIdx = if (detail.chapters.isNotEmpty()) {
+            startChapterIndex.coerceIn(0, detail.chapters.lastIndex)
+        } else {
+            0
+        }
+        viewModelScope.launch {
+            val bookDir = File(appContext.filesDir, "books/$bookId").apply { mkdirs() }
+            val entity = BookEntity(
+                bookId = bookId,
+                title = item.name,
+                author = item.author,
+                description = item.intro.orEmpty(),
+                coverPath = item.coverUrl,
+                rootDir = bookDir.absolutePath,
+                originType = if (isComic) BookOriginType.ONLINE_COMIC.name else BookOriginType.ONLINE.name,
+                sourceUrl = item.sourceUrl,
+                onlineBookUrl = item.bookUrl,
+                groupName = "默认书架",
+                chapterCount = detail.chapters.size,
+                currentChapterIndex = safeChapterIdx,
+                addedAt = System.currentTimeMillis(),
+                lastReadAt = System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis()
+            )
+            withContext(Dispatchers.IO) {
+                if (isComic) {
+                    val comicChapters = detail.chapters.mapIndexed { idx, ch ->
+                        com.luminaread.app.core.comic.ComicLocalChapter(
+                            index = idx,
+                            title = ch.title,
+                            onlineChapterUrl = ch.url
+                        )
+                    }
+                    com.luminaread.app.core.comic.ComicArchiveParser.saveManifest(
+                        appContext,
+                        com.luminaread.app.core.comic.ComicManifest(
+                            bookId = bookId,
+                            title = item.name,
+                            author = item.author,
+                            coverPath = item.coverUrl,
+                            sourceUrl = item.sourceUrl,
+                            chapters = comicChapters
+                        )
+                    )
+                }
+                bookDao.upsert(entity)
+            }
+            val msg = when {
+                openReader == null -> "已加入书架《${item.name}》"
+                isComic -> "已加入书架，正在打开漫画"
+                else -> "已加入书架，正在打开在线阅读"
+            }
+            _uiState.update { it.copy(toastMessage = msg) }
+            openReader?.invoke(bookId)
+        }
+    }
+
+    fun cancelDownload() {
+        downloadJob?.cancel()
+        downloadJob = null
+        _uiState.update {
+            it.copy(
+                downloadState = DownloadTaskState(),
+                toastMessage = "已取消下载打包"
+            )
+        }
+    }
+
+    fun downloadAsEpub(detail: OnlineBookDetail) {
+        val item = detail.item
+        if (_uiState.value.downloadState.isDownloading) return
+        val bookKey = "${item.sourceUrl}::${item.bookUrl}"
+        downloadJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    downloadState = DownloadTaskState(
+                        isDownloading = true,
+                        bookKey = bookKey,
+                        bookTitle = item.name,
+                        current = 0,
+                        total = detail.chapters.size,
+                        chapterTitle = "正在连接书源准备抓取..."
+                    ),
+                    toastMessage = "已开始打包《${item.name}》（共 ${detail.chapters.size} 章）"
+                )
+            }
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    services.onlineBookService.downloadBookAsEpub(
+                        book = item,
+                        selectedChapters = detail.chapters.ifEmpty { null },
+                        onProgress = { cur, total, title ->
+                            _uiState.update {
+                                it.copy(
+                                    downloadState = it.downloadState.copy(
+                                        current = cur,
+                                        total = total,
+                                        chapterTitle = title
+                                    )
+                                )
+                            }
+                        }
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            }
+            result.onSuccess { parsed ->
+                withContext(Dispatchers.IO) {
+                    bookDao.upsert(
+                        BookEntity(
+                            bookId = parsed.bookId,
+                            title = parsed.title.ifBlank { item.name },
+                            author = parsed.author.ifBlank { item.author },
+                            description = parsed.description.ifBlank { item.intro.orEmpty() },
+                            coverPath = parsed.coverPath,
+                            rootDir = parsed.rootDir,
+                            originType = BookOriginType.LOCAL_EPUB.name,
+                            sourceUrl = item.sourceUrl,
+                            onlineBookUrl = item.bookUrl,
+                            chapterCount = parsed.spine.size,
+                            totalCharCount = parsed.totalCharCount,
+                            addedAt = System.currentTimeMillis(),
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                }
+                _uiState.update {
+                    it.copy(
+                        downloadState = DownloadTaskState(
+                            isDownloading = false,
+                            bookKey = bookKey,
+                            bookTitle = parsed.title,
+                            completedBookId = parsed.bookId,
+                            completedBookTitle = parsed.title
+                        ),
+                        toastMessage = "EPUB 3.0 打包完成：《${parsed.title}》"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        downloadState = DownloadTaskState(),
+                        toastMessage = "下载打包失败：${err.message ?: "请检查书源或网络"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearCompletedDownload() {
+        _uiState.update { it.copy(downloadState = DownloadTaskState()) }
+    }
+
+    fun consumeToast() {
+        _uiState.update { it.copy(toastMessage = null) }
+    }
+
+    private fun stableOnlineBookId(item: OnlineBookItem): String {
+        val raw = "${item.sourceUrl}::${item.bookUrl}"
+        val digest = MessageDigest.getInstance("SHA-1").digest(raw.toByteArray(Charsets.UTF_8))
+        return "online_" + digest.take(8).joinToString("") { "%02x".format(it) }
+    }
+}
+
+private fun queryUriFileName(context: Context, uri: Uri): String? {
+    return runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+    }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
+}

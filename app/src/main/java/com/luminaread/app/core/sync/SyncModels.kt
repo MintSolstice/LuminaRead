@@ -1,0 +1,523 @@
+package com.luminaread.app.core.sync
+
+import com.luminaread.app.data.db.BookEntity
+import com.luminaread.app.data.prefs.ChineseConvertMode
+import com.luminaread.app.data.prefs.ColumnMode
+import com.luminaread.app.data.prefs.CornerRadiusStyle
+import com.luminaread.app.data.prefs.GlassMode
+import com.luminaread.app.data.prefs.MotionStyle
+import com.luminaread.app.data.prefs.PageTurnEffect
+import com.luminaread.app.data.prefs.PaperTextureType
+import com.luminaread.app.data.prefs.ReaderConfig
+import com.luminaread.app.data.prefs.ReadingMode
+import com.luminaread.app.data.prefs.ShelfDensity
+import com.luminaread.app.data.prefs.StatusBarMode
+import com.luminaread.app.data.prefs.TapZoneScheme
+import kotlinx.serialization.Serializable
+import java.io.File
+import java.security.MessageDigest
+import java.text.Normalizer
+import java.util.Locale
+
+enum class SyncProviderType(val label: String, val subtitle: String) {
+    NONE("未启用", "仅本地使用或手动备份"),
+    BAIDU_NETDISK("百度网盘", "一键授权，专属目录安全同步"),
+    WEBDAV("WebDAV", "坚果云 / Alist / Nextcloud / NAS");
+
+    companion object {
+        fun parse(raw: String): SyncProviderType =
+            entries.firstOrNull { it.name == raw } ?: NONE
+    }
+}
+
+enum class WebDavPreset(
+    val label: String,
+    val defaultUrl: String,
+    val guideSteps: List<String>
+) {
+    JIANGUOYUN(
+        label = "坚果云",
+        defaultUrl = "https://dav.jianguoyun.com/dav/",
+        guideSteps = listOf(
+            "网页登录坚果云 → 账户信息 → 安全选项",
+            "在「第三方应用管理」新建应用（名字填 LuminaRead）",
+            "用户名填注册邮箱，密码填刚刚生成的「应用密码」"
+        )
+    ),
+    ALIST(
+        label = "Alist / OpenList",
+        defaultUrl = "https://你的域名/dav/",
+        guideSteps = listOf(
+            "在 Alist 后台确认用户已开启 WebDAV 读取与写入权限",
+            "服务器地址填写 `http(s)://地址:端口/dav/`",
+            "用户名与密码填写你的 Alist 登录凭据"
+        )
+    ),
+    NEXTCLOUD(
+        label = "Nextcloud / NAS",
+        defaultUrl = "https://你的域名/remote.php/dav/files/用户名/",
+        guideSteps = listOf(
+            "在 Nextcloud 左下角设置复制 WebDAV 完整地址",
+            "群晖/飞牛等 NAS 填入 `http(s)://内网IP:5005/`",
+            "建议使用单独生成的「应用密码」以保障安全"
+        )
+    ),
+    CUSTOM(
+        label = "自定义",
+        defaultUrl = "",
+        guideSteps = listOf(
+            "填写支持标准 WebDAV (PROPFIND/MKCOL/GET/PUT) 的地址",
+            "建议启用 HTTPS 并确保账号具备目标目录读写权限",
+            "填写完成后点击下方「测试连接」验证连通性"
+        )
+    );
+
+    companion object {
+        fun parse(raw: String): WebDavPreset =
+            entries.firstOrNull { it.name == raw } ?: JIANGUOYUN
+    }
+}
+
+object SyncEntityTypes {
+    const val BOOK = "BOOK"
+    const val BOOKMARK = "BOOKMARK"
+    const val HIGHLIGHT = "HIGHLIGHT"
+    const val SOURCE = "SOURCE"
+    const val AI_MESSAGE = "AI_MESSAGE"
+}
+
+/**
+ * 跨设备确定性书籍指纹匹配器。
+ * 不依赖本机随机 bookId 或绝对文件路径，保证手机/平板各自导入同一本书也能精准对齐进度与批注。
+ */
+object BookFingerprintMatcher {
+    fun normalizeText(raw: String): String {
+        val nfkc = Normalizer.normalize(raw, Normalizer.Form.NFKC)
+        return nfkc
+            .lowercase(Locale.ROOT)
+            .replace(Regex("[\\s\\p{Punct}《》【】（）()·—_\\-]+"), "")
+            .trim()
+    }
+
+    fun titleAuthorKey(title: String, author: String): String {
+        val normTitle = normalizeText(title)
+        val normAuthor = normalizeText(author)
+        return "$normTitle|$normAuthor"
+    }
+
+    fun computeForBook(book: BookEntity): String {
+        if (book.syncKey.isNotBlank()) return book.syncKey
+        val isOnline = book.originType == "ONLINE" || book.originType == "ONLINE_BOOK" ||
+            !book.onlineBookUrl.isNullOrBlank()
+        val normTitle = normalizeText(book.title)
+        val normAuthor = normalizeText(book.author)
+        return if (isOnline) {
+            "online:" + sha256Short("$normTitle|$normAuthor")
+        } else {
+            val fileSize = resolveLocalContentSize(book)
+            if (fileSize > 0L) {
+                "local:" + sha256Short("$normTitle|$normAuthor|$fileSize")
+            } else {
+                "local:" + sha256Short("$normTitle|$normAuthor|${book.chapterCount}|${book.totalCharCount}")
+            }
+        }
+    }
+
+    fun computeLocalFingerprint(title: String, author: String, fileSizeBytes: Long): String {
+        val normTitle = normalizeText(title)
+        val normAuthor = normalizeText(author)
+        return "local:" + sha256Short("$normTitle|$normAuthor|$fileSizeBytes")
+    }
+
+    fun computeOnlineFingerprint(title: String, author: String): String {
+        val normTitle = normalizeText(title)
+        val normAuthor = normalizeText(author)
+        return "online:" + sha256Short("$normTitle|$normAuthor")
+    }
+
+    fun bookmarkKey(bookSyncKey: String, chapterIndex: Int, charOffset: Int, snippet: String): String =
+        sha256Short("$bookSyncKey|$chapterIndex|$charOffset|${normalizeText(snippet).take(32)}")
+
+    fun highlightKey(
+        bookSyncKey: String,
+        chapterIndex: Int,
+        startOffset: Int,
+        endOffset: Int,
+        selectedText: String
+    ): String = sha256Short("$bookSyncKey|$chapterIndex|$startOffset|$endOffset|${normalizeText(selectedText).take(40)}")
+
+    fun sessionKey(bookSyncKey: String, startedAt: Long, durationSeconds: Int): String =
+        sha256Short("$bookSyncKey|$startedAt|$durationSeconds")
+
+    fun aiMessageKey(bookSyncKey: String, topicId: Long, role: String, createdAt: Long, content: String): String =
+        sha256Short("$bookSyncKey|$topicId|$role|$createdAt|${content.take(40)}")
+
+    private fun resolveLocalContentSize(book: BookEntity): Long {
+        if (book.rootDir.isBlank()) return 0L
+        val dir = File(book.rootDir)
+        if (!dir.exists()) return 0L
+        if (dir.isFile) return dir.length()
+        val orig = dir.listFiles()?.firstOrNull {
+            it.isFile && (it.name.endsWith(".epub", true) || it.name.endsWith(".txt", true))
+        }
+        return orig?.length() ?: 0L
+    }
+
+    fun sha256Short(input: String, hexLength: Int = 24): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder(digest.size * 2)
+        for (b in digest) {
+            sb.append(String.format(Locale.US, "%02x", b))
+        }
+        return sb.toString().take(hexLength)
+    }
+}
+
+@Serializable
+data class SyncManifest(
+    val schemaVersion: Int = 1,
+    val appVersion: String = "",
+    val updatedAt: Long = System.currentTimeMillis(),
+    val deviceName: String = "",
+    val tombstones: List<SyncedTombstone> = emptyList()
+)
+
+@Serializable
+data class SyncedTombstone(
+    val entityType: String,
+    val entityKey: String,
+    val deletedAt: Long
+)
+
+@Serializable
+data class SyncedBookRecord(
+    val syncKey: String,
+    val title: String,
+    val author: String = "",
+    val originType: String = "LOCAL_EPUB",
+    val sourceUrl: String? = null,
+    val onlineBookUrl: String? = null,
+    val groupName: String = "默认书架",
+    val chapterCount: Int = 0,
+    val totalCharCount: Long = 0L,
+    val currentChapterIndex: Int = 0,
+    val currentCharOffset: Int = 0,
+    val overallProgress: Float = 0f,
+    val totalReadSeconds: Long = 0L,
+    val isFinished: Boolean = false,
+    val isPinned: Boolean = false,
+    val addedAt: Long = 0L,
+    val lastReadAt: Long = 0L,
+    val updatedAt: Long = 0L,
+    val remoteFileName: String? = null,
+    val remoteFileSize: Long = 0L
+)
+
+@Serializable
+data class BooksProgressBundle(
+    val updatedAt: Long = 0L,
+    val books: List<SyncedBookRecord> = emptyList()
+)
+
+@Serializable
+data class SyncedBookmark(
+    val entityKey: String,
+    val bookSyncKey: String,
+    val chapterIndex: Int,
+    val chapterTitle: String,
+    val charOffset: Int,
+    val snippet: String,
+    val createdAt: Long
+)
+
+@Serializable
+data class SyncedHighlight(
+    val entityKey: String,
+    val bookSyncKey: String,
+    val chapterIndex: Int,
+    val chapterTitle: String,
+    val startOffset: Int,
+    val endOffset: Int,
+    val selectedText: String,
+    val note: String = "",
+    val colorHex: String = "#F6D365",
+    val style: String = "HIGHLIGHT",
+    val createdAt: Long,
+    val updatedAt: Long
+)
+
+@Serializable
+data class AnnotationBundle(
+    val updatedAt: Long = 0L,
+    val bookmarks: List<SyncedBookmark> = emptyList(),
+    val highlights: List<SyncedHighlight> = emptyList()
+)
+
+@Serializable
+data class SyncedSession(
+    val entityKey: String,
+    val bookSyncKey: String,
+    val dateEpochDay: Long,
+    val startedAt: Long,
+    val endedAt: Long,
+    val durationSeconds: Int,
+    val charsRead: Int = 0,
+    val pagesTurned: Int = 0
+)
+
+@Serializable
+data class StatsBundle(
+    val updatedAt: Long = 0L,
+    val dailyReadingGoalMinutes: Int = 30,
+    val sessions: List<SyncedSession> = emptyList()
+)
+
+@Serializable
+data class SyncedSource(
+    val bookSourceUrl: String,
+    val bookSourceName: String,
+    val bookSourceGroup: String? = null,
+    val bookSourceType: Int = 0,
+    val enabled: Boolean = true,
+    val enabledExplore: Boolean = true,
+    val customOrder: Int = 0,
+    val weight: Int = 0,
+    val respondTime: Long = 180000L,
+    val ruleJson: String,
+    val lastUpdateTime: Long = 0L
+)
+
+@Serializable
+data class SourcesBundle(
+    val updatedAt: Long = 0L,
+    val sources: List<SyncedSource> = emptyList()
+)
+
+/**
+ * 严格白名单脱敏的外观与排版配置：
+ * 绝不包含 AI API Key、自定义 TTS Key、WebDAV 密码、百度 Token 或本机文件绝对路径。
+ */
+@Serializable
+data class SyncedAppearance(
+    val updatedAt: Long = 0L,
+    val themeId: String = "frost_white",
+    val customBgColorHex: String? = null,
+    val customTextColorHex: String? = null,
+    val customAccentColorHex: String? = null,
+    val paperTexture: PaperTextureType = PaperTextureType.RICE_PAPER,
+    val paperTextureIntensity: Float = 0.38f,
+    val softenImagesInDarkMode: Boolean = true,
+    val fontId: String = "system_serif",
+    val fontSizeSp: Float = 18.5f,
+    val fontWeight: Int = 400,
+    val lineHeightMultiplier: Float = 1.68f,
+    val paragraphSpacingEm: Float = 0.65f,
+    val letterSpacingEm: Float = 0.02f,
+    val firstLineIndentEm: Float = 2.0f,
+    val marginTopDp: Float = 36f,
+    val marginBottomDp: Float = 36f,
+    val marginHorizontalDp: Float = 44f,
+    val columnGapDp: Float = 48f,
+    val justifyText: Boolean = true,
+    val columnMode: ColumnMode = ColumnMode.AUTO,
+    val readingMode: ReadingMode = ReadingMode.PAGINATED,
+    val pageTurnEffect: PageTurnEffect = PageTurnEffect.CURL,
+    val showHeader: Boolean = true,
+    val showFooter: Boolean = true,
+    val showClock: Boolean = true,
+    val showBattery: Boolean = true,
+    val showChapterTitle: Boolean = true,
+    val showProgress: Boolean = true,
+    val volumeKeyTurnPage: Boolean = true,
+    val tapZoneScheme: TapZoneScheme = TapZoneScheme.STANDARD_THREE_COL,
+    val keepScreenOn: Boolean = true,
+    val accentPresetId: String = "theme_default",
+    val statusBarMode: StatusBarMode = StatusBarMode.HIDE_IN_READER,
+    val extendIntoCutout: Boolean = true,
+    val glassMode: GlassMode = GlassMode.LIQUID_BLUR,
+    val glassBlurDp: Float = 22f,
+    val glassOpacity: Float = 0.52f,
+    val ambientGlowEnabled: Boolean = true,
+    val ambientGlowStrength: Float = 0.78f,
+    val cornerRadiusStyle: CornerRadiusStyle = CornerRadiusStyle.SOFT,
+    val motionStyle: MotionStyle = MotionStyle.FLUID,
+    val motionSpeedScale: Float = 1.0f,
+    val pressScaleEnabled: Boolean = true,
+    val staggerAnimationEnabled: Boolean = true,
+    val hapticsEnabled: Boolean = true,
+    val shelfDensity: ShelfDensity = ShelfDensity.COMFORTABLE,
+    val showHeroBanner: Boolean = true,
+    val smartCoverFraming: Boolean = true,
+    val glassLensEnabled: Boolean = true,
+    val glassLensStrength: Float = 1.0f,
+    val chineseConvertMode: ChineseConvertMode = ChineseConvertMode.NONE,
+    val dailyReadingGoalMinutes: Int = 30,
+    val lastLightThemeId: String = "frost_white",
+    val lastDarkThemeId: String = "quiet_night_blue"
+) {
+    companion object {
+        fun fromConfig(config: ReaderConfig, updatedAt: Long = System.currentTimeMillis()): SyncedAppearance =
+            SyncedAppearance(
+                updatedAt = updatedAt,
+                themeId = config.themeId,
+                customBgColorHex = config.customBgColorHex,
+                customTextColorHex = config.customTextColorHex,
+                customAccentColorHex = config.customAccentColorHex,
+                paperTexture = config.paperTexture,
+                paperTextureIntensity = config.paperTextureIntensity,
+                softenImagesInDarkMode = config.softenImagesInDarkMode,
+                fontId = config.fontId,
+                fontSizeSp = config.fontSizeSp,
+                fontWeight = config.fontWeight,
+                lineHeightMultiplier = config.lineHeightMultiplier,
+                paragraphSpacingEm = config.paragraphSpacingEm,
+                letterSpacingEm = config.letterSpacingEm,
+                firstLineIndentEm = config.firstLineIndentEm,
+                marginTopDp = config.marginTopDp,
+                marginBottomDp = config.marginBottomDp,
+                marginHorizontalDp = config.marginHorizontalDp,
+                columnGapDp = config.columnGapDp,
+                justifyText = config.justifyText,
+                columnMode = config.columnMode,
+                readingMode = config.readingMode,
+                pageTurnEffect = config.pageTurnEffect,
+                showHeader = config.showHeader,
+                showFooter = config.showFooter,
+                showClock = config.showClock,
+                showBattery = config.showBattery,
+                showChapterTitle = config.showChapterTitle,
+                showProgress = config.showProgress,
+                volumeKeyTurnPage = config.volumeKeyTurnPage,
+                tapZoneScheme = config.tapZoneScheme,
+                keepScreenOn = config.keepScreenOn,
+                accentPresetId = config.accentPresetId,
+                statusBarMode = config.statusBarMode,
+                extendIntoCutout = config.extendIntoCutout,
+                glassMode = config.glassMode,
+                glassBlurDp = config.glassBlurDp,
+                glassOpacity = config.glassOpacity,
+                ambientGlowEnabled = config.ambientGlowEnabled,
+                ambientGlowStrength = config.ambientGlowStrength,
+                cornerRadiusStyle = config.cornerRadiusStyle,
+                motionStyle = config.motionStyle,
+                motionSpeedScale = config.motionSpeedScale,
+                pressScaleEnabled = config.pressScaleEnabled,
+                staggerAnimationEnabled = config.staggerAnimationEnabled,
+                hapticsEnabled = config.hapticsEnabled,
+                shelfDensity = config.shelfDensity,
+                showHeroBanner = config.showHeroBanner,
+                smartCoverFraming = config.smartCoverFraming,
+                glassLensEnabled = config.glassLensEnabled,
+                glassLensStrength = config.glassLensStrength,
+                chineseConvertMode = config.chineseConvertMode,
+                dailyReadingGoalMinutes = config.dailyReadingGoalMinutes,
+                lastLightThemeId = config.lastLightThemeId,
+                lastDarkThemeId = config.lastDarkThemeId
+            )
+    }
+
+    fun applyTo(base: ReaderConfig): ReaderConfig = base.copy(
+        themeId = themeId,
+        customBgColorHex = customBgColorHex,
+        customTextColorHex = customTextColorHex,
+        customAccentColorHex = customAccentColorHex,
+        paperTexture = paperTexture,
+        paperTextureIntensity = paperTextureIntensity,
+        softenImagesInDarkMode = softenImagesInDarkMode,
+        fontId = fontId,
+        fontSizeSp = fontSizeSp,
+        fontWeight = fontWeight,
+        lineHeightMultiplier = lineHeightMultiplier,
+        paragraphSpacingEm = paragraphSpacingEm,
+        letterSpacingEm = letterSpacingEm,
+        firstLineIndentEm = firstLineIndentEm,
+        marginTopDp = marginTopDp,
+        marginBottomDp = marginBottomDp,
+        marginHorizontalDp = marginHorizontalDp,
+        columnGapDp = columnGapDp,
+        justifyText = justifyText,
+        columnMode = columnMode,
+        readingMode = readingMode,
+        pageTurnEffect = pageTurnEffect,
+        showHeader = showHeader,
+        showFooter = showFooter,
+        showClock = showClock,
+        showBattery = showBattery,
+        showChapterTitle = showChapterTitle,
+        showProgress = showProgress,
+        volumeKeyTurnPage = volumeKeyTurnPage,
+        tapZoneScheme = tapZoneScheme,
+        keepScreenOn = keepScreenOn,
+        accentPresetId = accentPresetId,
+        statusBarMode = statusBarMode,
+        extendIntoCutout = extendIntoCutout,
+        glassMode = glassMode,
+        glassBlurDp = glassBlurDp,
+        glassOpacity = glassOpacity,
+        ambientGlowEnabled = ambientGlowEnabled,
+        ambientGlowStrength = ambientGlowStrength,
+        cornerRadiusStyle = cornerRadiusStyle,
+        motionStyle = motionStyle,
+        motionSpeedScale = motionSpeedScale,
+        pressScaleEnabled = pressScaleEnabled,
+        staggerAnimationEnabled = staggerAnimationEnabled,
+        hapticsEnabled = hapticsEnabled,
+        shelfDensity = shelfDensity,
+        showHeroBanner = showHeroBanner,
+        smartCoverFraming = smartCoverFraming,
+        glassLensEnabled = glassLensEnabled,
+        glassLensStrength = glassLensStrength,
+        chineseConvertMode = chineseConvertMode,
+        dailyReadingGoalMinutes = dailyReadingGoalMinutes,
+        lastLightThemeId = lastLightThemeId,
+        lastDarkThemeId = lastDarkThemeId
+    )
+}
+
+@Serializable
+data class SyncedAiMessage(
+    val entityKey: String,
+    val bookSyncKey: String,
+    val topicId: Long,
+    val role: String,
+    val content: String,
+    val reasoning: String = "",
+    val quoteText: String = "",
+    val chapterIndex: Int = 0,
+    val chapterTitle: String = "",
+    val charOffset: Int = 0,
+    val modelLabel: String = "",
+    val createdAt: Long
+)
+
+@Serializable
+data class AiHistoryBundle(
+    val updatedAt: Long = 0L,
+    val messages: List<SyncedAiMessage> = emptyList()
+)
+
+data class SyncConflict(
+    val bookId: String,
+    val syncKey: String,
+    val remoteChapterIndex: Int,
+    val remoteCharOffset: Int,
+    val remoteOverallProgress: Float,
+    val remoteUpdatedAt: Long
+)
+
+data class SyncUiState(
+    val isSyncing: Boolean = false,
+    val statusText: String = "",
+    val lastSyncedAt: Long = 0L,
+    val lastError: String? = null,
+    val activeConflict: SyncConflict? = null
+)
+
+data class CloudRemoteEntry(
+    val name: String,
+    val relativePath: String,
+    val isDir: Boolean,
+    val sizeBytes: Long = 0L,
+    val modifiedAt: Long = 0L,
+    val remoteId: Long = 0L
+)

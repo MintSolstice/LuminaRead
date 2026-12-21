@@ -1,0 +1,47 @@
+[
+  {
+    "id": "lxgw_wenkai",
+    "displayName": "霞鹜文楷",
+    "subtitle": "温润手写楷风 · 轻松久读",
+    "fileName": "lxgw_wenkai.ttf",
+    "sizeBytes": 13949472,
+    "license": "SIL OFL 1.1",
+    "category": "kaiti"
+  },
+  {
+    "id": "noto_serif_sc",
+    "displayName": "思源宋体",
+    "subtitle": "经典出版纸书 · 文学长篇",
+    "fileName": "noto_serif_sc.otf",
+    "sizeBytes": 11625800,
+    "license": "SIL OFL 1.1",
+    "category": "serif"
+  },
+  {
+    "id": "noto_sans_sc",
+    "displayName": "思源黑体",
+    "subtitle": "现代极简无衬线 · 清爽锐利",
+    "fileName": "noto_sans_sc.otf",
+    "sizeBytes": 8331336,
+    "license": "SIL OFL 1.1",
+    "category": "sans"
+  },
+  {
+    "id": "chill_round",
+    "displayName": "寒蝉全圆体",
+    "subtitle": "柔和治愈圆体 · 轻快护眼",
+    "fileName": "chill_round.ttf",
+    "sizeBytes": 4764200,
+    "license": "SIL OFL 1.1",
+    "category": "rounded"
+  },
+  {
+    "id": "lxgw_marker_gothic",
+    "displayName": "霞鹜漫黑",
+    "subtitle": "灵动手绘漫黑 · 轻漫随笔",
+    "fileName": "lxgw_marker_gothic.ttf",
+    "sizeBytes": 3621024,
+    "license": "SIL OFL 1.1",
+    "category": "marker"
+  }
+]

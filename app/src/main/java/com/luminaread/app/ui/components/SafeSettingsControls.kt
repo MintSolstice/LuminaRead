@@ -1,0 +1,234 @@
+package com.luminaread.app.ui.components
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.luminaread.app.ui.theme.LocalReaderPalette
+import kotlinx.coroutines.delay
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * 滚动冷却防误触守卫：滚动中以及惯性停止后的 150ms 内拦截点击，避免划动/刹停时误触开关或主题。
+ */
+@Composable
+fun rememberScrollSettledGuard(listState: LazyListState): () -> Boolean {
+    var isSettled by remember(listState) { mutableStateOf(true) }
+    val scrolling = listState.isScrollInProgress
+    LaunchedEffect(scrolling) {
+        if (scrolling) {
+            isSettled = false
+        } else {
+            delay(150L)
+            isSettled = true
+        }
+    }
+    val currentScrolling by rememberUpdatedState(scrolling)
+    val currentSettled by rememberUpdatedState(isSettled)
+    return remember { { !currentScrolling && currentSettled } }
+}
+
+/**
+ * 滚动安全 + 松手落盘 + 精确步进防误触滑条：
+ * - 拖拽时仅更新本地 draftValue（零 DataStore 写入、零全树重组）；
+ * - 只有明确水平拖动（|dx| > |dy| * 1.35）才会接管手势，竖向滚动完全让给容器滚动；
+ * - 禁止点击轨道瞬移，两侧提供 − / + 步进按钮用于精确调节。
+ */
+@Composable
+fun SafeSettingsSlider(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    step: Float,
+    formatValue: (Float) -> String,
+    canInteract: () -> Boolean = { true },
+    onValueCommit: (Float) -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    val touchSlop = LocalViewConfiguration.current.touchSlop
+    var draftValue by remember(value) { mutableFloatStateOf(value.coerceIn(range.start, range.endInclusive)) }
+    var isDragging by remember { mutableStateOf(false) }
+    var trackWidthPx by remember { mutableIntStateOf(1) }
+    val currentCommit by rememberUpdatedState(onValueCommit)
+
+    val span = (range.endInclusive - range.start).coerceAtLeast(0.0001f)
+    fun snapToStep(raw: Float): Float {
+        val clamped = raw.coerceIn(range.start, range.endInclusive)
+        if (step <= 0f) return clamped
+        val steps = ((clamped - range.start) / step).roundToInt()
+        return (range.start + steps * step).coerceIn(range.start, range.endInclusive)
+    }
+
+    val fraction = ((draftValue - range.start) / span).coerceIn(0f, 1f)
+
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
+            Text(
+                text = formatValue(draftValue),
+                style = MaterialTheme.typography.labelLarge,
+                color = palette.accent,
+                fontWeight = if (isDragging) FontWeight.Bold else FontWeight.Medium
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(palette.surfaceVariant.copy(alpha = 0.72f))
+                    .border(0.5.dp, palette.divider, CircleShape)
+                    .clickable {
+                        if (!canInteract()) return@clickable
+                        val next = snapToStep(draftValue - step)
+                        draftValue = next
+                        currentCommit(next)
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Outlined.Remove, contentDescription = "减少", tint = palette.textPrimary, modifier = Modifier.size(16.dp))
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(30.dp)
+                    .onSizeChanged { trackWidthPx = it.width.coerceAtLeast(1) }
+                    .pointerInput(range, step, touchSlop) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var lockedHorizontal = false
+                            var totalDx = 0f
+                            var totalDy = 0f
+                            var lastX = down.position.x
+                            val startValue = draftValue
+
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    if (lockedHorizontal) {
+                                        isDragging = false
+                                        val finalVal = snapToStep(draftValue)
+                                        draftValue = finalVal
+                                        currentCommit(finalVal)
+                                    }
+                                    break
+                                }
+                                val dx = change.position.x - lastX
+                                val dy = change.position.y - down.position.y
+                                lastX = change.position.x
+                                totalDx += dx
+                                totalDy = dy
+
+                                if (!lockedHorizontal) {
+                                    if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx) * 0.85f) {
+                                        break
+                                    }
+                                    if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy) * 1.35f) {
+                                        lockedHorizontal = true
+                                        isDragging = true
+                                    }
+                                }
+
+                                if (lockedHorizontal) {
+                                    change.consume()
+                                    val deltaRatio = totalDx / trackWidthPx.toFloat()
+                                    draftValue = (startValue + deltaRatio * span).coerceIn(range.start, range.endInclusive)
+                                }
+                            }
+                            if (isDragging) isDragging = false
+                        }
+                    },
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(CircleShape)
+                        .background(palette.divider.copy(alpha = 0.7f))
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fraction)
+                        .height(5.dp)
+                        .clip(CircleShape)
+                        .background(palette.accent)
+                )
+                val thumbSize = if (isDragging) 20.dp else 16.dp
+                Canvas(modifier = Modifier.fillMaxWidth().height(20.dp)) {
+                    val cx = (size.width * fraction).coerceIn(thumbSize.toPx() / 2f, size.width - thumbSize.toPx() / 2f)
+                    drawCircle(
+                        color = palette.accent,
+                        radius = thumbSize.toPx() / 2f,
+                        center = Offset(cx, size.height / 2f)
+                    )
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.85f),
+                        radius = (thumbSize.toPx() / 2f) - 2.dp.toPx(),
+                        center = Offset(cx, size.height / 2f)
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(palette.surfaceVariant.copy(alpha = 0.72f))
+                    .border(0.5.dp, palette.divider, CircleShape)
+                    .clickable {
+                        if (!canInteract()) return@clickable
+                        val next = snapToStep(draftValue + step)
+                        draftValue = next
+                        currentCommit(next)
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Outlined.Add, contentDescription = "增加", tint = palette.textPrimary, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+}

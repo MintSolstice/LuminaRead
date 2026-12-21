@@ -1,0 +1,97 @@
+package com.luminaread.app.data.db
+
+import android.content.Context
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+
+@Database(
+    entities = [
+        BookEntity::class,
+        ChapterCacheEntity::class,
+        BookmarkEntity::class,
+        HighlightEntity::class,
+        ReadingSessionEntity::class,
+        BookSourceEntity::class,
+        AiChatMessageEntity::class,
+        SyncTombstoneEntity::class
+    ],
+    version = 3,
+    exportSchema = true
+)
+abstract class LuminaDatabase : RoomDatabase() {
+    abstract fun bookDao(): BookDao
+    abstract fun chapterCacheDao(): ChapterCacheDao
+    abstract fun bookmarkDao(): BookmarkDao
+    abstract fun highlightDao(): HighlightDao
+    abstract fun readingSessionDao(): ReadingSessionDao
+    abstract fun bookSourceDao(): BookSourceDao
+    abstract fun aiChatDao(): AiChatDao
+    abstract fun syncTombstoneDao(): SyncTombstoneDao
+
+    companion object {
+        const val DATABASE_NAME = "luminaread.db"
+
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `ai_chat_messages` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `bookId` TEXT NOT NULL,
+                        `topicId` INTEGER NOT NULL,
+                        `role` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `reasoning` TEXT NOT NULL,
+                        `quoteText` TEXT NOT NULL,
+                        `chapterIndex` INTEGER NOT NULL,
+                        `chapterTitle` TEXT NOT NULL,
+                        `charOffset` INTEGER NOT NULL,
+                        `modelLabel` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        FOREIGN KEY(`bookId`) REFERENCES `books`(`bookId`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_ai_chat_messages_bookId` ON `ai_chat_messages` (`bookId`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_ai_chat_messages_bookId_topicId` ON `ai_chat_messages` (`bookId`, `topicId`)"
+                )
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `books` ADD COLUMN `syncKey` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_books_syncKey` ON `books` (`syncKey`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `sync_tombstones` (
+                        `entityType` TEXT NOT NULL,
+                        `entityKey` TEXT NOT NULL,
+                        `deletedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`entityType`, `entityKey`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        fun create(context: Context): LuminaDatabase =
+            Room.databaseBuilder(
+                context.applicationContext,
+                LuminaDatabase::class.java,
+                DATABASE_NAME
+            )
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .build()
+    }
+}

@@ -1,0 +1,27 @@
+# Local signing certificates (do not commit)
+keystore/
+*.jks
+*.keystore
+
+# Local build outputs & IDE files
+local.properties
+.gradle/
+.kotlin/
+build/
+app/build/
+.idea/
+*.iml
+*.apk
+*.apk.idsig
+*.aab
+*.hprof
+captures/
+.DS_Store
+Thumbs.db
+
+# Offline dictionary binaries (fonts are intentionally tracked in Git)
+app/src/main/assets/dict/*.db.gz
+app/src/main/assets/dict/*.db
+
+# Auto-fetched native AAR binaries
+app/libs/*.aar

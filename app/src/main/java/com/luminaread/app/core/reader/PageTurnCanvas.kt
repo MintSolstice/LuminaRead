@@ -1,0 +1,918 @@
+package com.luminaread.app.core.reader
+
+import android.graphics.Bitmap
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import com.luminaread.app.core.model.PageModel
+import com.luminaread.app.core.model.TextSelectionRange
+import com.luminaread.app.data.prefs.PageTurnEffect
+import com.luminaread.app.data.prefs.TapZoneScheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.hypot
+
+/**
+ * 纯函数翻页提交判定（便于单元测试）：
+ * - [hasTarget] 为 false 时始终拒绝翻页；
+ * - [velocityPxPerSec] 向右为正、向左为负；换算为同向速度 `signedVelocity`；
+ * - 明显反向拉回（`signedVelocity < -280f`）时取消；
+ * - 同向甩动 `signedVelocity > 360f` 或拖拽幅度 `progress >= 0.12f` 时提交翻页。
+ */
+internal fun shouldCommitPageTurn(
+    progress: Float,
+    velocityPxPerSec: Float,
+    widthPx: Float,
+    isForward: Boolean,
+    hasTarget: Boolean
+): Boolean {
+    if (!hasTarget) return false
+    val signedVelocity = if (isForward) -velocityPxPerSec else velocityPxPerSec
+    if (signedVelocity < -280f) return false
+    if (signedVelocity > 360f) return true
+    val safeProgress = progress.coerceIn(0f, 1f)
+    return safeProgress >= 0.12f
+}
+
+private data class PageBmpKey(
+    val bookId: String,
+    val chapterIndex: Int,
+    val pageIndex: Int,
+    val startCharOffset: Int,
+    val styleHash: Int
+)
+
+private fun PageModel.toBmpKey(bookId: String, styleHash: Int): PageBmpKey =
+    PageBmpKey(bookId, chapterIndex, pageIndex, startCharOffset, styleHash)
+
+private enum class DragAxis {
+    NONE,
+    HORIZONTAL,
+    VERTICAL_GUIDE,
+    PINCH,
+    SELECT_DRAG,
+    HANDLE_START,
+    HANDLE_END
+}
+
+private enum class TapAction {
+    PREV,
+    CENTER,
+    NEXT
+}
+
+private fun resolveTapAction(relX: Float, scheme: TapZoneScheme): TapAction = when (scheme) {
+    TapZoneScheme.STANDARD_THREE_COL -> when {
+        relX < 0.30f -> TapAction.PREV
+        relX > 0.70f -> TapAction.NEXT
+        else -> TapAction.CENTER
+    }
+
+    TapZoneScheme.LEFT_HAND -> when {
+        relX < 0.36f -> TapAction.NEXT
+        relX > 0.72f -> TapAction.PREV
+        else -> TapAction.CENTER
+    }
+
+    TapZoneScheme.RIGHT_HAND -> when {
+        relX < 0.24f -> TapAction.PREV
+        relX > 0.56f -> TapAction.NEXT
+        else -> TapAction.CENTER
+    }
+
+    TapZoneScheme.EDGE_ONLY -> when {
+        relX < 0.16f -> TapAction.PREV
+        relX > 0.84f -> TapAction.NEXT
+        else -> TapAction.CENTER
+    }
+}
+
+/**
+ * 120Hz 零颤抖原生翻页画布（v0.5.0 性能优化）：
+ * - 原地复用 Bitmap + `bmpRenderVersion` 强制同帧刷新，解决改主题/纸纹不重绘；
+ * - 单协程 `Dispatchers.Default` 串行先渲染 `currBmp` 立即可见上屏，再后台预渲染 `prevBmp`/`nextBmp`；
+ * - 完整补齐 `styleHash` / `neighborStyleHash`（主题/强调色/次要色/自定义背景/页眉页脚开关全量感知）；
+ * - 双栏实体书 180° 中缝轴线 3D 翻页、横竖屏尺寸强校验、TTS 句高亮与双指捏合调字号。
+ */
+@Composable
+fun PageTurnCanvas(
+    currentPage: PageModel,
+    prevPage: PageModel?,
+    nextPage: PageModel?,
+    spec: LayoutSpec,
+    renderer: PageCanvasRenderer,
+    effect: PageTurnEffect,
+    tapZoneScheme: TapZoneScheme = TapZoneScheme.STANDARD_THREE_COL,
+    bookTitle: String = "",
+    batteryPercent: Int? = null,
+    totalPagesInChapter: Int = 1,
+    highlights: List<PageHighlightOverlay> = emptyList(),
+    selection: TextSelectionRange? = null,
+    focusGuideEnabled: Boolean = false,
+    autoReadProgress: Float? = null,
+    ttsHighlightRange: IntRange? = null,
+    onPinchFontScale: ((scaleFactor: Float) -> Unit)? = null,
+    bookId: String = "",
+    onNextPage: () -> Unit,
+    onPrevPage: () -> Unit,
+    onCenterTap: () -> Unit,
+    onLongPressWord: (x: Float, y: Float, page: PageModel) -> Unit = { _, _, _ -> },
+    layoutEngine: PageLayoutEngine? = null,
+    onSelectionRangeChanged: ((startOffset: Int, endOffset: Int, anchorX: Float, anchorY: Float) -> Unit)? = null,
+    onSelectionDraggingChanged: ((Boolean) -> Unit)? = null,
+    onClearSelection: (() -> Unit)? = null,
+    ttsTapToJumpEnabled: Boolean = false,
+    onTapCharOffsetForTts: ((Int) -> Unit)? = null,
+    onInteraction: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val scope = rememberCoroutineScope()
+    val turnRenderer = remember { PageTurnRenderer() }
+    val selOverlayPaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.FILL
+        }
+    }
+    val selHandlePaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.FILL
+        }
+    }
+
+    // 同步状态机，保证 120Hz 拖拽零协程争抢
+    var visualProgress by remember { mutableFloatStateOf(0f) }
+    var isForward by remember { mutableStateOf(true) }
+    var touchY by remember { mutableFloatStateOf(-1f) }
+    var guideCenterY by remember { mutableFloatStateOf(0.46f) }
+    // 每次原地重绘 Bitmap 或轮换晋升后自增，强制 Compose 同帧刷新 Canvas
+    var bmpRenderVersion by remember { mutableIntStateOf(0) }
+
+    var animJob by remember { mutableStateOf<Job?>(null) }
+    var pendingCommitDirection by remember { mutableStateOf<Boolean?>(null) }
+
+    var currBmp by remember { mutableStateOf<Bitmap?>(null) }
+    var transitionPrevBmp by remember { mutableStateOf<Bitmap?>(null) }
+    val crossfadeAlpha = remember { Animatable(1f) }
+    val crossfadePaint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
+    var prevBmp by remember { mutableStateOf<Bitmap?>(null) }
+    var nextBmp by remember { mutableStateOf<Bitmap?>(null) }
+    var spareBmp by remember { mutableStateOf<Bitmap?>(null) }
+    var currKey by remember { mutableStateOf<PageBmpKey?>(null) }
+    var prevKey by remember { mutableStateOf<PageBmpKey?>(null) }
+    var nextKey by remember { mutableStateOf<PageBmpKey?>(null) }
+
+    val latestCurrent by rememberUpdatedState(currentPage)
+    val latestPrev by rememberUpdatedState(prevPage)
+    val latestNext by rememberUpdatedState(nextPage)
+    val latestSpec by rememberUpdatedState(spec)
+    val latestEffect by rememberUpdatedState(effect)
+    val latestScheme by rememberUpdatedState(tapZoneScheme)
+    val latestFocusGuide by rememberUpdatedState(focusGuideEnabled)
+    val latestSelection by rememberUpdatedState(selection)
+    val latestLayoutEngine by rememberUpdatedState(layoutEngine)
+    val latestOnSelectionRangeChanged by rememberUpdatedState(onSelectionRangeChanged)
+    val latestOnSelectionDraggingChanged by rememberUpdatedState(onSelectionDraggingChanged)
+    val latestOnClearSelection by rememberUpdatedState(onClearSelection)
+    val latestTtsTapToJump by rememberUpdatedState(ttsTapToJumpEnabled)
+    val latestOnTapCharOffsetForTts by rememberUpdatedState(onTapCharOffsetForTts)
+    val latestOnPinchFontScale by rememberUpdatedState(onPinchFontScale)
+    val latestOnNext by rememberUpdatedState(onNextPage)
+    val latestOnPrev by rememberUpdatedState(onPrevPage)
+    val latestOnCenter by rememberUpdatedState(onCenterTap)
+    val latestOnLongPress by rememberUpdatedState(onLongPressWord)
+    val latestOnInteraction by rememberUpdatedState(onInteraction)
+
+    val selectionGeometry = remember(currentPage, selection, spec, layoutEngine) {
+        if (selection != null && layoutEngine != null && selection.chapterIndex == currentPage.chapterIndex) {
+            layoutEngine.computeSelectionGeometry(currentPage, selection, spec)
+        } else {
+            null
+        }
+    }
+    val latestSelectionGeometry by rememberUpdatedState(selectionGeometry)
+
+    val neighborStyleHash = remember(
+        spec.cacheKeySignature(),
+        spec.backgroundColor,
+        spec.textColor,
+        spec.secondaryColor,
+        spec.accentColor,
+        spec.config.paperTexture,
+        spec.config.paperTextureIntensity,
+        spec.config.customBackgroundUri,
+        spec.config.softenImagesInDarkMode,
+        spec.config.showClock,
+        spec.config.showBattery,
+        spec.config.showProgress,
+        spec.config.showChapterTitle,
+        highlights,
+        batteryPercent,
+        totalPagesInChapter,
+        bookTitle
+    ) {
+        var h = spec.cacheKeySignature().hashCode()
+        h = 31 * h + spec.backgroundColor
+        h = 31 * h + spec.textColor
+        h = 31 * h + spec.secondaryColor
+        h = 31 * h + spec.accentColor
+        h = 31 * h + spec.config.paperTexture.hashCode()
+        h = 31 * h + spec.config.paperTextureIntensity.toBits()
+        h = 31 * h + (spec.config.customBackgroundUri?.hashCode() ?: 0)
+        h = 31 * h + spec.config.softenImagesInDarkMode.hashCode()
+        h = 31 * h + spec.config.showClock.hashCode()
+        h = 31 * h + spec.config.showBattery.hashCode()
+        h = 31 * h + spec.config.showProgress.hashCode()
+        h = 31 * h + spec.config.showChapterTitle.hashCode()
+        h = 31 * h + highlights.hashCode()
+        h = 31 * h + (batteryPercent ?: -1)
+        h = 31 * h + totalPagesInChapter
+        h = 31 * h + bookTitle.hashCode()
+        h
+    }
+
+    // 选区走独立轻量叠层绘制（零 16MB 位图重绘），仅 ttsHighlightRange 变化时刷新底图
+    val styleHash = remember(neighborStyleHash, ttsHighlightRange) {
+        var h = neighborStyleHash
+        h = 31 * h + (ttsHighlightRange?.hashCode() ?: 0)
+        h
+    }
+
+    // 单协程串行后台渲染：优先 currBmp 立即上屏刷新，再异步预渲染 prevBmp / nextBmp（零并发竞争）
+    LaunchedEffect(
+        bookId,
+        currentPage.chapterIndex,
+        currentPage.pageIndex,
+        currentPage.startCharOffset,
+        prevPage?.chapterIndex,
+        prevPage?.pageIndex,
+        prevPage?.startCharOffset,
+        nextPage?.chapterIndex,
+        nextPage?.pageIndex,
+        nextPage?.startCharOffset,
+        styleHash,
+        neighborStyleHash
+    ) {
+        if (spec.widthPx <= 0 || spec.heightPx <= 0) return@LaunchedEffect
+
+        // 切书隔离：一旦 bookId 变更立即清空上一本书的 Bitmap 与 Key
+        if (currKey?.bookId != bookId || prevKey?.bookId != bookId || nextKey?.bookId != bookId) {
+            if (currKey?.bookId != bookId) {
+                currBmp = null
+                currKey = null
+                transitionPrevBmp = null
+            }
+            if (prevKey?.bookId != bookId) {
+                prevBmp = null
+                prevKey = null
+            }
+            if (nextKey?.bookId != bookId) {
+                nextBmp = null
+                nextKey = null
+            }
+            bmpRenderVersion++
+        }
+
+        // 1. 当前页优先
+        val wantedCurrKey = currentPage.toBmpKey(bookId, styleHash)
+        val wantedCurrNeighborKey = currentPage.toBmpKey(bookId, neighborStyleHash)
+        val existingCurr = currBmp
+        val needsCurr = existingCurr == null || existingCurr.isRecycled ||
+            existingCurr.width != spec.widthPx || existingCurr.height != spec.heightPx ||
+            (currKey != wantedCurrKey && !(ttsHighlightRange == null && currKey == wantedCurrNeighborKey))
+
+        if (needsCurr) {
+            val reusable = spareBmp?.takeIf { !it.isRecycled && it.width == spec.widthPx && it.height == spec.heightPx && it !== currBmp && it !== prevBmp && it !== nextBmp }
+            if (reusable != null) spareBmp = null
+            // 双缓冲：后台渲染新 Bitmap（优先复用 detached spare，压低 GC 抖动）
+            val renderedCurr = withContext(Dispatchers.Default) {
+                renderer.renderPageInto(
+                    target = reusable,
+                    page = currentPage,
+                    spec = spec,
+                    bookTitle = bookTitle,
+                    batteryPercent = batteryPercent,
+                    totalPagesInChapter = totalPagesInChapter,
+                    highlights = highlights,
+                    selection = null,
+                    ttsHighlightRange = ttsHighlightRange
+                )
+            }
+            ensureActive()
+            val prevSnapshot = existingCurr?.takeIf {
+                !it.isRecycled && (it.width != renderedCurr.width || it.height != renderedCurr.height)
+            }
+            if (prevSnapshot != null) {
+                transitionPrevBmp = prevSnapshot
+                currBmp = renderedCurr
+                currKey = wantedCurrKey
+                bmpRenderVersion++
+                scope.launch {
+                    crossfadeAlpha.snapTo(0f)
+                    crossfadeAlpha.animateTo(1f, tween(durationMillis = 150, easing = FastOutSlowInEasing))
+                    transitionPrevBmp = null
+                }
+            } else {
+                currBmp = renderedCurr
+                currKey = wantedCurrKey
+                bmpRenderVersion++
+            }
+        }
+
+        // 2. 上一页异步预渲染
+        val pPage = prevPage
+        if (pPage != null) {
+            val wantedPrevKey = pPage.toBmpKey(bookId, neighborStyleHash)
+            val existingPrev = prevBmp
+            val needsPrev = existingPrev == null || existingPrev.isRecycled ||
+                existingPrev.width != spec.widthPx || existingPrev.height != spec.heightPx ||
+                prevKey != wantedPrevKey
+            if (needsPrev) {
+                val reusable = spareBmp?.takeIf { !it.isRecycled && it.width == spec.widthPx && it.height == spec.heightPx && it !== currBmp && it !== prevBmp && it !== nextBmp }
+                if (reusable != null) spareBmp = null
+                val renderedPrev = withContext(Dispatchers.Default) {
+                    renderer.renderPageInto(
+                        target = reusable,
+                        page = pPage,
+                        spec = spec,
+                        bookTitle = bookTitle,
+                        batteryPercent = batteryPercent,
+                        totalPagesInChapter = totalPagesInChapter,
+                        highlights = highlights,
+                        selection = null
+                    )
+                }
+                ensureActive()
+                prevBmp = renderedPrev
+                prevKey = wantedPrevKey
+                bmpRenderVersion++
+            }
+        } else {
+            prevKey = null
+        }
+
+        // 3. 下一页异步预渲染
+        val nPage = nextPage
+        if (nPage != null) {
+            val wantedNextKey = nPage.toBmpKey(bookId, neighborStyleHash)
+            val existingNext = nextBmp
+            val needsNext = existingNext == null || existingNext.isRecycled ||
+                existingNext.width != spec.widthPx || existingNext.height != spec.heightPx ||
+                nextKey != wantedNextKey
+            if (needsNext) {
+                val reusable = spareBmp?.takeIf { !it.isRecycled && it.width == spec.widthPx && it.height == spec.heightPx && it !== currBmp && it !== prevBmp && it !== nextBmp }
+                if (reusable != null) spareBmp = null
+                val renderedNext = withContext(Dispatchers.Default) {
+                    renderer.renderPageInto(
+                        target = reusable,
+                        page = nPage,
+                        spec = spec,
+                        bookTitle = bookTitle,
+                        batteryPercent = batteryPercent,
+                        totalPagesInChapter = totalPagesInChapter,
+                        highlights = highlights,
+                        selection = null
+                    )
+                }
+                ensureActive()
+                nextBmp = renderedNext
+                nextKey = wantedNextKey
+                bmpRenderVersion++
+            }
+        } else {
+            nextKey = null
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            animJob?.cancel()
+            val pool = linkedSetOf<Bitmap>()
+            currBmp?.let(pool::add)
+            prevBmp?.let(pool::add)
+            nextBmp?.let(pool::add)
+            spareBmp?.let(pool::add)
+            pool.forEach { if (!it.isRecycled) it.recycle() }
+            currBmp = null
+            prevBmp = null
+            nextBmp = null
+            spareBmp = null
+            currKey = null
+            prevKey = null
+            nextKey = null
+        }
+    }
+
+    /**
+     * 0 闪烁瞬时 Bitmap 晋升 + 归零进度 + 递增版本号 + 提交页码回调。
+     */
+    fun promoteAndCommit(forward: Boolean) {
+        val target = if (forward) nextBmp else prevBmp
+        val targetKey = if (forward) nextKey else prevKey
+        val oldCurr = currBmp
+        val oldCurrKey = currKey
+
+        if (target != null && !target.isRecycled) {
+            currBmp = target
+            currKey = targetKey
+            if (forward) {
+                if (prevBmp != null && prevBmp !== target && prevBmp !== oldCurr) spareBmp = prevBmp
+                prevBmp = oldCurr
+                prevKey = oldCurrKey
+                nextBmp = null
+                nextKey = null
+            } else {
+                if (nextBmp != null && nextBmp !== target && nextBmp !== oldCurr) spareBmp = nextBmp
+                nextBmp = oldCurr
+                nextKey = oldCurrKey
+                prevBmp = null
+                prevKey = null
+            }
+        }
+        visualProgress = 0f
+        pendingCommitDirection = null
+        bmpRenderVersion++
+        if (forward) latestOnNext() else latestOnPrev()
+    }
+
+    fun settleActiveAnimationImmediately() {
+        val job = animJob
+        if (job != null && job.isActive) {
+            job.cancel()
+            animJob = null
+            val commitDir = pendingCommitDirection
+            if (commitDir != null) {
+                promoteAndCommit(commitDir)
+            } else {
+                visualProgress = 0f
+            }
+        }
+    }
+
+    fun animateTo(
+        from: Float,
+        to: Float,
+        durationMs: Int,
+        commitOnEnd: Boolean,
+        forward: Boolean
+    ) {
+        animJob?.cancel()
+        pendingCommitDirection = if (commitOnEnd) forward else null
+        isForward = forward
+
+        if (durationMs <= 0 || abs(to - from) < 0.002f) {
+            if (commitOnEnd) {
+                promoteAndCommit(forward)
+            } else {
+                visualProgress = to
+                pendingCommitDirection = null
+            }
+            return
+        }
+
+        animJob = scope.launch {
+            val startNanos = withFrameNanos { it }
+            val durationNanos = durationMs.toLong() * 1_000_000L
+            var done = false
+            while (!done) {
+                val frameNanos = withFrameNanos { it }
+                val rawT = ((frameNanos - startNanos).toFloat() / durationNanos.toFloat()).coerceIn(0f, 1f)
+                val eased = FastOutSlowInEasing.transform(rawT)
+                visualProgress = from + (to - from) * eased
+                if (rawT >= 1f) done = true
+            }
+            animJob = null
+            if (commitOnEnd) {
+                promoteAndCommit(forward)
+            } else {
+                visualProgress = to
+                pendingCommitDirection = null
+            }
+        }
+    }
+
+    fun triggerTurn(forward: Boolean, startY: Float) {
+        settleActiveAnimationImmediately()
+        val hasTarget = if (forward) latestNext != null else latestPrev != null
+        if (!hasTarget) {
+            if (forward) latestOnNext() else latestOnPrev()
+            return
+        }
+        latestOnInteraction()
+        if (latestEffect == PageTurnEffect.NONE) {
+            promoteAndCommit(forward)
+            return
+        }
+        touchY = startY
+        isForward = forward
+        animateTo(from = 0f, to = 1f, durationMs = 240, commitOnEnd = true, forward = forward)
+    }
+
+    val isDarkBg = remember(spec.backgroundColor) { PageCanvasRenderer.isDarkColor(spec.backgroundColor) }
+
+    Canvas(
+        modifier = modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                val touchSlop = viewConfiguration.touchSlop
+                val longPressMs = viewConfiguration.longPressTimeoutMillis
+
+                awaitPointerEventScope {
+                    while (true) {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        settleActiveAnimationImmediately()
+                        latestOnInteraction()
+
+                        val pointerId = down.id
+                        val downPos = down.position
+                        val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                        val heightPx = size.height.toFloat().coerceAtLeast(1f)
+                        val velocityTracker = VelocityTracker()
+                        velocityTracker.addPosition(down.uptimeMillis, downPos)
+
+                        var axis = DragAxis.NONE
+                        var longPressTriggered = false
+                        var selectAnchorOffset = -1
+                        var accumDx = 0f
+                        var accumDy = 0f
+                        var localForward = true
+                        val startedInBottomEdge = downPos.y >= heightPx - 28f * latestSpec.density
+                        var ignoredSystemSwipe = false
+                        touchY = downPos.y
+
+                        // 优先检测是否按住了选区首尾水滴手柄（扩大触控热区至 42dp，拖动期间通知隐藏悬浮条）
+                        val handleRadiusPx = 42f * latestSpec.density
+                        val activeSel = latestSelection
+                        val activeGeom = latestSelectionGeometry
+                        if (activeSel != null && activeGeom != null) {
+                            val sh = activeGeom.startHandle
+                            val eh = activeGeom.endHandle
+                            when {
+                                sh != null && hypot(downPos.x - sh.x, downPos.y - (sh.y + 11f * latestSpec.density)) <= handleRadiusPx -> {
+                                    axis = DragAxis.HANDLE_START
+                                    selectAnchorOffset = activeSel.endOffset
+                                    latestOnSelectionDraggingChanged?.invoke(true)
+                                }
+                                eh != null && hypot(downPos.x - eh.x, downPos.y - (eh.y + 11f * latestSpec.density)) <= handleRadiusPx -> {
+                                    axis = DragAxis.HANDLE_END
+                                    selectAnchorOffset = activeSel.startOffset
+                                    latestOnSelectionDraggingChanged?.invoke(true)
+                                }
+                            }
+                        }
+
+                        val longPressJob = if (axis == DragAxis.NONE && activeSel == null) {
+                            scope.launch {
+                                delay(longPressMs)
+                                if (axis == DragAxis.NONE) {
+                                    longPressTriggered = true
+                                    axis = DragAxis.SELECT_DRAG
+                                    latestOnSelectionDraggingChanged?.invoke(true)
+                                    val eng = latestLayoutEngine
+                                    if (eng != null) {
+                                        val hit = eng.hitTestWord(latestCurrent, downPos.x, downPos.y, latestSpec)
+                                        if (hit != null) {
+                                            selectAnchorOffset = hit.startOffset
+                                        } else {
+                                            selectAnchorOffset = eng.hitTestCharOffset(latestCurrent, downPos.x, downPos.y, latestSpec) ?: -1
+                                        }
+                                    }
+                                    latestOnLongPress(downPos.x, downPos.y, latestCurrent)
+                                }
+                            }
+                        } else null
+
+                        var pointerUp = false
+                        var prevPinchSpan = 0f
+                        while (!pointerUp) {
+                            val event = awaitPointerEvent()
+                            val pressedChanges = event.changes.filter { it.pressed }
+
+                            // 拖动首尾水滴手柄 / 长按后直接跨行划选
+                            if (axis == DragAxis.HANDLE_START || axis == DragAxis.HANDLE_END || axis == DragAxis.SELECT_DRAG) {
+                                val ch = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                if (!ch.pressed) {
+                                    pointerUp = true
+                                    ch.consume()
+                                    break
+                                }
+                                ch.consume()
+                                val eng = latestLayoutEngine
+                                val cb = latestOnSelectionRangeChanged
+                                if (eng != null && cb != null && selectAnchorOffset >= 0) {
+                                    val adjY = if (axis == DragAxis.HANDLE_START || axis == DragAxis.HANDLE_END) {
+                                        ch.position.y - 18f * latestSpec.density
+                                    } else {
+                                        ch.position.y
+                                    }
+                                    val hitOff = eng.hitTestCharOffset(latestCurrent, ch.position.x, adjY, latestSpec)
+                                    if (hitOff != null && hitOff != selectAnchorOffset) {
+                                        cb(selectAnchorOffset, hitOff, ch.position.x, adjY)
+                                    }
+                                }
+                                continue
+                            }
+
+                            // 双指及以上捏合实时调字号（与单指翻页彻底互斥不冲突）
+                            if (pressedChanges.size >= 2) {
+                                longPressJob?.cancel()
+                                if (axis != DragAxis.PINCH) {
+                                    axis = DragAxis.PINCH
+                                    visualProgress = 0f
+                                    prevPinchSpan = 0f
+                                }
+                                val p0 = pressedChanges[0].position
+                                val p1 = pressedChanges[1].position
+                                val span = hypot(p1.x - p0.x, p1.y - p0.y)
+                                if (prevPinchSpan > 10f && span > 10f) {
+                                    val ratio = (span / prevPinchSpan).coerceIn(0.85f, 1.18f)
+                                    if (abs(ratio - 1f) > 0.008f) {
+                                        latestOnPinchFontScale?.invoke(ratio)
+                                    }
+                                }
+                                prevPinchSpan = span
+                                pressedChanges.forEach { it.consume() }
+                                continue
+                            }
+
+                            if (axis == DragAxis.PINCH) {
+                                if (pressedChanges.isEmpty()) {
+                                    pointerUp = true
+                                    event.changes.forEach { it.consume() }
+                                    break
+                                }
+                                pressedChanges.forEach { it.consume() }
+                                continue
+                            }
+
+                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                            if (!change.pressed) {
+                                pointerUp = true
+                                change.consume()
+                                break
+                            }
+
+                            val delta = change.positionChange()
+                            accumDx += delta.x
+                            accumDy += delta.y
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            touchY = change.position.y
+
+                            if (longPressTriggered) {
+                                change.consume()
+                                continue
+                            }
+
+                            if (axis == DragAxis.NONE) {
+                                val absX = abs(accumDx)
+                                val absY = abs(accumDy)
+                                if (startedInBottomEdge && accumDy < -touchSlop && absY > absX) {
+                                    // 放行底部系统上滑回桌面手势，不消费事件、不触发翻页或点击
+                                    longPressJob?.cancel()
+                                    ignoredSystemSwipe = true
+                                    continue
+                                }
+                                if (ignoredSystemSwipe) {
+                                    continue
+                                }
+                                if (absX > touchSlop && absX > absY * 1.15f) {
+                                    longPressJob?.cancel()
+                                    if (activeSel != null) {
+                                        // 已有选区时阻止误翻页
+                                        change.consume()
+                                        continue
+                                    }
+                                    axis = DragAxis.HORIZONTAL
+                                    localForward = accumDx < 0f
+                                    isForward = localForward
+                                    change.consume()
+                                } else if (latestFocusGuide && absY > touchSlop && absY > absX * 1.2f) {
+                                    longPressJob?.cancel()
+                                    axis = DragAxis.VERTICAL_GUIDE
+                                    change.consume()
+                                }
+                            } else if (axis == DragAxis.HORIZONTAL) {
+                                change.consume()
+                                localForward = accumDx < 0f
+                                isForward = localForward
+                                val hasTarget = if (localForward) latestNext != null else latestPrev != null
+                                val rawProgress = (abs(accumDx) / widthPx).coerceIn(0f, 1f)
+                                visualProgress = if (hasTarget) {
+                                    rawProgress
+                                } else {
+                                    (rawProgress * 0.14f).coerceIn(0f, 0.08f)
+                                }
+                            } else if (axis == DragAxis.VERTICAL_GUIDE) {
+                                change.consume()
+                                guideCenterY = (change.position.y / heightPx).coerceIn(0.15f, 0.85f)
+                            }
+                        }
+
+                        longPressJob?.cancel()
+
+                        if (longPressTriggered || axis == DragAxis.HANDLE_START || axis == DragAxis.HANDLE_END || axis == DragAxis.SELECT_DRAG) {
+                            latestOnSelectionDraggingChanged?.invoke(false)
+                            continue
+                        }
+
+                        when (axis) {
+                            DragAxis.NONE -> {
+                                if (ignoredSystemSwipe) {
+                                    // System bottom swipe already handled; do not tap/turn page.
+                                } else if (activeSel != null) {
+                                    latestOnClearSelection?.invoke()
+                                } else if (latestTtsTapToJump && latestOnTapCharOffsetForTts != null) {
+                                    val eng = latestLayoutEngine
+                                    val wordHit = eng?.hitTestWord(latestCurrent, downPos.x, downPos.y, latestSpec)?.startOffset
+                                    val fallbackHit = if (
+                                        wordHit == null &&
+                                        downPos.y in latestSpec.contentTopPx..(latestSpec.contentTopPx + latestSpec.contentHeightPx)
+                                    ) {
+                                        eng?.hitTestCharOffset(latestCurrent, downPos.x, downPos.y, latestSpec)
+                                    } else null
+                                    val targetOffset = wordHit ?: fallbackHit
+                                    if (targetOffset != null) {
+                                        latestOnTapCharOffsetForTts?.invoke(targetOffset)
+                                    } else {
+                                        latestOnCenter()
+                                    }
+                                } else {
+                                    val relX = (downPos.x / widthPx).coerceIn(0f, 1f)
+                                    when (resolveTapAction(relX, latestScheme)) {
+                                        TapAction.PREV -> triggerTurn(forward = false, startY = downPos.y)
+                                        TapAction.NEXT -> triggerTurn(forward = true, startY = downPos.y)
+                                        TapAction.CENTER -> latestOnCenter()
+                                    }
+                                }
+                            }
+
+                            DragAxis.VERTICAL_GUIDE, DragAxis.PINCH, DragAxis.SELECT_DRAG, DragAxis.HANDLE_START, DragAxis.HANDLE_END -> Unit
+
+                            DragAxis.HORIZONTAL -> {
+                                val velocityX = velocityTracker.calculateVelocity().x
+                                val hasTarget = if (localForward) latestNext != null else latestPrev != null
+                                val curProgress = visualProgress
+                                val commit = shouldCommitPageTurn(
+                                    progress = curProgress,
+                                    velocityPxPerSec = velocityX,
+                                    widthPx = widthPx,
+                                    isForward = localForward,
+                                    hasTarget = hasTarget
+                                )
+
+                                if (latestEffect == PageTurnEffect.NONE) {
+                                    if (commit) promoteAndCommit(localForward) else visualProgress = 0f
+                                } else if (commit) {
+                                    val remain = (1f - curProgress).coerceIn(0f, 1f)
+                                    val dur = (remain * 230f).toInt().coerceIn(85, 220)
+                                    animateTo(
+                                        from = curProgress,
+                                        to = 1f,
+                                        durationMs = dur,
+                                        commitOnEnd = true,
+                                        forward = localForward
+                                    )
+                                } else {
+                                    val dur = (curProgress * 190f).toInt().coerceIn(70, 175)
+                                    animateTo(
+                                        from = curProgress,
+                                        to = 0f,
+                                        durationMs = dur,
+                                        commitOnEnd = false,
+                                        forward = localForward
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+    ) {
+        // 读取 bmpRenderVersion，保证原地复用 Bitmap 更新后 Compose 必定同帧重绘
+        @Suppress("UNUSED_VARIABLE")
+        val frameVer = bmpRenderVersion
+
+        drawIntoCanvas { composeCanvas ->
+            val nativeCanvas = composeCanvas.nativeCanvas
+            val canvasW = size.width.toInt()
+            val canvasH = size.height.toInt()
+            val cBmp = currBmp
+
+            // 尺寸变更过渡期间 1:1 原比例保留旧页（不刷全白、不拉伸文本），彻底消除分屏开合闪白
+            if (cBmp == null || cBmp.isRecycled) {
+                nativeCanvas.drawColor(spec.backgroundColor)
+                return@drawIntoCanvas
+            }
+            if (cBmp.width != canvasW || cBmp.height != canvasH) {
+                nativeCanvas.drawColor(spec.backgroundColor)
+                nativeCanvas.drawBitmap(cBmp, 0f, 0f, null)
+                return@drawIntoCanvas
+            }
+
+            val fadePrev = transitionPrevBmp
+            val fadeAlpha = crossfadeAlpha.value
+            if (fadePrev != null && !fadePrev.isRecycled && fadeAlpha < 0.99f && visualProgress < 0.005f) {
+                nativeCanvas.drawColor(spec.backgroundColor)
+                nativeCanvas.drawBitmap(fadePrev, 0f, 0f, null)
+                crossfadePaint.alpha = (fadeAlpha * 255f).toInt().coerceIn(0, 255)
+                nativeCanvas.drawBitmap(cBmp, 0f, 0f, crossfadePaint)
+                return@drawIntoCanvas
+            }
+
+            val rawTargetBmp = if (isForward) nextBmp else prevBmp
+            val safeTargetBmp = rawTargetBmp?.takeIf { !it.isRecycled && it.width == canvasW && it.height == canvasH }
+            turnRenderer.drawTransition(
+                canvas = nativeCanvas,
+                width = size.width,
+                height = size.height,
+                currentBitmap = cBmp,
+                targetBitmap = safeTargetBmp,
+                effect = effect,
+                progress = visualProgress,
+                isForward = isForward,
+                touchY = touchY,
+                paperColor = spec.backgroundColor,
+                isDualColumn = currentPage.isDualColumn,
+                density = spec.density
+            )
+
+            if (focusGuideEnabled) {
+                turnRenderer.drawFocusGuide(
+                    canvas = nativeCanvas,
+                    width = size.width,
+                    height = size.height,
+                    centerYFraction = guideCenterY,
+                    isDark = isDarkBg
+                )
+            }
+
+            if (autoReadProgress != null) {
+                turnRenderer.drawAutoReadProgress(
+                    canvas = nativeCanvas,
+                    width = size.width,
+                    height = size.height,
+                    progress = autoReadProgress,
+                    accentColor = spec.accentColor,
+                    density = spec.density
+                )
+            }
+
+            // 120Hz 独立轻量选区叠层 + 首尾可拖动水滴手柄（拖动零位图重绘、零 Paint 分配）
+            val geom = selectionGeometry
+            if (geom != null && visualProgress < 0.005f && geom.rects.isNotEmpty()) {
+                selOverlayPaint.color = (spec.accentColor and 0x00FFFFFF) or (88 shl 24)
+                val rPx = 3f * spec.density
+                for (rect in geom.rects) {
+                    nativeCanvas.drawRoundRect(rect, rPx, rPx, selOverlayPaint)
+                }
+                selHandlePaint.color = spec.accentColor
+                val stemW = 2.6f * spec.density
+                val dotR = 9.5f * spec.density
+                val innerR = 3.8f * spec.density
+                geom.startHandle?.let { pt ->
+                    val topY = geom.rects.first().top
+                    nativeCanvas.drawRect(pt.x - stemW / 2f, topY, pt.x + stemW / 2f, pt.y + dotR, selHandlePaint)
+                    selHandlePaint.color = spec.accentColor
+                    nativeCanvas.drawCircle(pt.x, pt.y + dotR, dotR, selHandlePaint)
+                    selHandlePaint.color = android.graphics.Color.WHITE
+                    nativeCanvas.drawCircle(pt.x, pt.y + dotR, innerR, selHandlePaint)
+                    selHandlePaint.color = spec.accentColor
+                }
+                geom.endHandle?.let { pt ->
+                    val topY = geom.rects.last().top
+                    nativeCanvas.drawRect(pt.x - stemW / 2f, topY, pt.x + stemW / 2f, pt.y + dotR, selHandlePaint)
+                    selHandlePaint.color = spec.accentColor
+                    nativeCanvas.drawCircle(pt.x, pt.y + dotR, dotR, selHandlePaint)
+                    selHandlePaint.color = android.graphics.Color.WHITE
+                    nativeCanvas.drawCircle(pt.x, pt.y + dotR, innerR, selHandlePaint)
+                    selHandlePaint.color = spec.accentColor
+                }
+            }
+        }
+    }
+}

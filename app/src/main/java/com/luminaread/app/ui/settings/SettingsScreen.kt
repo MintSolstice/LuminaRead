@@ -1,0 +1,2104 @@
+package com.luminaread.app.ui.settings
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Animation
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BlurOn
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CleaningServices
+import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.FontDownload
+import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.luminaread.app.BuildConfig
+import com.luminaread.app.LuminaApp
+import com.luminaread.app.core.ai.AiProfileCodec
+import com.luminaread.app.core.ai.AiProviderProfile
+import com.luminaread.app.core.epub.ImportDiagnostics
+import com.luminaread.app.core.epub.ImportLogEntry
+import com.luminaread.app.core.model.DictLookupResult
+import com.luminaread.app.core.tts.ExternalTtsPresetTemplate
+import com.luminaread.app.core.tts.SystemTtsEngineInfo
+import com.luminaread.app.core.tts.SystemTtsVoiceInfo
+import com.luminaread.app.core.tts.TtsPlaybackManager
+import com.luminaread.app.core.update.AppReleaseInfo
+import com.luminaread.app.core.update.UpdateCheckResult
+import com.luminaread.app.data.prefs.ChineseConvertMode
+import com.luminaread.app.data.prefs.ColumnMode
+import com.luminaread.app.data.prefs.CornerRadiusStyle
+import com.luminaread.app.data.prefs.CustomFontEntry
+import com.luminaread.app.data.prefs.GlassMode
+import com.luminaread.app.data.prefs.MotionStyle
+import com.luminaread.app.data.prefs.PageTurnEffect
+import com.luminaread.app.data.prefs.PaperTextureType
+import com.luminaread.app.data.prefs.ReaderConfig
+import com.luminaread.app.data.prefs.ReaderPreferencesState
+import com.luminaread.app.data.prefs.ReadingMode
+import com.luminaread.app.data.prefs.ShelfDensity
+import com.luminaread.app.data.prefs.StatusBarMode
+import com.luminaread.app.data.prefs.TapZoneScheme
+import com.luminaread.app.data.prefs.TtsEngineType
+import com.luminaread.app.ui.adaptive.LocalWindowLayoutState
+import com.luminaread.app.ui.components.SafeSettingsSlider
+import com.luminaread.app.ui.components.rememberScrollSettledGuard
+import com.luminaread.app.ui.glass.GlassSegmentedControl
+import com.luminaread.app.ui.glass.GlassSlidingPillRow
+import com.luminaread.app.ui.glass.GlassSurface
+import com.luminaread.app.ui.glass.GlassTier
+import com.luminaread.app.ui.glass.LuminaMotion
+import com.luminaread.app.ui.glass.glassCornerRadius
+import com.luminaread.app.ui.glass.luminaPressable
+import com.luminaread.app.ui.reader.TtsCustomHttpConfigSection
+import com.luminaread.app.ui.reader.TtsCustomProfileDialogs
+import com.luminaread.app.ui.reader.TtsEdgeConfigSection
+import com.luminaread.app.ui.reader.TtsEngineSelectorRow
+import com.luminaread.app.ui.reader.TtsPlaybackParamsSection
+import com.luminaread.app.ui.reader.TtsSystemConfigSection
+import com.luminaread.app.ui.reader.decodeCustomTtsProfiles
+import com.luminaread.app.ui.reader.encodeCustomTtsProfiles
+import com.luminaread.app.ui.theme.FontCatalog
+import com.luminaread.app.ui.theme.FontSourceKind
+import com.luminaread.app.ui.theme.LocalReaderPalette
+import com.luminaread.app.ui.theme.ReaderThemes
+import com.luminaread.app.viewmodel.AppServices
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * LuminaRead v1.8.0 统一设置页：
+ * - 五大清晰分类（外观 / 阅读 / 听书 / 伴读 / 系统），手机端一屏排开无横滑截断；
+ * - 液态玻璃折射预览卡按需置于「外观」内，不再霸占手机首屏；
+ * - 防误触：滚动停止冷却锁 + 水平意图锁滑动条（松手落盘 DataStore）+ 精确 −/+ 步进按钮；
+ * - 听书设置严格随引擎自洽显隐，内置漫画默认阅读偏好。
+ */
+private enum class SettingsCategory(
+    val title: String,
+    val icon: ImageVector
+) {
+    APPEARANCE("外观", Icons.Outlined.Palette),
+    READING("阅读", Icons.AutoMirrored.Outlined.MenuBook),
+    TTS("听书", Icons.Outlined.Headphones),
+    AI_COMPANION("伴读", Icons.Outlined.AutoAwesome),
+    SYSTEM("系统", Icons.Outlined.CloudSync)
+}
+
+@Composable
+fun SettingsScreen(
+    prefState: ReaderPreferencesState,
+    onShowMessage: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val layout = LocalWindowLayoutState.current
+    val palette = LocalReaderPalette.current
+    val scope = rememberCoroutineScope()
+    val app = remember(context) { context.applicationContext as LuminaApp }
+    val prefs = app.container.readerPreferences
+    val config = prefState.globalConfig
+
+    var selectedCategory by remember { mutableStateOf(SettingsCategory.APPEARANCE) }
+    val updateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit = remember {
+        { transform -> scope.launch { prefs.updateGlobalConfig(transform) } }
+    }
+
+    val onImportFont: (Uri) -> Unit = { uri ->
+        scope.launch {
+            FontCatalog.importFontFromUri(context, uri).onSuccess { entry ->
+                prefs.addCustomFont(entry)
+                prefs.updateGlobalConfig { it.copy(fontId = entry.id) }
+                onShowMessage("已应用「${entry.name}」")
+            }.onFailure { err ->
+                onShowMessage("导入失败：${err.message}")
+            }
+        }
+    }
+    val onRemoveFont: (CustomFontEntry) -> Unit = { entry ->
+        scope.launch {
+            prefs.removeCustomFont(entry.id)
+            FontCatalog.deleteCustomFontFile(entry)
+            if (config.fontId == entry.id) {
+                prefs.updateGlobalConfig { it.copy(fontId = FontCatalog.SYSTEM_SERIF_ID) }
+            }
+            onShowMessage("已删除「${entry.name}」")
+        }
+    }
+
+    val startPad = if (layout.isCompact) 14.dp else 94.dp
+    val endPad = if (layout.isCompact) 14.dp else 24.dp
+    val animMs = LuminaMotion.durationMs(LuminaMotion.QUICK_MS, config)
+
+    Box(modifier = modifier.fillMaxSize()) {
+        if (layout.isExpanded) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = startPad, end = endPad, top = 14.dp, bottom = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                GlassSurface(
+                    tier = GlassTier.CHROME,
+                    modifier = Modifier
+                        .width(204.dp)
+                        .fillMaxHeight()
+                ) {
+                    val itemH = 44.dp
+                    val itemGap = 6.dp
+                    val selectedIdx = SettingsCategory.entries.indexOf(selectedCategory).coerceAtLeast(0)
+                    val indicatorY by animateDpAsState(
+                        targetValue = (itemH + itemGap) * selectedIdx,
+                        animationSpec = spring(
+                            dampingRatio = if (config.motionStyle == MotionStyle.FLUID) 0.72f else 1f,
+                            stiffness = Spring.StiffnessMediumLow
+                        ),
+                        label = "settings_nav_slide_y"
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .offset(y = indicatorY)
+                                .fillMaxWidth()
+                                .height(itemH)
+                                .clip(RoundedCornerShape(glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle)))
+                                .background(palette.accent.copy(alpha = 0.16f))
+                                .border(
+                                    width = 0.6.dp,
+                                    color = Color.White.copy(alpha = 0.28f),
+                                    shape = RoundedCornerShape(glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle))
+                                )
+                        )
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(itemGap)
+                        ) {
+                            SettingsCategory.entries.forEach { cat ->
+                                val selected = selectedCategory == cat
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(itemH)
+                                        .clip(RoundedCornerShape(glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle)))
+                                        .luminaPressable { selectedCategory = cat }
+                                        .padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = cat.icon,
+                                        contentDescription = null,
+                                        tint = if (selected) palette.accent else palette.textSecondary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = cat.title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) palette.accent else palette.textPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                AnimatedContent(
+                    targetState = selectedCategory,
+                    transitionSpec = { fadeIn(tween(animMs)) togetherWith fadeOut(tween(animMs)) },
+                    label = "settings_pane",
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                ) { cat ->
+                    SettingsCategoryPane(
+                        category = cat,
+                        config = config,
+                        customFonts = prefState.customFonts,
+                        contentPadding = PaddingValues(bottom = 36.dp),
+                        onUpdateGlobal = updateGlobal,
+                        onImportFont = onImportFont,
+                        onRemoveFont = onRemoveFont,
+                        onShowMessage = onShowMessage
+                    )
+                }
+            }
+        } else {
+            Column(modifier = Modifier.fillMaxSize()) {
+                GlassSegmentedControl(
+                    options = SettingsCategory.entries.map { it to it.title },
+                    selected = selectedCategory,
+                    onSelect = { selectedCategory = it },
+                    height = 42.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = startPad, end = endPad, top = 12.dp, bottom = 10.dp)
+                )
+
+                AnimatedContent(
+                    targetState = selectedCategory,
+                    transitionSpec = { fadeIn(tween(animMs)) togetherWith fadeOut(tween(animMs)) },
+                    label = "settings_mobile_pane",
+                    modifier = Modifier.weight(1f)
+                ) { cat ->
+                    SettingsCategoryPane(
+                        category = cat,
+                        config = config,
+                        customFonts = prefState.customFonts,
+                        contentPadding = PaddingValues(start = startPad, end = endPad, bottom = 96.dp),
+                        headerHorizontalPadding = startPad to endPad,
+                        onUpdateGlobal = updateGlobal,
+                        onImportFont = onImportFont,
+                        onRemoveFont = onRemoveFont,
+                        onShowMessage = onShowMessage
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsCategoryPane(
+    category: SettingsCategory,
+    config: ReaderConfig,
+    customFonts: List<CustomFontEntry>,
+    contentPadding: PaddingValues,
+    headerHorizontalPadding: Pair<androidx.compose.ui.unit.Dp, androidx.compose.ui.unit.Dp> = 0.dp to 0.dp,
+    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit,
+    onImportFont: (Uri) -> Unit,
+    onRemoveFont: (CustomFontEntry) -> Unit,
+    onShowMessage: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val services = remember(context) { AppServices.get(context) }
+    val ttsManager = services.ttsManager
+    val listState = rememberLazyListState()
+    val canInteract = rememberScrollSettledGuard(listState)
+    val scope = rememberCoroutineScope()
+    val isCompact = LocalWindowLayoutState.current.isCompact
+
+    val wallpaperPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onUpdateGlobal { it.copy(appWallpaperUri = uri.toString()) }
+    }
+    val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onImportFont(uri)
+    }
+    val aiAvatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                importAiAvatarFromUri(context, uri).onSuccess { savedPath ->
+                    onUpdateGlobal { it.copy(aiCompanionAvatarPath = savedPath) }
+                    onShowMessage("已更新伴读头像")
+                }.onFailure { err ->
+                    onShowMessage("头像导入失败：${err.message}")
+                }
+            }
+        }
+    }
+
+    // TTS tab state
+    var systemEngines by remember { mutableStateOf<List<SystemTtsEngineInfo>>(emptyList()) }
+    var systemVoices by remember { mutableStateOf<List<SystemTtsVoiceInfo>>(emptyList()) }
+    var previewingTtsKey by remember { mutableStateOf<String?>(null) }
+    var showAddTtsDialog by remember { mutableStateOf(false) }
+    var pendingTtsTemplate by remember { mutableStateOf<ExternalTtsPresetTemplate?>(null) }
+    var showImportTtsDialog by remember { mutableStateOf(false) }
+    var isTestingTtsProfile by remember { mutableStateOf(false) }
+    val customTtsProfiles = remember(config.ttsCustomProfilesJson) {
+        decodeCustomTtsProfiles(config.ttsCustomProfilesJson)
+    }
+    // AI Companion tab state
+    val aiProfiles = remember(config.aiProfilesJson) {
+        AiProfileCodec.decodeProfiles(config.aiProfilesJson)
+    }
+    var showAiProfileDialog by remember { mutableStateOf(false) }
+    var editingAiProfile by remember { mutableStateOf<AiProviderProfile?>(null) }
+    val applyTtsConfig: (ReaderConfig) -> Unit = remember(onUpdateGlobal, ttsManager) {
+        { next ->
+            onUpdateGlobal { next }
+            ttsManager.updateConfig(next)
+        }
+    }
+
+    LaunchedEffect(category, config.ttsEngineType, config.ttsSystemEnginePkg) {
+        if (category == SettingsCategory.TTS && config.ttsEngineType == TtsEngineType.SYSTEM_LOCAL) {
+            systemEngines = ttsManager.listSystemEngines()
+            systemVoices = runCatching { ttsManager.listSystemVoices(config.ttsSystemEnginePkg) }.getOrDefault(emptyList())
+        }
+    }
+
+    // System tab state lifted outside LazyColumn so collapsed cards stay zero-cost
+    val importEntries by ImportDiagnostics.entriesFlow.collectAsStateWithLifecycle()
+    var dictReady by remember { mutableStateOf(services.offlineDictManager.isReady()) }
+    var testQuery by remember { mutableStateOf("") }
+    var isTestingDict by remember { mutableStateOf(false) }
+    var testResult by remember { mutableStateOf<DictLookupResult?>(null) }
+    var testError by remember { mutableStateOf<String?>(null) }
+    var booksBytes by remember { mutableLongStateOf(0L) }
+    var legacyVoiceBytes by remember { mutableLongStateOf(0L) }
+    var cacheBytes by remember { mutableLongStateOf(0L) }
+    var storageRefreshKey by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(category, storageRefreshKey) {
+        if (category == SettingsCategory.SYSTEM) {
+            withContext(Dispatchers.IO) {
+                val booksRoot = File(context.filesDir, "books")
+                val comicCacheBytes = booksRoot.listFiles()
+                    ?.sumOf { dir -> folderSize(File(dir, "comic_cache")) } ?: 0L
+                val totalBooksBytes = folderSize(booksRoot)
+                booksBytes = (totalBooksBytes - comicCacheBytes).coerceAtLeast(0L)
+                legacyVoiceBytes = folderSize(File(context.filesDir, "sherpa_tts"))
+                cacheBytes = folderSize(context.cacheDir) + comicCacheBytes
+            }
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            contentPadding = contentPadding,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            when (category) {
+                SettingsCategory.APPEARANCE -> {
+                    appearanceItems(
+                        config = config,
+                        isCompact = isCompact,
+                        canInteract = canInteract,
+                        onUpdateGlobal = onUpdateGlobal,
+                        onPickWallpaper = { wallpaperPicker.launch(arrayOf("image/*")) }
+                    )
+                    item(key = "glass_preview_inline", contentType = "glass_preview") {
+                        GlassRefractionPreviewCard(config = config)
+                    }
+                    liquidGlassItems(
+                        config = config,
+                        canInteract = canInteract,
+                        onUpdateGlobal = onUpdateGlobal
+                    )
+                }
+
+                SettingsCategory.READING -> {
+                    typographyItems(
+                        context = context,
+                        config = config,
+                        customFonts = customFonts,
+                        canInteract = canInteract,
+                        onUpdateGlobal = onUpdateGlobal,
+                        onImportFontClick = { fontPicker.launch(arrayOf("*/*")) },
+                        onRemoveFont = onRemoveFont
+                    )
+                    comicSettingsItems(
+                        config = config,
+                        canInteract = canInteract,
+                        onUpdateGlobal = onUpdateGlobal
+                    )
+                    interactionAndShelfItems(
+                        config = config,
+                        canInteract = canInteract,
+                        onUpdateGlobal = onUpdateGlobal
+                    )
+                }
+
+                SettingsCategory.TTS -> {
+                    item(key = "tts_volume_hint", contentType = "compact_card") {
+                        val palette = LocalReaderPalette.current
+                        GlassSurface(tier = GlassTier.CARD, modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = "听书播放期间，物理音量键自动归还系统调节音量；停止听书后恢复音量键翻页。",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.textSecondary,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                            )
+                        }
+                    }
+                    ttsSettingsItems(
+                        config = config,
+                        ttsManager = ttsManager,
+                        systemEngines = systemEngines,
+                        systemVoices = systemVoices,
+                        customProfiles = customTtsProfiles,
+                        previewingKey = previewingTtsKey,
+                        isTestingProfile = isTestingTtsProfile,
+                        canInteract = canInteract,
+                        onPreviewKeyChange = { previewingTtsKey = it },
+                        onApplyConfig = applyTtsConfig,
+                        onUpdateGlobal = onUpdateGlobal,
+                        onTestProfile = { profile ->
+                            scope.launch {
+                                isTestingTtsProfile = true
+                                val res = ttsManager.testCustomProfile(profile, "你好，这是 LuminaRead 试听语音。", config.ttsSpeechRate, config.ttsPitch)
+                                isTestingTtsProfile = false
+                                res.onSuccess { onShowMessage("试听成功") }
+                                    .onFailure { onShowMessage("试听失败：${it.message}") }
+                            }
+                        },
+                        onOpenAddDialog = { tpl ->
+                            pendingTtsTemplate = tpl
+                            showAddTtsDialog = true
+                        },
+                        onOpenImportDialog = { showImportTtsDialog = true },
+                        onShowMessage = onShowMessage
+                    )
+                }
+
+                SettingsCategory.AI_COMPANION -> aiCompanionSettingsItems(
+                    config = config,
+                    profiles = aiProfiles,
+                    canInteract = canInteract,
+                    onUpdateGlobal = onUpdateGlobal,
+                    onPickAvatarClick = {
+                        aiAvatarPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    onResetAvatarClick = {
+                        deleteAiAvatarFile(config.aiCompanionAvatarPath)
+                        onUpdateGlobal { it.copy(aiCompanionAvatarPath = null) }
+                        onShowMessage("已恢复默认头像")
+                    },
+                    onOpenAddProfile = {
+                        editingAiProfile = null
+                        showAiProfileDialog = true
+                    },
+                    onOpenEditProfile = { profile ->
+                        editingAiProfile = profile
+                        showAiProfileDialog = true
+                    },
+                    onDeleteProfile = { target ->
+                        val updated = aiProfiles.filterNot { it.id == target.id }
+                        val nextActive = if (config.aiActiveProfileId == target.id) {
+                            updated.firstOrNull()?.id.orEmpty()
+                        } else {
+                            config.aiActiveProfileId
+                        }
+                        onUpdateGlobal {
+                            it.copy(
+                                aiProfilesJson = AiProfileCodec.encodeProfiles(updated),
+                                aiActiveProfileId = nextActive
+                            )
+                        }
+                        onShowMessage("已删除「${target.name}」")
+                    },
+                    onShowMessage = onShowMessage
+                )
+
+                SettingsCategory.SYSTEM -> {
+                    cloudSyncSettingsItems(
+                        config = config,
+                        canInteract = canInteract,
+                        onUpdateGlobal = onUpdateGlobal,
+                        onShowMessage = onShowMessage
+                    )
+                    systemAndDictItems(
+                    dictReady = dictReady,
+                    testQuery = testQuery,
+                    isTestingDict = isTestingDict,
+                    testResult = testResult,
+                    testError = testError,
+                    booksBytes = booksBytes,
+                    legacyVoiceBytes = legacyVoiceBytes,
+                    cacheBytes = cacheBytes,
+                    importEntries = importEntries,
+                    canInteract = canInteract,
+                    onTestQueryChange = { testQuery = it },
+                    onRunDictTest = {
+                        val q = testQuery.trim()
+                        if (q.isNotEmpty()) {
+                            scope.launch {
+                                isTestingDict = true
+                                testError = null
+                                testResult = null
+                                val ready = withContext(Dispatchers.IO) { services.offlineDictManager.ensureReady() }
+                                dictReady = services.offlineDictManager.isReady()
+                                if (ready.isFailure) {
+                                    testError = ready.exceptionOrNull()?.message ?: "加载失败"
+                                } else {
+                                    val res = withContext(Dispatchers.IO) { services.offlineDictManager.lookup(q) }
+                                    if (res == null) testError = "未找到「$q」" else testResult = res
+                                }
+                                isTestingDict = false
+                            }
+                        }
+                    },
+                    onClearCache = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+                                File(context.filesDir, "books").listFiles()?.forEach { dir ->
+                                    File(dir, "comic_cache").deleteRecursively()
+                                }
+                                File(context.filesDir, "sherpa_tts").deleteRecursively()
+                            }
+                            storageRefreshKey++
+                            onShowMessage("缓存、漫画离线图片与旧语音残留已清理")
+                        }
+                    },
+                    onClearLogs = { ImportDiagnostics.clear() },
+                    config = config,
+                    onUpdateGlobal = onUpdateGlobal,
+                    onShowMessage = onShowMessage
+                )
+                }
+            }
+        }
+    }
+
+    TtsCustomProfileDialogs(
+        showAddDialog = showAddTtsDialog,
+        initialTemplate = pendingTtsTemplate,
+        showImportDialog = showImportTtsDialog,
+        customProfiles = customTtsProfiles,
+        onUpdateGlobalConfig = onUpdateGlobal,
+        onShowMessage = onShowMessage,
+        onDismissAdd = {
+            showAddTtsDialog = false
+            pendingTtsTemplate = null
+        },
+        onDismissImport = { showImportTtsDialog = false }
+    )
+
+    if (showAiProfileDialog) {
+        AiProfileEditorDialog(
+            initialProfile = editingAiProfile,
+            aiClient = services.aiClient,
+            onSave = { saved ->
+                val updated = aiProfiles.toMutableList().apply {
+                    val idx = indexOfFirst { it.id == saved.id }
+                    if (idx >= 0) set(idx, saved) else add(saved)
+                }
+                onUpdateGlobal {
+                    it.copy(
+                        aiProfilesJson = AiProfileCodec.encodeProfiles(updated),
+                        aiActiveProfileId = saved.id
+                    )
+                }
+                showAiProfileDialog = false
+                editingAiProfile = null
+                onShowMessage("已保存 AI 方案「${saved.name}」")
+            },
+            onDismiss = {
+                showAiProfileDialog = false
+                editingAiProfile = null
+            }
+        )
+    }
+}
+
+// ==================== 固定 AGSL 折射预览头 ====================
+
+@Composable
+private fun GlassRefractionPreviewCard(
+    config: ReaderConfig,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalReaderPalette.current
+    val previewBackdrop = rememberLayerBackdrop()
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(86.dp)
+            .clip(RoundedCornerShape(glassCornerRadius(GlassTier.SHEET, config.cornerRadiusStyle)))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(previewBackdrop)
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            palette.accentGlowColor.copy(alpha = 0.78f),
+                            palette.background,
+                            palette.secondaryGlowColor.copy(alpha = 0.72f)
+                        )
+                    )
+                )
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawCircle(
+                    color = palette.accentGlowColor.copy(alpha = 0.55f),
+                    radius = size.height * 0.72f,
+                    center = Offset(size.width * 0.16f, size.height * 0.16f)
+                )
+                drawCircle(
+                    color = palette.secondaryGlowColor.copy(alpha = 0.55f),
+                    radius = size.height * 0.78f,
+                    center = Offset(size.width * 0.84f, size.height * 0.88f)
+                )
+                drawRect(
+                    color = Color.White.copy(alpha = if (palette.isDark) 0.10f else 0.28f),
+                    topLeft = Offset(0f, 0f),
+                    size = Size(size.width, 7f)
+                )
+                drawRect(
+                    color = Color.White.copy(alpha = if (palette.isDark) 0.08f else 0.22f),
+                    topLeft = Offset(0f, size.height - 7f),
+                    size = Size(size.width, 7f)
+                )
+            }
+        }
+        GlassSurface(
+            tier = GlassTier.CHROME,
+            backdrop = previewBackdrop,
+            config = config,
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(horizontal = 20.dp)
+                .fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("折射预览", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                Text(
+                    text = "模糊 ${config.glassBlurDp.roundToInt()} · 折射 ${(config.glassLensStrength * 100).roundToInt()}%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.accent
+                )
+            }
+        }
+    }
+}
+
+// ==================== 1. 主题外观 ====================
+
+private fun LazyListScope.appearanceItems(
+    config: ReaderConfig,
+    isCompact: Boolean,
+    canInteract: () -> Boolean,
+    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit,
+    onPickWallpaper: () -> Unit
+) {
+    item(key = "app_theme_accent", contentType = "section_card") {
+        val palette = LocalReaderPalette.current
+        val themeName = if (config.themeId == ReaderThemes.CUSTOM_THEME_ID) "自定义" else ReaderThemes.byId(config.themeId).name
+        val accentName = when {
+            config.customAccentColorHex != null -> "自定义色"
+            else -> ReaderThemes.AccentPresets.firstOrNull { it.id == config.accentPresetId }?.name ?: "默认"
+        }
+        val themeCols = if (isCompact) 2 else 4
+
+        SettingsSectionCard(
+            title = "主题与强调色",
+            summary = "$themeName · $accentName"
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ReaderThemes.Presets.chunked(themeCols).forEach { row ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { theme ->
+                            val selected = config.themeId == theme.id
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(theme.background)
+                                    .border(
+                                        if (selected) 2.dp else 0.5.dp,
+                                        if (selected) palette.accent else palette.divider,
+                                        RoundedCornerShape(12.dp)
+                                    )
+                                    .luminaPressable {
+                                        if (!canInteract()) return@luminaPressable
+                                        onUpdateGlobal {
+                                            if (theme.isDark) {
+                                                it.copy(
+                                                    themeId = theme.id,
+                                                    customBgColorHex = null,
+                                                    customTextColorHex = null,
+                                                    lastDarkThemeId = theme.id,
+                                                    lastDarkCustomBgHex = null,
+                                                    lastDarkCustomTextHex = null
+                                                )
+                                            } else {
+                                                it.copy(
+                                                    themeId = theme.id,
+                                                    customBgColorHex = null,
+                                                    customTextColorHex = null,
+                                                    lastLightThemeId = theme.id,
+                                                    lastLightCustomBgHex = null,
+                                                    lastLightCustomTextHex = null
+                                                )
+                                            }
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 9.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clip(CircleShape)
+                                            .background(theme.accent)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = theme.name,
+                                        color = theme.textPrimary,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                        repeat((themeCols - row.size).coerceAtLeast(0)) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = palette.divider.copy(alpha = 0.55f))
+
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("强调色", style = MaterialTheme.typography.labelLarge, color = palette.textSecondary)
+                ReaderThemes.AccentPresets.chunked(8).forEach { row ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        row.forEach { preset ->
+                            val selected = config.customAccentColorHex == null && config.accentPresetId == preset.id
+                            val dotColor = preset.color ?: ReaderThemes.byId(config.themeId).accent
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor)
+                                    .border(
+                                        if (selected) 2.5.dp else 1.dp,
+                                        if (selected) palette.textPrimary else palette.divider,
+                                        CircleShape
+                                    )
+                                    .luminaPressable {
+                                        if (!canInteract()) return@luminaPressable
+                                        onUpdateGlobal { it.copy(accentPresetId = preset.id, customAccentColorHex = null) }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (selected) Icon(Icons.Outlined.Check, null, tint = ReaderThemes.contrastTextOn(dotColor), modifier = Modifier.size(14.dp))
+                            }
+                        }
+                        repeat((8 - row.size).coerceAtLeast(0)) { Spacer(modifier = Modifier.size(30.dp)) }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = palette.divider.copy(alpha = 0.55f))
+            MiniSwitch("深色柔化插图", config.softenImagesInDarkMode, canInteract) { v ->
+                onUpdateGlobal { it.copy(softenImagesInDarkMode = v) }
+            }
+        }
+    }
+
+    item(key = "app_paper_wallpaper", contentType = "section_card") {
+        val palette = LocalReaderPalette.current
+        val paperLabel = when (config.paperTexture) {
+            PaperTextureType.NONE -> "无纹"
+            PaperTextureType.RICE_PAPER -> "宣纸"
+            PaperTextureType.COTTON -> "棉纸"
+            PaperTextureType.NEWSPRINT -> "新闻纸"
+            PaperTextureType.LINEN -> "亚麻"
+        }
+        val wpSummary = if (config.appWallpaperUri.isNullOrBlank()) "无壁纸" else "已设壁纸"
+        SettingsSectionCard(
+            title = "纸感与壁纸",
+            summary = "$paperLabel · $wpSummary"
+        ) {
+            GlassSlidingPillRow(
+                options = listOf(
+                    PaperTextureType.NONE to "无纹",
+                    PaperTextureType.RICE_PAPER to "宣纸",
+                    PaperTextureType.COTTON to "棉纸",
+                    PaperTextureType.NEWSPRINT to "新闻纸",
+                    PaperTextureType.LINEN to "亚麻"
+                ),
+                selected = config.paperTexture,
+                onSelect = { type -> if (canInteract()) onUpdateGlobal { it.copy(paperTexture = type) } },
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (config.paperTexture != PaperTextureType.NONE) {
+                SafeSettingsSlider(
+                    label = "纹理强度",
+                    value = config.paperTextureIntensity,
+                    range = 0.10f..0.85f,
+                    step = 0.05f,
+                    formatValue = { "${(it * 100f).roundToInt()}%" },
+                    canInteract = canInteract,
+                    onValueCommit = { v -> onUpdateGlobal { it.copy(paperTextureIntensity = v) } }
+                )
+            }
+            HorizontalDivider(color = palette.divider.copy(alpha = 0.55f))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(
+                    onClick = { if (canInteract()) onPickWallpaper() },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceVariant),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Outlined.Image, null, tint = palette.textPrimary, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (config.appWallpaperUri.isNullOrBlank()) "选择壁纸" else "更换壁纸", color = palette.textPrimary)
+                }
+                if (!config.appWallpaperUri.isNullOrBlank()) {
+                    TextButton(onClick = { if (canInteract()) onUpdateGlobal { it.copy(appWallpaperUri = null) } }) {
+                        Text("清除", color = Color(0xFFB84C4C))
+                    }
+                }
+            }
+            if (!config.appWallpaperUri.isNullOrBlank()) {
+                SafeSettingsSlider(
+                    label = "壁纸模糊",
+                    value = config.appWallpaperBlurDp,
+                    range = 0f..28f,
+                    step = 1f,
+                    formatValue = { "${it.roundToInt()} dp" },
+                    canInteract = canInteract,
+                    onValueCommit = { v -> onUpdateGlobal { it.copy(appWallpaperBlurDp = v) } }
+                )
+            }
+        }
+    }
+
+    item(key = "app_custom_hex", contentType = "collapsible_card") {
+        val palette = LocalReaderPalette.current
+        val isCustom = config.themeId == ReaderThemes.CUSTOM_THEME_ID || config.customAccentColorHex != null
+        CollapsibleSettingsCard(
+            title = "自定义配色 (Hex)",
+            summary = if (isCustom) "已启用" else "使用预设",
+            defaultExpanded = false,
+            canInteract = canInteract
+        ) {
+            var bgHex by remember(config.customBgColorHex, config.themeId) {
+                mutableStateOf(config.customBgColorHex ?: ReaderThemes.colorToHex(palette.background))
+            }
+            var textHex by remember(config.customTextColorHex, config.themeId) {
+                mutableStateOf(config.customTextColorHex ?: ReaderThemes.colorToHex(palette.textPrimary))
+            }
+            var accentHex by remember(config.customAccentColorHex, config.accentPresetId, config.themeId) {
+                mutableStateOf(config.customAccentColorHex ?: ReaderThemes.colorToHex(palette.accent))
+            }
+            if (isCompact) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(bgHex, { bgHex = it.take(9) }, label = { Text("背景") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(textHex, { textHex = it.take(9) }, label = { Text("文字") }, singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                    OutlinedTextField(accentHex, { accentHex = it.take(9) }, label = { Text("强调色") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(bgHex, { bgHex = it.take(9) }, label = { Text("背景") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(textHex, { textHex = it.take(9) }, label = { Text("文字") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(accentHex, { accentHex = it.take(9) }, label = { Text("强调") }, singleLine = true, modifier = Modifier.weight(1f))
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        if (!canInteract()) return@Button
+                        val parsedBg = ReaderThemes.parseHexColor(bgHex)?.let(ReaderThemes::colorToHex)
+                        val parsedText = ReaderThemes.parseHexColor(textHex)?.let(ReaderThemes::colorToHex)
+                        val parsedAccent = ReaderThemes.parseHexColor(accentHex)?.let(ReaderThemes::colorToHex)
+                        onUpdateGlobal {
+                            val isDarkCustom = ReaderThemes.resolve(
+                                it.copy(
+                                    themeId = ReaderThemes.CUSTOM_THEME_ID,
+                                    customBgColorHex = parsedBg,
+                                    customTextColorHex = parsedText,
+                                    customAccentColorHex = parsedAccent
+                                )
+                            ).isDark
+                            if (isDarkCustom) {
+                                it.copy(
+                                    themeId = ReaderThemes.CUSTOM_THEME_ID,
+                                    customBgColorHex = parsedBg,
+                                    customTextColorHex = parsedText,
+                                    customAccentColorHex = parsedAccent,
+                                    lastDarkThemeId = ReaderThemes.CUSTOM_THEME_ID,
+                                    lastDarkCustomBgHex = parsedBg,
+                                    lastDarkCustomTextHex = parsedText,
+                                    lastDarkCustomAccentHex = parsedAccent
+                                )
+                            } else {
+                                it.copy(
+                                    themeId = ReaderThemes.CUSTOM_THEME_ID,
+                                    customBgColorHex = parsedBg,
+                                    customTextColorHex = parsedText,
+                                    customAccentColorHex = parsedAccent,
+                                    lastLightThemeId = ReaderThemes.CUSTOM_THEME_ID,
+                                    lastLightCustomBgHex = parsedBg,
+                                    lastLightCustomTextHex = parsedText,
+                                    lastLightCustomAccentHex = parsedAccent
+                                )
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp)
+                ) { Text("应用") }
+                TextButton(onClick = {
+                    if (!canInteract()) return@TextButton
+                    onUpdateGlobal {
+                        it.copy(
+                            themeId = ReaderThemes.FrostWhite.id,
+                            accentPresetId = ReaderThemes.THEME_DEFAULT_ACCENT_ID,
+                            customBgColorHex = null,
+                            customTextColorHex = null,
+                            customAccentColorHex = null
+                        )
+                    }
+                }) { Text("重置") }
+            }
+        }
+    }
+}
+
+// ==================== 2. 液态玻璃 ====================
+
+private fun LazyListScope.liquidGlassItems(
+    config: ReaderConfig,
+    canInteract: () -> Boolean,
+    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit
+) {
+    item(key = "glass_material", contentType = "section_card") {
+        val modeLabel = when (config.glassMode) {
+            GlassMode.LIQUID_BLUR -> "真模糊"
+            GlassMode.FROSTED_LITE -> "轻磨砂"
+            GlassMode.PURE_PAPER -> "纯纸面"
+        }
+        SettingsSectionCard(
+            title = "玻璃材质与折射",
+            summary = "$modeLabel · 模糊 ${config.glassBlurDp.roundToInt()}dp"
+        ) {
+            GlassSegmentedControl(
+                options = listOf(
+                    GlassMode.LIQUID_BLUR to "真模糊",
+                    GlassMode.FROSTED_LITE to "轻磨砂",
+                    GlassMode.PURE_PAPER to "纯纸面"
+                ),
+                selected = config.glassMode,
+                onSelect = { m -> if (canInteract()) onUpdateGlobal { it.copy(glassMode = m) } }
+            )
+            SafeSettingsSlider(
+                label = "模糊半径",
+                value = config.glassBlurDp,
+                range = 6f..30f,
+                step = 1f,
+                formatValue = { "${it.roundToInt()} dp" },
+                canInteract = canInteract,
+                onValueCommit = { v -> onUpdateGlobal { it.copy(glassBlurDp = v) } }
+            )
+            SafeSettingsSlider(
+                label = "不透明度",
+                value = config.glassOpacity,
+                range = 0.25f..0.90f,
+                step = 0.05f,
+                formatValue = { "${(it * 100f).roundToInt()}%" },
+                canInteract = canInteract,
+                onValueCommit = { v -> onUpdateGlobal { it.copy(glassOpacity = v) } }
+            )
+            MiniSwitch("折射透镜", config.glassLensEnabled, canInteract) { v ->
+                onUpdateGlobal { it.copy(glassLensEnabled = v) }
+            }
+            if (config.glassLensEnabled) {
+                SafeSettingsSlider(
+                    label = "折射强度",
+                    value = config.glassLensStrength,
+                    range = 0.4f..1.6f,
+                    step = 0.1f,
+                    formatValue = { "${(it * 100f).roundToInt()}%" },
+                    canInteract = canInteract,
+                    onValueCommit = { v -> onUpdateGlobal { it.copy(glassLensStrength = v) } }
+                )
+            }
+            GlassSegmentedControl(
+                options = listOf(
+                    CornerRadiusStyle.SOFT to "柔和圆角",
+                    CornerRadiusStyle.STANDARD to "标准圆角",
+                    CornerRadiusStyle.SHARP to "利落微圆"
+                ),
+                selected = config.cornerRadiusStyle,
+                onSelect = { s -> if (canInteract()) onUpdateGlobal { it.copy(cornerRadiusStyle = s) } }
+            )
+        }
+    }
+
+    item(key = "glass_glow", contentType = "section_card") {
+        val glowSummary = if (config.ambientGlowEnabled) "${(config.ambientGlowStrength * 100).roundToInt()}%" else "已关闭"
+        SettingsSectionCard(
+            title = "环境光晕",
+            summary = glowSummary
+        ) {
+            MiniSwitch("背景光晕", config.ambientGlowEnabled, canInteract) { v ->
+                onUpdateGlobal { it.copy(ambientGlowEnabled = v) }
+            }
+            if (config.ambientGlowEnabled) {
+                SafeSettingsSlider(
+                    label = "光晕强度",
+                    value = config.ambientGlowStrength,
+                    range = 0f..1f,
+                    step = 0.05f,
+                    formatValue = { "${(it * 100f).roundToInt()}%" },
+                    canInteract = canInteract,
+                    onValueCommit = { v -> onUpdateGlobal { it.copy(ambientGlowStrength = v) } }
+                )
+            }
+        }
+    }
+}
+
+// ==================== 3. 阅读排版 ====================
+
+private fun LazyListScope.typographyItems(
+    context: android.content.Context,
+    config: ReaderConfig,
+    customFonts: List<CustomFontEntry>,
+    canInteract: () -> Boolean,
+    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit,
+    onImportFontClick: () -> Unit,
+    onRemoveFont: (CustomFontEntry) -> Unit
+) {
+    item(key = "typo_layout", contentType = "section_card") {
+        val turnLabel = when (config.pageTurnEffect) {
+            PageTurnEffect.CURL -> "仿真"
+            PageTurnEffect.COVER -> "覆盖"
+            PageTurnEffect.SLIDE -> "平移"
+            PageTurnEffect.FADE -> "淡入"
+            PageTurnEffect.NONE -> "瞬切"
+        }
+        SettingsSectionCard(
+            title = "排印与翻页",
+            summary = "${String.format(Locale.US, "%.0f", config.fontSizeSp)}sp · ${String.format(Locale.US, "%.1f", config.lineHeightMultiplier)}x · $turnLabel"
+        ) {
+            SafeSettingsSlider(
+                label = "字号",
+                value = config.fontSizeSp,
+                range = 12f..32f,
+                step = 0.5f,
+                formatValue = { "${String.format(Locale.US, "%.1f", it)} sp" },
+                canInteract = canInteract,
+                onValueCommit = { v -> onUpdateGlobal { it.copy(fontSizeSp = v) } }
+            )
+            SafeSettingsSlider(
+                label = "行距",
+                value = config.lineHeightMultiplier,
+                range = 1.2f..2.4f,
+                step = 0.05f,
+                formatValue = { "${String.format(Locale.US, "%.2f", it)}x" },
+                canInteract = canInteract,
+                onValueCommit = { v -> onUpdateGlobal { it.copy(lineHeightMultiplier = v) } }
+            )
+            SafeSettingsSlider(
+                label = "段距",
+                value = config.paragraphSpacingEm,
+                range = 0f..1.8f,
+                step = 0.1f,
+                formatValue = { "${String.format(Locale.US, "%.2f", it)} em" },
+                canInteract = canInteract,
+                onValueCommit = { v -> onUpdateGlobal { it.copy(paragraphSpacingEm = v) } }
+            )
+            GlassSegmentedControl(
+                options = listOf(
+                    PageTurnEffect.CURL to "仿真",
+                    PageTurnEffect.COVER to "覆盖",
+                    PageTurnEffect.SLIDE to "平移",
+                    PageTurnEffect.FADE to "淡入",
+                    PageTurnEffect.NONE to "瞬切"
+                ),
+                selected = config.pageTurnEffect,
+                onSelect = { e -> if (canInteract()) onUpdateGlobal { it.copy(pageTurnEffect = e) } }
+            )
+            GlassSegmentedControl(
+                options = listOf(
+                    ColumnMode.AUTO to "自动栏",
+                    ColumnMode.SINGLE to "单栏",
+                    ColumnMode.DOUBLE to "双栏"
+                ),
+                selected = config.columnMode,
+                onSelect = { m -> if (canInteract()) onUpdateGlobal { it.copy(columnMode = m) } }
+            )
+            GlassSegmentedControl(
+                options = listOf(
+                    ReadingMode.PAGINATED to "左右翻页",
+                    ReadingMode.SCROLLED to "上下滚动"
+                ),
+                selected = config.readingMode,
+                onSelect = { m -> if (canInteract()) onUpdateGlobal { it.copy(readingMode = m) } }
+            )
+        }
+    }
+
+    item(key = "typo_fonts", contentType = "section_card") {
+        val palette = LocalReaderPalette.current
+        val fonts = remember(customFonts) { FontCatalog.allFonts(context, customFonts) }
+        val activeFontName = fonts.firstOrNull { it.id == config.fontId }?.displayName ?: "系统衬线"
+
+        SettingsSectionCard(
+            title = "字体管理",
+            summary = activeFontName,
+            trailing = {
+                TextButton(onClick = { if (canInteract()) onImportFontClick() }) {
+                    Icon(Icons.Outlined.Add, null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Text("导入")
+                }
+            }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                fonts.forEach { font ->
+                    val selected = config.fontId == font.id
+                    val family = remember(font.id, font.filePath) { FontCatalog.resolveFontFamily(context, font) }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) palette.accent.copy(alpha = 0.14f) else palette.surfaceVariant.copy(alpha = 0.45f))
+                            .border(
+                                if (selected) 1.25.dp else 0.5.dp,
+                                if (selected) palette.accent else palette.divider,
+                                RoundedCornerShape(12.dp)
+                            )
+                            .luminaPressable {
+                                if (!canInteract()) return@luminaPressable
+                                onUpdateGlobal { it.copy(fontId = font.id) }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("春风得意马蹄疾", fontFamily = family, fontSize = 16.sp, color = palette.textPrimary)
+                            Text(
+                                font.displayName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) palette.accent else palette.textSecondary
+                            )
+                        }
+                        if (font.sourceKind == FontSourceKind.CUSTOM) {
+                            val entry = customFonts.firstOrNull { it.id == font.id }
+                            if (entry != null) {
+                                IconButton(
+                                    onClick = { if (canInteract()) onRemoveFont(entry) },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Outlined.DeleteOutline, "删除", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        } else if (selected) {
+                            Icon(Icons.Outlined.Check, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    item(key = "typo_convert_auto", contentType = "section_card") {
+        val convertLabel = when (config.chineseConvertMode) {
+            ChineseConvertMode.NONE -> "原样"
+            ChineseConvertMode.TO_SIMPLIFIED -> "简体"
+            ChineseConvertMode.TO_TRADITIONAL -> "繁体"
+        }
+        SettingsSectionCard(
+            title = "繁简与自动阅读",
+            summary = "$convertLabel · ${config.autoReadSpeedWpm}字/分"
+        ) {
+            GlassSegmentedControl(
+                options = listOf(
+                    ChineseConvertMode.NONE to "原样",
+                    ChineseConvertMode.TO_SIMPLIFIED to "简体",
+                    ChineseConvertMode.TO_TRADITIONAL to "繁体"
+                ),
+                selected = config.chineseConvertMode,
+                onSelect = { m -> if (canInteract()) onUpdateGlobal { it.copy(chineseConvertMode = m) } }
+            )
+            SafeSettingsSlider(
+                label = "自动阅读",
+                value = config.autoReadSpeedWpm.toFloat(),
+                range = 150f..900f,
+                step = 50f,
+                formatValue = { "${it.roundToInt()} 字/分" },
+                canInteract = canInteract,
+                onValueCommit = { v -> onUpdateGlobal { it.copy(autoReadSpeedWpm = v.roundToInt()) } }
+            )
+        }
+    }
+}
+
+// ==================== 4. 有声听书（完整摊开） ====================
+
+private fun LazyListScope.ttsSettingsItems(
+    config: ReaderConfig,
+    ttsManager: TtsPlaybackManager,
+    systemEngines: List<SystemTtsEngineInfo>,
+    systemVoices: List<SystemTtsVoiceInfo>,
+    customProfiles: List<com.luminaread.app.core.tts.CustomTtsProfile>,
+    previewingKey: String?,
+    isTestingProfile: Boolean,
+    canInteract: () -> Boolean,
+    onPreviewKeyChange: (String?) -> Unit,
+    onApplyConfig: (ReaderConfig) -> Unit,
+    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit,
+    onTestProfile: (com.luminaread.app.core.tts.CustomTtsProfile) -> Unit,
+    onOpenAddDialog: (ExternalTtsPresetTemplate?) -> Unit,
+    onOpenImportDialog: () -> Unit,
+    onShowMessage: (String) -> Unit
+) {
+    item(key = "tts_engine", contentType = "section_card") {
+        val engineLabel = when (config.ttsEngineType) {
+            TtsEngineType.EDGE_NEURAL -> buildString {
+                append("免费微软神经")
+                append(if (config.ttsEdgeHighQuality) " · 96k 高清" else " · 48k 省流")
+                if (config.ttsEdgeContextBatching) append(" · 连贯合成")
+            }
+            TtsEngineType.SYSTEM_LOCAL -> "系统引擎"
+            TtsEngineType.CUSTOM_HTTP -> "外置接口"
+        }
+        SettingsSectionCard(
+            title = "朗读引擎",
+            summary = engineLabel
+        ) {
+            TtsEngineSelectorRow(
+                config = config,
+                canInteract = canInteract,
+                onSelectEngine = { type -> onApplyConfig(config.copy(ttsEngineType = type)) }
+            )
+        }
+    }
+
+    item(key = "tts_voice_model", contentType = "section_card") {
+        val sectionTitle = when (config.ttsEngineType) {
+            TtsEngineType.EDGE_NEURAL -> "云端音色与剧场"
+            TtsEngineType.SYSTEM_LOCAL -> "系统引擎与语音"
+            TtsEngineType.CUSTOM_HTTP -> "大模型预设与外置接口"
+        }
+        SettingsSectionCard(title = sectionTitle) {
+            when (config.ttsEngineType) {
+                TtsEngineType.EDGE_NEURAL -> TtsEdgeConfigSection(
+                    config = config,
+                    ttsManager = ttsManager,
+                    previewingKey = previewingKey,
+                    onPreviewKeyChange = onPreviewKeyChange,
+                    onApplyConfig = onApplyConfig,
+                    onShowMessage = onShowMessage,
+                    canInteract = canInteract
+                )
+
+                TtsEngineType.SYSTEM_LOCAL -> TtsSystemConfigSection(
+                    config = config,
+                    systemEngines = systemEngines,
+                    systemVoices = systemVoices,
+                    onApplyConfig = onApplyConfig,
+                    canInteract = canInteract
+                )
+
+                TtsEngineType.CUSTOM_HTTP -> TtsCustomHttpConfigSection(
+                    config = config,
+                    customProfiles = customProfiles,
+                    isTestingProfile = isTestingProfile,
+                    onTestProfile = onTestProfile,
+                    onSelectProfile = { id -> onUpdateGlobal { it.copy(ttsActiveCustomProfileId = id) } },
+                    onDeleteProfile = { id ->
+                        val updated = customProfiles.filterNot { it.id == id }
+                        onUpdateGlobal {
+                            it.copy(
+                                ttsCustomProfilesJson = encodeCustomTtsProfiles(updated),
+                                ttsActiveCustomProfileId = updated.firstOrNull()?.id.orEmpty()
+                            )
+                        }
+                    },
+                    onOpenAddDialog = onOpenAddDialog,
+                    onOpenImportDialog = onOpenImportDialog,
+                    canInteract = canInteract
+                )
+            }
+        }
+    }
+
+    item(key = "tts_params", contentType = "section_card") {
+        SettingsSectionCard(
+            title = "播报参数与交互",
+            summary = "语速 ${String.format(Locale.US, "%.2fx", config.ttsSpeechRate)} · 音调 ${String.format(Locale.US, "%.2fx", config.ttsPitch)}"
+        ) {
+            TtsPlaybackParamsSection(
+                config = config,
+                onApplyConfig = onApplyConfig,
+                canInteract = canInteract
+            )
+        }
+    }
+}
+
+// ==================== 5. 交互书架 ====================
+
+private fun LazyListScope.interactionAndShelfItems(
+    config: ReaderConfig,
+    canInteract: () -> Boolean,
+    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit
+) {
+    item(key = "inter_reading", contentType = "section_card") {
+        val tapLabel = when (config.tapZoneScheme) {
+            TapZoneScheme.STANDARD_THREE_COL -> "标准"
+            TapZoneScheme.LEFT_HAND -> "左手"
+            TapZoneScheme.RIGHT_HAND -> "右手"
+            TapZoneScheme.EDGE_ONLY -> "边缘"
+        }
+        SettingsSectionCard(
+            title = "阅读交互",
+            summary = "$tapLabel · ${if (config.volumeKeyTurnPage) "音量翻页" else "触控翻页"}"
+        ) {
+            GlassSegmentedControl(
+                options = listOf(
+                    TapZoneScheme.STANDARD_THREE_COL to "标准",
+                    TapZoneScheme.LEFT_HAND to "左手",
+                    TapZoneScheme.RIGHT_HAND to "右手",
+                    TapZoneScheme.EDGE_ONLY to "边缘"
+                ),
+                selected = config.tapZoneScheme,
+                onSelect = { t -> if (canInteract()) onUpdateGlobal { it.copy(tapZoneScheme = t) } }
+            )
+            MiniSwitch("专注聚光带", config.focusGuideEnabled, canInteract) { v ->
+                onUpdateGlobal { it.copy(focusGuideEnabled = v) }
+            }
+            MiniSwitch("音量键翻页", config.volumeKeyTurnPage, canInteract) { v ->
+                onUpdateGlobal { it.copy(volumeKeyTurnPage = v) }
+            }
+            MiniSwitch("屏幕常亮", config.keepScreenOn, canInteract) { v ->
+                onUpdateGlobal { it.copy(keepScreenOn = v) }
+            }
+        }
+    }
+
+    item(key = "inter_statusbar", contentType = "section_card") {
+        val statusLabel = when (config.statusBarMode) {
+            StatusBarMode.HIDE_IN_READER -> "阅读隐藏"
+            StatusBarMode.ALWAYS_HIDE -> "全程隐藏"
+            StatusBarMode.ALWAYS_SHOW -> "始终显示"
+        }
+        SettingsSectionCard(
+            title = "状态栏与屏幕",
+            summary = statusLabel
+        ) {
+            GlassSegmentedControl(
+                options = listOf(
+                    StatusBarMode.HIDE_IN_READER to "阅读隐藏",
+                    StatusBarMode.ALWAYS_HIDE to "全程隐藏",
+                    StatusBarMode.ALWAYS_SHOW to "始终显示"
+                ),
+                selected = config.statusBarMode,
+                onSelect = { m -> if (canInteract()) onUpdateGlobal { it.copy(statusBarMode = m) } }
+            )
+            MiniSwitch("铺满挖孔区域", config.extendIntoCutout, canInteract) { v ->
+                onUpdateGlobal { it.copy(extendIntoCutout = v) }
+            }
+        }
+    }
+
+    item(key = "inter_motion", contentType = "section_card") {
+        val motionLabel = when (config.motionStyle) {
+            MotionStyle.OFF -> "关闭"
+            MotionStyle.STANDARD -> "标准"
+            MotionStyle.FLUID -> "流体弹性"
+        }
+        SettingsSectionCard(
+            title = "动效与触感",
+            summary = "$motionLabel · ${String.format(Locale.US, "%.2f", config.motionSpeedScale)}x"
+        ) {
+            GlassSegmentedControl(
+                options = listOf(
+                    MotionStyle.OFF to "关闭",
+                    MotionStyle.STANDARD to "标准",
+                    MotionStyle.FLUID to "流体弹性"
+                ),
+                selected = config.motionStyle,
+                onSelect = { s -> if (canInteract()) onUpdateGlobal { it.copy(motionStyle = s) } }
+            )
+            if (config.motionStyle != MotionStyle.OFF) {
+                SafeSettingsSlider(
+                    label = "速度倍率",
+                    value = config.motionSpeedScale,
+                    range = 0.6f..1.4f,
+                    step = 0.1f,
+                    formatValue = { "${String.format(Locale.US, "%.2f", it)}x" },
+                    canInteract = canInteract,
+                    onValueCommit = { v -> onUpdateGlobal { it.copy(motionSpeedScale = v) } }
+                )
+            }
+            MiniSwitch("按压缩放", config.pressScaleEnabled, canInteract) { v ->
+                onUpdateGlobal { it.copy(pressScaleEnabled = v) }
+            }
+            MiniSwitch("错落入场", config.staggerAnimationEnabled, canInteract) { v ->
+                onUpdateGlobal { it.copy(staggerAnimationEnabled = v) }
+            }
+            MiniSwitch("触感反馈", config.hapticsEnabled, canInteract) { v ->
+                onUpdateGlobal { it.copy(hapticsEnabled = v) }
+            }
+        }
+    }
+
+    item(key = "inter_shelf", contentType = "section_card") {
+        val densityLabel = when (config.shelfDensity) {
+            ShelfDensity.COMPACT -> "紧凑"
+            ShelfDensity.COMFORTABLE -> "均衡"
+            ShelfDensity.SPACIOUS -> "宽松"
+        }
+        SettingsSectionCard(
+            title = "书架显示",
+            summary = "$densityLabel · ${if (config.showHeroBanner) "横条开" else "横条关"}"
+        ) {
+            GlassSegmentedControl(
+                options = listOf(
+                    ShelfDensity.COMPACT to "紧凑",
+                    ShelfDensity.COMFORTABLE to "均衡",
+                    ShelfDensity.SPACIOUS to "宽松"
+                ),
+                selected = config.shelfDensity,
+                onSelect = { d -> if (canInteract()) onUpdateGlobal { it.copy(shelfDensity = d) } }
+            )
+            MiniSwitch("继续阅读横条", config.showHeroBanner, canInteract) { v ->
+                onUpdateGlobal { it.copy(showHeroBanner = v) }
+            }
+            MiniSwitch("低清封面相框", config.smartCoverFraming, canInteract) { v ->
+                onUpdateGlobal { it.copy(smartCoverFraming = v) }
+            }
+        }
+    }
+}
+
+// ==================== 漫画默认偏好 ====================
+
+private fun LazyListScope.comicSettingsItems(
+    config: ReaderConfig,
+    canInteract: () -> Boolean,
+    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit
+) {
+    item(key = "comic_defaults", contentType = "section_card") {
+        val mode = config.comicReadingMode
+        val modeLabel = when (mode) {
+            "RTL" -> "日漫右→左"
+            "LTR" -> "普漫左→右"
+            else -> "条漫"
+        }
+        SettingsSectionCard(
+            title = "漫画阅读默认",
+            summary = "$modeLabel · ${if (config.comicDoublePageOnTablet) "平板双页开" else "单页"}"
+        ) {
+            GlassSegmentedControl(
+                options = listOf(
+                    "WEBTOON" to "条漫",
+                    "RTL" to "日漫右→左",
+                    "LTR" to "普漫左→右"
+                ),
+                selected = mode,
+                onSelect = { m -> if (canInteract()) onUpdateGlobal { it.copy(comicReadingMode = m) } }
+            )
+            MiniSwitch("平板横屏智能双页", config.comicDoublePageOnTablet, canInteract) { v ->
+                onUpdateGlobal { it.copy(comicDoublePageOnTablet = v) }
+            }
+            MiniSwitch("看漫保持屏幕常亮", config.comicKeepScreenOn, canInteract) { v ->
+                onUpdateGlobal { it.copy(comicKeepScreenOn = v) }
+            }
+            SafeSettingsSlider(
+                label = "默认夜间压暗",
+                value = config.comicNightDimAlpha,
+                range = 0f..0.45f,
+                step = 0.05f,
+                formatValue = { "${(it * 100).roundToInt()}%" },
+                canInteract = canInteract,
+                onValueCommit = { v -> onUpdateGlobal { it.copy(comicNightDimAlpha = v) } }
+            )
+        }
+    }
+}
+
+// ==================== 6. 词典系统 ====================
+
+private fun LazyListScope.systemAndDictItems(
+    dictReady: Boolean,
+    testQuery: String,
+    isTestingDict: Boolean,
+    testResult: DictLookupResult?,
+    testError: String?,
+    booksBytes: Long,
+    legacyVoiceBytes: Long,
+    cacheBytes: Long,
+    importEntries: List<ImportLogEntry>,
+    canInteract: () -> Boolean,
+    onTestQueryChange: (String) -> Unit,
+    onRunDictTest: () -> Unit,
+    onClearCache: () -> Unit,
+    onClearLogs: () -> Unit,
+    config: ReaderConfig,
+    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit,
+    onShowMessage: (String) -> Unit
+) {
+    item(key = "sys_dict", contentType = "section_card") {
+        val palette = LocalReaderPalette.current
+        SettingsSectionCard(
+            title = "离线双词典",
+            summary = if (dictReady) "已就绪" else "按需解压"
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(if (dictReady) Color(0xFF4B8E5C) else Color(0xFFD99A2B))
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (dictReady) "已就绪" else "首次查词按需解压",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textPrimary
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = testQuery,
+                    onValueChange = onTestQueryChange,
+                    placeholder = { Text("输入测试词") },
+                    leadingIcon = { Icon(Icons.Outlined.Search, null, tint = palette.textSecondary) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = palette.accent,
+                        unfocusedBorderColor = palette.divider
+                    ),
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = { if (canInteract()) onRunDictTest() },
+                    enabled = !isTestingDict && testQuery.isNotBlank(),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.height(50.dp)
+                ) {
+                    if (isTestingDict) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                    else Text("查词")
+                }
+            }
+            testResult?.let { res ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.surfaceVariant.copy(alpha = 0.55f))
+                        .padding(10.dp)
+                ) {
+                    Text(res.word, style = MaterialTheme.typography.titleMedium, color = palette.accent)
+                    if (res.translation.isNotBlank()) {
+                        Text(res.translation, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
+                    }
+                }
+            }
+            testError?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = Color(0xFFB84C4C)) }
+        }
+    }
+
+    item(key = "sys_storage", contentType = "section_card") {
+        val palette = LocalReaderPalette.current
+        val summary = if (legacyVoiceBytes > 0L) {
+            "书库 ${formatBytes(booksBytes)} · 缓存 ${formatBytes(cacheBytes)} · 旧语音残留 ${formatBytes(legacyVoiceBytes)}"
+        } else {
+            "书库 ${formatBytes(booksBytes)} · 缓存 ${formatBytes(cacheBytes)}"
+        }
+        SettingsSectionCard(
+            title = "存储与缓存",
+            summary = summary
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("书库", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                    Text(formatBytes(booksBytes), style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                }
+                Column {
+                    Text("缓存", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                    Text(formatBytes(cacheBytes), style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                }
+                if (legacyVoiceBytes > 0L) {
+                    Column {
+                        Text("旧语音", style = MaterialTheme.typography.labelSmall, color = Color(0xFFB84C4C))
+                        Text(formatBytes(legacyVoiceBytes), style = MaterialTheme.typography.titleMedium, color = Color(0xFFB84C4C))
+                    }
+                }
+                Button(
+                    onClick = { if (canInteract()) onClearCache() },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceVariant)
+                ) {
+                    Icon(Icons.Outlined.CleaningServices, null, tint = palette.textPrimary, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("清理", color = palette.textPrimary)
+                }
+            }
+        }
+    }
+
+    item(key = "sys_logs", contentType = "collapsible_card") {
+        val palette = LocalReaderPalette.current
+        CollapsibleSettingsCard(
+            title = "导入诊断日志",
+            summary = "${importEntries.size}/20 条",
+            defaultExpanded = false,
+            canInteract = canInteract,
+            trailing = {
+                if (importEntries.isNotEmpty()) {
+                    TextButton(onClick = { if (canInteract()) onClearLogs() }) { Text("清空") }
+                }
+            }
+        ) {
+            if (importEntries.isEmpty()) {
+                Text("暂无记录", style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
+            } else {
+                val timeFmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    importEntries.forEach { entry -> ImportLogRow(entry, timeFmt, canInteract) }
+                }
+            }
+        }
+    }
+
+    item(key = "sys_about", contentType = "compact_card") {
+        val context = LocalContext.current
+        val palette = LocalReaderPalette.current
+        val scope = rememberCoroutineScope()
+        val updateManager = remember(context) { AppServices.get(context).appUpdateManager }
+        var isChecking by remember { mutableStateOf(false) }
+        var foundRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
+        var statusNote by remember { mutableStateOf<String?>(null) }
+        var downloadPct by remember { mutableStateOf<Int?>(null) }
+
+        GlassSurface(tier = GlassTier.CARD, modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("LuminaRead", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                        Text(
+                            text = "v${BuildConfig.VERSION_NAME} · Apache-2.0 · ${updateManager.githubRepo}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSecondary
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            if (!canInteract() || isChecking) return@Button
+                            isChecking = true
+                            statusNote = null
+                            scope.launch {
+                                val res = updateManager.checkLatestRelease(
+                                    lastCheckedAt = 0L,
+                                    ignoredVersion = "",
+                                    useMirrorFallback = config.updateUseMirrorFallback,
+                                    force = true
+                                )
+                                isChecking = false
+                                onUpdateGlobal { it.copy(updateLastCheckedAt = System.currentTimeMillis()) }
+                                when (res) {
+                                    is UpdateCheckResult.UpdateAvailable -> {
+                                        foundRelease = res.release
+                                        statusNote = "发现新版本 v${res.release.versionName}"
+                                    }
+                                    is UpdateCheckResult.UpToDate -> {
+                                        foundRelease = null
+                                        statusNote = "已是最新版本"
+                                    }
+                                    is UpdateCheckResult.Error -> {
+                                        statusNote = "检查失败：${res.message}"
+                                    }
+                                    is UpdateCheckResult.Skipped -> Unit
+                                }
+                            }
+                        },
+                        enabled = !isChecking && downloadPct == null,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
+                    ) {
+                        if (isChecking) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = ReaderThemes.contrastTextOn(palette.accent)
+                            )
+                        } else {
+                            Text("检查更新", color = ReaderThemes.contrastTextOn(palette.accent))
+                        }
+                    }
+                }
+
+                MiniSwitch(
+                    title = "国内加速镜像回退",
+                    checked = config.updateUseMirrorFallback,
+                    canInteract = canInteract
+                ) { v ->
+                    onUpdateGlobal { it.copy(updateUseMirrorFallback = v) }
+                }
+
+                statusNote?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = palette.accent)
+                }
+
+                foundRelease?.let { release ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (downloadPct != null) "下载中 $downloadPct%" else "点击下载并安装 v${release.versionName}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.textPrimary
+                        )
+                        if (release.apkDownloadUrl.isNotBlank()) {
+                            TextButton(
+                                enabled = downloadPct == null,
+                                onClick = {
+                                    scope.launch {
+                                        downloadPct = 0
+                                        val res = updateManager.downloadAndPrepareApk(
+                                            release = release,
+                                            useMirrorFallback = config.updateUseMirrorFallback
+                                        ) { downloaded, total ->
+                                            if (total > 0L) {
+                                                downloadPct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                                            }
+                                        }
+                                        downloadPct = null
+                                        res.fold(
+                                            onSuccess = { apk ->
+                                                if (!updateManager.canRequestPackageInstalls()) {
+                                                    onShowMessage("请先允许「安装未知应用」后重新点击安装")
+                                                    context.startActivity(updateManager.buildInstallPermissionIntent())
+                                                } else {
+                                                    context.startActivity(updateManager.buildInstallApkIntent(apk))
+                                                }
+                                            },
+                                            onFailure = { onShowMessage("下载失败：${it.message}") }
+                                        )
+                                    }
+                                }
+                            ) {
+                                Text("立即更新", color = palette.accent)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ==================== 可复用防误触组件 ====================
+
+@Composable
+private fun SettingsSectionCard(
+    title: String,
+    summary: String = "",
+    trailing: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    GlassSurface(tier = GlassTier.CARD, modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (summary.isNotBlank()) {
+                        Text(
+                            text = summary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (trailing != null) {
+                    trailing()
+                }
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+private fun ImportLogRow(entry: ImportLogEntry, timeFmt: SimpleDateFormat, canInteract: () -> Boolean) {
+    val palette = LocalReaderPalette.current
+    var expanded by remember { mutableStateOf(false) }
+    val color = if (entry.success) Color(0xFF3E8457) else Color(0xFFB84C4C)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(color.copy(alpha = 0.08f))
+            .border(0.5.dp, color.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+            .clickable { if (canInteract() && entry.detail.isNotBlank()) expanded = !expanded }
+            .padding(10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                if (entry.success) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline,
+                null,
+                tint = color,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                entry.fileName.ifBlank { "未知文件" },
+                style = MaterialTheme.typography.labelLarge,
+                color = palette.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(timeFmt.format(Date(entry.timestampMs)), style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+        }
+        Text(entry.summary, style = MaterialTheme.typography.labelMedium, color = if (entry.success) palette.textSecondary else color)
+        if (expanded && entry.detail.isNotBlank()) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(entry.detail, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+        }
+    }
+}
+
+@Composable
+private fun CollapsibleSettingsCard(
+    title: String,
+    summary: String,
+    defaultExpanded: Boolean = true,
+    canInteract: () -> Boolean,
+    trailing: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    var expanded by rememberSaveable(title) { mutableStateOf(defaultExpanded) }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(180),
+        label = "settings_chevron"
+    )
+
+    GlassSurface(tier = GlassTier.CARD, modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { if (canInteract()) expanded = !expanded }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (summary.isNotBlank()) {
+                        Text(
+                            text = summary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (expanded && trailing != null) {
+                    trailing()
+                    Spacer(modifier = Modifier.width(4.dp))
+                }
+                Icon(
+                    imageVector = Icons.Outlined.KeyboardArrowDown,
+                    contentDescription = if (expanded) "收起" else "展开",
+                    tint = palette.textSecondary,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .graphicsLayer { rotationZ = chevronRotation }
+                )
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(animationSpec = tween(200)) + fadeIn(animationSpec = tween(160)),
+                exit = shrinkVertically(animationSpec = tween(180)) + fadeOut(animationSpec = tween(120))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 15.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    content = content
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniSwitch(
+    title: String,
+    checked: Boolean,
+    canInteract: () -> Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary, modifier = Modifier.weight(1f))
+        Switch(
+            checked = checked,
+            onCheckedChange = { next -> if (canInteract()) onCheckedChange(next) },
+            colors = SwitchDefaults.colors(checkedTrackColor = palette.accent, checkedThumbColor = Color.White)
+        )
+    }
+}
+
+private fun folderSize(dir: File?): Long {
+    if (dir == null || !dir.exists()) return 0L
+    return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+}
+
+private fun formatBytes(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
+    return String.format(Locale.US, "%.2f MB", kb / 1024.0)
+}

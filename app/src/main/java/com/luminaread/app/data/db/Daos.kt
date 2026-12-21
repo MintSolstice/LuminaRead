@@ -1,0 +1,319 @@
+package com.luminaread.app.data.db
+
+import androidx.room.Dao
+import androidx.room.Delete
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Update
+import androidx.room.Upsert
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface BookDao {
+    @Query("SELECT * FROM books ORDER BY isPinned DESC, lastReadAt DESC, addedAt DESC")
+    fun observeAll(): Flow<List<BookEntity>>
+
+    @Query("SELECT * FROM books ORDER BY isPinned DESC, lastReadAt DESC, addedAt DESC")
+    suspend fun getAll(): List<BookEntity>
+
+    @Query("SELECT * FROM books WHERE syncKey = :syncKey LIMIT 1")
+    suspend fun getBySyncKey(syncKey: String): BookEntity?
+
+    @Query("UPDATE books SET syncKey = :syncKey WHERE bookId = :bookId")
+    suspend fun updateSyncKey(bookId: String, syncKey: String)
+
+    @Query("SELECT * FROM books WHERE groupName = :groupName ORDER BY isPinned DESC, lastReadAt DESC, addedAt DESC")
+    fun observeByGroup(groupName: String): Flow<List<BookEntity>>
+
+    @Query("SELECT DISTINCT groupName FROM books ORDER BY groupName ASC")
+    fun observeGroups(): Flow<List<String>>
+
+    @Query("SELECT * FROM books WHERE bookId = :bookId LIMIT 1")
+    fun observeById(bookId: String): Flow<BookEntity?>
+
+    @Query("SELECT * FROM books WHERE bookId = :bookId LIMIT 1")
+    suspend fun getById(bookId: String): BookEntity?
+
+    @Query("SELECT * FROM books WHERE lastReadAt > 0 ORDER BY lastReadAt DESC LIMIT :limit")
+    fun observeRecent(limit: Int = 10): Flow<List<BookEntity>>
+
+    @Query("SELECT * FROM books WHERE title LIKE '%' || :query || '%' OR author LIKE '%' || :query || '%' ORDER BY lastReadAt DESC")
+    fun search(query: String): Flow<List<BookEntity>>
+
+    @Upsert
+    suspend fun upsert(book: BookEntity)
+
+    @Update
+    suspend fun update(book: BookEntity)
+
+    @Query(
+        """
+        UPDATE books
+        SET currentChapterIndex = :chapterIndex,
+            currentCharOffset = :charOffset,
+            overallProgress = :overallProgress,
+            lastReadAt = :readAt,
+            updatedAt = :readAt,
+            isFinished = CASE WHEN :overallProgress >= 0.995 THEN 1 ELSE isFinished END
+        WHERE bookId = :bookId
+        """
+    )
+    suspend fun updateProgress(
+        bookId: String,
+        chapterIndex: Int,
+        charOffset: Int,
+        overallProgress: Float,
+        readAt: Long = System.currentTimeMillis()
+    )
+
+    @Query("UPDATE books SET lastReadAt = :readAt, updatedAt = :readAt WHERE bookId = :bookId")
+    suspend fun touchLastRead(bookId: String, readAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE books SET totalReadSeconds = totalReadSeconds + :deltaSeconds, lastReadAt = :readAt, updatedAt = :readAt WHERE bookId = :bookId")
+    suspend fun addReadSeconds(
+        bookId: String,
+        deltaSeconds: Long,
+        readAt: Long = System.currentTimeMillis()
+    )
+
+    @Query("UPDATE books SET groupName = :groupName, updatedAt = :updatedAt WHERE bookId = :bookId")
+    suspend fun updateGroup(bookId: String, groupName: String, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE books SET isPinned = :pinned, updatedAt = :updatedAt WHERE bookId = :bookId")
+    suspend fun setPinned(bookId: String, pinned: Boolean, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE books SET isFinished = :finished, updatedAt = :updatedAt WHERE bookId = :bookId")
+    suspend fun setFinished(bookId: String, finished: Boolean, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM books WHERE bookId = :bookId")
+    suspend fun deleteById(bookId: String)
+
+    @Query("SELECT COUNT(*) FROM books WHERE isFinished = 1")
+    suspend fun countFinished(): Int
+
+    @Query("SELECT * FROM books ORDER BY totalReadSeconds DESC LIMIT :limit")
+    suspend fun getTopReadBooks(limit: Int = 10): List<BookEntity>
+}
+
+@Dao
+interface ChapterCacheDao {
+    @Query("SELECT * FROM chapter_cache WHERE bookId = :bookId AND chapterIndex = :chapterIndex LIMIT 1")
+    suspend fun getChapter(bookId: String, chapterIndex: Int): ChapterCacheEntity?
+
+    @Query("SELECT * FROM chapter_cache WHERE bookId = :bookId ORDER BY chapterIndex ASC")
+    suspend fun getChaptersForBook(bookId: String): List<ChapterCacheEntity>
+
+    @Query("SELECT chapterIndex, title, charCount FROM chapter_cache WHERE bookId = :bookId ORDER BY chapterIndex ASC")
+    suspend fun getCachedSummaries(bookId: String): List<ChapterCacheSummary>
+
+    @Upsert
+    suspend fun upsert(entity: ChapterCacheEntity)
+
+    @Query("DELETE FROM chapter_cache WHERE bookId = :bookId")
+    suspend fun deleteForBook(bookId: String)
+}
+
+data class ChapterCacheSummary(
+    val chapterIndex: Int,
+    val title: String,
+    val charCount: Int
+)
+
+@Dao
+interface BookmarkDao {
+    @Query("SELECT * FROM bookmarks WHERE bookId = :bookId ORDER BY chapterIndex ASC, charOffset ASC")
+    fun observeForBook(bookId: String): Flow<List<BookmarkEntity>>
+
+    @Query("SELECT * FROM bookmarks WHERE bookId = :bookId ORDER BY chapterIndex ASC, charOffset ASC")
+    suspend fun getForBook(bookId: String): List<BookmarkEntity>
+
+    @Query("SELECT * FROM bookmarks ORDER BY chapterIndex ASC, charOffset ASC")
+    suspend fun getAll(): List<BookmarkEntity>
+
+    @Query("SELECT * FROM bookmarks WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): BookmarkEntity?
+
+    @Query("SELECT * FROM bookmarks WHERE bookId = :bookId AND chapterIndex = :chapterIndex ORDER BY charOffset ASC")
+    suspend fun getForChapter(bookId: String, chapterIndex: Int): List<BookmarkEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(bookmark: BookmarkEntity): Long
+
+    @Delete
+    suspend fun delete(bookmark: BookmarkEntity)
+
+    @Query("DELETE FROM bookmarks WHERE id = :id")
+    suspend fun deleteById(id: Long)
+}
+
+@Dao
+interface HighlightDao {
+    @Query("SELECT * FROM highlights WHERE bookId = :bookId ORDER BY chapterIndex ASC, startOffset ASC")
+    fun observeForBook(bookId: String): Flow<List<HighlightEntity>>
+
+    @Query("SELECT * FROM highlights WHERE bookId = :bookId AND chapterIndex = :chapterIndex ORDER BY startOffset ASC")
+    fun observeForChapter(bookId: String, chapterIndex: Int): Flow<List<HighlightEntity>>
+
+    @Query("SELECT * FROM highlights ORDER BY updatedAt DESC")
+    fun observeAll(): Flow<List<HighlightEntity>>
+
+    @Query("SELECT * FROM highlights WHERE bookId = :bookId ORDER BY chapterIndex ASC, startOffset ASC")
+    suspend fun getForBook(bookId: String): List<HighlightEntity>
+
+    @Query("SELECT * FROM highlights ORDER BY updatedAt DESC")
+    suspend fun getAll(): List<HighlightEntity>
+
+    @Query("SELECT * FROM highlights WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): HighlightEntity?
+
+    @Query("SELECT * FROM highlights WHERE bookId = :bookId AND chapterIndex = :chapterIndex ORDER BY startOffset ASC")
+    suspend fun getForChapter(bookId: String, chapterIndex: Int): List<HighlightEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(highlight: HighlightEntity): Long
+
+    @Update
+    suspend fun update(highlight: HighlightEntity)
+
+    @Query("UPDATE highlights SET note = :note, colorHex = :colorHex, style = :style, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateAnnotation(
+        id: Long,
+        note: String,
+        colorHex: String,
+        style: String,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Delete
+    suspend fun delete(highlight: HighlightEntity)
+
+    @Query("DELETE FROM highlights WHERE id = :id")
+    suspend fun deleteById(id: Long)
+}
+
+@Dao
+interface ReadingSessionDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(session: ReadingSessionEntity): Long
+
+    @Query("SELECT * FROM reading_sessions WHERE dateEpochDay >= :startEpochDay ORDER BY dateEpochDay ASC, startedAt ASC")
+    fun observeSince(startEpochDay: Long): Flow<List<ReadingSessionEntity>>
+
+    @Query("SELECT * FROM reading_sessions WHERE dateEpochDay >= :startEpochDay ORDER BY dateEpochDay ASC")
+    suspend fun getSince(startEpochDay: Long): List<ReadingSessionEntity>
+
+    @Query("SELECT * FROM reading_sessions WHERE bookId = :bookId AND dateEpochDay >= :startEpochDay ORDER BY dateEpochDay ASC")
+    suspend fun getForBookSince(bookId: String, startEpochDay: Long): List<ReadingSessionEntity>
+
+    @Query("SELECT * FROM reading_sessions ORDER BY dateEpochDay DESC")
+    suspend fun getAll(): List<ReadingSessionEntity>
+
+    @Query("SELECT COALESCE(SUM(durationSeconds), 0) FROM reading_sessions WHERE dateEpochDay = :epochDay")
+    suspend fun getTotalSecondsForDay(epochDay: Long): Long
+
+    @Query("SELECT COALESCE(SUM(durationSeconds), 0) FROM reading_sessions")
+    suspend fun getTotalSecondsAll(): Long
+
+    @Query("SELECT COALESCE(SUM(charsRead), 0) FROM reading_sessions")
+    suspend fun getTotalCharsAll(): Long
+
+    @Query("SELECT DISTINCT dateEpochDay FROM reading_sessions WHERE durationSeconds >= :minSeconds ORDER BY dateEpochDay DESC")
+    suspend fun getActiveDaysDesc(minSeconds: Int = 60): List<Long>
+
+    @Query("SELECT COALESCE(SUM(durationSeconds), 0) FROM reading_sessions WHERE bookId = :bookId")
+    suspend fun getTotalSecondsForBook(bookId: String): Long
+
+    @Query("SELECT COALESCE(SUM(charsRead), 0) FROM reading_sessions WHERE bookId = :bookId")
+    suspend fun getTotalCharsForBook(bookId: String): Long
+}
+
+@Dao
+interface BookSourceDao {
+    @Query("SELECT * FROM book_sources ORDER BY enabled DESC, customOrder ASC, weight DESC, bookSourceName ASC")
+    fun observeAll(): Flow<List<BookSourceEntity>>
+
+    @Query("SELECT * FROM book_sources WHERE enabled = 1 ORDER BY respondTime ASC, weight DESC, customOrder ASC, bookSourceName ASC")
+    suspend fun getEnabled(): List<BookSourceEntity>
+
+    @Query("SELECT * FROM book_sources WHERE bookSourceUrl = :url LIMIT 1")
+    suspend fun getByUrl(url: String): BookSourceEntity?
+
+    @Query("SELECT * FROM book_sources ORDER BY enabled DESC, customOrder ASC, weight DESC, bookSourceName ASC")
+    suspend fun getAll(): List<BookSourceEntity>
+
+    @Upsert
+    suspend fun upsert(source: BookSourceEntity)
+
+    @Upsert
+    suspend fun upsertAll(sources: List<BookSourceEntity>)
+
+    @Query("UPDATE book_sources SET enabled = :enabled, lastUpdateTime = :updatedAt WHERE bookSourceUrl = :url")
+    suspend fun setEnabled(url: String, enabled: Boolean, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE book_sources SET bookSourceType = :type, lastUpdateTime = :updatedAt WHERE bookSourceUrl = :url")
+    suspend fun setSourceType(url: String, type: Int, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE book_sources SET respondTime = :respondTime WHERE bookSourceUrl = :url")
+    suspend fun updateRespondTime(url: String, respondTime: Long)
+
+    @Query("UPDATE book_sources SET enabled = 0, lastUpdateTime = :updatedAt WHERE bookSourceUrl IN (:urls)")
+    suspend fun disableByUrls(urls: List<String>, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE book_sources SET enabled = :enabled, lastUpdateTime = :updatedAt WHERE bookSourceUrl IN (:urls)")
+    suspend fun setEnabledByUrls(urls: List<String>, enabled: Boolean, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM book_sources WHERE bookSourceUrl IN (:urls)")
+    suspend fun deleteByUrls(urls: List<String>)
+
+    @Query("DELETE FROM book_sources WHERE bookSourceUrl = :url")
+    suspend fun deleteByUrl(url: String)
+
+    @Query("DELETE FROM book_sources")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface AiChatDao {
+    @Query("SELECT * FROM ai_chat_messages WHERE bookId = :bookId ORDER BY createdAt ASC, id ASC")
+    fun observeForBook(bookId: String): Flow<List<AiChatMessageEntity>>
+
+    @Query("SELECT * FROM ai_chat_messages WHERE bookId = :bookId AND topicId = :topicId ORDER BY createdAt ASC, id ASC")
+    suspend fun getForTopic(bookId: String, topicId: Long): List<AiChatMessageEntity>
+
+    @Query("SELECT MAX(topicId) FROM ai_chat_messages WHERE bookId = :bookId")
+    suspend fun getLatestTopicId(bookId: String): Long?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(message: AiChatMessageEntity): Long
+
+    @Query("DELETE FROM ai_chat_messages WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM ai_chat_messages WHERE bookId = :bookId")
+    suspend fun deleteForBook(bookId: String)
+
+    @Query("SELECT * FROM ai_chat_messages WHERE bookId = :bookId ORDER BY createdAt ASC, id ASC")
+    suspend fun getForBook(bookId: String): List<AiChatMessageEntity>
+
+    @Query("SELECT * FROM ai_chat_messages ORDER BY createdAt ASC, id ASC")
+    suspend fun getAll(): List<AiChatMessageEntity>
+}
+
+@Dao
+interface SyncTombstoneDao {
+    @Query("SELECT * FROM sync_tombstones")
+    suspend fun getAll(): List<SyncTombstoneEntity>
+
+    @Query("SELECT * FROM sync_tombstones WHERE entityType = :entityType")
+    suspend fun getByType(entityType: String): List<SyncTombstoneEntity>
+
+    @Upsert
+    suspend fun upsert(tombstone: SyncTombstoneEntity)
+
+    @Upsert
+    suspend fun upsertAll(tombstones: List<SyncTombstoneEntity>)
+
+    @Query("DELETE FROM sync_tombstones WHERE deletedAt < :beforeMs")
+    suspend fun deleteOlderThan(beforeMs: Long)
+}
