@@ -50,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,18 +61,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.drawBackdrop
@@ -197,47 +203,52 @@ fun LuminaBackdrop(
             val s = config.ambientGlowStrength.coerceIn(0f, 1f)
             val mainAlpha = if (palette.isDark) 0.28f + 0.16f * s else 0.24f + 0.14f * s
             val subAlpha = if (palette.isDark) 0.22f + 0.10f * s else 0.18f + 0.10f * s
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val rTop = size.maxDimension * 0.60f
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            palette.accentGlowColor.copy(alpha = mainAlpha),
-                            palette.accentGlowColor.copy(alpha = mainAlpha * 0.36f),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.88f, size.height * 0.09f),
-                        radius = rTop
-                    ),
-                    radius = rTop,
-                    center = Offset(size.width * 0.88f, size.height * 0.09f)
-                )
-                val rBottom = size.maxDimension * 0.58f
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            palette.secondaryGlowColor.copy(alpha = subAlpha),
-                            palette.secondaryGlowColor.copy(alpha = subAlpha * 0.34f),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.10f, size.height * 0.88f),
-                        radius = rBottom
-                    ),
-                    radius = rBottom,
-                    center = Offset(size.width * 0.10f, size.height * 0.88f)
-                )
-            }
+            val accentGlow = palette.accentGlowColor
+            val secondaryGlow = palette.secondaryGlowColor
+            Spacer(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val rTop = size.maxDimension * 0.60f
+                        val topCenter = Offset(size.width * 0.88f, size.height * 0.09f)
+                        val topBrush = Brush.radialGradient(
+                            colors = listOf(
+                                accentGlow.copy(alpha = mainAlpha),
+                                accentGlow.copy(alpha = mainAlpha * 0.36f),
+                                Color.Transparent
+                            ),
+                            center = topCenter,
+                            radius = rTop
+                        )
+                        val rBottom = size.maxDimension * 0.58f
+                        val bottomCenter = Offset(size.width * 0.10f, size.height * 0.88f)
+                        val bottomBrush = Brush.radialGradient(
+                            colors = listOf(
+                                secondaryGlow.copy(alpha = subAlpha),
+                                secondaryGlow.copy(alpha = subAlpha * 0.34f),
+                                Color.Transparent
+                            ),
+                            center = bottomCenter,
+                            radius = rBottom
+                        )
+                        onDrawBehind {
+                            drawCircle(brush = topBrush, radius = rTop, center = topCenter)
+                            drawCircle(brush = bottomBrush, radius = rBottom, center = bottomCenter)
+                        }
+                    }
+            )
         }
 
         val bmp = wallpaperBitmap
         if (bmp != null) {
+            val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
             val blurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && config.appWallpaperBlurDp > 0.5f) {
                 Modifier.blur(config.appWallpaperBlurDp.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
             } else {
                 Modifier
             }
             Image(
-                bitmap = bmp.asImageBitmap(),
+                bitmap = imageBitmap,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 alpha = if (palette.isDark) 0.38f else 0.34f,
@@ -509,9 +520,9 @@ fun <T> GlassSegmentedControl(
     val palette = LocalReaderPalette.current
     val config = LocalLuminaConfig.current
     val selectedIndex = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
-    val outerCorner = glassCornerRadius(GlassTier.PILL, config.cornerRadiusStyle)
-    val outerShape = RoundedCornerShape(outerCorner)
-    val innerShape = RoundedCornerShape((outerCorner - 3.dp).coerceAtLeast(7.dp))
+    val outerCorner = remember(config.cornerRadiusStyle) { glassCornerRadius(GlassTier.PILL, config.cornerRadiusStyle) }
+    val outerShape = remember(outerCorner) { RoundedCornerShape(outerCorner) }
+    val innerShape = remember(outerCorner) { RoundedCornerShape((outerCorner - 3.dp).coerceAtLeast(7.dp)) }
 
     GlassSurface(
         tier = GlassTier.PILL,
@@ -527,7 +538,7 @@ fun <T> GlassSegmentedControl(
                 .padding(3.dp)
         ) {
             val segmentWidth = maxWidth / options.size
-            val offsetX by animateDpAsState(
+            val offsetXState = animateDpAsState(
                 targetValue = segmentWidth * selectedIndex,
                 animationSpec = LuminaMotion.detentSpring(config),
                 label = "glass_seg_slide"
@@ -542,7 +553,7 @@ fun <T> GlassSegmentedControl(
 
             Box(
                 modifier = Modifier
-                    .offset(x = offsetX)
+                    .offset { IntOffset(offsetXState.value.roundToPx(), 0) }
                     .width(segmentWidth)
                     .fillMaxHeight()
                     .clip(innerShape)
@@ -594,13 +605,21 @@ fun <T> GlassSlidingPillRow(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
     itemHorizontalPadding: Dp = 13.dp,
-    itemVerticalPadding: Dp = 7.dp
+    itemVerticalPadding: Dp = 7.dp,
+    itemSpacing: Dp = 6.dp
 ) {
     if (options.isEmpty()) return
     val palette = LocalReaderPalette.current
     val config = LocalLuminaConfig.current
     val density = LocalDensity.current
-    val pillShape = RoundedCornerShape(glassCornerRadius(GlassTier.PILL, config.cornerRadiusStyle))
+    val scrollState = rememberScrollState()
+    val canScrollStart by remember(scrollState) { derivedStateOf { scrollState.value > 2 } }
+    val canScrollEnd by remember(scrollState) {
+        derivedStateOf { scrollState.maxValue > 0 && scrollState.value < scrollState.maxValue - 2 }
+    }
+    val pillShape = remember(config.cornerRadiusStyle) {
+        RoundedCornerShape(glassCornerRadius(GlassTier.PILL, config.cornerRadiusStyle))
+    }
 
     val itemBounds = remember { mutableStateMapOf<Int, Pair<Dp, Dp>>() } // index -> (xDp, widthDp)
     var rowHeightDp by remember { mutableStateOf(0.dp) }
@@ -608,12 +627,12 @@ fun <T> GlassSlidingPillRow(
     val targetBounds = itemBounds[selectedIdx]
 
     val springSpec = LuminaMotion.detentSpring<Dp>(config)
-    val animX by animateDpAsState(
+    val animXState = animateDpAsState(
         targetValue = targetBounds?.first ?: 0.dp,
         animationSpec = springSpec,
         label = "sliding_pill_x"
     )
-    val animW by animateDpAsState(
+    val animWState = animateDpAsState(
         targetValue = targetBounds?.second ?: 0.dp,
         animationSpec = springSpec,
         label = "sliding_pill_w"
@@ -625,16 +644,42 @@ fun <T> GlassSlidingPillRow(
         )
     }
 
+    val edgeFadeModifier = if (canScrollStart || canScrollEnd) {
+        val fadeWidthPx = with(density) { 18.dp.toPx() }
+        Modifier
+            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+            .drawWithContent {
+                drawContent()
+                val w = size.width
+                if (w > 4f) {
+                    val startFrac = if (canScrollStart) (fadeWidthPx / w).coerceIn(0.02f, 0.25f) else 0f
+                    val endFrac = if (canScrollEnd) (1f - fadeWidthPx / w).coerceIn(0.75f, 0.98f) else 1f
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            0f to if (canScrollStart) Color.Transparent else Color.Black,
+                            startFrac to Color.Black,
+                            endFrac to Color.Black,
+                            1f to if (canScrollEnd) Color.Transparent else Color.Black
+                        ),
+                        blendMode = BlendMode.DstIn
+                    )
+                }
+            }
+    } else {
+        Modifier
+    }
+
     Box(
         modifier = modifier
-            .horizontalScroll(rememberScrollState())
+            .then(edgeFadeModifier)
+            .horizontalScroll(scrollState)
     ) {
         Box(modifier = Modifier.padding(vertical = 2.dp)) {
-            if (targetBounds != null && animW > 0.dp) {
+            if (targetBounds != null && animWState.value > 0.dp) {
                 Box(
                     modifier = Modifier
-                        .offset(x = animX)
-                        .width(animW)
+                        .offset { IntOffset(animXState.value.roundToPx(), 0) }
+                        .width(animWState.value)
                         .height(if (rowHeightDp > 0.dp) rowHeightDp else (itemVerticalPadding * 2) + 18.dp)
                         .clip(pillShape)
                         .background(palette.accent.copy(alpha = 0.16f))
@@ -649,7 +694,7 @@ fun <T> GlassSlidingPillRow(
                         rowHeightDp = hDp
                     }
                 },
-                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(itemSpacing),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 options.forEachIndexed { idx, (value, label) ->

@@ -236,14 +236,25 @@ fun BookshelfScreen(
                         viewModel.setGroup(if (state.selectedGroup == g) null else g)
                     }
                 },
-                itemHorizontalPadding = 12.dp,
+                itemHorizontalPadding = if (layout.isCompact) 10.dp else 12.dp,
                 itemVerticalPadding = 6.dp,
+                itemSpacing = if (layout.isCompact) 4.dp else 6.dp,
                 modifier = Modifier.weight(1f)
             )
 
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(if (layout.isCompact) 4.dp else 6.dp))
 
-            if (state.hasOnlineBooks) {
+            if (layout.isCompact) {
+                if (state.isRefreshingUpdates) {
+                    androidx.compose.material3.CircularProgressIndicator(
+                        color = palette.accent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier
+                            .padding(horizontal = 4.dp)
+                            .size(16.dp)
+                    )
+                }
+            } else if (state.hasOnlineBooks) {
                 IconButton(
                     onClick = { viewModel.refreshOnlineBooksUpdates() },
                     enabled = !state.isRefreshingUpdates,
@@ -271,7 +282,7 @@ fun BookshelfScreen(
                     showSearchBar = !showSearchBar
                     if (!showSearchBar) viewModel.setSearchQuery("")
                 },
-                modifier = Modifier.size(36.dp)
+                modifier = Modifier.size(if (layout.isCompact) 34.dp else 36.dp)
             ) {
                 Icon(
                     imageVector = if (showSearchBar) Icons.Outlined.Close else Icons.Outlined.Search,
@@ -283,13 +294,25 @@ fun BookshelfScreen(
 
             if (layout.isCompact) {
                 Box {
-                    IconButton(onClick = { showMoreActionsMenu = true }, modifier = Modifier.size(36.dp)) {
+                    IconButton(onClick = { showMoreActionsMenu = true }, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Outlined.MoreVert, "更多操作", tint = palette.textPrimary, modifier = Modifier.size(20.dp))
                     }
                     LuminaDropdownMenu(
                         expanded = showMoreActionsMenu,
                         onDismissRequest = { showMoreActionsMenu = false }
                     ) {
+                        if (state.hasOnlineBooks) {
+                            LuminaDropdownItem(
+                                text = if (state.isRefreshingUpdates) "正在刷新追更..." else "刷新在线追更",
+                                leadingIcon = Icons.Outlined.Refresh,
+                                enabled = !state.isRefreshingUpdates,
+                                onClick = {
+                                    showMoreActionsMenu = false
+                                    viewModel.refreshOnlineBooksUpdates()
+                                }
+                            )
+                            HorizontalDivider(color = palette.divider.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 4.dp))
+                        }
                         LuminaDropdownItem(
                             text = if (state.isGridView) "切换列表视图" else "切换宫格视图",
                             leadingIcon = if (state.isGridView) Icons.Outlined.ViewAgenda else Icons.Outlined.GridView,
@@ -367,7 +390,7 @@ fun BookshelfScreen(
                         .luminaPressable { showImportMenu = true }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                        modifier = Modifier.padding(horizontal = if (layout.isCompact) 10.dp else 11.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(Icons.Outlined.Add, "导入", tint = onAccent, modifier = Modifier.size(16.dp))

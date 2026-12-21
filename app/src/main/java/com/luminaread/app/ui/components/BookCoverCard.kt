@@ -18,8 +18,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
@@ -44,6 +46,7 @@ import coil3.compose.AsyncImage
 import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
 import coil3.request.ImageRequest
+import coil3.size.Precision
 import com.luminaread.app.ui.glass.LocalLuminaConfig
 import java.io.File
 import kotlin.math.abs
@@ -72,6 +75,13 @@ private val PaperCoverPalettes = listOf(
  * - 智慧低清封面拯救：本地图宽 < 280px 且开启 smartCoverFraming 时，采用放大模糊氛围底 + 居中清晰圆角相框；
  * - 无封面时生成东方低饱和纸墨排版书封（极简 LR 印记）。
  */
+private val COVER_SPINE_SHEEN_BRUSH = Brush.horizontalGradient(
+    0f to Color.Black.copy(alpha = 0.16f),
+    0.06f to Color.White.copy(alpha = 0.08f),
+    0.12f to Color.Transparent,
+    1f to Color.Black.copy(alpha = 0.04f)
+)
+
 private val lowResCoverCache = ConcurrentHashMap<String, Boolean>()
 
 private data class CoverModelState(
@@ -93,23 +103,23 @@ fun BookCoverView(
 ) {
     val context = LocalContext.current
     val config = LocalLuminaConfig.current
-    val shape = RoundedCornerShape(cornerRadius)
+    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
     val initialRemoteModel = remember(context, coverPathOrUrl, referer) {
         if (!coverPathOrUrl.isNullOrBlank() &&
             (coverPathOrUrl.startsWith("http://") || coverPathOrUrl.startsWith("https://"))
         ) {
+            val builder = ImageRequest.Builder(context)
+                .data(coverPathOrUrl)
+                .size(480, 686)
+                .precision(Precision.INEXACT)
             if (!referer.isNullOrBlank()) {
                 val headers = NetworkHeaders.Builder()
                     .set("Referer", referer)
                     .set("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Mobile Safari/537.36")
                     .build()
-                ImageRequest.Builder(context)
-                    .data(coverPathOrUrl)
-                    .httpHeaders(headers)
-                    .build()
-            } else {
-                coverPathOrUrl
+                builder.httpHeaders(headers)
             }
+            builder.build()
         } else {
             null
         }
@@ -130,6 +140,7 @@ fun BookCoverView(
                     CoverModelState()
                 } else {
                     val cacheKey = "${file.absolutePath}_${file.lastModified()}"
+                    if (lowResCoverCache.size > 512) lowResCoverCache.clear()
                     val isLowRes = lowResCoverCache.getOrPut(cacheKey) {
                         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                         runCatching { BitmapFactory.decodeFile(file.absolutePath, bounds) }
@@ -137,6 +148,8 @@ fun BookCoverView(
                     }
                     val req = ImageRequest.Builder(context)
                         .data(file)
+                        .size(480, 686)
+                        .precision(Precision.INEXACT)
                         .memoryCacheKey(cacheKey)
                         .diskCacheKey(cacheKey)
                         .build()
@@ -191,12 +204,17 @@ fun BookCoverView(
             }
 
             model != null -> {
+                var coverLoaded by remember(model) { mutableStateOf(false) }
                 Box(modifier = Modifier.fillMaxSize()) {
-                    FallbackPaperCover(title = title, author = author)
+                    if (!coverLoaded) {
+                        FallbackPaperCover(title = title, author = author)
+                    }
                     AsyncImage(
                         model = model,
                         contentDescription = title,
                         contentScale = ContentScale.Crop,
+                        onSuccess = { coverLoaded = true },
+                        onError = { coverLoaded = false },
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -205,18 +223,11 @@ fun BookCoverView(
             else -> FallbackPaperCover(title = title, author = author)
         }
 
-        // 书脊微阴影质感
+        // 书脊微阴影质感（复用文件级静态 Brush，滚动零分配）
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
-                        0f to Color.Black.copy(alpha = 0.16f),
-                        0.06f to Color.White.copy(alpha = 0.08f),
-                        0.12f to Color.Transparent,
-                        1f to Color.Black.copy(alpha = 0.04f)
-                    )
-                )
+                .background(COVER_SPINE_SHEEN_BRUSH)
         )
 
         Box(

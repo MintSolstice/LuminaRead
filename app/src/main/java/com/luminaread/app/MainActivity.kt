@@ -99,6 +99,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -822,7 +823,7 @@ private fun MainAdaptiveGlassShell(
                             val tabCount = LuminaTab.entries.size
                             val itemW = maxWidth / tabCount
                             val activeIdx = LuminaTab.entries.indexOf(activeTab).coerceAtLeast(0)
-                            val indicatorX by animateDpAsState(
+                            val indicatorXState = animateDpAsState(
                                 targetValue = itemW * activeIdx,
                                 animationSpec = LuminaMotion.detentSpring(config),
                                 label = "bottom_nav_slide_x"
@@ -833,10 +834,10 @@ private fun MainAdaptiveGlassShell(
                                     0.55f to Color.Transparent
                                 )
                             }
-                            // Q 弹横向滑块指示器（纯 Box，严禁嵌套 GlassSurface）
+                            // Q 弹横向滑块指示器（纯 Box + lambda offset，120Hz 零重组）
                             Box(
                                 modifier = Modifier
-                                    .offset(x = indicatorX)
+                                    .offset { IntOffset(indicatorXState.value.roundToPx(), 0) }
                                     .width(itemW)
                                     .height(50.dp)
                                     .clip(bottomSliderShape)
@@ -928,7 +929,7 @@ private fun MainAdaptiveGlassShell(
                             val railItemH = 56.dp
                             val railGap = 10.dp
                             val activeIdx = LuminaTab.entries.indexOf(activeTab).coerceAtLeast(0)
-                            val indicatorY by animateDpAsState(
+                            val indicatorYState = animateDpAsState(
                                 targetValue = (railItemH + railGap) * activeIdx,
                                 animationSpec = LuminaMotion.detentSpring(config),
                                 label = "rail_nav_slide_y"
@@ -940,10 +941,10 @@ private fun MainAdaptiveGlassShell(
                                 )
                             }
                             Box(modifier = Modifier.width(52.dp)) {
-                                // Q 弹纵向滑块指示器（纯 Box，严禁嵌套 GlassSurface）
+                                // Q 弹纵向滑块指示器（纯 Box + lambda offset，120Hz 零重组）
                                 Box(
                                     modifier = Modifier
-                                        .offset(y = indicatorY)
+                                        .offset { IntOffset(0, indicatorYState.value.roundToPx()) }
                                         .width(52.dp)
                                         .height(railItemH)
                                         .clip(railSliderShape)

@@ -587,11 +587,26 @@ class PageTurnRenderer {
     private val focusStops = FloatArray(6)
     private val focusColors = IntArray(6)
 
-    // 缓存动态双栏书脊阴影 Shader
+    // 缓存动态双栏书脊阴影 Shader 与聚光灯渐变 Shader（静止帧零分配）
     private var cachedSpineShader: LinearGradient? = null
     private var cachedSpineWidth: Float = -1f
     private var cachedSpineIsDark: Boolean = false
     private var cachedSpineDensity: Float = -1f
+    private var cachedFocusShader: LinearGradient? = null
+    private var cachedFocusHeight: Float = -1f
+    private var cachedFocusCenter: Float = -1f
+    private var cachedFocusIsDark: Boolean = false
+
+    companion object {
+        /**
+         * 仅在双栏对开且选择「仿真翻页」时绘制拟物书脊中缝阴影；
+         * 覆盖/平移/淡入/无动画模式下保持干净纸面，避免生硬阴影破坏视觉一致性。
+         */
+        internal fun shouldDrawDualColumnSpineShadow(
+            isDualColumn: Boolean,
+            effect: PageTurnEffect
+        ): Boolean = isDualColumn && effect == PageTurnEffect.CURL
+    }
 
     fun drawTransition(
         canvas: Canvas,
@@ -611,10 +626,11 @@ class PageTurnRenderer {
         if (currentBitmap == null || currentBitmap.isRecycled) return
         val isDark = PageCanvasRenderer.isDarkColor(paperColor)
 
+        val showDualSpineShadow = shouldDrawDualColumnSpineShadow(isDualColumn, effect)
         if (p <= 0.001f || targetBitmap == null || targetBitmap.isRecycled) {
             bitmapPaint.alpha = 255
             canvas.drawBitmap(currentBitmap, 0f, 0f, bitmapPaint)
-            if (isDualColumn) {
+            if (showDualSpineShadow) {
                 drawDynamicSpineShadow(canvas, width, height, isDark, density)
             }
             return
@@ -622,7 +638,7 @@ class PageTurnRenderer {
         if (p >= 0.999f || effect == PageTurnEffect.NONE) {
             bitmapPaint.alpha = 255
             canvas.drawBitmap(targetBitmap, 0f, 0f, bitmapPaint)
-            if (isDualColumn) {
+            if (showDualSpineShadow) {
                 drawDynamicSpineShadow(canvas, width, height, isDark, density)
             }
             return
@@ -667,7 +683,7 @@ class PageTurnRenderer {
             }
         }
 
-        if (isDualColumn && effect != PageTurnEffect.SLIDE) {
+        if (showDualSpineShadow) {
             drawDynamicSpineShadow(canvas, width, height, isDark, density)
         }
     }
@@ -982,26 +998,36 @@ class PageTurnRenderer {
         val s2 = (center + halfBand).coerceIn(s1, 1f)
         val s3 = (center + halfBand + feather).coerceIn(s2, 1f)
 
-        focusColors[0] = dimColor
-        focusColors[1] = dimColor
-        focusColors[2] = clear
-        focusColors[3] = clear
-        focusColors[4] = dimColor
-        focusColors[5] = dimColor
+        if (cachedFocusShader == null ||
+            cachedFocusHeight != height ||
+            cachedFocusCenter != center ||
+            cachedFocusIsDark != isDark
+        ) {
+            focusColors[0] = dimColor
+            focusColors[1] = dimColor
+            focusColors[2] = clear
+            focusColors[3] = clear
+            focusColors[4] = dimColor
+            focusColors[5] = dimColor
 
-        focusStops[0] = 0f
-        focusStops[1] = s0
-        focusStops[2] = s1
-        focusStops[3] = s2
-        focusStops[4] = s3
-        focusStops[5] = 1f
+            focusStops[0] = 0f
+            focusStops[1] = s0
+            focusStops[2] = s1
+            focusStops[3] = s2
+            focusStops[4] = s3
+            focusStops[5] = 1f
 
-        overlayPaint.shader = LinearGradient(
-            0f, 0f, 0f, height,
-            focusColors,
-            focusStops,
-            Shader.TileMode.CLAMP
-        )
+            cachedFocusShader = LinearGradient(
+                0f, 0f, 0f, height,
+                focusColors,
+                focusStops,
+                Shader.TileMode.CLAMP
+            )
+            cachedFocusHeight = height
+            cachedFocusCenter = center
+            cachedFocusIsDark = isDark
+        }
+        overlayPaint.shader = cachedFocusShader
         canvas.drawRect(0f, 0f, width, height, overlayPaint)
         overlayPaint.shader = null
     }

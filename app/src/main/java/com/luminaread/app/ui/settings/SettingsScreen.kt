@@ -111,6 +111,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -259,7 +260,7 @@ fun SettingsScreen(
                     val itemH = 44.dp
                     val itemGap = 6.dp
                     val selectedIdx = SettingsCategory.entries.indexOf(selectedCategory).coerceAtLeast(0)
-                    val indicatorY by animateDpAsState(
+                    val indicatorYState = animateDpAsState(
                         targetValue = (itemH + itemGap) * selectedIdx,
                         animationSpec = LuminaMotion.detentSpring(config),
                         label = "settings_nav_slide_y"
@@ -270,6 +271,9 @@ fun SettingsScreen(
                             0.55f to Color.Transparent
                         )
                     }
+                    val sideItemShape = remember(config.cornerRadiusStyle) {
+                        RoundedCornerShape(glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle))
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -277,16 +281,16 @@ fun SettingsScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .offset(y = indicatorY)
+                                .offset { IntOffset(0, indicatorYState.value.roundToPx()) }
                                 .fillMaxWidth()
                                 .height(itemH)
-                                .clip(RoundedCornerShape(glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle)))
+                                .clip(sideItemShape)
                                 .background(palette.accent.copy(alpha = 0.16f))
                                 .background(sideNavSheen)
                                 .border(
                                     width = 0.6.dp,
                                     color = Color.White.copy(alpha = 0.30f),
-                                    shape = RoundedCornerShape(glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle))
+                                    shape = sideItemShape
                                 )
                         )
                         Column(
