@@ -16,9 +16,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ReadingSessionEntity::class,
         BookSourceEntity::class,
         AiChatMessageEntity::class,
-        SyncTombstoneEntity::class
+        SyncTombstoneEntity::class,
+        BookBackupSourceEntity::class,
+        SourceSubscriptionEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class LuminaDatabase : RoomDatabase() {
@@ -30,6 +32,8 @@ abstract class LuminaDatabase : RoomDatabase() {
     abstract fun bookSourceDao(): BookSourceDao
     abstract fun aiChatDao(): AiChatDao
     abstract fun syncTombstoneDao(): SyncTombstoneDao
+    abstract fun bookBackupSourceDao(): BookBackupSourceDao
+    abstract fun sourceSubscriptionDao(): SourceSubscriptionDao
 
     companion object {
         const val DATABASE_NAME = "luminaread.db"
@@ -85,13 +89,55 @@ abstract class LuminaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `unreadNewChapters` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `lastCheckedAt` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `book_backup_sources` (
+                        `bookId` TEXT NOT NULL,
+                        `sourceUrl` TEXT NOT NULL,
+                        `sourceName` TEXT NOT NULL,
+                        `bookUrl` TEXT NOT NULL,
+                        `latestChapter` TEXT,
+                        `chapterCount` INTEGER NOT NULL,
+                        `respondTime` INTEGER NOT NULL,
+                        `priority` INTEGER NOT NULL,
+                        `lastSyncedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`bookId`, `sourceUrl`, `bookUrl`),
+                        FOREIGN KEY(`bookId`) REFERENCES `books`(`bookId`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_book_backup_sources_bookId` ON `book_backup_sources` (`bookId`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `source_subscriptions` (
+                        `url` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `autoSync` INTEGER NOT NULL,
+                        `lastSyncedAt` INTEGER NOT NULL,
+                        `lastImportedCount` INTEGER NOT NULL,
+                        `lastAddedCount` INTEGER NOT NULL,
+                        `lastError` TEXT,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`url`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun create(context: Context): LuminaDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 LuminaDatabase::class.java,
                 DATABASE_NAME
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
     }
 }

@@ -42,7 +42,9 @@ data class BookEntity(
     val addedAt: Long = System.currentTimeMillis(),
     val lastReadAt: Long = 0L,
     val updatedAt: Long = System.currentTimeMillis(),
-    val syncKey: String = ""
+    val syncKey: String = "",
+    val unreadNewChapters: Int = 0,
+    val lastCheckedAt: Long = 0L
 )
 
 @Entity(
@@ -214,4 +216,44 @@ data class SyncTombstoneEntity(
     val entityType: String,
     val entityKey: String,
     val deletedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "book_backup_sources",
+    primaryKeys = ["bookId", "sourceUrl", "bookUrl"],
+    foreignKeys = [
+        ForeignKey(
+            entity = BookEntity::class,
+            parentColumns = ["bookId"],
+            childColumns = ["bookId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["bookId"])
+    ]
+)
+data class BookBackupSourceEntity(
+    val bookId: String,
+    val sourceUrl: String,
+    val sourceName: String,
+    val bookUrl: String,
+    val latestChapter: String? = null,
+    val chapterCount: Int = 0,
+    val respondTime: Long = 180000L,
+    val priority: Int = 0,
+    val lastSyncedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "source_subscriptions")
+data class SourceSubscriptionEntity(
+    @PrimaryKey
+    val url: String,
+    val name: String,
+    val autoSync: Boolean = true,
+    val lastSyncedAt: Long = 0L,
+    val lastImportedCount: Int = 0,
+    val lastAddedCount: Int = 0,
+    val lastError: String? = null,
+    val createdAt: Long = System.currentTimeMillis()
 )

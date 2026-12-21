@@ -7,7 +7,9 @@ import com.luminaread.app.core.ai.OpenAiCompatibleClient
 import com.luminaread.app.core.epub.EpubPackager
 import com.luminaread.app.core.epub.EpubParser
 import com.luminaread.app.core.reader.PageLayoutEngine
+import com.luminaread.app.core.source.ExploreFeedCacheStore
 import com.luminaread.app.core.source.OnlineBookService
+import java.io.File
 import com.luminaread.app.core.stats.ReadingTimerController
 import com.luminaread.app.core.sync.BaiduNetdiskAuthManager
 import com.luminaread.app.core.sync.SyncEngine
@@ -86,7 +88,10 @@ class AppServices(
             okHttpClient = container.okHttpClient,
             bookSourceDao = container.database.bookSourceDao(),
             chapterCacheDao = container.database.chapterCacheDao(),
-            epubPackager = epubPackager
+            epubPackager = epubPackager,
+            bookBackupSourceDao = container.database.bookBackupSourceDao(),
+            sourceSubscriptionDao = container.database.sourceSubscriptionDao(),
+            exploreCacheStore = ExploreFeedCacheStore(File(appContext.cacheDir, "explore_feed_cache"))
         )
     }
 

@@ -42,9 +42,11 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.ViewAgenda
@@ -163,6 +165,7 @@ fun BookshelfScreen(
     var groupEditBook by remember { mutableStateOf<BookEntity?>(null) }
     var infoBook by remember { mutableStateOf<BookEntity?>(null) }
     var deleteConfirmBook by remember { mutableStateOf<BookEntity?>(null) }
+    var showWebArticleDialog by remember { mutableStateOf(false) }
 
     val openDocLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -239,6 +242,29 @@ fun BookshelfScreen(
             )
 
             Spacer(modifier = Modifier.width(6.dp))
+
+            if (state.hasOnlineBooks) {
+                IconButton(
+                    onClick = { viewModel.refreshOnlineBooksUpdates() },
+                    enabled = !state.isRefreshingUpdates,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    if (state.isRefreshingUpdates) {
+                        androidx.compose.material3.CircularProgressIndicator(
+                            color = palette.accent,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = "刷新追更",
+                            tint = palette.accent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
 
             IconButton(
                 onClick = {
@@ -379,8 +405,59 @@ fun BookshelfScreen(
                             openFolderLauncher.launch(null)
                         }
                     )
+                    LuminaDropdownItem(
+                        text = "网址净化阅读（免书源）",
+                        leadingIcon = Icons.Outlined.Link,
+                        onClick = {
+                            showImportMenu = false
+                            showWebArticleDialog = true
+                        }
+                    )
                 }
             }
+        }
+
+        if (showWebArticleDialog) {
+            var webUrlText by remember {
+                val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                val clip = cm?.primaryClip?.takeIf { it.itemCount > 0 }
+                    ?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                val detected = com.luminaread.app.core.source.WebArticlePurifier.extractFirstHttpUrl(clip).orEmpty()
+                mutableStateOf(detected)
+            }
+            LuminaAlertDialog(
+                onDismissRequest = { showWebArticleDialog = false },
+                title = { Text("网址净化阅读", color = palette.textPrimary) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "粘贴小说章节或文章链接（无需书源、纯原生净化排版，自动尝试识别下一章）：",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary
+                        )
+                        OutlinedTextField(
+                            value = webUrlText,
+                            onValueChange = { webUrlText = it },
+                            placeholder = { Text("https://...") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = webUrlText.isNotBlank(),
+                        onClick = {
+                            val target = webUrlText
+                            showWebArticleDialog = false
+                            viewModel.openWebArticleUrl(target, onReady = onOpenBook)
+                        }
+                    ) { Text("净化开读") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showWebArticleDialog = false }) { Text("取消") }
+                }
+            )
         }
 
         AnimatedVisibility(visible = showSearchBar) {
@@ -842,6 +919,7 @@ private fun ShelfGridItem(
         book.originType == SyncEngine.ORIGIN_CLOUD_PENDING -> "云端"
         book.originType == BookOriginType.LOCAL_COMIC.name ||
             book.originType == BookOriginType.ONLINE_COMIC.name -> "漫画"
+        book.originType == BookOriginType.WEB_ARTICLE.name -> "网页"
         book.isPinned -> "置顶"
         book.isFinished -> "完结"
         book.originType == BookOriginType.ONLINE.name -> "在线"
@@ -852,17 +930,40 @@ private fun ShelfGridItem(
             .fillMaxWidth()
             .luminaCombinedPressable(onClick = onClick, onLongClick = onLongClick)
     ) {
-        BookCoverView(
-            title = book.title,
-            author = book.author,
-            coverPathOrUrl = book.coverPath,
-            referer = book.sourceUrl?.trimEnd('/')?.plus("/"),
-            badge = badge,
-            progress = book.overallProgress,
-            cornerRadius = 8.dp,
-            elevation = 3.dp,
-            modifier = Modifier.fillMaxWidth()
-        )
+        Box(modifier = Modifier.fillMaxWidth()) {
+            BookCoverView(
+                title = book.title,
+                author = book.author,
+                coverPathOrUrl = book.coverPath,
+                referer = book.sourceUrl?.trimEnd('/')?.plus("/"),
+                badge = badge,
+                progress = book.overallProgress,
+                cornerRadius = 8.dp,
+                elevation = 3.dp,
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (book.unreadNewChapters > 0) {
+                val label = if (book.unreadNewChapters > 99) "+99" else "+${book.unreadNewChapters}"
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(5.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFFD9534F))
+                        .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = Color.White,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = book.title,
@@ -936,8 +1037,29 @@ private fun ShelfListItem(
                         style = MaterialTheme.typography.titleMedium,
                         color = palette.textPrimary,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
+                    if (book.unreadNewChapters > 0) {
+                        val label = if (book.unreadNewChapters > 99) "+99" else "+${book.unreadNewChapters}"
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xFFD9534F))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = Color.White,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
                 Text(
                     text = "${book.author.ifBlank { "未知" }} · ${(book.overallProgress * 100f).roundToInt()}%",

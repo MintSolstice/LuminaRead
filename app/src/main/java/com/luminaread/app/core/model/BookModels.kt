@@ -8,7 +8,8 @@ enum class BookOriginType {
     LOCAL_TXT,
     ONLINE,
     LOCAL_COMIC,
-    ONLINE_COMIC
+    ONLINE_COMIC,
+    WEB_ARTICLE
 }
 
 @Serializable

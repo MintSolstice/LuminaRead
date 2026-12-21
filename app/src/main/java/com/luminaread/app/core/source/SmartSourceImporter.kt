@@ -15,7 +15,9 @@ sealed class SourceImportOutcome {
         val totalCount: Int,
         val comicCount: Int,
         val skippedEncryptedCount: Int = 0,
-        val usedMirrorHost: String? = null
+        val usedMirrorHost: String? = null,
+        val addedCount: Int = totalCount,
+        val updatedCount: Int = 0
     ) : SourceImportOutcome()
 
     data class DiscoveredLinks(

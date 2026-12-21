@@ -131,7 +131,9 @@ data class OnlineBookItem(
     val wordCount: String? = null,
     val tocUrl: String? = null,
     val bookSourceType: Int = 0,
-    val alternateSources: List<OnlineBookItem> = emptyList()
+    val alternateSources: List<OnlineBookItem> = emptyList(),
+    val consensusCount: Int = 1,
+    val consensusSourceNames: List<String> = emptyList()
 )
 
 @Serializable
@@ -142,7 +144,16 @@ data class OnlineChapterItem(
     val isVolume: Boolean = false,
     val isVip: Boolean = false,
     val isPay: Boolean = false,
-    val updateInfo: String? = null
+    val updateInfo: String? = null,
+    val overrideSourceUrl: String? = null,
+    val overrideSourceName: String? = null,
+    val overrideBookUrl: String? = null
+)
+
+data class SelfHealChapterResult(
+    val content: String,
+    val healedFromSourceName: String? = null,
+    val usedDensityFallback: Boolean = false
 )
 
 @Serializable

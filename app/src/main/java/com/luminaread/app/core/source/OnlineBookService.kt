@@ -10,12 +10,18 @@ import com.luminaread.app.core.model.OnlineBookItem
 import com.luminaread.app.core.model.OnlineBookServiceApi
 import com.luminaread.app.core.model.OnlineChapterItem
 import com.luminaread.app.core.model.ParsedBook
+import com.luminaread.app.core.model.SelfHealChapterResult
 import com.luminaread.app.core.model.SourceDiagStatus
 import com.luminaread.app.core.model.SourceDiagStep
 import com.luminaread.app.core.model.SourceDiagnosticReport
+import com.luminaread.app.data.db.BookBackupSourceDao
+import com.luminaread.app.data.db.BookBackupSourceEntity
+import com.luminaread.app.data.db.BookEntity
 import com.luminaread.app.data.db.BookSourceDao
 import com.luminaread.app.data.db.ChapterCacheDao
 import com.luminaread.app.data.db.ChapterCacheEntity
+import com.luminaread.app.data.db.SourceSubscriptionDao
+import com.luminaread.app.data.db.SourceSubscriptionEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -103,7 +109,10 @@ class OnlineBookService(
     private val okHttpClient: OkHttpClient,
     private val bookSourceDao: BookSourceDao,
     private val chapterCacheDao: ChapterCacheDao,
-    private val epubPackager: EpubPackagerApi
+    private val epubPackager: EpubPackagerApi,
+    private val bookBackupSourceDao: BookBackupSourceDao? = null,
+    private val sourceSubscriptionDao: SourceSubscriptionDao? = null,
+    val exploreCacheStore: ExploreFeedCacheStore? = null
 ) : OnlineBookServiceApi {
 
     private val memoryChapterCache: MutableMap<String, String> =
@@ -123,6 +132,7 @@ class OnlineBookService(
     }
     private val sourceCacheStore = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
     private val dynamicExploreCache = ConcurrentHashMap<String, List<ExploreCategory>>()
+    private val backupTocCache = ConcurrentHashMap<String, Pair<Long, List<OnlineChapterItem>>>()
     private val ruleCacheLock = Any()
     private val sourceRuleCache = object : LinkedHashMap<String, Pair<Long, BookSourceRule>>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, BookSourceRule>>?): Boolean =
@@ -272,19 +282,15 @@ class OnlineBookService(
                 val report = LegadoSourceParser.parseSourcesDetailed(fetched, skipEncrypted = true)
                 if (report.usable.isNotEmpty() || report.skippedEncryptedCount > 0) {
                     if (report.usable.isNotEmpty()) {
-                        val updatedUrls = ArrayList<String>(report.usable.size)
-                        report.usable.chunked(UPSERT_CHUNK_SIZE).forEach { chunk ->
-                            val entities = chunk.map { it.toEntity() }
-                            bookSourceDao.upsertAll(entities)
-                            entities.forEach { updatedUrls.add(it.bookSourceUrl) }
-                        }
-                        evictRuleCache(updatedUrls)
+                        val (addedCount, updatedCount) = upsertSourcesPreservingEnabled(report.usable)
                         val comicCount = report.usable.count { it.bookSourceType == 2 }
                         return@runCatching SourceImportOutcome.Imported(
                             totalCount = report.usable.size,
                             comicCount = comicCount,
                             skippedEncryptedCount = report.skippedEncryptedCount,
-                            usedMirrorHost = host
+                            usedMirrorHost = host,
+                            addedCount = addedCount,
+                            updatedCount = updatedCount
                         )
                     } else {
                         throw IllegalStateException("该订阅包含 ${report.skippedEncryptedCount} 条异次元私有加密源（:_H），当前无法解密")
@@ -356,19 +362,386 @@ class OnlineBookService(
                     }
                     throw IllegalArgumentException("未解析到有效书源（请确认是 Legado JSON 格式）")
                 }
-                val updatedUrls = ArrayList<String>(report.usable.size)
-                report.usable.chunked(UPSERT_CHUNK_SIZE).forEach { chunk ->
-                    val entities = chunk.map { it.toEntity() }
-                    bookSourceDao.upsertAll(entities)
-                    entities.forEach { updatedUrls.add(it.bookSourceUrl) }
-                }
-                evictRuleCache(updatedUrls)
+                val (addedCount, updatedCount) = upsertSourcesPreservingEnabled(report.usable)
                 val comicCount = report.usable.count { it.bookSourceType == 2 }
                 SourceImportOutcome.Imported(
                     totalCount = report.usable.size,
                     comicCount = comicCount,
-                    skippedEncryptedCount = report.skippedEncryptedCount
+                    skippedEncryptedCount = report.skippedEncryptedCount,
+                    addedCount = addedCount,
+                    updatedCount = updatedCount
                 )
+            }
+        }
+
+    /**
+     * 增量写入书源：保留已存在源的手动启停开关（绝不把用户停用的失效源又重新打开）。
+     * 返回 Pair(新增数, 更新数)。
+     */
+    private suspend fun upsertSourcesPreservingEnabled(rules: List<BookSourceRule>): Pair<Int, Int> {
+        val existingEnabledMap = bookSourceDao.getAllSummaries()
+            .associateBy({ it.bookSourceUrl }, { it.enabled })
+        var added = 0
+        var updated = 0
+        val updatedUrls = ArrayList<String>(rules.size)
+        rules.chunked(UPSERT_CHUNK_SIZE).forEach { chunk ->
+            val entities = chunk.map { rule ->
+                val prevEnabled = existingEnabledMap[rule.bookSourceUrl]
+                if (prevEnabled == null) {
+                    added++
+                    rule.toEntity()
+                } else {
+                    updated++
+                    rule.copy(enabled = prevEnabled).toEntity()
+                }
+            }
+            bookSourceDao.upsertAll(entities)
+            entities.forEach { updatedUrls.add(it.bookSourceUrl) }
+        }
+        evictRuleCache(updatedUrls)
+        return added to updated
+    }
+
+    suspend fun upsertSubscription(
+        url: String,
+        name: String? = null,
+        importedCount: Int = 0,
+        addedCount: Int = 0,
+        error: String? = null,
+        syncedNow: Boolean = true
+    ) = withContext(Dispatchers.IO) {
+        val dao = sourceSubscriptionDao ?: return@withContext
+        val cleanUrl = SmartSourceImporter.unwrapImportUrl(url).ifBlank { url.trim() }
+        if (cleanUrl.isBlank()) return@withContext
+        val existing = dao.getByUrl(cleanUrl)
+        val defaultName = name?.takeIf { it.isNotBlank() }
+            ?: existing?.name?.takeIf { it.isNotBlank() }
+            ?: runCatching {
+                val uri = URI(cleanUrl)
+                val seg = uri.path?.substringAfterLast('/')?.takeIf { it.isNotBlank() && it.length <= 28 }
+                seg ?: uri.host.orEmpty()
+            }.getOrDefault("书源订阅").ifBlank { "书源订阅" }
+        dao.upsert(
+            SourceSubscriptionEntity(
+                url = cleanUrl,
+                name = defaultName,
+                autoSync = existing?.autoSync ?: true,
+                lastSyncedAt = if (syncedNow) System.currentTimeMillis() else (existing?.lastSyncedAt ?: 0L),
+                lastImportedCount = if (error == null && importedCount > 0) importedCount else (existing?.lastImportedCount ?: 0),
+                lastAddedCount = if (error == null && syncedNow) addedCount else (existing?.lastAddedCount ?: 0),
+                lastError = error,
+                createdAt = existing?.createdAt ?: System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun syncSubscription(url: String): Result<SourceImportOutcome.Imported> = withContext(Dispatchers.IO) {
+        val result = importSourcesFromUrlSmart(url)
+        result.fold(
+            onSuccess = { outcome ->
+                when (outcome) {
+                    is SourceImportOutcome.Imported -> {
+                        upsertSubscription(
+                            url = url,
+                            importedCount = outcome.totalCount,
+                            addedCount = outcome.addedCount,
+                            error = null,
+                            syncedNow = true
+                        )
+                        Result.success(outcome)
+                    }
+                    is SourceImportOutcome.DiscoveredLinks -> {
+                        val msg = "该地址是导航网页，请手动勾选具体 JSON 订阅"
+                        upsertSubscription(url = url, error = msg, syncedNow = true)
+                        Result.failure(IllegalStateException(msg))
+                    }
+                }
+            },
+            onFailure = { err ->
+                upsertSubscription(
+                    url = url,
+                    error = err.message ?: "同步失败",
+                    syncedNow = true
+                )
+                Result.failure(err)
+            }
+        )
+    }
+
+    suspend fun syncAllSubscriptions(
+        onlyDueAutoSync: Boolean = false,
+        cooldownMs: Long = SUBSCRIPTION_AUTO_SYNC_COOLDOWN_MS
+    ): Pair<Int, Int> = withContext(Dispatchers.IO) {
+        val dao = sourceSubscriptionDao ?: return@withContext (0 to 0)
+        val now = System.currentTimeMillis()
+        val targets = if (onlyDueAutoSync) {
+            dao.getAutoSyncEnabled().filter { now - it.lastSyncedAt >= cooldownMs }
+        } else {
+            dao.getAll()
+        }
+        var okCount = 0
+        var totalAdded = 0
+        for (sub in targets) {
+            val res = syncSubscription(sub.url)
+            res.onSuccess { imported ->
+                okCount++
+                totalAdded += imported.addedCount
+            }
+        }
+        okCount to totalAdded
+    }
+
+    suspend fun saveBackupSources(
+        bookId: String,
+        candidates: List<OnlineBookItem>,
+        primarySourceUrl: String,
+        maxCount: Int = MAX_BACKUP_SOURCES_PER_BOOK
+    ): Int = withContext(Dispatchers.IO) {
+        val dao = bookBackupSourceDao ?: return@withContext 0
+        val filtered = candidates
+            .filter { it.sourceUrl.isNotBlank() && it.bookUrl.isNotBlank() && it.sourceUrl != primarySourceUrl }
+            .distinctBy { it.sourceUrl to it.bookUrl }
+        if (filtered.isEmpty()) return@withContext 0
+        val speedMap = bookSourceDao.getAllSummaries().associateBy({ it.bookSourceUrl }, { it.respondTime })
+        val now = System.currentTimeMillis()
+        val entries = filtered
+            .sortedBy { speedMap[it.sourceUrl] ?: 180_000L }
+            .take(maxCount)
+            .mapIndexed { idx, item ->
+                BookBackupSourceEntity(
+                    bookId = bookId,
+                    sourceUrl = item.sourceUrl,
+                    sourceName = item.sourceName.ifBlank { "备用源" },
+                    bookUrl = item.bookUrl,
+                    latestChapter = item.latestChapter,
+                    chapterCount = 0,
+                    respondTime = speedMap[item.sourceUrl] ?: 180_000L,
+                    priority = maxCount - idx,
+                    lastSyncedAt = now
+                )
+            }
+        dao.upsertAll(entries)
+        entries.size
+    }
+
+    suspend fun discoverAndSaveBackupSources(
+        bookId: String,
+        title: String,
+        author: String,
+        primarySourceUrl: String,
+        mediaType: Int = 0
+    ): Int = withContext(Dispatchers.IO) {
+        val dao = bookBackupSourceDao ?: return@withContext 0
+        if (dao.countForBook(bookId) >= 2) return@withContext 0
+        val discovered = mutableListOf<OnlineBookItem>()
+        withTimeoutOrNull(8_000L) {
+            searchAlternativeSourcesForBook(title, author, mediaType).collect { list ->
+                val filtered = list.filter { it.sourceUrl != primarySourceUrl }
+                    .distinctBy { it.sourceUrl }
+                if (filtered.size > discovered.size) {
+                    discovered.clear()
+                    discovered.addAll(filtered)
+                }
+                if (discovered.size >= 4) {
+                    throw kotlinx.coroutines.CancellationException("collected_enough_backups")
+                }
+            }
+        }
+        saveBackupSources(bookId, discovered, primarySourceUrl)
+    }
+
+    private suspend fun getBackupChaptersCached(
+        backup: BookBackupSourceEntity,
+        mediaType: Int = 0
+    ): List<OnlineChapterItem> {
+        val now = System.currentTimeMillis()
+        backupTocCache[backup.bookUrl]?.let { (ts, cached) ->
+            if (now - ts in 0..BACKUP_TOC_CACHE_TTL_MS && cached.isNotEmpty()) return cached
+        }
+        val item = OnlineBookItem(
+            sourceUrl = backup.sourceUrl,
+            sourceName = backup.sourceName,
+            bookUrl = backup.bookUrl,
+            name = "",
+            bookSourceType = mediaType
+        )
+        val detail = withTimeoutOrNull(TOC_VERIFY_TIMEOUT_MS) {
+            getBookDetail(item).getOrNull()
+        } ?: return emptyList()
+        val chapters = detail.chapters.filterNot { it.isVolume }
+        if (chapters.isNotEmpty()) {
+            backupTocCache[backup.bookUrl] = now to chapters
+        }
+        return chapters
+    }
+
+    /**
+     * 多源无感自愈正文拉取：
+     * 1. 若章节本身已带 overrideSourceUrl（断更续接章），直接用对应备源抓取；
+     * 2. 否则先读缓存/主源并经 ChapterQualityChecker 体检；
+     * 3. 失败或体检不通过（缺字/短章/防盗占位/乱码）时，静默从本书绑定的备用源按速度依次对齐补全并回写缓存。
+     */
+    suspend fun getChapterContentSelfHealing(
+        bookId: String,
+        book: OnlineBookItem,
+        chapter: OnlineChapterItem
+    ): Result<SelfHealChapterResult> = withContext(Dispatchers.IO) {
+        val effectiveBook = if (!chapter.overrideSourceUrl.isNullOrBlank() && !chapter.overrideBookUrl.isNullOrBlank()) {
+            book.copy(
+                sourceUrl = chapter.overrideSourceUrl,
+                sourceName = chapter.overrideSourceName ?: book.sourceName,
+                bookUrl = chapter.overrideBookUrl
+            )
+        } else {
+            book
+        }
+
+        val dbCached = runCatching { chapterCacheDao.getChapter(bookId, chapter.index) }.getOrNull()
+        if (dbCached != null && ChapterQualityChecker.evaluate(chapter.title, dbCached.plainText).isHealthy) {
+            return@withContext Result.success(SelfHealChapterResult(content = dbCached.plainText))
+        }
+
+        val primaryResult = runCatching {
+            val source = resolveSource(effectiveBook.sourceUrl)
+                ?: throw IllegalStateException("未找到对应书源：${effectiveBook.sourceName}")
+            fetchChapterLive(source, chapter)
+        }
+        val primaryText = primaryResult.getOrNull().orEmpty()
+        if (primaryText.isNotBlank() && ChapterQualityChecker.evaluate(chapter.title, primaryText).isHealthy) {
+            persistChapterCacheIfBookExists(bookId, chapter, primaryText)
+            return@withContext Result.success(
+                SelfHealChapterResult(
+                    content = primaryText,
+                    healedFromSourceName = chapter.overrideSourceName
+                )
+            )
+        }
+
+        // 主源拉取失败或体检不通过：按速度依次尝试备用源无感自愈
+        val backups = bookBackupSourceDao?.getForBook(bookId).orEmpty()
+            .filter { it.sourceUrl != effectiveBook.sourceUrl }
+            .take(4)
+        for (backup in backups) {
+            val backupChapters = runCatching { getBackupChaptersCached(backup, effectiveBook.bookSourceType) }.getOrDefault(emptyList())
+            if (backupChapters.isEmpty()) continue
+            val matchedIdx = matchChapterIndex(chapter.title, chapter.index, backupChapters)
+            val matchedCh = backupChapters.getOrNull(matchedIdx) ?: continue
+            val backupSource = resolveSource(backup.sourceUrl) ?: continue
+            val healedText = withTimeoutOrNull(CHAPTER_TIMEOUT_MS) {
+                runCatching { fetchChapterLive(backupSource, matchedCh) }.getOrNull()
+            }.orEmpty()
+            if (healedText.isNotBlank() && ChapterQualityChecker.evaluate(chapter.title, healedText).isHealthy) {
+                persistChapterCacheIfBookExists(bookId, chapter, healedText)
+                return@withContext Result.success(
+                    SelfHealChapterResult(
+                        content = healedText,
+                        healedFromSourceName = backup.sourceName
+                    )
+                )
+            }
+        }
+
+        // 备源均失败时，如主源仍有文本（例如作者短公告），温和降级返回避免白屏
+        if (primaryText.isNotBlank()) {
+            persistChapterCacheIfBookExists(bookId, chapter, primaryText)
+            return@withContext Result.success(SelfHealChapterResult(content = primaryText))
+        }
+        if (dbCached != null && dbCached.plainText.isNotBlank()) {
+            return@withContext Result.success(SelfHealChapterResult(content = dbCached.plainText))
+        }
+        Result.failure(primaryResult.exceptionOrNull() ?: IllegalStateException("本章抓取失败且暂无可用备用源"))
+    }
+
+    /**
+     * 断更自动续接：检查前 2 条高速备源，若其最新目录超出主源末尾，自动拼接带 overrideSource 的后续章节。
+     */
+    suspend fun mergeExtendedChaptersFromBackups(
+        bookId: String,
+        primaryChapters: List<OnlineChapterItem>
+    ): List<OnlineChapterItem> = withContext(Dispatchers.IO) {
+        if (primaryChapters.isEmpty()) return@withContext primaryChapters
+        val backups = bookBackupSourceDao?.getForBook(bookId).orEmpty().take(2)
+        if (backups.isEmpty()) return@withContext primaryChapters
+        val lastPrimary = primaryChapters.lastOrNull { !it.isVolume } ?: return@withContext primaryChapters
+
+        val bestExtension = coroutineScope {
+            backups.map { backup ->
+                async(Dispatchers.IO) {
+                    val bChapters = withTimeoutOrNull(4_000L) {
+                        runCatching { getBackupChaptersCached(backup, 0) }.getOrDefault(emptyList())
+                    }.orEmpty()
+                    if (bChapters.size <= primaryChapters.count { !it.isVolume }) return@async emptyList<OnlineChapterItem>()
+                    val matchIdx = matchChapterIndex(lastPrimary.title, primaryChapters.lastIndex, bChapters)
+                    val matchTitleNorm = normalizeChapterTitle(bChapters.getOrNull(matchIdx)?.title.orEmpty())
+                    val lastTitleNorm = normalizeChapterTitle(lastPrimary.title)
+                    val reliableMatch = matchTitleNorm.isNotEmpty() && lastTitleNorm.isNotEmpty() &&
+                        (matchTitleNorm == lastTitleNorm || matchTitleNorm.contains(lastTitleNorm) || lastTitleNorm.contains(matchTitleNorm))
+                    if (!reliableMatch) return@async emptyList<OnlineChapterItem>()
+                    val extras = bChapters.drop(matchIdx + 1)
+                    if (extras.isEmpty()) return@async emptyList<OnlineChapterItem>()
+                    extras.mapIndexed { offset, ch ->
+                        ch.copy(
+                            index = primaryChapters.size + offset,
+                            overrideSourceUrl = backup.sourceUrl,
+                            overrideSourceName = backup.sourceName,
+                            overrideBookUrl = backup.bookUrl
+                        )
+                    }
+                }
+            }.awaitAll()
+        }.maxByOrNull { it.size }.orEmpty()
+
+        if (bestExtension.isEmpty()) primaryChapters else primaryChapters + bestExtension
+    }
+
+    /**
+     * 零书源纯 HTTP 网页净化抓取（100% 零 WebView）。
+     */
+    suspend fun purifyWebArticle(rawUrl: String): Result<PurifiedWebArticle> = withContext(Dispatchers.IO) {
+        val cleanUrl = WebArticlePurifier.extractFirstHttpUrl(rawUrl)
+            ?: return@withContext Result.failure(IllegalArgumentException("未识别到有效的 http/https 链接"))
+        runCatching {
+            val req = Request.Builder()
+                .url(cleanUrl)
+                .header("User-Agent", DEFAULT_USER_AGENT)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .get()
+                .build()
+            val html = sourceClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("网页请求失败（HTTP ${resp.code}）")
+                }
+                val bytes = resp.body.bytes()
+                decodeResponseBytes(bytes, resp.header("Content-Type"), null)
+            }
+            val article = WebArticlePurifier.purifyPage(html, cleanUrl)
+            if (article.plainText.isBlank()) {
+                throw IllegalStateException("未能从该页面提取到正文（可能为纯动态渲染页）")
+            }
+            article
+        }
+    }
+
+    /**
+     * 书架在线书单本追更检查：拉取最新目录并尝试合并备源断更续接章。
+     */
+    suspend fun checkOnlineBookLatestChapters(book: BookEntity): Result<List<OnlineChapterItem>> =
+        withContext(Dispatchers.IO) {
+            val sUrl = book.sourceUrl?.takeIf { it.isNotBlank() }
+                ?: return@withContext Result.failure(IllegalStateException("缺少书源地址"))
+            val bUrl = book.onlineBookUrl?.takeIf { it.isNotBlank() }
+                ?: return@withContext Result.failure(IllegalStateException("缺少书籍地址"))
+            val isComic = book.originType == com.luminaread.app.core.model.BookOriginType.ONLINE_COMIC.name
+            val item = OnlineBookItem(
+                sourceUrl = sUrl,
+                sourceName = "在线书源",
+                bookUrl = bUrl,
+                name = book.title,
+                author = book.author,
+                bookSourceType = if (isComic) 2 else 0
+            )
+            getBookDetail(item).map { detail ->
+                if (isComic) detail.chapters else mergeExtendedChaptersFromBackups(book.bookId, detail.chapters)
             }
         }
 
@@ -1710,6 +2083,8 @@ class OnlineBookService(
 
         val visitedUrls = LinkedHashSet<String>()
         val combinedParts = mutableListOf<String>()
+        var lastPageHtml = ""
+        var lastPageBaseUrl = chapter.url
         var nextUrl: String? = chapter.url
         var pageGuard = 0
 
@@ -1717,9 +2092,11 @@ class OnlineBookService(
             pageGuard++
             val pageHtml = fetchTextSuspend(nextUrl, source) ?: break
             val (cleanBase, _) = extractInlineUrlHeaders(nextUrl, source.bookSourceUrl)
+            lastPageHtml = pageHtml
+            lastPageBaseUrl = cleanBase.ifBlank { nextUrl }
             val analyzer = RuleAnalyzer(
                 content = pageHtml,
-                baseUrl = cleanBase.ifBlank { nextUrl },
+                baseUrl = lastPageBaseUrl,
                 source = source,
                 jsBridge = jsBridge,
                 httpFetcher = { url -> fetchText(url, source).orEmpty() },
@@ -1735,7 +2112,20 @@ class OnlineBookService(
             nextUrl = candidateNext
         }
 
-        val finalContent = combinedParts.joinToString("\n\n").trim()
+        var finalContent = combinedParts.joinToString("\n\n").trim()
+        // 规则提取为空或未通过质量体检时，自动用通用文本密度提取兜底（零 WebView）
+        if ((finalContent.isEmpty() || !ChapterQualityChecker.evaluate(chapter.title, finalContent).isHealthy) &&
+            lastPageHtml.length >= 400 &&
+            !LegadoSourceParser.requiresWebView(source)
+        ) {
+            val densityExtracted = normalizeChapterText(
+                WebArticlePurifier.extractBodyText(lastPageHtml, lastPageBaseUrl),
+                contentRule.replaceRegex
+            )
+            if (densityExtracted.isNotBlank() && ChapterQualityChecker.evaluate(chapter.title, densityExtracted).isHealthy) {
+                finalContent = densityExtracted
+            }
+        }
         if (finalContent.isEmpty()) {
             val reason = when {
                 LegadoSourceParser.requiresWebView(source) -> "正文需 WebView（纯引擎不支持）"
@@ -2430,21 +2820,8 @@ class OnlineBookService(
             .map { it.second }
     }
 
-    private fun interleaveAndDedup(buckets: List<List<OnlineBookItem>>): List<OnlineBookItem> {
-        val maxLen = buckets.maxOfOrNull { it.size } ?: return emptyList()
-        val seen = HashSet<String>()
-        val out = mutableListOf<OnlineBookItem>()
-        for (i in 0 until maxLen) {
-            for (b in buckets) {
-                val item = b.getOrNull(i) ?: continue
-                val key = "${item.name.trim().lowercase()}|${item.author.trim().lowercase()}"
-                if (seen.add(key)) {
-                    out.add(item)
-                }
-            }
-        }
-        return out
-    }
+    private fun interleaveAndDedup(buckets: List<List<OnlineBookItem>>): List<OnlineBookItem> =
+        interleaveAndRankByConsensus(buckets)
 
     private fun cleanAuthor(raw: String): String =
         raw.replace(Regex("^(作者[:：\\s]*|著[:：\\s]*)"), "").trim()
@@ -2503,9 +2880,68 @@ class OnlineBookService(
             return m?.groupValues?.getOrNull(1)?.toIntOrNull()
         }
 
+        /**
+         * 多源共识热榜加权排序（纯 JVM 可单测）：
+         * 跨多个独立书源同时上榜的作品自动上浮置顶并标注 `consensusCount` 与 `consensusSourceNames`，
+         * 同共识度内维持原交错推荐顺序。
+         */
+        internal fun interleaveAndRankByConsensus(buckets: List<List<OnlineBookItem>>): List<OnlineBookItem> {
+            val maxLen = buckets.maxOfOrNull { it.size } ?: return emptyList()
+            val primaryByKey = LinkedHashMap<String, OnlineBookItem>()
+            val sourceUrlsByKey = HashMap<String, LinkedHashSet<String>>()
+            val sourceNamesByKey = HashMap<String, LinkedHashSet<String>>()
+            val alternatesByKey = HashMap<String, MutableList<OnlineBookItem>>()
+
+            for (i in 0 until maxLen) {
+                for (b in buckets) {
+                    val item = b.getOrNull(i) ?: continue
+                    val key = "${item.name.trim().lowercase()}|${item.author.trim().lowercase()}"
+                    val urlSet = sourceUrlsByKey.getOrPut(key) { LinkedHashSet() }
+                    val nameSet = sourceNamesByKey.getOrPut(key) { LinkedHashSet() }
+                    val isNewSource = urlSet.add(item.sourceUrl)
+                    if (item.sourceName.isNotBlank()) nameSet.add(item.sourceName)
+                    val existing = primaryByKey[key]
+                    if (existing == null) {
+                        primaryByKey[key] = item
+                    } else {
+                        if (existing.coverUrl.isNullOrBlank() && !item.coverUrl.isNullOrBlank()) {
+                            primaryByKey[key] = existing.copy(coverUrl = item.coverUrl)
+                        }
+                        if (isNewSource) {
+                            alternatesByKey.getOrPut(key) { mutableListOf() }.add(item)
+                        }
+                    }
+                }
+            }
+
+            val merged = primaryByKey.entries.mapIndexed { orderIdx, (key, primary) ->
+                val count = sourceUrlsByKey[key]?.size ?: 1
+                val names = sourceNamesByKey[key]?.toList().orEmpty()
+                val alts = alternatesByKey[key]?.toList().orEmpty()
+                val enriched = primary.copy(
+                    consensusCount = count,
+                    consensusSourceNames = names,
+                    alternateSources = (primary.alternateSources + alts)
+                        .distinctBy { it.sourceUrl to it.bookUrl }
+                        .filterNot { it.sourceUrl == primary.sourceUrl && it.bookUrl == primary.bookUrl }
+                )
+                orderIdx to enriched
+            }
+
+            return merged
+                .sortedWith(
+                    compareByDescending<Pair<Int, OnlineBookItem>> { if (it.second.consensusCount >= 2) it.second.consensusCount else 0 }
+                        .thenBy { it.first }
+                )
+                .map { it.second }
+        }
+
         internal const val MAX_SEARCH_SOURCES = 200
         internal const val SQLITE_IN_CHUNK_SIZE = 400
         internal const val UPSERT_CHUNK_SIZE = 200
+        private const val MAX_BACKUP_SOURCES_PER_BOOK = 5
+        private const val BACKUP_TOC_CACHE_TTL_MS = 15 * 60 * 1000L
+        private const val SUBSCRIPTION_AUTO_SYNC_COOLDOWN_MS = 24 * 60 * 60 * 1000L
         private const val DB_PAGE_SIZE = 200
         private const val MAX_RULE_CACHE_SIZE = 300
         private const val RESPOND_TIME_FLUSH_BATCH = 25

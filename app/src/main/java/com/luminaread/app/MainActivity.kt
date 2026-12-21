@@ -160,6 +160,7 @@ class MainActivity : ComponentActivity() {
     private val pendingOpenUri = mutableStateOf<Uri?>(null)
     private val pendingOAuthDone = mutableStateOf(false)
     private val pendingSourceImportUrl = mutableStateOf<String?>(null)
+    private val pendingWebArticleUrl = mutableStateOf<String?>(null)
 
     private var lastStatusBarMode: StatusBarMode = StatusBarMode.HIDE_IN_READER
     private var lastIsInReader: Boolean = false
@@ -186,6 +187,7 @@ class MainActivity : ComponentActivity() {
             val incomingUri by pendingOpenUri
             val oauthDone by pendingOAuthDone
             val incomingSourceUrl by pendingSourceImportUrl
+            val incomingWebArticleUrl by pendingWebArticleUrl
             val services = remember { AppServices.get(this) }
             var availableRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
             var showUpdateDialog by remember { mutableStateOf(false) }
@@ -246,6 +248,14 @@ class MainActivity : ComponentActivity() {
                         }
 
                         val shelfVm: BookshelfViewModel = viewModel(factory = factory)
+
+                        LaunchedEffect(incomingWebArticleUrl) {
+                            val raw = incomingWebArticleUrl ?: return@LaunchedEffect
+                            pendingWebArticleUrl.value = null
+                            shelfVm.openWebArticleUrl(raw) { bookId ->
+                                openingBookId = bookId
+                            }
+                        }
 
                         LaunchedEffect(incomingSourceUrl) {
                             val url = incomingSourceUrl ?: return@LaunchedEffect
@@ -454,7 +464,12 @@ class MainActivity : ComponentActivity() {
                                                     BookSourceScreen(
                                                         viewModel = sourceVm,
                                                         onOpenBook = { openingBookId = it },
-                                                        onShowMessage = showMessage
+                                                        onShowMessage = showMessage,
+                                                        onOpenWebArticle = { rawUrl ->
+                                                            shelfVm.openWebArticleUrl(rawUrl) { bookId ->
+                                                                openingBookId = bookId
+                                                            }
+                                                        }
                                                     )
                                                 }
 
@@ -665,12 +680,23 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_VIEW) {
-            intent.data?.let { uri ->
-                when (uri.scheme?.lowercase()) {
-                    "luminaread" -> if (uri.host == "oauth") pendingOAuthDone.value = true
-                    "yuedu", "legado" -> pendingSourceImportUrl.value = uri.toString()
-                    else -> pendingOpenUri.value = uri
+        when (intent?.action) {
+            Intent.ACTION_VIEW -> {
+                intent.data?.let { uri ->
+                    when (uri.scheme?.lowercase()) {
+                        "luminaread" -> if (uri.host == "oauth") pendingOAuthDone.value = true
+                        "yuedu", "legado" -> pendingSourceImportUrl.value = uri.toString()
+                        else -> pendingOpenUri.value = uri
+                    }
+                }
+            }
+            Intent.ACTION_SEND -> {
+                if (intent.type?.startsWith("text/") == true) {
+                    val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+                    val extracted = com.luminaread.app.core.source.WebArticlePurifier.extractFirstHttpUrl(sharedText)
+                    if (!extracted.isNullOrBlank()) {
+                        pendingWebArticleUrl.value = extracted
+                    }
                 }
             }
         }

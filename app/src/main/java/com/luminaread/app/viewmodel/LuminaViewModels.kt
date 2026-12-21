@@ -32,13 +32,17 @@ import com.luminaread.app.core.model.TextSelectionRange
 import com.luminaread.app.core.reader.ChineseConverter
 import com.luminaread.app.core.reader.LayoutSpec
 import com.luminaread.app.core.reader.PageLayoutEngine
+import com.luminaread.app.core.source.CachedExploreCategory
+import com.luminaread.app.core.source.CachedExplorePayload
 import com.luminaread.app.core.source.ExploreCategory
 import com.luminaread.app.core.source.ExploreCategoryNormalizer
 import com.luminaread.app.core.source.OnlineBookService
+import com.luminaread.app.core.source.PurifiedWebArticle
 import com.luminaread.app.core.source.SniffedSourceLink
 import com.luminaread.app.core.source.SourceImportOutcome
 import com.luminaread.app.core.source.StandardExploreChannel
 import com.luminaread.app.core.source.StandardPrimaryGroup
+import com.luminaread.app.core.source.WebArticlePurifier
 import com.luminaread.app.core.source.toEntity
 import com.luminaread.app.core.source.toRule
 import com.luminaread.app.core.source.toSummary
@@ -47,6 +51,7 @@ import com.luminaread.app.data.db.BookEntity
 import com.luminaread.app.data.db.BookmarkEntity
 import com.luminaread.app.data.db.ChapterCacheEntity
 import com.luminaread.app.data.db.HighlightEntity
+import com.luminaread.app.data.db.SourceSubscriptionEntity
 import com.luminaread.app.data.prefs.BookReaderOverrides
 import com.luminaread.app.data.prefs.CustomFontEntry
 import com.luminaread.app.data.prefs.ReaderConfig
@@ -127,7 +132,12 @@ data class BookshelfUiState(
     val importStatusText: String? = null,
     val toastMessage: String? = null,
     val lastImportErrorTitle: String? = null,
-    val lastImportErrorDetail: String? = null
+    val lastImportErrorDetail: String? = null,
+    val isRefreshingUpdates: Boolean = false,
+    val refreshDone: Int = 0,
+    val refreshTotal: Int = 0,
+    val hasOnlineBooks: Boolean = false,
+    val isPurifyingWebUrl: Boolean = false
 )
 
 class BookshelfViewModel(
@@ -146,6 +156,10 @@ class BookshelfViewModel(
     private val _importStatusText = MutableStateFlow<String?>(null)
     private val _toastMessage = MutableStateFlow<String?>(null)
     private val _lastImportError = MutableStateFlow<Pair<String, String>?>(null)
+    private val _refreshProgress = MutableStateFlow(Triple(false, 0, 0))
+    private val _isPurifyingWebUrl = MutableStateFlow(false)
+    private val chapterCacheDao = services.container.database.chapterCacheDao()
+    private val webJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     private data class ShelfCriteria(
         val filter: ShelfFilter,
@@ -168,10 +182,16 @@ class BookshelfViewModel(
     val uiState: StateFlow<BookshelfUiState> = combine(
         bookDao.observeAll(),
         criteriaFlow,
-        _isImporting,
-        _importStatusText,
+        combine(_isImporting, _importStatusText, _isPurifyingWebUrl) { imp, txt, pur -> Triple(imp, txt, pur) },
+        _refreshProgress,
         combine(_toastMessage, _lastImportError) { t, e -> t to e }
-    ) { books, criteria, importing, importText, toastAndErr ->
+    ) { books, criteria, importTriple, refreshTriple, toastAndErr ->
+        val importing = importTriple.first
+        val importText = importTriple.second
+        val purifyingWeb = importTriple.third
+        val hasOnline = books.any {
+            it.originType == BookOriginType.ONLINE.name || it.originType == BookOriginType.ONLINE_COMIC.name
+        }
         val toast = toastAndErr.first
         val importErr = toastAndErr.second
         val groups = books.map { it.groupName }
@@ -189,7 +209,7 @@ class BookshelfViewModel(
             val matchFilter = when (criteria.filter) {
                 ShelfFilter.ALL -> true
                 ShelfFilter.LOCAL -> !isComic && book.originType != BookOriginType.ONLINE.name
-                ShelfFilter.ONLINE -> book.originType == BookOriginType.ONLINE.name
+                ShelfFilter.ONLINE -> book.originType == BookOriginType.ONLINE.name || book.originType == BookOriginType.WEB_ARTICLE.name
                 ShelfFilter.COMIC -> isComic
             }
             val matchGroup = criteria.group == null || book.groupName == criteria.group
@@ -226,7 +246,12 @@ class BookshelfViewModel(
             importStatusText = importText,
             toastMessage = toast,
             lastImportErrorTitle = importErr?.first,
-            lastImportErrorDetail = importErr?.second
+            lastImportErrorDetail = importErr?.second,
+            isRefreshingUpdates = refreshTriple.first,
+            refreshDone = refreshTriple.second,
+            refreshTotal = refreshTriple.third,
+            hasOnlineBooks = hasOnline,
+            isPurifyingWebUrl = purifyingWeb
         )
     }.stateIn(
         scope = viewModelScope,
@@ -463,6 +488,183 @@ class BookshelfViewModel(
         }
     }
 
+    /**
+     * 书架在线小说/漫画一键批量刷新追更（4 并发）：
+     * 检测到新章节时更新 chapterCount 与 unreadNewChapters 小红点（打开该书自动清零）。
+     */
+    fun refreshOnlineBooksUpdates() {
+        if (_refreshProgress.value.first) return
+        viewModelScope.launch {
+            val onlineBooks = withContext(Dispatchers.IO) { bookDao.getOnlineBooks() }
+            if (onlineBooks.isEmpty()) {
+                _toastMessage.value = "书架上暂无在线书籍或漫画"
+                return@launch
+            }
+            _refreshProgress.value = Triple(true, 0, onlineBooks.size)
+            val semaphore = kotlinx.coroutines.sync.Semaphore(4)
+            val doneCounter = java.util.concurrent.atomic.AtomicInteger(0)
+            val updatedBooksCount = java.util.concurrent.atomic.AtomicInteger(0)
+            val totalNewChapters = java.util.concurrent.atomic.AtomicInteger(0)
+            val now = System.currentTimeMillis()
+            withContext(Dispatchers.IO) {
+                kotlinx.coroutines.coroutineScope {
+                    onlineBooks.map { book ->
+                        launch(Dispatchers.IO) {
+                            semaphore.acquire()
+                            try {
+                                val res = services.onlineBookService.checkOnlineBookLatestChapters(book)
+                                res.onSuccess { chapters ->
+                                    val newCount = chapters.size
+                                    val delta = (newCount - book.chapterCount).coerceAtLeast(0)
+                                    val totalUnread = book.unreadNewChapters + delta
+                                    bookDao.updateOnlineUpdateInfo(
+                                        bookId = book.bookId,
+                                        chapterCount = maxOf(book.chapterCount, newCount),
+                                        unreadNewChapters = totalUnread,
+                                        lastCheckedAt = now,
+                                        updatedAt = if (delta > 0) now else book.updatedAt
+                                    )
+                                    if (delta > 0) {
+                                        updatedBooksCount.incrementAndGet()
+                                        totalNewChapters.addAndGet(delta)
+                                        if (book.originType == BookOriginType.ONLINE_COMIC.name) {
+                                            val comicChapters = chapters.mapIndexed { idx, ch ->
+                                                com.luminaread.app.core.comic.ComicLocalChapter(
+                                                    index = idx,
+                                                    title = ch.title,
+                                                    onlineChapterUrl = ch.url
+                                                )
+                                            }
+                                            com.luminaread.app.core.comic.ComicArchiveParser.saveManifest(
+                                                appContext,
+                                                com.luminaread.app.core.comic.ComicManifest(
+                                                    bookId = book.bookId,
+                                                    title = book.title,
+                                                    author = book.author,
+                                                    coverPath = book.coverPath,
+                                                    sourceUrl = book.sourceUrl,
+                                                    chapters = comicChapters
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            } finally {
+                                semaphore.release()
+                                _refreshProgress.value = Triple(true, doneCounter.incrementAndGet(), onlineBooks.size)
+                            }
+                        }
+                    }.forEach { it.join() }
+                }
+            }
+            _refreshProgress.value = Triple(false, onlineBooks.size, onlineBooks.size)
+            val booksUpd = updatedBooksCount.get()
+            val chUpd = totalNewChapters.get()
+            _toastMessage.value = if (booksUpd > 0) {
+                "追更完成：$booksUpd 本有更新（共 +$chUpd 章）"
+            } else {
+                "追更完成：全部 ${onlineBooks.size} 本均已最新"
+            }
+        }
+    }
+
+    /**
+     * 零书源纯 HTTP 网址净化阅读：
+     * 自动提取文本中首个 URL、净化正文并存为 WEB_ARTICLE 书籍后回调打开阅读器。
+     */
+    fun openWebArticleUrl(rawInput: String, onReady: (String) -> Unit) {
+        if (_isPurifyingWebUrl.value) return
+        val cleanUrl = WebArticlePurifier.extractFirstHttpUrl(rawInput)
+        if (cleanUrl == null) {
+            _toastMessage.value = "未识别到有效的 http/https 链接"
+            return
+        }
+        viewModelScope.launch {
+            _isPurifyingWebUrl.value = true
+            _toastMessage.value = "正在净化网页正文…"
+            val res = withContext(Dispatchers.IO) {
+                services.onlineBookService.purifyWebArticle(cleanUrl)
+            }
+            _isPurifyingWebUrl.value = false
+            res.fold(
+                onSuccess = { article ->
+                    val bookId = withContext(Dispatchers.IO) {
+                        saveWebArticleBook(article)
+                    }
+                    _toastMessage.value = "已净化《${article.title.take(18)}》"
+                    onReady(bookId)
+                },
+                onFailure = { err ->
+                    _toastMessage.value = err.message ?: "网页净化失败"
+                }
+            )
+        }
+    }
+
+    private suspend fun saveWebArticleBook(article: PurifiedWebArticle): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-1")
+            .digest(article.url.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(16)
+        val bookId = "web_$digest"
+        val bookDir = File(appContext.filesDir, "books/$bookId").apply { mkdirs() }
+        val metaFile = File(bookDir, "web_chapters.json")
+        val existingMeta = runCatching {
+            if (metaFile.isFile) webJson.decodeFromString<List<WebArticleChapterMeta>>(metaFile.readText(Charsets.UTF_8))
+            else emptyList()
+        }.getOrDefault(emptyList())
+
+        val chapters = if (existingMeta.any { it.url == article.url }) {
+            existingMeta
+        } else {
+            val idx = existingMeta.size
+            existingMeta + WebArticleChapterMeta(
+                index = idx,
+                title = article.title,
+                url = article.url,
+                prevUrl = article.prevUrl,
+                nextUrl = article.nextUrl,
+                tocUrl = article.tocUrl
+            )
+        }
+        val targetChapter = chapters.first { it.url == article.url }
+        metaFile.writeText(webJson.encodeToString(chapters), Charsets.UTF_8)
+
+        val blocks = article.paragraphs.mapIndexed { idx, p ->
+            ChapterBlock.Paragraph(text = p, isFirstInSection = idx == 0)
+        }
+        chapterCacheDao.upsert(
+            ChapterCacheEntity(
+                bookId = bookId,
+                chapterIndex = targetChapter.index,
+                title = targetChapter.title,
+                blocksJson = webJson.encodeToString(blocks),
+                plainText = article.plainText,
+                charCount = article.plainText.length
+            )
+        )
+        val now = System.currentTimeMillis()
+        bookDao.upsert(
+            BookEntity(
+                bookId = bookId,
+                title = article.title,
+                author = article.siteName.ifBlank { "网页阅读" },
+                description = "来自网页净化阅读：${article.url}",
+                rootDir = bookDir.absolutePath,
+                originType = BookOriginType.WEB_ARTICLE.name,
+                onlineBookUrl = article.url,
+                groupName = "默认书架",
+                chapterCount = chapters.size,
+                totalCharCount = article.plainText.length.toLong(),
+                currentChapterIndex = targetChapter.index,
+                addedAt = now,
+                lastReadAt = now,
+                updatedAt = now
+            )
+        )
+        return bookId
+    }
+
     private fun collectBookUrisFromTree(context: Context, treeUri: Uri): List<Pair<Uri, String>> {
         val results = mutableListOf<Pair<Uri, String>>()
         val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
@@ -695,20 +897,31 @@ class ReaderViewModel(
                 return@launch
             }
             readingAnchorCharOffset = entity.currentCharOffset.coerceAtLeast(0)
-            withContext(Dispatchers.IO) { bookDao.touchLastRead(bookId) }
+            withContext(Dispatchers.IO) {
+                bookDao.touchLastRead(bookId)
+                if (entity.unreadNewChapters > 0) {
+                    bookDao.clearUnreadNewChapters(bookId)
+                }
+            }
             _uiState.update {
                 it.copy(
-                    bookEntity = entity,
+                    bookEntity = entity.copy(unreadNewChapters = 0),
                     currentChapterIndex = entity.currentChapterIndex,
                     currentCharOffset = entity.currentCharOffset,
                     overallProgress = entity.overallProgress
                 )
             }
 
-            if (entity.originType == BookOriginType.ONLINE.name && !entity.onlineBookUrl.isNullOrBlank()) {
-                loadOnlineBook(entity)
-            } else {
-                loadLocalBook(entity)
+            when {
+                entity.originType == BookOriginType.ONLINE.name && !entity.onlineBookUrl.isNullOrBlank() -> {
+                    loadOnlineBook(entity)
+                }
+                entity.originType == BookOriginType.WEB_ARTICLE.name -> {
+                    loadWebArticleBook(entity)
+                }
+                else -> {
+                    loadLocalBook(entity)
+                }
             }
         }
     }
@@ -792,6 +1005,41 @@ class ReaderViewModel(
                 )
             }
             loadChapter(safeChapter, entity.currentCharOffset, isInitial = true)
+
+            // 后台无感续接断更章节 & 自动补充备用源（绝不阻塞当前阅读首帧）
+            val currentBookId = entity.bookId
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching {
+                    services.onlineBookService.discoverAndSaveBackupSources(
+                        bookId = currentBookId,
+                        title = entity.title,
+                        author = entity.author,
+                        primarySourceUrl = entity.sourceUrl.orEmpty(),
+                        mediaType = 0
+                    )
+                }
+                val extended = runCatching {
+                    services.onlineBookService.mergeExtendedChaptersFromBackups(currentBookId, detail.chapters)
+                }.getOrDefault(detail.chapters)
+                if (extended.size > detail.chapters.size && activeBookId == currentBookId) {
+                    val extendedSpine = extended.map { ch ->
+                        ChapterMeta(
+                            index = ch.index,
+                            id = "ch_${ch.index}",
+                            title = ch.title,
+                            href = ch.url,
+                            filePath = ch.url,
+                            charCount = 0
+                        )
+                    }
+                    _uiState.update { st ->
+                        st.copy(
+                            parsedBook = st.parsedBook?.copy(spine = extendedSpine),
+                            onlineChapters = extended
+                        )
+                    }
+                }
+            }
         }.onFailure { err ->
             if (cachedSummaries.isNotEmpty()) {
                 val spine = cachedSummaries.map { s ->
@@ -987,7 +1235,7 @@ class ReaderViewModel(
             if (isInitial) {
                 _uiState.update { it.copy(isLoading = true) }
             }
-            val content = fetchChapterContent(safeIdx)
+            val content = fetchChapterContent(safeIdx, notifyOnHeal = true)
             if (gen != chapterLoadGeneration) return@launch
             if (content == null) {
                 _uiState.update {
@@ -1043,56 +1291,216 @@ class ReaderViewModel(
         }
     }
 
-    private suspend fun fetchChapterContent(chapterIndex: Int): ChapterContent? {
+    private suspend fun loadWebArticleBook(entity: BookEntity) {
+        val metaFile = File(entity.rootDir, "web_chapters.json")
+        val metas = withContext(Dispatchers.IO) {
+            runCatching {
+                if (metaFile.isFile) {
+                    json.decodeFromString<List<WebArticleChapterMeta>>(metaFile.readText(Charsets.UTF_8))
+                } else {
+                    emptyList()
+                }
+            }.getOrDefault(emptyList())
+        }
+        val spine = metas.map { m ->
+            ChapterMeta(
+                index = m.index,
+                id = "web_${m.index}",
+                title = m.title,
+                href = m.url,
+                filePath = m.url,
+                charCount = 0
+            )
+        }
+        if (spine.isEmpty()) {
+            _uiState.update { it.copy(isLoading = false, errorMessage = "网页章节数据为空，请重新净化导入") }
+            return
+        }
+        val parsed = ParsedBook(
+            bookId = entity.bookId,
+            title = entity.title,
+            author = entity.author,
+            description = entity.description,
+            rootDir = entity.rootDir,
+            spine = spine,
+            totalCharCount = entity.totalCharCount,
+            originType = BookOriginType.WEB_ARTICLE
+        )
+        val safeChapter = entity.currentChapterIndex.coerceIn(0, spine.lastIndex)
+        _uiState.update {
+            it.copy(
+                parsedBook = parsed,
+                currentChapterIndex = safeChapter,
+                errorMessage = null
+            )
+        }
+        loadChapter(safeChapter, entity.currentCharOffset, isInitial = true)
+    }
+
+    private suspend fun appendNextWebArticleChapterIfAvailable(entity: BookEntity): Boolean {
+        val metaFile = File(entity.rootDir, "web_chapters.json")
+        val metas = withContext(Dispatchers.IO) {
+            runCatching {
+                if (metaFile.isFile) {
+                    json.decodeFromString<List<WebArticleChapterMeta>>(metaFile.readText(Charsets.UTF_8))
+                } else emptyList()
+            }.getOrDefault(emptyList())
+        }
+        val last = metas.lastOrNull() ?: return false
+        val nextUrl = last.nextUrl?.takeIf { it.isNotBlank() } ?: return false
+        if (metas.any { it.url == nextUrl }) return false
+        _uiState.update { it.copy(toastMessage = "正在净化下一章…") }
+        val res = withContext(Dispatchers.IO) {
+            services.onlineBookService.purifyWebArticle(nextUrl)
+        }
+        val article = res.getOrNull() ?: run {
+            _uiState.update { it.copy(toastMessage = "未检测到可继续净化的下一章") }
+            return false
+        }
+        val newIdx = metas.size
+        val updatedMetas = metas + WebArticleChapterMeta(
+            index = newIdx,
+            title = article.title,
+            url = article.url,
+            prevUrl = article.prevUrl ?: last.url,
+            nextUrl = article.nextUrl,
+            tocUrl = article.tocUrl ?: last.tocUrl
+        )
+        withContext(Dispatchers.IO) {
+            metaFile.writeText(json.encodeToString(updatedMetas), Charsets.UTF_8)
+            val blocks = textToBlocks(article.plainText)
+            chapterCacheDao.upsert(
+                ChapterCacheEntity(
+                    bookId = entity.bookId,
+                    chapterIndex = newIdx,
+                    title = article.title,
+                    blocksJson = json.encodeToString(blocks),
+                    plainText = article.plainText,
+                    charCount = article.plainText.length
+                )
+            )
+            bookDao.updateOnlineUpdateInfo(
+                bookId = entity.bookId,
+                chapterCount = updatedMetas.size,
+                unreadNewChapters = 0,
+                lastCheckedAt = System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis()
+            )
+        }
+        val updatedSpine = updatedMetas.map { m ->
+            ChapterMeta(
+                index = m.index,
+                id = "web_${m.index}",
+                title = m.title,
+                href = m.url,
+                filePath = m.url,
+                charCount = 0
+            )
+        }
+        _uiState.update { st ->
+            st.copy(parsedBook = st.parsedBook?.copy(spine = updatedSpine))
+        }
+        loadChapter(newIdx, targetCharOffset = 0)
+        return true
+    }
+
+    private suspend fun fetchChapterContent(chapterIndex: Int, notifyOnHeal: Boolean = false): ChapterContent? {
         chapterCache[chapterIndex]?.let { return it }
         val bookId = _uiState.value.bookId
         val entity = _uiState.value.bookEntity ?: return null
 
+        var healedFromName: String? = null
         val content = withContext(Dispatchers.IO) {
-            if (entity.originType == BookOriginType.ONLINE.name) {
-                val cached = chapterCacheDao.getChapter(bookId, chapterIndex)
-                if (cached != null && cached.plainText.isNotBlank()) {
-                    val blocks = runCatching {
-                        json.decodeFromString<List<ChapterBlock>>(cached.blocksJson)
-                    }.getOrElse { textToBlocks(cached.plainText) }
-                    ChapterContent(
-                        chapterIndex = chapterIndex,
-                        title = cached.title,
-                        blocks = blocks,
-                        plainText = cached.plainText,
-                        charCount = cached.charCount
-                    )
-                } else {
-                    val onlineItem = activeOnlineItem ?: return@withContext null
+            when (entity.originType) {
+                BookOriginType.ONLINE.name -> {
+                    val cached = chapterCacheDao.getChapter(bookId, chapterIndex)
+                    val onlineItem = activeOnlineItem
                     val onlineCh = _uiState.value.onlineChapters.firstOrNull { it.index == chapterIndex }
-                        ?: return@withContext null
-                    val text = services.onlineBookService.getChapterContent(onlineItem, onlineCh).getOrNull()
-                        ?: return@withContext null
-                    val blocks = textToBlocks(text)
-                    val chContent = ChapterContent(
-                        chapterIndex = chapterIndex,
-                        title = onlineCh.title,
-                        blocks = blocks,
-                        plainText = text,
-                        charCount = text.length
-                    )
-                    runCatching {
+                    if (onlineItem != null && onlineCh != null) {
+                        val healedRes = services.onlineBookService.getChapterContentSelfHealing(
+                            bookId = bookId,
+                            book = onlineItem,
+                            chapter = onlineCh
+                        ).getOrNull()
+                        if (healedRes != null && healedRes.content.isNotBlank()) {
+                            healedFromName = healedRes.healedFromSourceName
+                            val blocks = textToBlocks(healedRes.content)
+                            ChapterContent(
+                                chapterIndex = chapterIndex,
+                                title = onlineCh.title,
+                                blocks = blocks,
+                                plainText = healedRes.content,
+                                charCount = healedRes.content.length
+                            )
+                        } else if (cached != null && cached.plainText.isNotBlank()) {
+                            val blocks = runCatching {
+                                json.decodeFromString<List<ChapterBlock>>(cached.blocksJson)
+                            }.getOrElse { textToBlocks(cached.plainText) }
+                            ChapterContent(
+                                chapterIndex = chapterIndex,
+                                title = cached.title,
+                                blocks = blocks,
+                                plainText = cached.plainText,
+                                charCount = cached.charCount
+                            )
+                        } else null
+                    } else if (cached != null && cached.plainText.isNotBlank()) {
+                        val blocks = runCatching {
+                            json.decodeFromString<List<ChapterBlock>>(cached.blocksJson)
+                        }.getOrElse { textToBlocks(cached.plainText) }
+                        ChapterContent(
+                            chapterIndex = chapterIndex,
+                            title = cached.title,
+                            blocks = blocks,
+                            plainText = cached.plainText,
+                            charCount = cached.charCount
+                        )
+                    } else null
+                }
+                BookOriginType.WEB_ARTICLE.name -> {
+                    val cached = chapterCacheDao.getChapter(bookId, chapterIndex)
+                    if (cached != null && cached.plainText.isNotBlank()) {
+                        val blocks = runCatching {
+                            json.decodeFromString<List<ChapterBlock>>(cached.blocksJson)
+                        }.getOrElse { textToBlocks(cached.plainText) }
+                        ChapterContent(
+                            chapterIndex = chapterIndex,
+                            title = cached.title,
+                            blocks = blocks,
+                            plainText = cached.plainText,
+                            charCount = cached.charCount
+                        )
+                    } else {
+                        val metaFile = File(entity.rootDir, "web_chapters.json")
+                        val meta = runCatching {
+                            json.decodeFromString<List<WebArticleChapterMeta>>(metaFile.readText(Charsets.UTF_8))
+                        }.getOrDefault(emptyList()).firstOrNull { it.index == chapterIndex } ?: return@withContext null
+                        val article = services.onlineBookService.purifyWebArticle(meta.url).getOrNull() ?: return@withContext null
+                        val blocks = textToBlocks(article.plainText)
                         chapterCacheDao.upsert(
                             ChapterCacheEntity(
                                 bookId = bookId,
                                 chapterIndex = chapterIndex,
-                                title = onlineCh.title,
+                                title = meta.title,
                                 blocksJson = json.encodeToString(blocks),
-                                plainText = text,
-                                charCount = text.length
+                                plainText = article.plainText,
+                                charCount = article.plainText.length
                             )
                         )
+                        ChapterContent(
+                            chapterIndex = chapterIndex,
+                            title = meta.title,
+                            blocks = blocks,
+                            plainText = article.plainText,
+                            charCount = article.plainText.length
+                        )
                     }
-                    chContent
                 }
-            } else {
-                services.epubParser.parseChapter(bookId, chapterIndex).getOrNull()
+                else -> services.epubParser.parseChapter(bookId, chapterIndex).getOrNull()
             }
+        }
+        if (notifyOnHeal && !healedFromName.isNullOrBlank()) {
+            _uiState.update { it.copy(toastMessage = "已从「$healedFromName」自动修复本章") }
         }
         if (content != null) {
             chapterCache[chapterIndex] = content
@@ -1298,6 +1706,14 @@ class ReaderViewModel(
             val spineSize = state.parsedBook?.spine?.size ?: return
             if (state.currentChapterIndex < spineSize - 1) {
                 loadChapter(state.currentChapterIndex + 1, targetCharOffset = 0)
+            } else if (state.bookEntity?.originType == BookOriginType.WEB_ARTICLE.name) {
+                val ent = state.bookEntity
+                viewModelScope.launch {
+                    val appended = appendNextWebArticleChapterIfAvailable(ent)
+                    if (!appended) {
+                        _uiState.update { it.copy(toastMessage = "已经是最后一页了") }
+                    }
+                }
             } else {
                 _uiState.update { it.copy(toastMessage = "已经是最后一页了") }
             }
@@ -2429,6 +2845,9 @@ data class SourceUiState(
     val diagnosingSource: BookSourceSummary? = null,
     val diagnosticReport: com.luminaread.app.core.model.SourceDiagnosticReport? = null,
     val isDiagnosing: Boolean = false,
+    val subscriptions: List<SourceSubscriptionEntity> = emptyList(),
+    val isSyncingSubscriptions: Boolean = false,
+    val exploreFromCache: Boolean = false,
     val toastMessage: String? = null
 )
 
@@ -2441,6 +2860,7 @@ class SourceViewModel(
 
     private val bookSourceDao = services.container.database.bookSourceDao()
     private val bookDao = services.container.database.bookDao()
+    private val subscriptionDao = services.container.database.sourceSubscriptionDao()
 
     private val _uiState = MutableStateFlow(SourceUiState())
     val uiState: StateFlow<SourceUiState> = _uiState.asStateFlow()
@@ -2473,6 +2893,16 @@ class SourceViewModel(
                         delay(120L)
                     }
                 }
+        }
+        viewModelScope.launch {
+            subscriptionDao.observeAll().collect { subs ->
+                _uiState.update { it.copy(subscriptions = subs) }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                services.onlineBookService.syncAllSubscriptions(onlyDueAutoSync = true)
+            }
         }
         viewModelScope.launch {
             services.container.readerPreferences.globalConfigFlow.collect { cfg ->
@@ -2573,10 +3003,23 @@ class SourceViewModel(
             result.onSuccess { outcome ->
                 when (outcome) {
                     is SourceImportOutcome.Imported -> {
+                        withContext(Dispatchers.IO) {
+                            services.onlineBookService.upsertSubscription(
+                                url = trimmed,
+                                importedCount = outcome.totalCount,
+                                addedCount = outcome.addedCount,
+                                error = null,
+                                syncedNow = true
+                            )
+                        }
                         handlePostImportSwitch(
                             totalCount = outcome.totalCount,
                             comicCount = outcome.comicCount,
-                            prefix = "成功导入",
+                            prefix = if (outcome.updatedCount > 0) {
+                                "新增 ${outcome.addedCount} / 更新 ${outcome.updatedCount} 条，共"
+                            } else {
+                                "成功导入"
+                            },
                             skippedEncryptedCount = outcome.skippedEncryptedCount
                         )
                     }
@@ -2600,6 +3043,52 @@ class SourceViewModel(
                 }
             }
         }
+    }
+
+    fun syncSubscription(url: String) {
+        if (_uiState.value.isSyncingSubscriptions) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncingSubscriptions = true, toastMessage = "正在同步订阅…") }
+            val res = withContext(Dispatchers.IO) { services.onlineBookService.syncSubscription(url) }
+            _uiState.update { st ->
+                st.copy(
+                    isSyncingSubscriptions = false,
+                    toastMessage = res.fold(
+                        onSuccess = { imp -> "同步成功：新增 ${imp.addedCount}，更新 ${imp.updatedCount}（保留原有停用开关）" },
+                        onFailure = { err -> "同步失败：${err.message ?: "请检查网络"}" }
+                    )
+                )
+            }
+        }
+    }
+
+    fun syncAllSubscriptions() {
+        if (_uiState.value.isSyncingSubscriptions) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncingSubscriptions = true, toastMessage = "正在同步全部订阅…") }
+            val (okCount, added) = withContext(Dispatchers.IO) {
+                services.onlineBookService.syncAllSubscriptions(onlyDueAutoSync = false)
+            }
+            _uiState.update { st ->
+                st.copy(
+                    isSyncingSubscriptions = false,
+                    toastMessage = "同步完成：成功 $okCount 条，新增 $added 个书源"
+                )
+            }
+        }
+    }
+
+    fun toggleSubscriptionAutoSync(url: String, autoSync: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            subscriptionDao.setAutoSync(url, autoSync)
+        }
+    }
+
+    fun deleteSubscription(url: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            subscriptionDao.deleteByUrl(url)
+        }
+        _uiState.update { it.copy(toastMessage = "已移除订阅记录（已导入的书源保留）") }
     }
 
     fun dismissDiscoveredLinks() {
@@ -3033,29 +3522,80 @@ class SourceViewModel(
             }
             return
         }
+        val cacheKey = "explore|$mediaType|$EXPLORE_ALL_KEY|$page"
+        val cacheLookup = if (!forceRefresh) {
+            services.onlineBookService.exploreCacheStore?.read(cacheKey)
+        } else null
+        if (cacheLookup != null) {
+            val cachedCats = cacheLookup.payload.categories.map { it.toModel() }
+            val cachedGroups = ExploreCategoryNormalizer.buildPrimaryGroups(cachedCats, mediaType)
+            val cachedChannels = cachedGroups.flatMap { it.subChannels }
+            _uiState.update {
+                it.copy(
+                    exploreBooks = cacheLookup.payload.books,
+                    exploreCategories = cachedCats,
+                    explorePrimaryGroups = cachedGroups,
+                    standardChannels = cachedChannels,
+                    activeExploreSourceNames = cacheLookup.payload.activeSourceNames,
+                    selectedExploreCategoryKey = EXPLORE_ALL_KEY,
+                    selectedPrimaryGroupId = EXPLORE_ALL_KEY,
+                    selectedSubChannelId = null,
+                    explorePage = page,
+                    exploreFromCache = true,
+                    isLoadingExplore = !cacheLookup.isFresh
+                )
+            }
+            if (cacheLookup.isFresh && cacheLookup.payload.books.isNotEmpty()) {
+                return
+            }
+        }
+
         exploreJob?.cancel()
-        _uiState.update {
-            it.copy(
-                isLoadingExplore = true,
-                selectedExploreCategoryKey = EXPLORE_ALL_KEY,
-                selectedPrimaryGroupId = EXPLORE_ALL_KEY,
-                selectedSubChannelId = null,
-                explorePage = page,
-                exploreBooks = if (page == 1) emptyList() else it.exploreBooks
-            )
+        if (cacheLookup == null) {
+            _uiState.update {
+                it.copy(
+                    isLoadingExplore = true,
+                    exploreFromCache = false,
+                    selectedExploreCategoryKey = EXPLORE_ALL_KEY,
+                    selectedPrimaryGroupId = EXPLORE_ALL_KEY,
+                    selectedSubChannelId = null,
+                    explorePage = page,
+                    exploreBooks = if (page == 1) emptyList() else it.exploreBooks
+                )
+            }
         }
         exploreJob = viewModelScope.launch {
+            var latestBooks = emptyList<OnlineBookItem>()
+            var latestCats = emptyList<ExploreCategory>()
+            var latestSources = emptyList<String>()
             try {
                 services.onlineBookService.loadCuratedExploreFeed(page = page, bookSourceType = mediaType).collect { res ->
                     val primaryGroups = ExploreCategoryNormalizer.buildPrimaryGroups(res.categories, mediaType)
                     val stdChannels = primaryGroups.flatMap { it.subChannels }
+                    if (res.books.isNotEmpty()) latestBooks = res.books
+                    if (res.categories.isNotEmpty()) latestCats = res.categories
+                    if (res.activeSourceNames.isNotEmpty()) latestSources = res.activeSourceNames
                     _uiState.update { st ->
                         st.copy(
-                            exploreBooks = if (res.books.isNotEmpty() || page == 1) res.books else st.exploreBooks,
+                            exploreBooks = if (res.books.isNotEmpty() || (page == 1 && cacheLookup == null)) res.books else st.exploreBooks,
                             exploreCategories = if (res.categories.isNotEmpty() || res.books.isEmpty()) res.categories else st.exploreCategories,
                             explorePrimaryGroups = if (primaryGroups.isNotEmpty() || res.categories.isEmpty()) primaryGroups else st.explorePrimaryGroups,
                             standardChannels = if (stdChannels.isNotEmpty() || res.categories.isEmpty()) stdChannels else st.standardChannels,
-                            activeExploreSourceNames = if (res.activeSourceNames.isNotEmpty()) res.activeSourceNames else st.activeExploreSourceNames
+                            activeExploreSourceNames = if (res.activeSourceNames.isNotEmpty()) res.activeSourceNames else st.activeExploreSourceNames,
+                            exploreFromCache = if (res.books.isNotEmpty()) false else st.exploreFromCache
+                        )
+                    }
+                }
+                if (latestBooks.isNotEmpty()) {
+                    withContext(Dispatchers.IO) {
+                        services.onlineBookService.exploreCacheStore?.write(
+                            cacheKey,
+                            CachedExplorePayload(
+                                savedAtMs = System.currentTimeMillis(),
+                                books = latestBooks,
+                                categories = latestCats.map { CachedExploreCategory(it.title, it.urlTemplate, it.sourceUrl, it.sourceName) },
+                                activeSourceNames = latestSources
+                            )
                         )
                     }
                 }
@@ -3093,16 +3633,23 @@ class SourceViewModel(
         }
         val stdChannel = _uiState.value.standardChannels.firstOrNull { it.id == categoryKey }
         if (stdChannel != null) {
+            val mediaType = _uiState.value.sourceMediaType
+            val chCacheKey = "std|$mediaType|${stdChannel.id}|$page"
+            val chCached = services.onlineBookService.exploreCacheStore?.read(chCacheKey)
             exploreJob?.cancel()
             _uiState.update {
                 it.copy(
                     selectedExploreCategoryKey = categoryKey,
                     selectedPrimaryGroupId = stdChannel.primaryGroupId.ifBlank { it.selectedPrimaryGroupId },
                     selectedSubChannelId = stdChannel.id,
-                    isLoadingExplore = true,
+                    isLoadingExplore = chCached == null || !chCached.isFresh,
                     explorePage = page,
-                    exploreBooks = emptyList()
+                    exploreFromCache = chCached != null,
+                    exploreBooks = chCached?.payload?.books ?: emptyList()
                 )
+            }
+            if (chCached != null && chCached.isFresh && chCached.payload.books.isNotEmpty()) {
+                return
             }
             exploreJob = viewModelScope.launch {
                 val books = try {
@@ -3114,12 +3661,26 @@ class SourceViewModel(
                 } catch (_: Exception) {
                     emptyList()
                 }
+                val srcNames = stdChannel.categories.take(3).map { c -> c.sourceName }.distinct()
+                if (books.isNotEmpty()) {
+                    withContext(Dispatchers.IO) {
+                        services.onlineBookService.exploreCacheStore?.write(
+                            chCacheKey,
+                            CachedExplorePayload(
+                                savedAtMs = System.currentTimeMillis(),
+                                books = books,
+                                activeSourceNames = srcNames
+                            )
+                        )
+                    }
+                }
                 _uiState.update {
                     it.copy(
                         isLoadingExplore = false,
-                        exploreBooks = books,
-                        activeExploreSourceNames = stdChannel.categories.take(3).map { c -> c.sourceName }.distinct(),
-                        toastMessage = if (books.isEmpty()) "「${stdChannel.title}」暂无数据，可换一批或切按源浏览" else null
+                        exploreBooks = if (books.isNotEmpty()) books else it.exploreBooks,
+                        exploreFromCache = if (books.isNotEmpty()) false else it.exploreFromCache,
+                        activeExploreSourceNames = srcNames,
+                        toastMessage = if (books.isEmpty() && it.exploreBooks.isEmpty()) "「${stdChannel.title}」暂无数据，可换一批或切按源浏览" else null
                     )
                 }
             }
@@ -3311,6 +3872,26 @@ class SourceViewModel(
                     )
                 }
                 bookDao.upsert(entity)
+                if (item.alternateSources.isNotEmpty()) {
+                    services.onlineBookService.saveBackupSources(
+                        bookId = bookId,
+                        candidates = item.alternateSources,
+                        primarySourceUrl = item.sourceUrl
+                    )
+                }
+            }
+            if (!isComic) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    runCatching {
+                        services.onlineBookService.discoverAndSaveBackupSources(
+                            bookId = bookId,
+                            title = item.name,
+                            author = item.author,
+                            primarySourceUrl = item.sourceUrl,
+                            mediaType = 0
+                        )
+                    }
+                }
             }
             val msg = when {
                 openReader == null -> "已加入书架《${item.name}》"
@@ -3429,6 +4010,16 @@ class SourceViewModel(
         return "online_" + digest.take(8).joinToString("") { "%02x".format(it) }
     }
 }
+
+@kotlinx.serialization.Serializable
+data class WebArticleChapterMeta(
+    val index: Int,
+    val title: String,
+    val url: String,
+    val prevUrl: String? = null,
+    val nextUrl: String? = null,
+    val tocUrl: String? = null
+)
 
 private fun queryUriFileName(context: Context, uri: Uri): String? {
     return runCatching {

@@ -35,6 +35,24 @@ interface BookDao {
     @Query("SELECT * FROM books ORDER BY isPinned DESC, lastReadAt DESC, addedAt DESC")
     suspend fun getAll(): List<BookEntity>
 
+    @Query("SELECT * FROM books WHERE originType IN ('ONLINE', 'ONLINE_COMIC') ORDER BY lastReadAt DESC, addedAt DESC")
+    suspend fun getOnlineBooks(): List<BookEntity>
+
+    @Query(
+        "UPDATE books SET chapterCount = :chapterCount, unreadNewChapters = :unreadNewChapters, " +
+            "lastCheckedAt = :lastCheckedAt, updatedAt = :updatedAt WHERE bookId = :bookId"
+    )
+    suspend fun updateOnlineUpdateInfo(
+        bookId: String,
+        chapterCount: Int,
+        unreadNewChapters: Int,
+        lastCheckedAt: Long,
+        updatedAt: Long
+    )
+
+    @Query("UPDATE books SET unreadNewChapters = 0 WHERE bookId = :bookId")
+    suspend fun clearUnreadNewChapters(bookId: String)
+
     @Query("SELECT * FROM books WHERE syncKey = :syncKey LIMIT 1")
     suspend fun getBySyncKey(syncKey: String): BookEntity?
 
@@ -372,4 +390,49 @@ interface SyncTombstoneDao {
 
     @Query("DELETE FROM sync_tombstones WHERE deletedAt < :beforeMs")
     suspend fun deleteOlderThan(beforeMs: Long)
+}
+
+@Dao
+interface BookBackupSourceDao {
+    @Query("SELECT * FROM book_backup_sources WHERE bookId = :bookId ORDER BY respondTime ASC, priority DESC, lastSyncedAt DESC")
+    suspend fun getForBook(bookId: String): List<BookBackupSourceEntity>
+
+    @Query("SELECT * FROM book_backup_sources WHERE bookId = :bookId ORDER BY respondTime ASC, priority DESC, lastSyncedAt DESC")
+    fun observeForBook(bookId: String): Flow<List<BookBackupSourceEntity>>
+
+    @Upsert
+    suspend fun upsertAll(entries: List<BookBackupSourceEntity>)
+
+    @Query("DELETE FROM book_backup_sources WHERE bookId = :bookId")
+    suspend fun deleteForBook(bookId: String)
+
+    @Query("SELECT COUNT(*) FROM book_backup_sources WHERE bookId = :bookId")
+    suspend fun countForBook(bookId: String): Int
+}
+
+@Dao
+interface SourceSubscriptionDao {
+    @Query("SELECT * FROM source_subscriptions ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<SourceSubscriptionEntity>>
+
+    @Query("SELECT * FROM source_subscriptions ORDER BY createdAt DESC")
+    suspend fun getAll(): List<SourceSubscriptionEntity>
+
+    @Query("SELECT * FROM source_subscriptions WHERE autoSync = 1 ORDER BY lastSyncedAt ASC")
+    suspend fun getAutoSyncEnabled(): List<SourceSubscriptionEntity>
+
+    @Query("SELECT * FROM source_subscriptions WHERE url = :url LIMIT 1")
+    suspend fun getByUrl(url: String): SourceSubscriptionEntity?
+
+    @Upsert
+    suspend fun upsert(subscription: SourceSubscriptionEntity)
+
+    @Query("DELETE FROM source_subscriptions WHERE url = :url")
+    suspend fun deleteByUrl(url: String)
+
+    @Query("UPDATE source_subscriptions SET autoSync = :autoSync WHERE url = :url")
+    suspend fun setAutoSync(url: String, autoSync: Boolean)
+
+    @Query("UPDATE source_subscriptions SET name = :name WHERE url = :url")
+    suspend fun rename(url: String, name: String)
 }

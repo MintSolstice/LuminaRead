@@ -142,6 +142,7 @@ fun BookSourceScreen(
     viewModel: SourceViewModel,
     onOpenBook: (String) -> Unit,
     onShowMessage: (String) -> Unit,
+    onOpenWebArticle: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -158,6 +159,8 @@ fun BookSourceScreen(
     var showImportMenu by remember { mutableStateOf(false) }
     var showUrlDialog by remember { mutableStateOf(false) }
     var showJsonDialog by remember { mutableStateOf(false) }
+    var showWebArticleDialog by remember { mutableStateOf(false) }
+    var showSubscriptionsDialog by remember { mutableStateOf(false) }
 
     val jsonFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -268,6 +271,17 @@ fun BookSourceScreen(
                                     }
                                 }
                             )
+                            if (onOpenWebArticle != null) {
+                                HorizontalDivider(color = palette.divider.copy(alpha = 0.5f))
+                                LuminaDropdownItem(
+                                    text = "网址净化阅读（免书源）",
+                                    leadingIcon = Icons.Outlined.AutoStories,
+                                    onClick = {
+                                        showImportMenu = false
+                                        showWebArticleDialog = true
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -461,10 +475,12 @@ fun BookSourceScreen(
                         batchTestDone = state.batchTestDone,
                         batchTestTotal = state.batchTestTotal,
                         failedCount = state.failedSourceUrls.size,
+                        subscriptionCount = state.subscriptions.size,
                         startPadding = startPadding,
                         endPadding = endPadding,
                         onSearchQueryChange = viewModel::setManageSearchQuery,
                         onSelectGroup = viewModel::selectGroup,
+                        onOpenSubscriptions = { showSubscriptionsDialog = true },
                         onBatchTest = { viewModel.batchTestAllEnabledSources(verifyToc = false) },
                         onDeepTest = { viewModel.batchTestAllEnabledSources(verifyToc = true) },
                         onRetestDisabled = viewModel::retestDisabledSources,
@@ -572,6 +588,65 @@ fun BookSourceScreen(
             dismissButton = {
                 TextButton(onClick = { showUrlDialog = false }) { Text("取消") }
             }
+        )
+    }
+
+    if (showWebArticleDialog && onOpenWebArticle != null) {
+        var webUrlText by remember {
+            val cm = context.getSystemService(ClipboardManager::class.java)
+            val clip = cm?.primaryClip?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+            val detected = com.luminaread.app.core.source.WebArticlePurifier.extractFirstHttpUrl(clip).orEmpty()
+            mutableStateOf(detected)
+        }
+        LuminaAlertDialog(
+            onDismissRequest = { showWebArticleDialog = false },
+            title = { Text("网址净化阅读", color = palette.textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "无需书源，纯原生 HTTP 净化正文排版并自动尝试识别下一章：",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary
+                    )
+                    OutlinedTextField(
+                        value = webUrlText,
+                        onValueChange = { webUrlText = it },
+                        placeholder = { Text("https://...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = webUrlText.isNotBlank(),
+                    onClick = {
+                        val target = webUrlText
+                        showWebArticleDialog = false
+                        onOpenWebArticle(target)
+                    }
+                ) { Text("净化开读") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWebArticleDialog = false }) { Text("取消") }
+            }
+        )
+    }
+
+    if (showSubscriptionsDialog) {
+        SourceSubscriptionsDialog(
+            subscriptions = state.subscriptions,
+            isSyncing = state.isSyncingSubscriptions,
+            onSyncOne = viewModel::syncSubscription,
+            onSyncAll = viewModel::syncAllSubscriptions,
+            onToggleAutoSync = viewModel::toggleSubscriptionAutoSync,
+            onDelete = viewModel::deleteSubscription,
+            onAddNew = {
+                showSubscriptionsDialog = false
+                showUrlDialog = true
+            },
+            onDismiss = { showSubscriptionsDialog = false }
         )
     }
 
@@ -1379,6 +1454,21 @@ private fun OnlineBookCard(
                     Spacer(modifier = Modifier.width(6.dp))
                     val totalSrcCount = 1 + book.alternateSources.size
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (book.consensusCount >= 2) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0xFFE07A2B).copy(alpha = 0.16f))
+                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "🔥 ${book.consensusCount}源热推",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFFD96B1F),
+                                    maxLines = 1
+                                )
+                            }
+                        }
                         if (totalSrcCount > 1) {
                             Box(
                                 modifier = Modifier
@@ -1467,10 +1557,12 @@ private fun ManageSourcesTab(
     batchTestDone: Int,
     batchTestTotal: Int,
     failedCount: Int,
+    subscriptionCount: Int,
     startPadding: Dp,
     endPadding: Dp,
     onSearchQueryChange: (String) -> Unit,
     onSelectGroup: (String?) -> Unit,
+    onOpenSubscriptions: () -> Unit,
     onBatchTest: () -> Unit,
     onDeepTest: () -> Unit,
     onRetestDisabled: () -> Unit,
@@ -1621,6 +1713,31 @@ private fun ManageSourcesTab(
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = "智能归类",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.textPrimary
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = palette.surfaceVariant,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onOpenSubscriptions)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Link,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "我的订阅 ($subscriptionCount)",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = palette.textPrimary
                             )
@@ -1963,6 +2080,147 @@ private fun SourceManageCard(
 }
 
 private const val MAX_VISIBLE_GROUP_PILLS = 24
+
+@Composable
+private fun SourceSubscriptionsDialog(
+    subscriptions: List<com.luminaread.app.data.db.SourceSubscriptionEntity>,
+    isSyncing: Boolean,
+    onSyncOne: (String) -> Unit,
+    onSyncAll: () -> Unit,
+    onToggleAutoSync: (String, Boolean) -> Unit,
+    onDelete: (String) -> Unit,
+    onAddNew: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    LuminaAlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("我的书源订阅", color = palette.textPrimary)
+                if (subscriptions.isNotEmpty()) {
+                    TextButton(onClick = onSyncAll, enabled = !isSyncing) {
+                        Text(if (isSyncing) "同步中…" else "全部同步", color = palette.accent)
+                    }
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "增量同步不会覆盖你手动停用的失效书源。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary
+                )
+                if (subscriptions.isEmpty()) {
+                    Text(
+                        text = "暂无保存的订阅记录。通过「订阅 URL 导入」添加后会自动归档在此处。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height((subscriptions.size * 86).coerceIn(100, 320).dp)
+                    ) {
+                        val subKeys = buildUniqueLazyKeys(subscriptions) { it.url }
+                        itemsIndexed(
+                            items = subscriptions,
+                            key = { idx, _ -> subKeys[idx] }
+                        ) { _, sub ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.surfaceVariant.copy(alpha = 0.55f))
+                                    .padding(10.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = sub.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = palette.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = sub.url,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Switch(
+                                        checked = sub.autoSync,
+                                        onCheckedChange = { onToggleAutoSync(sub.url, it) },
+                                        colors = SwitchDefaults.colors(
+                                            checkedTrackColor = palette.accent,
+                                            checkedThumbColor = Color.White
+                                        )
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    val statusText = when {
+                                        !sub.lastError.isNullOrBlank() -> "失败：${sub.lastError.take(18)}"
+                                        sub.lastImportedCount > 0 -> "共 ${sub.lastImportedCount} 条 · 上次新增 ${sub.lastAddedCount}"
+                                        else -> "待同步"
+                                    }
+                                    Text(
+                                        text = statusText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (!sub.lastError.isNullOrBlank()) Color(0xFFB84C4C) else palette.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        TextButton(
+                                            onClick = { onSyncOne(sub.url) },
+                                            enabled = !isSyncing,
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                        ) {
+                                            Text("同步", color = palette.accent)
+                                        }
+                                        IconButton(
+                                            onClick = { onDelete(sub.url) },
+                                            modifier = Modifier.size(30.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.DeleteOutline,
+                                                contentDescription = "删除订阅",
+                                                tint = Color(0xFFB84C4C),
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onAddNew) { Text("新增订阅") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        }
+    )
+}
 
 /**
  * 为 Compose Lazy 列表生成 100% 唯一的稳定 key：
