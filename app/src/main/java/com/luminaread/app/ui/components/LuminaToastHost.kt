@@ -6,13 +6,24 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import com.luminaread.app.ui.glass.LocalLuminaConfig
+import com.luminaread.app.ui.glass.LuminaMotion
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -114,6 +125,9 @@ fun LuminaToastOverlay(
 ) {
     val msg by toastState.current.collectAsState()
     val palette = LocalReaderPalette.current
+    val config = LocalLuminaConfig.current
+    val enterMs = LuminaMotion.durationMs(180, config)
+    val exitMs = LuminaMotion.durationMs(160, config)
 
     LaunchedEffect(msg?.id) {
         val active = msg ?: return@LaunchedEffect
@@ -129,25 +143,38 @@ fun LuminaToastOverlay(
     ) {
         AnimatedVisibility(
             visible = msg != null,
-            enter = fadeIn(tween(150)) + scaleIn(tween(150), initialScale = 0.94f),
-            exit = fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 0.95f)
+            enter = slideInVertically(
+                animationSpec = LuminaMotion.intOffsetSpring(config),
+                initialOffsetY = { -it / 2 }
+            ) + scaleIn(
+                animationSpec = LuminaMotion.spatialSpring(config, dampingFluid = 0.74f, stiffnessBase = 440f),
+                initialScale = 0.90f
+            ) + fadeIn(tween(enterMs, easing = LuminaMotion.StandardEasing)),
+            exit = slideOutVertically(
+                animationSpec = tween(exitMs, easing = LuminaMotion.StandardEasing),
+                targetOffsetY = { -it / 3 }
+            ) + scaleOut(
+                animationSpec = tween(exitMs, easing = LuminaMotion.StandardEasing),
+                targetScale = 0.92f
+            ) + fadeOut(tween(exitMs, easing = LuminaMotion.StandardEasing))
         ) {
             val active = msg ?: return@AnimatedVisibility
             val bgColor = if (palette.isDark) {
-                palette.surfaceVariant.copy(alpha = 0.94f)
+                palette.surfaceVariant.copy(alpha = 0.95f)
             } else {
-                palette.surface.copy(alpha = 0.94f)
+                palette.surface.copy(alpha = 0.96f)
             }
             val borderColor = if (palette.isDark) {
-                palette.textPrimary.copy(alpha = 0.14f)
+                Color.White.copy(alpha = 0.16f)
             } else {
-                palette.textPrimary.copy(alpha = 0.08f)
+                palette.textPrimary.copy(alpha = 0.09f)
             }
+            val dotColor = if (active.isBoundaryHint) palette.textSecondary.copy(alpha = 0.7f) else palette.accent
             Surface(
                 shape = RoundedCornerShape(999.dp),
                 color = bgColor,
-                shadowElevation = 6.dp,
-                border = BorderStroke(0.5.dp, borderColor),
+                shadowElevation = 8.dp,
+                border = BorderStroke(0.6.dp, borderColor),
                 modifier = Modifier
                     .padding(horizontal = 24.dp)
                     .clickable(
@@ -156,15 +183,26 @@ fun LuminaToastOverlay(
                         onClick = { toastState.dismiss() }
                     )
             ) {
-                Text(
-                    text = active.text,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.textPrimary,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 9.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(dotColor)
+                    )
+                    Text(
+                        text = active.text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textPrimary,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }

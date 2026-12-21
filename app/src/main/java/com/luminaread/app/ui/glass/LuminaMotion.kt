@@ -1,5 +1,12 @@
 package com.luminaread.app.ui.glass
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
@@ -7,6 +14,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -81,6 +91,114 @@ object LuminaMotion {
     fun tweenSpec(baseMs: Int, config: ReaderConfig): FiniteAnimationSpec<Float> {
         val ms = durationMs(baseMs, config)
         return if (ms <= 0) snap() else tween(durationMillis = ms, easing = StandardEasing)
+    }
+
+    /** 空间位移通用弹性规格（对齐 Apple / DSH Go 流体阻尼，严禁用于 alpha） */
+    fun <T> spatialSpring(
+        config: ReaderConfig,
+        dampingFluid: Float = 0.78f,
+        stiffnessBase: Float = 380f
+    ): FiniteAnimationSpec<T> {
+        val scale = config.motionSpeedScale.coerceIn(0.6f, 1.4f)
+        return when (config.motionStyle) {
+            MotionStyle.OFF -> snap()
+            MotionStyle.STANDARD -> spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = 460f * scale
+            )
+            MotionStyle.FLUID -> spring(
+                dampingRatio = dampingFluid.coerceIn(0.72f, 0.85f),
+                stiffness = stiffnessBase * scale
+            )
+        }
+    }
+
+    /** 滑块 / 分段卡点弹性规格（略带 Q 弹回响，适合滑块指示器与开关圆点） */
+    fun <T> detentSpring(
+        config: ReaderConfig,
+        dampingFluid: Float = 0.72f,
+        stiffnessBase: Float = 420f
+    ): FiniteAnimationSpec<T> {
+        val scale = config.motionSpeedScale.coerceIn(0.6f, 1.4f)
+        return when (config.motionStyle) {
+            MotionStyle.OFF -> snap()
+            MotionStyle.STANDARD -> spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = 480f * scale
+            )
+            MotionStyle.FLUID -> spring(
+                dampingRatio = dampingFluid.coerceIn(0.68f, 0.82f),
+                stiffness = stiffnessBase * scale
+            )
+        }
+    }
+
+    /** IntOffset 位移弹性（用于侧栏/抽屉滑入滑出） */
+    fun intOffsetSpring(config: ReaderConfig): FiniteAnimationSpec<IntOffset> =
+        spatialSpring(config, dampingFluid = 0.82f, stiffnessBase = 360f)
+
+    /** IntSize 展开收起弹性（用于折叠卡片与条件项） */
+    fun intSizeSpring(config: ReaderConfig): FiniteAnimationSpec<IntSize> =
+        spatialSpring(config, dampingFluid = 0.82f, stiffnessBase = 380f)
+}
+
+/**
+ * 统一条件展开/收起容器：
+ * 位移走弹簧、透明度走标准缓动（严禁弹簧喂给 alpha），完全遵循 motionStyle 与 speedScale。
+ */
+@Composable
+fun LuminaAnimatedExpand(
+    visible: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable AnimatedVisibilityScope.() -> Unit
+) {
+    val config = LocalLuminaConfig.current
+    val fadeInMs = LuminaMotion.durationMs(LuminaMotion.QUICK_MS, config)
+    val fadeOutMs = LuminaMotion.durationMs(LuminaMotion.GLASS_IN_MS, config)
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = expandVertically(
+            animationSpec = LuminaMotion.intSizeSpring(config),
+            expandFrom = Alignment.Top
+        ) + fadeIn(animationSpec = tween(durationMillis = fadeInMs, easing = LuminaMotion.StandardEasing)),
+        exit = shrinkVertically(
+            animationSpec = LuminaMotion.intSizeSpring(config),
+            shrinkTowards = Alignment.Top
+        ) + fadeOut(animationSpec = tween(durationMillis = fadeOutMs, easing = LuminaMotion.StandardEasing)),
+        content = content
+    )
+}
+
+/**
+ * 选中瞬态微弹（1.0f -> 1.10f -> 1.0f），仅操作 graphicsLayer scale，零重组开销。
+ */
+fun Modifier.luminaSelectionPop(selected: Boolean): Modifier = composed {
+    val config = LocalLuminaConfig.current
+    val scale = remember { Animatable(1f) }
+    var wasSelected by remember { mutableStateOf(selected) }
+
+    LaunchedEffect(selected, config.motionStyle) {
+        if (selected && !wasSelected && config.motionStyle != MotionStyle.OFF) {
+            scale.snapTo(1f)
+            scale.animateTo(
+                targetValue = 1.10f,
+                animationSpec = tween(
+                    durationMillis = LuminaMotion.durationMs(95, config).coerceAtLeast(1),
+                    easing = LuminaMotion.StandardEasing
+                )
+            )
+            scale.animateTo(
+                targetValue = 1f,
+                animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.68f, stiffnessBase = 480f)
+            )
+        }
+        wasSelected = selected
+    }
+
+    this.graphicsLayer {
+        scaleX = scale.value
+        scaleY = scale.value
     }
 }
 

@@ -6,6 +6,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -14,8 +15,16 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import com.luminaread.app.ui.glass.LuminaAnimatedExpand
+import com.luminaread.app.ui.glass.luminaSelectionPop
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -142,6 +151,7 @@ import com.luminaread.app.ui.glass.GlassSegmentedControl
 import com.luminaread.app.ui.glass.GlassSlidingPillRow
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
+import com.luminaread.app.ui.glass.LocalLuminaConfig
 import com.luminaread.app.ui.glass.LuminaMotion
 import com.luminaread.app.ui.glass.glassCornerRadius
 import com.luminaread.app.ui.glass.luminaPressable
@@ -251,12 +261,15 @@ fun SettingsScreen(
                     val selectedIdx = SettingsCategory.entries.indexOf(selectedCategory).coerceAtLeast(0)
                     val indicatorY by animateDpAsState(
                         targetValue = (itemH + itemGap) * selectedIdx,
-                        animationSpec = spring(
-                            dampingRatio = if (config.motionStyle == MotionStyle.FLUID) 0.72f else 1f,
-                            stiffness = Spring.StiffnessMediumLow
-                        ),
+                        animationSpec = LuminaMotion.detentSpring(config),
                         label = "settings_nav_slide_y"
                     )
+                    val sideNavSheen = remember(palette.isDark) {
+                        Brush.verticalGradient(
+                            0f to Color.White.copy(alpha = if (palette.isDark) 0.14f else 0.34f),
+                            0.55f to Color.Transparent
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -269,9 +282,10 @@ fun SettingsScreen(
                                 .height(itemH)
                                 .clip(RoundedCornerShape(glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle)))
                                 .background(palette.accent.copy(alpha = 0.16f))
+                                .background(sideNavSheen)
                                 .border(
                                     width = 0.6.dp,
-                                    color = Color.White.copy(alpha = 0.28f),
+                                    color = Color.White.copy(alpha = 0.30f),
                                     shape = RoundedCornerShape(glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle))
                                 )
                         )
@@ -281,6 +295,16 @@ fun SettingsScreen(
                         ) {
                             SettingsCategory.entries.forEach { cat ->
                                 val selected = selectedCategory == cat
+                                val itemTint by animateColorAsState(
+                                    targetValue = if (selected) palette.accent else palette.textSecondary,
+                                    animationSpec = tween(LuminaMotion.durationMs(140, config), easing = LuminaMotion.StandardEasing),
+                                    label = "settings_nav_tint"
+                                )
+                                val itemTextColor by animateColorAsState(
+                                    targetValue = if (selected) palette.accent else palette.textPrimary,
+                                    animationSpec = tween(LuminaMotion.durationMs(140, config), easing = LuminaMotion.StandardEasing),
+                                    label = "settings_nav_text"
+                                )
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -293,15 +317,17 @@ fun SettingsScreen(
                                     Icon(
                                         imageVector = cat.icon,
                                         contentDescription = null,
-                                        tint = if (selected) palette.accent else palette.textSecondary,
-                                        modifier = Modifier.size(19.dp)
+                                        tint = itemTint,
+                                        modifier = Modifier
+                                            .size(19.dp)
+                                            .luminaSelectionPop(selected)
                                     )
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Text(
                                         text = cat.title,
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (selected) palette.accent else palette.textPrimary
+                                        color = itemTextColor
                                     )
                                 }
                             }
@@ -311,7 +337,15 @@ fun SettingsScreen(
 
                 AnimatedContent(
                     targetState = selectedCategory,
-                    transitionSpec = { fadeIn(tween(animMs)) togetherWith fadeOut(tween(animMs)) },
+                    transitionSpec = {
+                        val sign = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                        (slideInVertically(tween(animMs, easing = LuminaMotion.StandardEasing)) { sign * 24 } +
+                            fadeIn(tween(animMs, easing = LuminaMotion.StandardEasing)))
+                            .togetherWith(
+                                slideOutVertically(tween(animMs, easing = LuminaMotion.StandardEasing)) { -sign * 20 } +
+                                    fadeOut(tween(animMs, easing = LuminaMotion.StandardEasing))
+                            )
+                    },
                     label = "settings_pane",
                     modifier = Modifier
                         .weight(1f)
@@ -343,7 +377,15 @@ fun SettingsScreen(
 
                 AnimatedContent(
                     targetState = selectedCategory,
-                    transitionSpec = { fadeIn(tween(animMs)) togetherWith fadeOut(tween(animMs)) },
+                    transitionSpec = {
+                        val sign = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                        (slideInHorizontally(tween(animMs, easing = LuminaMotion.StandardEasing)) { sign * 32 } +
+                            fadeIn(tween(animMs, easing = LuminaMotion.StandardEasing)))
+                            .togetherWith(
+                                slideOutHorizontally(tween(animMs, easing = LuminaMotion.StandardEasing)) { -sign * 24 } +
+                                    fadeOut(tween(animMs, easing = LuminaMotion.StandardEasing))
+                            )
+                    },
                     label = "settings_mobile_pane",
                     modifier = Modifier.weight(1f)
                 ) { cat ->
@@ -471,6 +513,7 @@ private fun SettingsCategoryPane(
         ) {
             when (category) {
                 SettingsCategory.APPEARANCE -> {
+                    settingsGroupHeader("视觉主题", first = true)
                     appearanceItems(
                         config = config,
                         isCompact = isCompact,
@@ -478,6 +521,7 @@ private fun SettingsCategoryPane(
                         onUpdateGlobal = onUpdateGlobal,
                         onPickWallpaper = { wallpaperPicker.launch(arrayOf("image/*")) }
                     )
+                    settingsGroupHeader("液态玻璃")
                     item(key = "glass_preview_inline", contentType = "glass_preview") {
                         GlassRefractionPreviewCard(config = config)
                     }
@@ -486,9 +530,16 @@ private fun SettingsCategoryPane(
                         canInteract = canInteract,
                         onUpdateGlobal = onUpdateGlobal
                     )
+                    settingsGroupHeader("动效与书架")
+                    motionAndShelfItems(
+                        config = config,
+                        canInteract = canInteract,
+                        onUpdateGlobal = onUpdateGlobal
+                    )
                 }
 
                 SettingsCategory.READING -> {
+                    settingsGroupHeader("小说排版与字体", first = true)
                     typographyItems(
                         context = context,
                         config = config,
@@ -498,12 +549,14 @@ private fun SettingsCategoryPane(
                         onImportFontClick = { fontPicker.launch(arrayOf("*/*")) },
                         onRemoveFont = onRemoveFont
                     )
-                    comicSettingsItems(
+                    settingsGroupHeader("操控与屏幕")
+                    readingInteractionItems(
                         config = config,
                         canInteract = canInteract,
                         onUpdateGlobal = onUpdateGlobal
                     )
-                    interactionAndShelfItems(
+                    settingsGroupHeader("漫画阅读")
+                    comicSettingsItems(
                         config = config,
                         canInteract = canInteract,
                         onUpdateGlobal = onUpdateGlobal
@@ -511,17 +564,7 @@ private fun SettingsCategoryPane(
                 }
 
                 SettingsCategory.TTS -> {
-                    item(key = "tts_volume_hint", contentType = "compact_card") {
-                        val palette = LocalReaderPalette.current
-                        GlassSurface(tier = GlassTier.CARD, modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = "听书播放期间，物理音量键自动归还系统调节音量；停止听书后恢复音量键翻页。",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = palette.textSecondary,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-                            )
-                        }
-                    }
+                    settingsGroupHeader("朗读引擎", first = true)
                     ttsSettingsItems(
                         config = config,
                         ttsManager = ttsManager,
@@ -552,48 +595,52 @@ private fun SettingsCategoryPane(
                     )
                 }
 
-                SettingsCategory.AI_COMPANION -> aiCompanionSettingsItems(
-                    config = config,
-                    profiles = aiProfiles,
-                    canInteract = canInteract,
-                    onUpdateGlobal = onUpdateGlobal,
-                    onPickAvatarClick = {
-                        aiAvatarPicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    },
-                    onResetAvatarClick = {
-                        deleteAiAvatarFile(config.aiCompanionAvatarPath)
-                        onUpdateGlobal { it.copy(aiCompanionAvatarPath = null) }
-                        onShowMessage("已恢复默认头像")
-                    },
-                    onOpenAddProfile = {
-                        editingAiProfile = null
-                        showAiProfileDialog = true
-                    },
-                    onOpenEditProfile = { profile ->
-                        editingAiProfile = profile
-                        showAiProfileDialog = true
-                    },
-                    onDeleteProfile = { target ->
-                        val updated = aiProfiles.filterNot { it.id == target.id }
-                        val nextActive = if (config.aiActiveProfileId == target.id) {
-                            updated.firstOrNull()?.id.orEmpty()
-                        } else {
-                            config.aiActiveProfileId
-                        }
-                        onUpdateGlobal {
-                            it.copy(
-                                aiProfilesJson = AiProfileCodec.encodeProfiles(updated),
-                                aiActiveProfileId = nextActive
+                SettingsCategory.AI_COMPANION -> {
+                    settingsGroupHeader("伴读形象与模型", first = true)
+                    aiCompanionSettingsItems(
+                        config = config,
+                        profiles = aiProfiles,
+                        canInteract = canInteract,
+                        onUpdateGlobal = onUpdateGlobal,
+                        onPickAvatarClick = {
+                            aiAvatarPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                             )
-                        }
-                        onShowMessage("已删除「${target.name}」")
-                    },
-                    onShowMessage = onShowMessage
-                )
+                        },
+                        onResetAvatarClick = {
+                            deleteAiAvatarFile(config.aiCompanionAvatarPath)
+                            onUpdateGlobal { it.copy(aiCompanionAvatarPath = null) }
+                            onShowMessage("已恢复默认头像")
+                        },
+                        onOpenAddProfile = {
+                            editingAiProfile = null
+                            showAiProfileDialog = true
+                        },
+                        onOpenEditProfile = { profile ->
+                            editingAiProfile = profile
+                            showAiProfileDialog = true
+                        },
+                        onDeleteProfile = { target ->
+                            val updated = aiProfiles.filterNot { it.id == target.id }
+                            val nextActive = if (config.aiActiveProfileId == target.id) {
+                                updated.firstOrNull()?.id.orEmpty()
+                            } else {
+                                config.aiActiveProfileId
+                            }
+                            onUpdateGlobal {
+                                it.copy(
+                                    aiProfilesJson = AiProfileCodec.encodeProfiles(updated),
+                                    aiActiveProfileId = nextActive
+                                )
+                            }
+                            onShowMessage("已删除「${target.name}」")
+                        },
+                        onShowMessage = onShowMessage
+                    )
+                }
 
                 SettingsCategory.SYSTEM -> {
+                    settingsGroupHeader("云同步与备份", first = true)
                     cloudSyncSettingsItems(
                         config = config,
                         canInteract = canInteract,
@@ -725,25 +772,36 @@ private fun GlassRefractionPreviewCard(
                 )
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
+                // 高对比双色柔光几何色带，一眼看出模糊与光学折射差异
                 drawCircle(
-                    color = palette.accentGlowColor.copy(alpha = 0.55f),
-                    radius = size.height * 0.72f,
-                    center = Offset(size.width * 0.16f, size.height * 0.16f)
-                )
-                drawCircle(
-                    color = palette.secondaryGlowColor.copy(alpha = 0.55f),
+                    color = palette.accentGlowColor.copy(alpha = 0.72f),
                     radius = size.height * 0.78f,
-                    center = Offset(size.width * 0.84f, size.height * 0.88f)
+                    center = Offset(size.width * 0.14f, size.height * 0.22f)
                 )
+                drawCircle(
+                    color = palette.secondaryGlowColor.copy(alpha = 0.70f),
+                    radius = size.height * 0.84f,
+                    center = Offset(size.width * 0.86f, size.height * 0.82f)
+                )
+                val stripeColor = Color.White.copy(alpha = if (palette.isDark) 0.16f else 0.42f)
+                for (i in 0..4) {
+                    val x = size.width * (0.18f + i * 0.16f)
+                    drawLine(
+                        color = stripeColor,
+                        start = Offset(x - 24f, 0f),
+                        end = Offset(x + 24f, size.height),
+                        strokeWidth = 6f
+                    )
+                }
                 drawRect(
-                    color = Color.White.copy(alpha = if (palette.isDark) 0.10f else 0.28f),
+                    color = Color.White.copy(alpha = if (palette.isDark) 0.12f else 0.30f),
                     topLeft = Offset(0f, 0f),
-                    size = Size(size.width, 7f)
+                    size = Size(size.width, 8f)
                 )
                 drawRect(
-                    color = Color.White.copy(alpha = if (palette.isDark) 0.08f else 0.22f),
-                    topLeft = Offset(0f, size.height - 7f),
-                    size = Size(size.width, 7f)
+                    color = Color.White.copy(alpha = if (palette.isDark) 0.10f else 0.24f),
+                    topLeft = Offset(0f, size.height - 8f),
+                    size = Size(size.width, 8f)
                 )
             }
         }
@@ -763,9 +821,14 @@ private fun GlassRefractionPreviewCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("折射预览", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                val modeShort = when (config.glassMode) {
+                    GlassMode.LIQUID_BLUR -> "真模糊"
+                    GlassMode.FROSTED_LITE -> "轻磨砂"
+                    GlassMode.PURE_PAPER -> "纯纸面"
+                }
+                Text("实时折射预览", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
                 Text(
-                    text = "模糊 ${config.glassBlurDp.roundToInt()} · 折射 ${(config.glassLensStrength * 100).roundToInt()}%",
+                    text = "$modeShort · ${config.glassBlurDp.roundToInt()}dp · 折射 ${(config.glassLensStrength * 100).roundToInt()}%",
                     style = MaterialTheme.typography.labelMedium,
                     color = palette.accent
                 )
@@ -895,11 +958,6 @@ private fun LazyListScope.appearanceItems(
                     }
                 }
             }
-
-            HorizontalDivider(color = palette.divider.copy(alpha = 0.55f))
-            MiniSwitch("深色柔化插图", config.softenImagesInDarkMode, canInteract) { v ->
-                onUpdateGlobal { it.copy(softenImagesInDarkMode = v) }
-            }
         }
     }
 
@@ -929,7 +987,7 @@ private fun LazyListScope.appearanceItems(
                 onSelect = { type -> if (canInteract()) onUpdateGlobal { it.copy(paperTexture = type) } },
                 modifier = Modifier.fillMaxWidth()
             )
-            if (config.paperTexture != PaperTextureType.NONE) {
+            LuminaAnimatedExpand(visible = config.paperTexture != PaperTextureType.NONE) {
                 SafeSettingsSlider(
                     label = "纹理强度",
                     value = config.paperTextureIntensity,
@@ -958,7 +1016,7 @@ private fun LazyListScope.appearanceItems(
                     }
                 }
             }
-            if (!config.appWallpaperUri.isNullOrBlank()) {
+            LuminaAnimatedExpand(visible = !config.appWallpaperUri.isNullOrBlank()) {
                 SafeSettingsSlider(
                     label = "壁纸模糊",
                     value = config.appWallpaperBlurDp,
@@ -1073,14 +1131,16 @@ private fun LazyListScope.liquidGlassItems(
     onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit
 ) {
     item(key = "glass_material", contentType = "section_card") {
+        val palette = LocalReaderPalette.current
         val modeLabel = when (config.glassMode) {
             GlassMode.LIQUID_BLUR -> "真模糊"
             GlassMode.FROSTED_LITE -> "轻磨砂"
             GlassMode.PURE_PAPER -> "纯纸面"
         }
+        val glowLabel = if (config.ambientGlowEnabled) "光晕 ${(config.ambientGlowStrength * 100).roundToInt()}%" else "无光晕"
         SettingsSectionCard(
-            title = "玻璃材质与折射",
-            summary = "$modeLabel · 模糊 ${config.glassBlurDp.roundToInt()}dp"
+            title = "玻璃材质与光晕",
+            summary = "$modeLabel · 模糊 ${config.glassBlurDp.roundToInt()}dp · $glowLabel"
         ) {
             GlassSegmentedControl(
                 options = listOf(
@@ -1091,37 +1151,41 @@ private fun LazyListScope.liquidGlassItems(
                 selected = config.glassMode,
                 onSelect = { m -> if (canInteract()) onUpdateGlobal { it.copy(glassMode = m) } }
             )
-            SafeSettingsSlider(
-                label = "模糊半径",
-                value = config.glassBlurDp,
-                range = 6f..30f,
-                step = 1f,
-                formatValue = { "${it.roundToInt()} dp" },
-                canInteract = canInteract,
-                onValueCommit = { v -> onUpdateGlobal { it.copy(glassBlurDp = v) } }
-            )
-            SafeSettingsSlider(
-                label = "不透明度",
-                value = config.glassOpacity,
-                range = 0.25f..0.90f,
-                step = 0.05f,
-                formatValue = { "${(it * 100f).roundToInt()}%" },
-                canInteract = canInteract,
-                onValueCommit = { v -> onUpdateGlobal { it.copy(glassOpacity = v) } }
-            )
-            MiniSwitch("折射透镜", config.glassLensEnabled, canInteract) { v ->
-                onUpdateGlobal { it.copy(glassLensEnabled = v) }
-            }
-            if (config.glassLensEnabled) {
-                SafeSettingsSlider(
-                    label = "折射强度",
-                    value = config.glassLensStrength,
-                    range = 0.4f..1.6f,
-                    step = 0.1f,
-                    formatValue = { "${(it * 100f).roundToInt()}%" },
-                    canInteract = canInteract,
-                    onValueCommit = { v -> onUpdateGlobal { it.copy(glassLensStrength = v) } }
-                )
+            LuminaAnimatedExpand(visible = config.glassMode != GlassMode.PURE_PAPER) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SafeSettingsSlider(
+                        label = "模糊半径",
+                        value = config.glassBlurDp,
+                        range = 6f..30f,
+                        step = 1f,
+                        formatValue = { "${it.roundToInt()} dp" },
+                        canInteract = canInteract,
+                        onValueCommit = { v -> onUpdateGlobal { it.copy(glassBlurDp = v) } }
+                    )
+                    SafeSettingsSlider(
+                        label = "不透明度",
+                        value = config.glassOpacity,
+                        range = 0.25f..0.90f,
+                        step = 0.05f,
+                        formatValue = { "${(it * 100f).roundToInt()}%" },
+                        canInteract = canInteract,
+                        onValueCommit = { v -> onUpdateGlobal { it.copy(glassOpacity = v) } }
+                    )
+                    MiniSwitch("折射透镜", config.glassLensEnabled, canInteract) { v ->
+                        onUpdateGlobal { it.copy(glassLensEnabled = v) }
+                    }
+                    LuminaAnimatedExpand(visible = config.glassLensEnabled) {
+                        SafeSettingsSlider(
+                            label = "折射强度",
+                            value = config.glassLensStrength,
+                            range = 0.4f..1.6f,
+                            step = 0.1f,
+                            formatValue = { "${(it * 100f).roundToInt()}%" },
+                            canInteract = canInteract,
+                            onValueCommit = { v -> onUpdateGlobal { it.copy(glassLensStrength = v) } }
+                        )
+                    }
+                }
             }
             GlassSegmentedControl(
                 options = listOf(
@@ -1132,19 +1196,11 @@ private fun LazyListScope.liquidGlassItems(
                 selected = config.cornerRadiusStyle,
                 onSelect = { s -> if (canInteract()) onUpdateGlobal { it.copy(cornerRadiusStyle = s) } }
             )
-        }
-    }
-
-    item(key = "glass_glow", contentType = "section_card") {
-        val glowSummary = if (config.ambientGlowEnabled) "${(config.ambientGlowStrength * 100).roundToInt()}%" else "已关闭"
-        SettingsSectionCard(
-            title = "环境光晕",
-            summary = glowSummary
-        ) {
-            MiniSwitch("背景光晕", config.ambientGlowEnabled, canInteract) { v ->
+            HorizontalDivider(color = palette.divider.copy(alpha = 0.55f))
+            MiniSwitch("环境光晕", config.ambientGlowEnabled, canInteract) { v ->
                 onUpdateGlobal { it.copy(ambientGlowEnabled = v) }
             }
-            if (config.ambientGlowEnabled) {
+            LuminaAnimatedExpand(visible = config.ambientGlowEnabled) {
                 SafeSettingsSlider(
                     label = "光晕强度",
                     value = config.ambientGlowStrength,
@@ -1240,14 +1296,16 @@ private fun LazyListScope.typographyItems(
         }
     }
 
-    item(key = "typo_fonts", contentType = "section_card") {
+    item(key = "typo_fonts", contentType = "collapsible_card") {
         val palette = LocalReaderPalette.current
         val fonts = remember(customFonts) { FontCatalog.allFonts(context, customFonts) }
         val activeFontName = fonts.firstOrNull { it.id == config.fontId }?.displayName ?: "系统衬线"
 
-        SettingsSectionCard(
-            title = "字体管理",
-            summary = activeFontName,
+        CollapsibleSettingsCard(
+            title = "阅读字体",
+            summary = "当前：$activeFontName（共 ${fonts.size} 套）",
+            defaultExpanded = false,
+            canInteract = canInteract,
             trailing = {
                 TextButton(onClick = { if (canInteract()) onImportFontClick() }) {
                     Icon(Icons.Outlined.Add, null, modifier = Modifier.size(16.dp))
@@ -1305,14 +1363,15 @@ private fun LazyListScope.typographyItems(
     }
 
     item(key = "typo_convert_auto", contentType = "section_card") {
+        val palette = LocalReaderPalette.current
         val convertLabel = when (config.chineseConvertMode) {
             ChineseConvertMode.NONE -> "原样"
             ChineseConvertMode.TO_SIMPLIFIED -> "简体"
             ChineseConvertMode.TO_TRADITIONAL -> "繁体"
         }
         SettingsSectionCard(
-            title = "繁简与自动阅读",
-            summary = "$convertLabel · ${config.autoReadSpeedWpm}字/分"
+            title = "文字与画面",
+            summary = "$convertLabel · 自动阅读 ${config.autoReadSpeedWpm}字/分"
         ) {
             GlassSegmentedControl(
                 options = listOf(
@@ -1332,6 +1391,10 @@ private fun LazyListScope.typographyItems(
                 canInteract = canInteract,
                 onValueCommit = { v -> onUpdateGlobal { it.copy(autoReadSpeedWpm = v.roundToInt()) } }
             )
+            HorizontalDivider(color = palette.divider.copy(alpha = 0.55f))
+            MiniSwitch("深色柔化插图", config.softenImagesInDarkMode, canInteract) { v ->
+                onUpdateGlobal { it.copy(softenImagesInDarkMode = v) }
+            }
         }
     }
 }
@@ -1377,6 +1440,7 @@ private fun LazyListScope.ttsSettingsItems(
         }
     }
 
+    settingsGroupHeader("声音与剧场")
     item(key = "tts_voice_model", contentType = "section_card") {
         val sectionTitle = when (config.ttsEngineType) {
             TtsEngineType.EDGE_NEURAL -> "云端音色与剧场"
@@ -1384,53 +1448,73 @@ private fun LazyListScope.ttsSettingsItems(
             TtsEngineType.CUSTOM_HTTP -> "大模型预设与外置接口"
         }
         SettingsSectionCard(title = sectionTitle) {
-            when (config.ttsEngineType) {
-                TtsEngineType.EDGE_NEURAL -> TtsEdgeConfigSection(
-                    config = config,
-                    ttsManager = ttsManager,
-                    previewingKey = previewingKey,
-                    onPreviewKeyChange = onPreviewKeyChange,
-                    onApplyConfig = onApplyConfig,
-                    onShowMessage = onShowMessage,
-                    canInteract = canInteract
-                )
+            AnimatedContent(
+                targetState = config.ttsEngineType,
+                transitionSpec = {
+                    val ms = LuminaMotion.durationMs(LuminaMotion.QUICK_MS, config)
+                    (fadeIn(tween(ms, easing = LuminaMotion.StandardEasing)) +
+                        scaleIn(tween(ms, easing = LuminaMotion.StandardEasing), initialScale = 0.98f))
+                        .togetherWith(fadeOut(tween(ms, easing = LuminaMotion.StandardEasing)))
+                },
+                label = "tts_engine_content"
+            ) { engine ->
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    when (engine) {
+                        TtsEngineType.EDGE_NEURAL -> TtsEdgeConfigSection(
+                            config = config,
+                            ttsManager = ttsManager,
+                            previewingKey = previewingKey,
+                            onPreviewKeyChange = onPreviewKeyChange,
+                            onApplyConfig = onApplyConfig,
+                            onShowMessage = onShowMessage,
+                            canInteract = canInteract
+                        )
 
-                TtsEngineType.SYSTEM_LOCAL -> TtsSystemConfigSection(
-                    config = config,
-                    systemEngines = systemEngines,
-                    systemVoices = systemVoices,
-                    onApplyConfig = onApplyConfig,
-                    canInteract = canInteract
-                )
+                        TtsEngineType.SYSTEM_LOCAL -> TtsSystemConfigSection(
+                            config = config,
+                            systemEngines = systemEngines,
+                            systemVoices = systemVoices,
+                            onApplyConfig = onApplyConfig,
+                            canInteract = canInteract
+                        )
 
-                TtsEngineType.CUSTOM_HTTP -> TtsCustomHttpConfigSection(
-                    config = config,
-                    customProfiles = customProfiles,
-                    isTestingProfile = isTestingProfile,
-                    onTestProfile = onTestProfile,
-                    onSelectProfile = { id -> onUpdateGlobal { it.copy(ttsActiveCustomProfileId = id) } },
-                    onDeleteProfile = { id ->
-                        val updated = customProfiles.filterNot { it.id == id }
-                        onUpdateGlobal {
-                            it.copy(
-                                ttsCustomProfilesJson = encodeCustomTtsProfiles(updated),
-                                ttsActiveCustomProfileId = updated.firstOrNull()?.id.orEmpty()
-                            )
-                        }
-                    },
-                    onOpenAddDialog = onOpenAddDialog,
-                    onOpenImportDialog = onOpenImportDialog,
-                    canInteract = canInteract
-                )
+                        TtsEngineType.CUSTOM_HTTP -> TtsCustomHttpConfigSection(
+                            config = config,
+                            customProfiles = customProfiles,
+                            isTestingProfile = isTestingProfile,
+                            onTestProfile = onTestProfile,
+                            onSelectProfile = { id -> onUpdateGlobal { it.copy(ttsActiveCustomProfileId = id) } },
+                            onDeleteProfile = { id ->
+                                val updated = customProfiles.filterNot { it.id == id }
+                                onUpdateGlobal {
+                                    it.copy(
+                                        ttsCustomProfilesJson = encodeCustomTtsProfiles(updated),
+                                        ttsActiveCustomProfileId = updated.firstOrNull()?.id.orEmpty()
+                                    )
+                                }
+                            },
+                            onOpenAddDialog = onOpenAddDialog,
+                            onOpenImportDialog = onOpenImportDialog,
+                            canInteract = canInteract
+                        )
+                    }
+                }
             }
         }
     }
 
+    settingsGroupHeader("播报与交互")
     item(key = "tts_params", contentType = "section_card") {
+        val palette = LocalReaderPalette.current
         SettingsSectionCard(
             title = "播报参数与交互",
             summary = "语速 ${String.format(Locale.US, "%.2fx", config.ttsSpeechRate)} · 音调 ${String.format(Locale.US, "%.2fx", config.ttsPitch)}"
         ) {
+            Text(
+                text = "听书播放时，音量键自动归还系统调节音量；停止后恢复翻页。",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary
+            )
             TtsPlaybackParamsSection(
                 config = config,
                 onApplyConfig = onApplyConfig,
@@ -1440,71 +1524,13 @@ private fun LazyListScope.ttsSettingsItems(
     }
 }
 
-// ==================== 5. 交互书架 ====================
+// ==================== 动效与书架（归属外观） ====================
 
-private fun LazyListScope.interactionAndShelfItems(
+private fun LazyListScope.motionAndShelfItems(
     config: ReaderConfig,
     canInteract: () -> Boolean,
     onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit
 ) {
-    item(key = "inter_reading", contentType = "section_card") {
-        val tapLabel = when (config.tapZoneScheme) {
-            TapZoneScheme.STANDARD_THREE_COL -> "标准"
-            TapZoneScheme.LEFT_HAND -> "左手"
-            TapZoneScheme.RIGHT_HAND -> "右手"
-            TapZoneScheme.EDGE_ONLY -> "边缘"
-        }
-        SettingsSectionCard(
-            title = "阅读交互",
-            summary = "$tapLabel · ${if (config.volumeKeyTurnPage) "音量翻页" else "触控翻页"}"
-        ) {
-            GlassSegmentedControl(
-                options = listOf(
-                    TapZoneScheme.STANDARD_THREE_COL to "标准",
-                    TapZoneScheme.LEFT_HAND to "左手",
-                    TapZoneScheme.RIGHT_HAND to "右手",
-                    TapZoneScheme.EDGE_ONLY to "边缘"
-                ),
-                selected = config.tapZoneScheme,
-                onSelect = { t -> if (canInteract()) onUpdateGlobal { it.copy(tapZoneScheme = t) } }
-            )
-            MiniSwitch("专注聚光带", config.focusGuideEnabled, canInteract) { v ->
-                onUpdateGlobal { it.copy(focusGuideEnabled = v) }
-            }
-            MiniSwitch("音量键翻页", config.volumeKeyTurnPage, canInteract) { v ->
-                onUpdateGlobal { it.copy(volumeKeyTurnPage = v) }
-            }
-            MiniSwitch("屏幕常亮", config.keepScreenOn, canInteract) { v ->
-                onUpdateGlobal { it.copy(keepScreenOn = v) }
-            }
-        }
-    }
-
-    item(key = "inter_statusbar", contentType = "section_card") {
-        val statusLabel = when (config.statusBarMode) {
-            StatusBarMode.HIDE_IN_READER -> "阅读隐藏"
-            StatusBarMode.ALWAYS_HIDE -> "全程隐藏"
-            StatusBarMode.ALWAYS_SHOW -> "始终显示"
-        }
-        SettingsSectionCard(
-            title = "状态栏与屏幕",
-            summary = statusLabel
-        ) {
-            GlassSegmentedControl(
-                options = listOf(
-                    StatusBarMode.HIDE_IN_READER to "阅读隐藏",
-                    StatusBarMode.ALWAYS_HIDE to "全程隐藏",
-                    StatusBarMode.ALWAYS_SHOW to "始终显示"
-                ),
-                selected = config.statusBarMode,
-                onSelect = { m -> if (canInteract()) onUpdateGlobal { it.copy(statusBarMode = m) } }
-            )
-            MiniSwitch("铺满挖孔区域", config.extendIntoCutout, canInteract) { v ->
-                onUpdateGlobal { it.copy(extendIntoCutout = v) }
-            }
-        }
-    }
-
     item(key = "inter_motion", contentType = "section_card") {
         val motionLabel = when (config.motionStyle) {
             MotionStyle.OFF -> "关闭"
@@ -1512,7 +1538,7 @@ private fun LazyListScope.interactionAndShelfItems(
             MotionStyle.FLUID -> "流体弹性"
         }
         SettingsSectionCard(
-            title = "动效与触感",
+            title = "流体动效与触感",
             summary = "$motionLabel · ${String.format(Locale.US, "%.2f", config.motionSpeedScale)}x"
         ) {
             GlassSegmentedControl(
@@ -1524,7 +1550,7 @@ private fun LazyListScope.interactionAndShelfItems(
                 selected = config.motionStyle,
                 onSelect = { s -> if (canInteract()) onUpdateGlobal { it.copy(motionStyle = s) } }
             )
-            if (config.motionStyle != MotionStyle.OFF) {
+            LuminaAnimatedExpand(visible = config.motionStyle != MotionStyle.OFF) {
                 SafeSettingsSlider(
                     label = "速度倍率",
                     value = config.motionSpeedScale,
@@ -1554,7 +1580,7 @@ private fun LazyListScope.interactionAndShelfItems(
             ShelfDensity.SPACIOUS -> "宽松"
         }
         SettingsSectionCard(
-            title = "书架显示",
+            title = "书架界面",
             summary = "$densityLabel · ${if (config.showHeroBanner) "横条开" else "横条关"}"
         ) {
             GlassSegmentedControl(
@@ -1571,6 +1597,66 @@ private fun LazyListScope.interactionAndShelfItems(
             }
             MiniSwitch("低清封面相框", config.smartCoverFraming, canInteract) { v ->
                 onUpdateGlobal { it.copy(smartCoverFraming = v) }
+            }
+        }
+    }
+}
+
+// ==================== 操控与屏幕（归属阅读） ====================
+
+private fun LazyListScope.readingInteractionItems(
+    config: ReaderConfig,
+    canInteract: () -> Boolean,
+    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit
+) {
+    item(key = "inter_reading", contentType = "section_card") {
+        val palette = LocalReaderPalette.current
+        val tapLabel = when (config.tapZoneScheme) {
+            TapZoneScheme.STANDARD_THREE_COL -> "标准"
+            TapZoneScheme.LEFT_HAND -> "左手"
+            TapZoneScheme.RIGHT_HAND -> "右手"
+            TapZoneScheme.EDGE_ONLY -> "边缘"
+        }
+        val statusLabel = when (config.statusBarMode) {
+            StatusBarMode.HIDE_IN_READER -> "阅读隐藏"
+            StatusBarMode.ALWAYS_HIDE -> "全程隐藏"
+            StatusBarMode.ALWAYS_SHOW -> "始终显示"
+        }
+        SettingsSectionCard(
+            title = "翻页与屏幕",
+            summary = "$tapLabel · ${if (config.volumeKeyTurnPage) "音量翻页" else "触控翻页"} · $statusLabel"
+        ) {
+            GlassSegmentedControl(
+                options = listOf(
+                    TapZoneScheme.STANDARD_THREE_COL to "标准",
+                    TapZoneScheme.LEFT_HAND to "左手",
+                    TapZoneScheme.RIGHT_HAND to "右手",
+                    TapZoneScheme.EDGE_ONLY to "边缘"
+                ),
+                selected = config.tapZoneScheme,
+                onSelect = { t -> if (canInteract()) onUpdateGlobal { it.copy(tapZoneScheme = t) } }
+            )
+            MiniSwitch("专注聚光带", config.focusGuideEnabled, canInteract) { v ->
+                onUpdateGlobal { it.copy(focusGuideEnabled = v) }
+            }
+            MiniSwitch("音量键翻页", config.volumeKeyTurnPage, canInteract) { v ->
+                onUpdateGlobal { it.copy(volumeKeyTurnPage = v) }
+            }
+            MiniSwitch("屏幕常亮", config.keepScreenOn, canInteract) { v ->
+                onUpdateGlobal { it.copy(keepScreenOn = v) }
+            }
+            HorizontalDivider(color = palette.divider.copy(alpha = 0.55f))
+            GlassSegmentedControl(
+                options = listOf(
+                    StatusBarMode.HIDE_IN_READER to "阅读隐藏",
+                    StatusBarMode.ALWAYS_HIDE to "全程隐藏",
+                    StatusBarMode.ALWAYS_SHOW to "始终显示"
+                ),
+                selected = config.statusBarMode,
+                onSelect = { m -> if (canInteract()) onUpdateGlobal { it.copy(statusBarMode = m) } }
+            )
+            MiniSwitch("铺满挖孔区域", config.extendIntoCutout, canInteract) { v ->
+                onUpdateGlobal { it.copy(extendIntoCutout = v) }
             }
         }
     }
@@ -1643,11 +1729,14 @@ private fun LazyListScope.systemAndDictItems(
     onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit,
     onShowMessage: (String) -> Unit
 ) {
-    item(key = "sys_dict", contentType = "section_card") {
+    settingsGroupHeader("词典与存储")
+    item(key = "sys_dict", contentType = "collapsible_card") {
         val palette = LocalReaderPalette.current
-        SettingsSectionCard(
+        CollapsibleSettingsCard(
             title = "离线双词典",
-            summary = if (dictReady) "已就绪" else "按需解压"
+            summary = if (dictReady) "已就绪 · 点击展开测试查词" else "按需解压 · 点击展开测试",
+            defaultExpanded = false,
+            canInteract = canInteract
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
@@ -1716,22 +1805,53 @@ private fun LazyListScope.systemAndDictItems(
             title = "存储与缓存",
             summary = summary
         ) {
+            // Apple 风格分段彩色占比进度条
+            val totalBytes = (booksBytes + cacheBytes + legacyVoiceBytes).coerceAtLeast(1L).toFloat()
+            val bookRatio = (booksBytes / totalBytes).coerceIn(0f, 1f)
+            val cacheRatio = (cacheBytes / totalBytes).coerceIn(0f, 1f)
+            val legacyRatio = (legacyVoiceBytes / totalBytes).coerceIn(0f, 1f)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(10.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(palette.divider.copy(alpha = 0.45f))
+            ) {
+                if (bookRatio > 0.01f) {
+                    Box(modifier = Modifier.weight(bookRatio).fillMaxHeight().background(palette.accent))
+                }
+                if (cacheRatio > 0.01f) {
+                    Box(modifier = Modifier.weight(cacheRatio).fillMaxHeight().background(Color(0xFF5A9BD5)))
+                }
+                if (legacyRatio > 0.01f) {
+                    Box(modifier = Modifier.weight(legacyRatio).fillMaxHeight().background(Color(0xFFB84C4C)))
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column {
-                    Text("书库", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(palette.accent))
+                        Text("书库", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                    }
                     Text(formatBytes(booksBytes), style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
                 }
                 Column {
-                    Text("缓存", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(Color(0xFF5A9BD5)))
+                        Text("缓存", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                    }
                     Text(formatBytes(cacheBytes), style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
                 }
                 if (legacyVoiceBytes > 0L) {
                     Column {
-                        Text("旧语音", style = MaterialTheme.typography.labelSmall, color = Color(0xFFB84C4C))
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(Color(0xFFB84C4C)))
+                            Text("旧语音", style = MaterialTheme.typography.labelSmall, color = Color(0xFFB84C4C))
+                        }
                         Text(formatBytes(legacyVoiceBytes), style = MaterialTheme.typography.titleMedium, color = Color(0xFFB84C4C))
                     }
                 }
@@ -1748,6 +1868,7 @@ private fun LazyListScope.systemAndDictItems(
         }
     }
 
+    settingsGroupHeader("诊断与关于")
     item(key = "sys_logs", contentType = "collapsible_card") {
         val palette = LocalReaderPalette.current
         CollapsibleSettingsCard(
@@ -1947,6 +2068,32 @@ private fun LazyListScope.systemAndDictItems(
 
 // ==================== 可复用防误触组件 ====================
 
+/**
+ * Apple 设置风分组眉标：拉开视觉呼吸感，让每个设置归属一目了然。
+ */
+private fun LazyListScope.settingsGroupHeader(
+    title: String,
+    first: Boolean = false
+) {
+    item(key = "grp_hdr_$title", contentType = "group_header") {
+        val palette = LocalReaderPalette.current
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.4.sp
+            ),
+            color = palette.textSecondary.copy(alpha = 0.85f),
+            modifier = Modifier.padding(
+                start = 6.dp,
+                end = 6.dp,
+                top = if (first) 2.dp else 10.dp,
+                bottom = 0.dp
+            )
+        )
+    }
+}
+
 @Composable
 private fun SettingsSectionCard(
     title: String,
@@ -2043,10 +2190,11 @@ private fun CollapsibleSettingsCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val palette = LocalReaderPalette.current
+    val config = LocalLuminaConfig.current
     var expanded by rememberSaveable(title) { mutableStateOf(defaultExpanded) }
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        animationSpec = tween(180),
+        animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.74f, stiffnessBase = 420f),
         label = "settings_chevron"
     )
 
@@ -2055,7 +2203,7 @@ private fun CollapsibleSettingsCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { if (canInteract()) expanded = !expanded }
+                    .luminaPressable(pressedScale = 0.99f) { if (canInteract()) expanded = !expanded }
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -2091,11 +2239,7 @@ private fun CollapsibleSettingsCard(
                 )
             }
 
-            AnimatedVisibility(
-                visible = expanded,
-                enter = expandVertically(animationSpec = tween(200)) + fadeIn(animationSpec = tween(160)),
-                exit = shrinkVertically(animationSpec = tween(180)) + fadeOut(animationSpec = tween(120))
-            ) {
+            LuminaAnimatedExpand(visible = expanded) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()

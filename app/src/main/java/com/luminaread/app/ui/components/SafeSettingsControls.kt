@@ -1,9 +1,12 @@
 package com.luminaread.app.ui.components
 
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import com.luminaread.app.ui.glass.LocalLuminaConfig
+import com.luminaread.app.ui.glass.LuminaMotion
+import com.luminaread.app.ui.glass.luminaPressable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -119,8 +122,8 @@ fun SafeSettingsSlider(
                     .clip(CircleShape)
                     .background(palette.surfaceVariant.copy(alpha = 0.72f))
                     .border(0.5.dp, palette.divider, CircleShape)
-                    .clickable {
-                        if (!canInteract()) return@clickable
+                    .luminaPressable(pressedScale = 0.88f) {
+                        if (!canInteract()) return@luminaPressable
                         val next = snapToStep(draftValue - step)
                         draftValue = next
                         currentCommit(next)
@@ -197,16 +200,33 @@ fun SafeSettingsSlider(
                         .clip(CircleShape)
                         .background(palette.accent)
                 )
-                val thumbSize = if (isDragging) 20.dp else 16.dp
-                Canvas(modifier = Modifier.fillMaxWidth().height(20.dp)) {
+                val config = LocalLuminaConfig.current
+                val thumbSize by animateDpAsState(
+                    targetValue = if (isDragging) 21.dp else 16.dp,
+                    animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.70f, stiffnessBase = 460f),
+                    label = "slider_thumb_size"
+                )
+                val haloRadius by animateDpAsState(
+                    targetValue = if (isDragging) 14.dp else 0.dp,
+                    animationSpec = LuminaMotion.spatialSpring(config, dampingFluid = 0.78f, stiffnessBase = 420f),
+                    label = "slider_halo_radius"
+                )
+                Canvas(modifier = Modifier.fillMaxWidth().height(28.dp)) {
                     val cx = (size.width * fraction).coerceIn(thumbSize.toPx() / 2f, size.width - thumbSize.toPx() / 2f)
+                    if (haloRadius.toPx() > 0.5f) {
+                        drawCircle(
+                            color = palette.accent.copy(alpha = 0.22f),
+                            radius = haloRadius.toPx(),
+                            center = Offset(cx, size.height / 2f)
+                        )
+                    }
                     drawCircle(
                         color = palette.accent,
                         radius = thumbSize.toPx() / 2f,
                         center = Offset(cx, size.height / 2f)
                     )
                     drawCircle(
-                        color = Color.White.copy(alpha = 0.85f),
+                        color = Color.White.copy(alpha = 0.90f),
                         radius = (thumbSize.toPx() / 2f) - 2.dp.toPx(),
                         center = Offset(cx, size.height / 2f)
                     )
@@ -219,8 +239,8 @@ fun SafeSettingsSlider(
                     .clip(CircleShape)
                     .background(palette.surfaceVariant.copy(alpha = 0.72f))
                     .border(0.5.dp, palette.divider, CircleShape)
-                    .clickable {
-                        if (!canInteract()) return@clickable
+                    .luminaPressable(pressedScale = 0.88f) {
+                        if (!canInteract()) return@luminaPressable
                         val next = snapToStep(draftValue + step)
                         draftValue = next
                         currentCommit(next)

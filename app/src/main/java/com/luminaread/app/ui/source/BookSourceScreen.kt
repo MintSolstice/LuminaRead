@@ -5,7 +5,14 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -116,7 +123,9 @@ import com.luminaread.app.ui.glass.LuminaAlertDialog
 import com.luminaread.app.ui.glass.LuminaDropdownItem
 import com.luminaread.app.ui.glass.LuminaDropdownMenu
 import com.luminaread.app.ui.glass.LocalLuminaBackdrop
+import com.luminaread.app.ui.glass.LocalLuminaConfig
 import com.luminaread.app.ui.glass.LocalLuminaHazeState
+import com.luminaread.app.ui.glass.LuminaMotion
 import com.luminaread.app.ui.glass.luminaPressable
 import com.luminaread.app.ui.theme.LocalReaderPalette
 import com.luminaread.app.ui.theme.ReaderThemes
@@ -394,8 +403,26 @@ fun BookSourceScreen(
                     }
                 }
 
-                when (selectedTab) {
-                    0 -> ExploreBooksTab(
+                val motionConfig = LocalLuminaConfig.current
+                val tabAnimMs = LuminaMotion.durationMs(LuminaMotion.STANDARD_MS, motionConfig)
+                AnimatedContent(
+                    targetState = selectedTab,
+                    transitionSpec = {
+                        val sign = if (targetState >= initialState) 1 else -1
+                        (slideInHorizontally(tween(tabAnimMs, easing = LuminaMotion.StandardEasing)) { fullWidth -> sign * (fullWidth / 10) } +
+                            fadeIn(tween(tabAnimMs, easing = LuminaMotion.StandardEasing)))
+                            .togetherWith(
+                                slideOutHorizontally(tween(tabAnimMs, easing = LuminaMotion.StandardEasing)) { fullWidth -> -sign * (fullWidth / 12) } +
+                                    fadeOut(tween(tabAnimMs, easing = LuminaMotion.StandardEasing))
+                            )
+                    },
+                    label = "source_tab_content",
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) { tab ->
+                    when (tab) {
+                        0 -> ExploreBooksTab(
                         isComicMode = isComicMode,
                         keyword = state.searchKeyword,
                         books = state.exploreBooks,
@@ -495,6 +522,7 @@ fun BookSourceScreen(
                         onDiagnose = { viewModel.runSourceDiagnostic(it) },
                         onDelete = viewModel::deleteSource
                     )
+                    }
                 }
             }
 

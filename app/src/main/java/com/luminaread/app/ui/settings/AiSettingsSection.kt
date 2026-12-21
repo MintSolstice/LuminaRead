@@ -88,6 +88,7 @@ import com.luminaread.app.data.prefs.ReaderConfig
 import com.luminaread.app.ui.components.SafeSettingsSlider
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
+import com.luminaread.app.ui.glass.LuminaAnimatedExpand
 import com.luminaread.app.ui.glass.LuminaDialogCard
 import com.luminaread.app.ui.glass.luminaPressable
 import com.luminaread.app.ui.theme.LocalReaderPalette
@@ -950,7 +951,7 @@ fun LazyListScope.aiCompanionSettingsItems(
                     }
                 }
 
-                if (currentPersona == AiPersona.CUSTOM) {
+                LuminaAnimatedExpand(visible = currentPersona == AiPersona.CUSTOM) {
                     OutlinedTextField(
                         value = config.aiCustomSystemPrompt,
                         onValueChange = { next ->

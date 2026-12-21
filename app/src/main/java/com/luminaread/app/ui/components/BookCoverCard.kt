@@ -219,13 +219,19 @@ fun BookCoverView(
                 )
         )
 
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .border(0.5.dp, Color.White.copy(alpha = 0.22f), shape)
+        )
+
         if (!badge.isNullOrBlank()) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
+                    .align(Alignment.TopStart)
                     .padding(5.dp)
                     .clip(RoundedCornerShape(5.dp))
-                    .background(Color.Black.copy(alpha = 0.56f))
+                    .background(Color.Black.copy(alpha = 0.54f))
                     .padding(horizontal = 5.dp, vertical = 1.5.dp)
             ) {
                 Text(

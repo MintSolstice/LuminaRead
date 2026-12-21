@@ -12,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -22,6 +23,8 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.Brush
+import com.luminaread.app.ui.glass.luminaSelectionPop
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -328,18 +331,34 @@ class MainActivity : ComponentActivity() {
                         val quickMs = LuminaMotion.durationMs(LuminaMotion.QUICK_MS, effectiveConfig)
 
                         Box(modifier = Modifier.fillMaxSize()) {
-                            // 进书 / 退书 空间缩放转场
+                            // 进书 / 退书 景深空间缩放转场（对齐 Apple Books 柔和景深）
                             AnimatedContent(
                                 targetState = openingBookId,
                                 transitionSpec = {
                                     if (effectiveConfig.motionStyle == MotionStyle.OFF) {
                                         fadeIn(tween(0)) togetherWith fadeOut(tween(0))
                                     } else if (targetState != null) {
-                                        (scaleIn(initialScale = 0.92f, animationSpec = tween(motionMs)) + fadeIn(tween(motionMs)))
-                                            .togetherWith(scaleOut(targetScale = 0.96f, animationSpec = tween(quickMs)) + fadeOut(tween(quickMs)))
+                                        (scaleIn(
+                                            initialScale = 0.94f,
+                                            animationSpec = tween(motionMs, easing = LuminaMotion.EmphasizedEasing)
+                                        ) + fadeIn(tween(motionMs, easing = LuminaMotion.StandardEasing)))
+                                            .togetherWith(
+                                                scaleOut(
+                                                    targetScale = 0.97f,
+                                                    animationSpec = tween(quickMs, easing = LuminaMotion.StandardEasing)
+                                                ) + fadeOut(tween(quickMs, easing = LuminaMotion.StandardEasing))
+                                            )
                                     } else {
-                                        (scaleIn(initialScale = 0.96f, animationSpec = tween(motionMs)) + fadeIn(tween(motionMs)))
-                                            .togetherWith(scaleOut(targetScale = 0.94f, animationSpec = tween(quickMs)) + fadeOut(tween(quickMs)))
+                                        (scaleIn(
+                                            initialScale = 0.97f,
+                                            animationSpec = tween(motionMs, easing = LuminaMotion.EmphasizedEasing)
+                                        ) + fadeIn(tween(motionMs, easing = LuminaMotion.StandardEasing)))
+                                            .togetherWith(
+                                                scaleOut(
+                                                    targetScale = 0.95f,
+                                                    animationSpec = tween(quickMs, easing = LuminaMotion.StandardEasing)
+                                                ) + fadeOut(tween(quickMs, easing = LuminaMotion.StandardEasing))
+                                            )
                                     }.using(SizeTransform(clip = false))
                                 },
                                 label = "book_open_transition"
@@ -427,14 +446,18 @@ class MainActivity : ComponentActivity() {
                                                     val forward = targetState.ordinal >= initialState.ordinal
                                                     val sign = if (forward) 1 else -1
                                                     val enter = if (layout.isCompact) {
-                                                        slideInHorizontally(tween(motionMs)) { sign * 48 } + fadeIn(tween(quickMs))
+                                                        slideInHorizontally(tween(motionMs, easing = LuminaMotion.StandardEasing)) { sign * 36 } +
+                                                            fadeIn(tween(quickMs, easing = LuminaMotion.StandardEasing))
                                                     } else {
-                                                        slideInVertically(tween(motionMs)) { sign * 42 } + fadeIn(tween(quickMs))
+                                                        slideInVertically(tween(motionMs, easing = LuminaMotion.StandardEasing)) { sign * 28 } +
+                                                            fadeIn(tween(quickMs, easing = LuminaMotion.StandardEasing))
                                                     }
                                                     val exit = if (layout.isCompact) {
-                                                        slideOutHorizontally(tween(quickMs)) { -sign * 42 } + fadeOut(tween(quickMs))
+                                                        slideOutHorizontally(tween(quickMs, easing = LuminaMotion.StandardEasing)) { -sign * 28 } +
+                                                            fadeOut(tween(quickMs, easing = LuminaMotion.StandardEasing))
                                                     } else {
-                                                        slideOutVertically(tween(quickMs)) { -sign * 36 } + fadeOut(tween(quickMs))
+                                                        slideOutVertically(tween(quickMs, easing = LuminaMotion.StandardEasing)) { -sign * 24 } +
+                                                            fadeOut(tween(quickMs, easing = LuminaMotion.StandardEasing))
                                                     }
                                                     enter togetherWith exit
                                                 }
@@ -801,12 +824,15 @@ private fun MainAdaptiveGlassShell(
                             val activeIdx = LuminaTab.entries.indexOf(activeTab).coerceAtLeast(0)
                             val indicatorX by animateDpAsState(
                                 targetValue = itemW * activeIdx,
-                                animationSpec = spring(
-                                    dampingRatio = if (config.motionStyle == MotionStyle.FLUID) 0.72f else 1f,
-                                    stiffness = Spring.StiffnessMediumLow
-                                ),
+                                animationSpec = LuminaMotion.detentSpring(config),
                                 label = "bottom_nav_slide_x"
                             )
+                            val navSheen = remember(palette.isDark) {
+                                Brush.verticalGradient(
+                                    0f to Color.White.copy(alpha = if (palette.isDark) 0.14f else 0.34f),
+                                    0.55f to Color.Transparent
+                                )
+                            }
                             // Q 弹横向滑块指示器（纯 Box，严禁嵌套 GlassSurface）
                             Box(
                                 modifier = Modifier
@@ -815,7 +841,8 @@ private fun MainAdaptiveGlassShell(
                                     .height(50.dp)
                                     .clip(bottomSliderShape)
                                     .background(palette.accent.copy(alpha = 0.16f))
-                                    .border(0.6.dp, Color.White.copy(alpha = 0.28f), bottomSliderShape)
+                                    .background(navSheen)
+                                    .border(0.6.dp, Color.White.copy(alpha = 0.30f), bottomSliderShape)
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -824,6 +851,11 @@ private fun MainAdaptiveGlassShell(
                             ) {
                                 LuminaTab.entries.forEach { tab ->
                                     val selected = tab == activeTab
+                                    val navTint by animateColorAsState(
+                                        targetValue = if (selected) palette.accent else palette.textSecondary,
+                                        animationSpec = tween(LuminaMotion.durationMs(140, config), easing = LuminaMotion.StandardEasing),
+                                        label = "bottom_nav_tint"
+                                    )
                                     Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.Center,
@@ -837,8 +869,10 @@ private fun MainAdaptiveGlassShell(
                                             Icon(
                                                 imageVector = if (selected) tab.selectedIcon else tab.icon,
                                                 contentDescription = tab.label,
-                                                tint = if (selected) palette.accent else palette.textSecondary,
-                                                modifier = Modifier.size(22.dp)
+                                                tint = navTint,
+                                                modifier = Modifier
+                                                    .size(22.dp)
+                                                    .luminaSelectionPop(selected)
                                             )
                                             if (hasAppUpdate && tab == LuminaTab.SETTINGS) {
                                                 Box(
@@ -856,7 +890,7 @@ private fun MainAdaptiveGlassShell(
                                             text = tab.label,
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = if (selected) palette.accent else palette.textSecondary
+                                            color = navTint
                                         )
                                     }
                                 }
@@ -896,12 +930,15 @@ private fun MainAdaptiveGlassShell(
                             val activeIdx = LuminaTab.entries.indexOf(activeTab).coerceAtLeast(0)
                             val indicatorY by animateDpAsState(
                                 targetValue = (railItemH + railGap) * activeIdx,
-                                animationSpec = spring(
-                                    dampingRatio = if (config.motionStyle == MotionStyle.FLUID) 0.72f else 1f,
-                                    stiffness = Spring.StiffnessMediumLow
-                                ),
+                                animationSpec = LuminaMotion.detentSpring(config),
                                 label = "rail_nav_slide_y"
                             )
+                            val railSheen = remember(palette.isDark) {
+                                Brush.verticalGradient(
+                                    0f to Color.White.copy(alpha = if (palette.isDark) 0.14f else 0.34f),
+                                    0.55f to Color.Transparent
+                                )
+                            }
                             Box(modifier = Modifier.width(52.dp)) {
                                 // Q 弹纵向滑块指示器（纯 Box，严禁嵌套 GlassSurface）
                                 Box(
@@ -911,7 +948,8 @@ private fun MainAdaptiveGlassShell(
                                         .height(railItemH)
                                         .clip(railSliderShape)
                                         .background(palette.accent.copy(alpha = 0.16f))
-                                        .border(0.6.dp, Color.White.copy(alpha = 0.28f), railSliderShape)
+                                        .background(railSheen)
+                                        .border(0.6.dp, Color.White.copy(alpha = 0.30f), railSliderShape)
                                 )
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -919,6 +957,11 @@ private fun MainAdaptiveGlassShell(
                                 ) {
                                     LuminaTab.entries.forEach { tab ->
                                         val selected = tab == activeTab
+                                        val railTint by animateColorAsState(
+                                            targetValue = if (selected) palette.accent else palette.textSecondary,
+                                            animationSpec = tween(LuminaMotion.durationMs(140, config), easing = LuminaMotion.StandardEasing),
+                                            label = "rail_nav_tint"
+                                        )
                                         Column(
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                             verticalArrangement = Arrangement.Center,
@@ -932,8 +975,10 @@ private fun MainAdaptiveGlassShell(
                                                 Icon(
                                                     imageVector = if (selected) tab.selectedIcon else tab.icon,
                                                     contentDescription = tab.label,
-                                                    tint = if (selected) palette.accent else palette.textSecondary,
-                                                    modifier = Modifier.size(21.dp)
+                                                    tint = railTint,
+                                                    modifier = Modifier
+                                                        .size(21.dp)
+                                                        .luminaSelectionPop(selected)
                                                 )
                                                 if (hasAppUpdate && tab == LuminaTab.SETTINGS) {
                                                     Box(
@@ -951,7 +996,7 @@ private fun MainAdaptiveGlassShell(
                                                 text = tab.label,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                                color = if (selected) palette.accent else palette.textSecondary
+                                                color = railTint
                                             )
                                         }
                                     }

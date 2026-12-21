@@ -27,6 +27,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -115,6 +116,7 @@ import com.luminaread.app.ui.glass.LuminaDropdownItem
 import com.luminaread.app.ui.glass.LuminaDropdownMenu
 import com.luminaread.app.ui.glass.GlassSegmentedControl
 import com.luminaread.app.ui.glass.LocalLuminaBackdrop
+import com.luminaread.app.ui.glass.LuminaMotion
 import com.luminaread.app.ui.glass.luminaPressable
 import com.luminaread.app.viewmodel.AppServices
 import kotlinx.coroutines.delay
@@ -1330,72 +1332,70 @@ fun ReaderScreen(
             }
         }
 
-        // Readest 美化与排版面板
-        if (showSettingsPanel) {
-            ReaderSettingsPanel(
-                config = config,
-                customFonts = state.prefsState.customFonts,
-                settingsScope = state.settingsScope,
-                hasBookOverride = state.hasBookOverride,
-                onScopeChange = viewModel::setSettingsScope,
-                onUpdateConfig = viewModel::updateConfig,
-                onClearBookOverrides = viewModel::clearBookOverrides,
-                onImportFont = viewModel::importCustomFont,
-                onRemoveFont = viewModel::removeCustomFont,
-                onDismiss = { showSettingsPanel = false }
-            )
-        }
+        // Readest 美化与排版面板（宽屏/中屏双层滑入滑出，手机原生 BottomSheet）
+        ReaderSettingsPanel(
+            visible = showSettingsPanel,
+            config = config,
+            customFonts = state.prefsState.customFonts,
+            settingsScope = state.settingsScope,
+            hasBookOverride = state.hasBookOverride,
+            onScopeChange = viewModel::setSettingsScope,
+            onUpdateConfig = viewModel::updateConfig,
+            onClearBookOverrides = viewModel::clearBookOverrides,
+            onImportFont = viewModel::importCustomFont,
+            onRemoveFont = viewModel::removeCustomFont,
+            onDismiss = { showSettingsPanel = false }
+        )
 
-        // 目录 / 书签 / 批注 / 全书搜索 侧边抽屉
-        if (showDrawer) {
-            ReaderDrawerPanel(
-                initialTab = drawerInitialTab,
-                state = state,
-                onJumpToChapter = { chIdx, offset ->
-                    val farJump = chIdx != state.currentChapterIndex || abs(offset - state.currentCharOffset) > 400
-                    if (farJump && jumpBackTarget == null) {
-                        jumpBackTarget = JumpBackAnchor(
-                            chapterIndex = state.currentChapterIndex,
-                            charOffset = state.currentCharOffset,
-                            chapterTitle = state.currentChapterContent?.title.orEmpty()
-                        )
+        // 目录 / 书签 / 批注 / 全书搜索 侧边抽屉（宽屏双层滑入滑出，手机原生 BottomSheet）
+        ReaderDrawerPanel(
+            visible = showDrawer,
+            initialTab = drawerInitialTab,
+            state = state,
+            onJumpToChapter = { chIdx, offset ->
+                val farJump = chIdx != state.currentChapterIndex || abs(offset - state.currentCharOffset) > 400
+                if (farJump && jumpBackTarget == null) {
+                    jumpBackTarget = JumpBackAnchor(
+                        chapterIndex = state.currentChapterIndex,
+                        charOffset = state.currentCharOffset,
+                        chapterTitle = state.currentChapterContent?.title.orEmpty()
+                    )
+                }
+                viewModel.loadChapter(chIdx, offset)
+                showDrawer = false
+            },
+            onDeleteBookmark = viewModel::deleteBookmark,
+            onDeleteHighlight = viewModel::deleteHighlight,
+            onSearchInBook = viewModel::searchInBook,
+            onExportNotesMarkdown = {
+                val fileName = NotesMarkdownExporter.sanitizeFileName(state.bookEntity?.title.orEmpty())
+                exportNotesLauncher.launch(fileName)
+            },
+            onShareNotesMarkdown = {
+                uiScope.launch {
+                    val md = withContext(Dispatchers.Default) { buildNotesMarkdown() }
+                    val file = withContext(Dispatchers.IO) {
+                        val dir = File(context.cacheDir, "shared_notes").apply { mkdirs() }
+                        val f = File(dir, NotesMarkdownExporter.sanitizeFileName(state.bookEntity?.title.orEmpty()))
+                        f.writeText(md, Charsets.UTF_8)
+                        f
                     }
-                    viewModel.loadChapter(chIdx, offset)
-                    showDrawer = false
-                },
-                onDeleteBookmark = viewModel::deleteBookmark,
-                onDeleteHighlight = viewModel::deleteHighlight,
-                onSearchInBook = viewModel::searchInBook,
-                onExportNotesMarkdown = {
-                    val fileName = NotesMarkdownExporter.sanitizeFileName(state.bookEntity?.title.orEmpty())
-                    exportNotesLauncher.launch(fileName)
-                },
-                onShareNotesMarkdown = {
-                    uiScope.launch {
-                        val md = withContext(Dispatchers.Default) { buildNotesMarkdown() }
-                        val file = withContext(Dispatchers.IO) {
-                            val dir = File(context.cacheDir, "shared_notes").apply { mkdirs() }
-                            val f = File(dir, NotesMarkdownExporter.sanitizeFileName(state.bookEntity?.title.orEmpty()))
-                            f.writeText(md, Charsets.UTF_8)
-                            f
+                    runCatching {
+                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/markdown"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            putExtra(Intent.EXTRA_SUBJECT, "《${state.bookEntity?.title.orEmpty()}》读书笔记")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
-                        runCatching {
-                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                            val intent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/markdown"
-                                putExtra(Intent.EXTRA_STREAM, uri)
-                                putExtra(Intent.EXTRA_SUBJECT, "《${state.bookEntity?.title.orEmpty()}》读书笔记")
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }
-                            context.startActivity(Intent.createChooser(intent, "分享读书笔记"))
-                        }.onFailure {
-                            onShowMessage("分享失败：${it.message}")
-                        }
+                        context.startActivity(Intent.createChooser(intent, "分享读书笔记"))
+                    }.onFailure {
+                        onShowMessage("分享失败：${it.message}")
                     }
-                },
-                onDismiss = { showDrawer = false }
-            )
-        }
+                }
+            },
+            onDismiss = { showDrawer = false }
+        )
 
         // 双指捏合实时字号气泡 HUD
         pinchHudFontSizeSp?.let { fs ->
@@ -2318,6 +2318,7 @@ private fun ScrolledReaderContent(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ReaderDrawerPanel(
+    visible: Boolean,
     initialTab: Int,
     state: com.luminaread.app.viewmodel.ReaderUiState,
     onJumpToChapter: (chapterIndex: Int, charOffset: Int) -> Unit,
@@ -2371,7 +2372,23 @@ private fun ReaderDrawerPanel(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
             )
 
-            when (selectedTab) {
+            androidx.compose.animation.AnimatedContent(
+                targetState = selectedTab,
+                transitionSpec = {
+                    val sign = if (targetState >= initialState) 1 else -1
+                    val ms = LuminaMotion.durationMs(LuminaMotion.QUICK_MS, state.effectiveConfig)
+                    (slideInHorizontally(tween(ms, easing = LuminaMotion.StandardEasing)) { sign * 28 } +
+                        fadeIn(tween(ms, easing = LuminaMotion.StandardEasing)))
+                        .togetherWith(
+                            slideOutHorizontally(tween(ms, easing = LuminaMotion.StandardEasing)) { -sign * 22 } +
+                                fadeOut(tween(ms, easing = LuminaMotion.StandardEasing))
+                        )
+                },
+                label = "reader_drawer_tab",
+                modifier = Modifier.weight(1f)
+            ) { tab ->
+            Column(modifier = Modifier.fillMaxSize()) {
+            when (tab) {
                 0 -> {
                     CollapsibleTocTabContent(
                         toc = state.parsedBook?.toc.orEmpty(),
@@ -2527,38 +2544,55 @@ private fun ReaderDrawerPanel(
                         }
                     }
                 }
+                }
+            }
             }
         }
     }
 
+    val drawerQuickMs = LuminaMotion.durationMs(LuminaMotion.QUICK_MS, state.effectiveConfig)
     if (layout.isExpanded) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.16f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss
-                )
-        ) {
-            GlassSurface(
-                tier = GlassTier.SHEET,
-                shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp),
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .fillMaxHeight()
-                    .width(380.dp)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {}
-                    )
+        Box(modifier = Modifier.fillMaxSize()) {
+            AnimatedVisibility(
+                visible = visible,
+                enter = fadeIn(tween(drawerQuickMs, easing = LuminaMotion.StandardEasing)),
+                exit = fadeOut(tween(drawerQuickMs, easing = LuminaMotion.StandardEasing))
             ) {
-                body()
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.16f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onDismiss
+                        )
+                )
+            }
+            AnimatedVisibility(
+                visible = visible,
+                enter = slideInHorizontally(LuminaMotion.intOffsetSpring(state.effectiveConfig)) { it },
+                exit = slideOutHorizontally(tween(drawerQuickMs, easing = LuminaMotion.StandardEasing)) { it },
+                modifier = Modifier.align(Alignment.CenterEnd)
+            ) {
+                GlassSurface(
+                    tier = GlassTier.SHEET,
+                    shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp),
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .width(380.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                ) {
+                    body()
+                }
             }
         }
     } else {
+        if (!visible) return
         @Suppress("DEPRECATION")
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
@@ -2592,7 +2626,7 @@ private fun ToolbarIconButton(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
+            .luminaPressable(pressedScale = 0.90f, onClick = onClick)
             .padding(horizontal = if (compact) 4.dp else 8.dp, vertical = 6.dp)
     ) {
         Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(if (compact) 19.dp else 21.dp))

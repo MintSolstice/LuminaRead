@@ -3,7 +3,16 @@ package com.luminaread.app.ui.reader
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import com.luminaread.app.ui.glass.LuminaAnimatedExpand
+import com.luminaread.app.ui.glass.LuminaMotion
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -114,6 +123,7 @@ import kotlin.math.roundToInt
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ReaderSettingsPanel(
+    visible: Boolean = true,
     config: ReaderConfig,
     customFonts: List<CustomFontEntry>,
     settingsScope: SettingsScope,
@@ -152,66 +162,96 @@ fun ReaderSettingsPanel(
         )
     }
 
+    val quickMs = LuminaMotion.durationMs(LuminaMotion.QUICK_MS, config)
     when {
         layout.isExpanded -> {
-            // 右侧 380dp 悬浮液态玻璃抽屉，点击外部透明无涟漪遮罩即收起
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onDismiss
-                    )
-            ) {
-                GlassSurface(
-                    tier = GlassTier.SHEET,
-                    shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp),
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .fillMaxHeight()
-                        .width(380.dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = {}
-                        )
+            // 双层动画：遮罩淡入淡出 + 右侧 380dp 悬浮液态玻璃抽屉弹簧滑入滑出
+            Box(modifier = Modifier.fillMaxSize()) {
+                AnimatedVisibility(
+                    visible = visible,
+                    enter = fadeIn(tween(quickMs, easing = LuminaMotion.StandardEasing)),
+                    exit = fadeOut(tween(quickMs, easing = LuminaMotion.StandardEasing))
                 ) {
-                    content()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = onDismiss
+                            )
+                    )
+                }
+                AnimatedVisibility(
+                    visible = visible,
+                    enter = slideInHorizontally(LuminaMotion.intOffsetSpring(config)) { it },
+                    exit = slideOutHorizontally(tween(quickMs, easing = LuminaMotion.StandardEasing)) { it },
+                    modifier = Modifier.align(Alignment.CenterEnd)
+                ) {
+                    GlassSurface(
+                        tier = GlassTier.SHEET,
+                        shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp),
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .width(380.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {}
+                            )
+                    ) {
+                        content()
+                    }
                 }
             }
         }
 
         layout.isMedium -> {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.20f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onDismiss
-                    ),
-                contentAlignment = Alignment.CenterEnd
-            ) {
-                GlassSurface(
-                    tier = GlassTier.SHEET,
-                    modifier = Modifier
-                        .padding(16.dp)
-                        .widthIn(min = 340.dp, max = 420.dp)
-                        .fillMaxHeight(0.86f)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = {}
-                        )
+            Box(modifier = Modifier.fillMaxSize()) {
+                AnimatedVisibility(
+                    visible = visible,
+                    enter = fadeIn(tween(quickMs, easing = LuminaMotion.StandardEasing)),
+                    exit = fadeOut(tween(quickMs, easing = LuminaMotion.StandardEasing))
                 ) {
-                    content()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.20f))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = onDismiss
+                            )
+                    )
+                }
+                AnimatedVisibility(
+                    visible = visible,
+                    enter = slideInHorizontally(LuminaMotion.intOffsetSpring(config)) { it } +
+                        fadeIn(tween(quickMs, easing = LuminaMotion.StandardEasing)),
+                    exit = slideOutHorizontally(tween(quickMs, easing = LuminaMotion.StandardEasing)) { it } +
+                        fadeOut(tween(quickMs, easing = LuminaMotion.StandardEasing)),
+                    modifier = Modifier.align(Alignment.CenterEnd)
+                ) {
+                    GlassSurface(
+                        tier = GlassTier.SHEET,
+                        modifier = Modifier
+                            .padding(16.dp)
+                            .widthIn(min = 340.dp, max = 420.dp)
+                            .fillMaxHeight(0.86f)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {}
+                            )
+                    ) {
+                        content()
+                    }
                 }
             }
         }
 
         else -> {
+            if (!visible) return
             @Suppress("DEPRECATION")
             val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
             ModalBottomSheet(
@@ -316,25 +356,41 @@ private fun ReaderSettingsBody(
             )
         }
 
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            when (selectedTab) {
-                0 -> ThemeTabContent(config = config, onUpdateConfig = onUpdateConfig)
-                1 -> TypographyTabContent(
-                    config = config,
-                    customFonts = customFonts,
-                    onUpdateConfig = onUpdateConfig,
-                    onImportFont = onImportFont,
-                    onRemoveFont = onRemoveFont
-                )
-                2 -> ReadingModeTabContent(config = config, onUpdateConfig = onUpdateConfig)
+        val tabQuickMs = LuminaMotion.durationMs(LuminaMotion.QUICK_MS, config)
+        AnimatedContent(
+            targetState = selectedTab,
+            transitionSpec = {
+                val sign = if (targetState >= initialState) 1 else -1
+                (slideInHorizontally(tween(tabQuickMs, easing = LuminaMotion.StandardEasing)) { sign * 28 } +
+                    fadeIn(tween(tabQuickMs, easing = LuminaMotion.StandardEasing)))
+                    .togetherWith(
+                        slideOutHorizontally(tween(tabQuickMs, easing = LuminaMotion.StandardEasing)) { -sign * 22 } +
+                            fadeOut(tween(tabQuickMs, easing = LuminaMotion.StandardEasing))
+                    )
+            },
+            label = "reader_settings_tab",
+            modifier = Modifier.weight(1f)
+        ) { tab ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                when (tab) {
+                    0 -> ThemeTabContent(config = config, onUpdateConfig = onUpdateConfig)
+                    1 -> TypographyTabContent(
+                        config = config,
+                        customFonts = customFonts,
+                        onUpdateConfig = onUpdateConfig,
+                        onImportFont = onImportFont,
+                        onRemoveFont = onRemoveFont
+                    )
+                    2 -> ReadingModeTabContent(config = config, onUpdateConfig = onUpdateConfig)
+                }
+                Spacer(modifier = Modifier.height(16.dp))
             }
-            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }
@@ -522,7 +578,7 @@ private fun ThemeTabContent(
         }
     }
 
-    AnimatedVisibility(visible = showCustomEditor) {
+    LuminaAnimatedExpand(visible = showCustomEditor) {
         CustomColorEditor(
             currentPalette = palette,
             onApply = { bgHex, textHex, accentHex ->

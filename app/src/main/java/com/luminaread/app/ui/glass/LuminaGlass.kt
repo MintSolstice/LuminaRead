@@ -5,9 +5,9 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
-import androidx.compose.animation.core.Spring
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -529,12 +529,16 @@ fun <T> GlassSegmentedControl(
             val segmentWidth = maxWidth / options.size
             val offsetX by animateDpAsState(
                 targetValue = segmentWidth * selectedIndex,
-                animationSpec = spring(
-                    dampingRatio = if (config.motionStyle == MotionStyle.FLUID) 0.72f else 1f,
-                    stiffness = Spring.StiffnessMediumLow
-                ),
+                animationSpec = LuminaMotion.detentSpring(config),
                 label = "glass_seg_slide"
             )
+            val specularBrush = remember(palette.isDark) {
+                Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = if (palette.isDark) 0.24f else 0.34f),
+                    0.45f to Color.Transparent,
+                    1f to Color.Black.copy(alpha = 0.08f)
+                )
+            }
 
             Box(
                 modifier = Modifier
@@ -543,12 +547,18 @@ fun <T> GlassSegmentedControl(
                     .fillMaxHeight()
                     .clip(innerShape)
                     .background(palette.accent)
-                    .border(0.5.dp, Color.White.copy(alpha = 0.28f), innerShape)
+                    .background(specularBrush)
+                    .border(0.6.dp, Color.White.copy(alpha = 0.34f), innerShape)
             )
 
             Row(modifier = Modifier.fillMaxSize()) {
                 options.forEach { (value, label) ->
                     val isSelected = value == selected
+                    val textColor by animateColorAsState(
+                        targetValue = if (isSelected) ReaderThemes.contrastTextOn(palette.accent) else palette.textSecondary,
+                        animationSpec = tween(LuminaMotion.durationMs(140, config), easing = LuminaMotion.StandardEasing),
+                        label = "seg_text_color"
+                    )
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -562,7 +572,7 @@ fun <T> GlassSegmentedControl(
                             text = label,
                             style = if (options.size >= 4) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (isSelected) ReaderThemes.contrastTextOn(palette.accent) else palette.textSecondary,
+                            color = textColor,
                             softWrap = false,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -597,10 +607,7 @@ fun <T> GlassSlidingPillRow(
     val selectedIdx = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
     val targetBounds = itemBounds[selectedIdx]
 
-    val springSpec = spring<Dp>(
-        dampingRatio = if (config.motionStyle == MotionStyle.FLUID) 0.72f else 1f,
-        stiffness = Spring.StiffnessMediumLow
-    )
+    val springSpec = LuminaMotion.detentSpring<Dp>(config)
     val animX by animateDpAsState(
         targetValue = targetBounds?.first ?: 0.dp,
         animationSpec = springSpec,
@@ -611,6 +618,12 @@ fun <T> GlassSlidingPillRow(
         animationSpec = springSpec,
         label = "sliding_pill_w"
     )
+    val pillSheenBrush = remember(palette.isDark) {
+        Brush.verticalGradient(
+            0f to Color.White.copy(alpha = if (palette.isDark) 0.14f else 0.34f),
+            0.55f to Color.Transparent
+        )
+    }
 
     Box(
         modifier = modifier
@@ -625,6 +638,7 @@ fun <T> GlassSlidingPillRow(
                         .height(if (rowHeightDp > 0.dp) rowHeightDp else (itemVerticalPadding * 2) + 18.dp)
                         .clip(pillShape)
                         .background(palette.accent.copy(alpha = 0.16f))
+                        .background(pillSheenBrush)
                         .border(0.75.dp, palette.accent.copy(alpha = 0.56f), pillShape)
                 )
             }
@@ -640,6 +654,11 @@ fun <T> GlassSlidingPillRow(
             ) {
                 options.forEachIndexed { idx, (value, label) ->
                     val isSelected = value == selected
+                    val pillTextColor by animateColorAsState(
+                        targetValue = if (isSelected) palette.accent else palette.textPrimary,
+                        animationSpec = tween(LuminaMotion.durationMs(140, config), easing = LuminaMotion.StandardEasing),
+                        label = "sliding_pill_text_color"
+                    )
                     Box(
                         modifier = Modifier
                             .onGloballyPositioned { coords ->
@@ -668,7 +687,7 @@ fun <T> GlassSlidingPillRow(
                             text = label,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (isSelected) palette.accent else palette.textPrimary,
+                            color = pillTextColor,
                             softWrap = false,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -711,7 +730,7 @@ fun LuminaDropdownMenu(
     val palette = LocalReaderPalette.current
     val config = LocalLuminaConfig.current
     val shape = RoundedCornerShape(glassCornerRadius(GlassTier.SHEET, config.cornerRadiusStyle).coerceAtMost(20.dp))
-    val borderColor = if (palette.isDark) Color.White.copy(alpha = 0.16f) else palette.divider.copy(alpha = 0.85f)
+    val borderColor = if (palette.isDark) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.85f)
     val bgColor = palette.surface.copy(alpha = if (palette.isDark) 0.96f else 0.98f)
 
     DropdownMenu(
@@ -742,12 +761,16 @@ fun LuminaDropdownItem(
     val palette = LocalReaderPalette.current
     val config = LocalLuminaConfig.current
     val itemShape = RoundedCornerShape(glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle).coerceAtMost(12.dp))
-    val fgColor = when {
-        !enabled -> palette.textSecondary.copy(alpha = 0.5f)
-        destructive -> Color(0xFFC75252)
-        selected -> palette.accent
-        else -> palette.textPrimary
-    }
+    val fgColor by animateColorAsState(
+        targetValue = when {
+            !enabled -> palette.textSecondary.copy(alpha = 0.5f)
+            destructive -> Color(0xFFC75252)
+            selected -> palette.accent
+            else -> palette.textPrimary
+        },
+        animationSpec = tween(LuminaMotion.durationMs(120, config), easing = LuminaMotion.StandardEasing),
+        label = "dropdown_item_fg"
+    )
 
     Row(
         modifier = modifier
@@ -755,7 +778,7 @@ fun LuminaDropdownItem(
             .padding(horizontal = 6.dp, vertical = 2.dp)
             .clip(itemShape)
             .background(if (selected) palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.12f) else Color.Transparent)
-            .clickable(enabled = enabled, onClick = onClick)
+            .luminaPressable(enabled = enabled, pressedScale = 0.98f, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -811,7 +834,7 @@ fun LuminaAlertDialog(
     val palette = LocalReaderPalette.current
     val config = LocalLuminaConfig.current
     val shape = RoundedCornerShape(glassCornerRadius(GlassTier.SHEET, config.cornerRadiusStyle).coerceAtMost(24.dp))
-    val borderColor = if (palette.isDark) Color.White.copy(alpha = 0.14f) else palette.divider.copy(alpha = 0.72f)
+    val borderColor = if (palette.isDark) Color.White.copy(alpha = 0.18f) else palette.divider.copy(alpha = 0.78f)
 
     AlertDialog(
         onDismissRequest = onDismissRequest,
@@ -836,7 +859,7 @@ fun LuminaDialogCard(
     val palette = LocalReaderPalette.current
     val config = LocalLuminaConfig.current
     val shape = RoundedCornerShape(glassCornerRadius(GlassTier.SHEET, config.cornerRadiusStyle).coerceAtMost(24.dp))
-    val borderColor = if (palette.isDark) Color.White.copy(alpha = 0.15f) else palette.divider.copy(alpha = 0.78f)
+    val borderColor = if (palette.isDark) Color.White.copy(alpha = 0.18f) else palette.divider.copy(alpha = 0.80f)
 
     Surface(
         modifier = modifier,
