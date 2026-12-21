@@ -5,9 +5,27 @@ import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
+
+/**
+ * Room 轻量投影：绝不读取 ruleJson 大字段，避免 4,000+ 书源触发 CursorWindow 溢出或解码风暴。
+ */
+data class BookSourceSummaryRow(
+    val bookSourceUrl: String,
+    val bookSourceName: String,
+    val bookSourceGroup: String?,
+    val bookSourceType: Int,
+    val enabled: Boolean,
+    val enabledExplore: Boolean,
+    val customOrder: Int,
+    val weight: Int,
+    val respondTime: Long,
+    val lastUpdateTime: Long,
+    val requiresWebViewFlag: Int
+)
 
 @Dao
 interface BookDao {
@@ -230,6 +248,44 @@ interface ReadingSessionDao {
 
 @Dao
 interface BookSourceDao {
+    @Query(
+        "SELECT bookSourceUrl, bookSourceName, bookSourceGroup, bookSourceType, enabled, " +
+            "enabledExplore, customOrder, weight, respondTime, lastUpdateTime, " +
+            "CASE WHEN (ruleJson LIKE '%webView%true%' OR ruleJson LIKE '%java.webView(%') THEN 1 ELSE 0 END AS requiresWebViewFlag " +
+            "FROM book_sources ORDER BY enabled DESC, customOrder ASC, weight DESC, bookSourceName ASC"
+    )
+    fun observeAllSummaries(): Flow<List<BookSourceSummaryRow>>
+
+    @Query(
+        "SELECT bookSourceUrl, bookSourceName, bookSourceGroup, bookSourceType, enabled, " +
+            "enabledExplore, customOrder, weight, respondTime, lastUpdateTime, " +
+            "CASE WHEN (ruleJson LIKE '%webView%true%' OR ruleJson LIKE '%java.webView(%') THEN 1 ELSE 0 END AS requiresWebViewFlag " +
+            "FROM book_sources ORDER BY enabled DESC, customOrder ASC, weight DESC, bookSourceName ASC"
+    )
+    suspend fun getAllSummaries(): List<BookSourceSummaryRow>
+
+    @Query(
+        "SELECT bookSourceUrl, bookSourceName, bookSourceGroup, bookSourceType, enabled, " +
+            "enabledExplore, customOrder, weight, respondTime, lastUpdateTime, " +
+            "CASE WHEN (ruleJson LIKE '%webView%true%' OR ruleJson LIKE '%java.webView(%') THEN 1 ELSE 0 END AS requiresWebViewFlag " +
+            "FROM book_sources WHERE enabled = 1 AND bookSourceType = :type " +
+            "ORDER BY respondTime ASC, weight DESC, customOrder ASC, bookSourceName ASC"
+    )
+    suspend fun getEnabledSummariesByType(type: Int): List<BookSourceSummaryRow>
+
+    @Query("SELECT * FROM book_sources WHERE bookSourceUrl IN (:urls)")
+    suspend fun getByUrls(urls: List<String>): List<BookSourceEntity>
+
+    @Query("SELECT * FROM book_sources ORDER BY bookSourceUrl ASC LIMIT :limit OFFSET :offset")
+    suspend fun getAllChunked(limit: Int, offset: Int): List<BookSourceEntity>
+
+    @Transaction
+    suspend fun updateRespondTimesBatch(updates: Map<String, Long>) {
+        for ((url, respondTime) in updates) {
+            updateRespondTime(url, respondTime)
+        }
+    }
+
     @Query("SELECT * FROM book_sources ORDER BY enabled DESC, customOrder ASC, weight DESC, bookSourceName ASC")
     fun observeAll(): Flow<List<BookSourceEntity>>
 

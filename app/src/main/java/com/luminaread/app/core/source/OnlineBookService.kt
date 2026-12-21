@@ -123,6 +123,39 @@ class OnlineBookService(
     }
     private val sourceCacheStore = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
     private val dynamicExploreCache = ConcurrentHashMap<String, List<ExploreCategory>>()
+    private val ruleCacheLock = Any()
+    private val sourceRuleCache = object : LinkedHashMap<String, Pair<Long, BookSourceRule>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, BookSourceRule>>?): Boolean =
+            size > MAX_RULE_CACHE_SIZE
+    }
+
+    private fun evictRuleCache(urls: Collection<String>) {
+        if (urls.isEmpty()) return
+        synchronized(ruleCacheLock) {
+            urls.forEach { sourceRuleCache.remove(it) }
+        }
+    }
+
+    private fun evictRuleCache(url: String) {
+        synchronized(ruleCacheLock) {
+            sourceRuleCache.remove(url)
+        }
+    }
+
+    private suspend fun flushRespondTimes(pending: ConcurrentHashMap<String, Long>, force: Boolean = false) {
+        if (pending.isEmpty()) return
+        if (!force && pending.size < RESPOND_TIME_FLUSH_BATCH) return
+        val snapshot = HashMap<String, Long>(pending.size)
+        val iterator = pending.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            snapshot[entry.key] = entry.value
+            iterator.remove()
+        }
+        if (snapshot.isNotEmpty()) {
+            runCatching { bookSourceDao.updateRespondTimesBatch(snapshot) }
+        }
+    }
 
     private val json = LegadoSourceParser.json
 
@@ -239,11 +272,16 @@ class OnlineBookService(
                 val report = LegadoSourceParser.parseSourcesDetailed(fetched, skipEncrypted = true)
                 if (report.usable.isNotEmpty() || report.skippedEncryptedCount > 0) {
                     if (report.usable.isNotEmpty()) {
-                        val entities = report.usable.map { it.toEntity() }
-                        bookSourceDao.upsertAll(entities)
+                        val updatedUrls = ArrayList<String>(report.usable.size)
+                        report.usable.chunked(UPSERT_CHUNK_SIZE).forEach { chunk ->
+                            val entities = chunk.map { it.toEntity() }
+                            bookSourceDao.upsertAll(entities)
+                            entities.forEach { updatedUrls.add(it.bookSourceUrl) }
+                        }
+                        evictRuleCache(updatedUrls)
                         val comicCount = report.usable.count { it.bookSourceType == 2 }
                         return@runCatching SourceImportOutcome.Imported(
-                            totalCount = entities.size,
+                            totalCount = report.usable.size,
                             comicCount = comicCount,
                             skippedEncryptedCount = report.skippedEncryptedCount,
                             usedMirrorHost = host
@@ -318,11 +356,16 @@ class OnlineBookService(
                     }
                     throw IllegalArgumentException("未解析到有效书源（请确认是 Legado JSON 格式）")
                 }
-                val entities = report.usable.map { it.toEntity() }
-                bookSourceDao.upsertAll(entities)
+                val updatedUrls = ArrayList<String>(report.usable.size)
+                report.usable.chunked(UPSERT_CHUNK_SIZE).forEach { chunk ->
+                    val entities = chunk.map { it.toEntity() }
+                    bookSourceDao.upsertAll(entities)
+                    entities.forEach { updatedUrls.add(it.bookSourceUrl) }
+                }
+                evictRuleCache(updatedUrls)
                 val comicCount = report.usable.count { it.bookSourceType == 2 }
                 SourceImportOutcome.Imported(
-                    totalCount = entities.size,
+                    totalCount = report.usable.size,
                     comicCount = comicCount,
                     skippedEncryptedCount = report.skippedEncryptedCount
                 )
@@ -331,6 +374,7 @@ class OnlineBookService(
 
     suspend fun setSourceType(url: String, type: Int) = withContext(Dispatchers.IO) {
         bookSourceDao.setSourceType(url, type)
+        evictRuleCache(url)
     }
 
     override suspend fun getEnabledSources(): List<BookSourceRule> = withContext(Dispatchers.IO) {
@@ -338,50 +382,109 @@ class OnlineBookService(
     }
 
     suspend fun disableSourcesByUrls(urls: Collection<String>) = withContext(Dispatchers.IO) {
-        if (urls.isNotEmpty()) {
-            bookSourceDao.disableByUrls(urls.toList())
+        if (urls.isEmpty()) return@withContext
+        val list = urls.toList()
+        list.chunked(SQLITE_IN_CHUNK_SIZE).forEach { chunk ->
+            bookSourceDao.disableByUrls(chunk)
         }
+        evictRuleCache(list)
     }
 
     suspend fun setSourcesEnabledByUrls(urls: Collection<String>, enabled: Boolean) = withContext(Dispatchers.IO) {
-        if (urls.isNotEmpty()) {
-            bookSourceDao.setEnabledByUrls(urls.toList(), enabled)
+        if (urls.isEmpty()) return@withContext
+        val list = urls.toList()
+        list.chunked(SQLITE_IN_CHUNK_SIZE).forEach { chunk ->
+            bookSourceDao.setEnabledByUrls(chunk, enabled)
         }
+        evictRuleCache(list)
     }
 
     suspend fun deleteSourcesByUrls(urls: Collection<String>) = withContext(Dispatchers.IO) {
-        if (urls.isNotEmpty()) {
-            bookSourceDao.deleteByUrls(urls.toList())
+        if (urls.isEmpty()) return@withContext
+        val list = urls.toList()
+        list.chunked(SQLITE_IN_CHUNK_SIZE).forEach { chunk ->
+            bookSourceDao.deleteByUrls(chunk)
         }
+        evictRuleCache(list)
     }
 
     /**
      * 对已入库的全部旧书源重新跑一遍 Legado 3.0 + 异次元/2.0 智能识别归类，
-     * 修正误标入小说区的漫画源。
+     * 修正误标入小说区的漫画源（分页读取防止超大书源包触发 CursorWindow OOM）。
      */
     suspend fun reclassifyStoredSources(): Int = withContext(Dispatchers.IO) {
-        val entities = bookSourceDao.getAll()
         var fixedCount = 0
-        for (entity in entities) {
-            val rule = entity.toRule()
-            val newType = LegadoSourceParser.reclassifyRule(rule)
-            if (newType != entity.bookSourceType) {
-                bookSourceDao.setSourceType(entity.bookSourceUrl, newType)
-                fixedCount++
+        var offset = 0
+        while (true) {
+            val chunk = bookSourceDao.getAllChunked(DB_PAGE_SIZE, offset)
+            if (chunk.isEmpty()) break
+            for (entity in chunk) {
+                val rule = entity.toRule()
+                val newType = LegadoSourceParser.reclassifyRule(rule)
+                if (newType != entity.bookSourceType) {
+                    bookSourceDao.setSourceType(entity.bookSourceUrl, newType)
+                    evictRuleCache(entity.bookSourceUrl)
+                    fixedCount++
+                }
             }
+            if (chunk.size < DB_PAGE_SIZE) break
+            offset += chunk.size
         }
         fixedCount
     }
 
     suspend fun deleteEncryptedSources(): List<String> = withContext(Dispatchers.IO) {
-        val entities = bookSourceDao.getAll()
-        val encryptedUrls = entities
-            .filter { LegadoSourceParser.isEncryptedYiciyuanSource(it.toRule()) }
-            .map { it.bookSourceUrl }
+        val encryptedUrls = mutableListOf<String>()
+        var offset = 0
+        while (true) {
+            val chunk = bookSourceDao.getAllChunked(DB_PAGE_SIZE, offset)
+            if (chunk.isEmpty()) break
+            for (entity in chunk) {
+                if (LegadoSourceParser.isEncryptedYiciyuanSource(entity.toRule())) {
+                    encryptedUrls.add(entity.bookSourceUrl)
+                }
+            }
+            if (chunk.size < DB_PAGE_SIZE) break
+            offset += chunk.size
+        }
         if (encryptedUrls.isNotEmpty()) {
-            bookSourceDao.deleteByUrls(encryptedUrls)
+            encryptedUrls.chunked(SQLITE_IN_CHUNK_SIZE).forEach { chunk ->
+                bookSourceDao.deleteByUrls(chunk)
+            }
+            evictRuleCache(encryptedUrls)
         }
         encryptedUrls
+    }
+
+    suspend fun testSourceByUrl(
+        sourceUrl: String,
+        keyword: String? = null,
+        verifyToc: Boolean = false
+    ): Result<List<OnlineBookItem>> = withContext(Dispatchers.IO) {
+        val source = resolveSource(sourceUrl)
+            ?: return@withContext Result.failure(IllegalStateException("书源不存在或已被删除"))
+        val effectiveKeyword = keyword?.takeIf { it.isNotBlank() }
+            ?: source.ruleSearch?.checkKeyWord?.takeIf { it.isNotBlank() }
+            ?: if (source.bookSourceType == 2) "海贼" else "凡人"
+        testSource(source, effectiveKeyword, verifyToc)
+    }
+
+    suspend fun diagnoseSourceByUrl(
+        sourceUrl: String,
+        keyword: String? = null
+    ): SourceDiagnosticReport = withContext(Dispatchers.IO) {
+        val source = resolveSource(sourceUrl)
+            ?: return@withContext SourceDiagnosticReport(
+                sourceName = sourceUrl,
+                sourceUrl = sourceUrl,
+                mediaType = 0,
+                requiresWebView = false,
+                steps = listOf(
+                    SourceDiagStep("规则加载", SourceDiagStatus.FAIL, 0L, "书源不存在或已被删除", "请刷新书源列表后重试")
+                ),
+                conclusion = "未找到该书源规则"
+            )
+        diagnoseSource(source, keyword)
     }
 
     suspend fun testSource(
@@ -629,6 +732,59 @@ class OnlineBookService(
         )
     }
 
+    fun batchTestSourceUrls(
+        sourceUrls: List<String>,
+        keyword: String = "凡人",
+        verifyToc: Boolean = false
+    ): Flow<BatchTestUpdate> = channelFlow {
+        if (sourceUrls.isEmpty()) return@channelFlow
+        val total = sourceUrls.size
+        val workerCount = (if (verifyToc) 8 else BATCH_TEST_CONCURRENCY).coerceAtMost(total)
+        val cursor = AtomicInteger(0)
+        val done = AtomicInteger(0)
+        val pendingTimes = ConcurrentHashMap<String, Long>()
+
+        try {
+            coroutineScope {
+                repeat(workerCount) {
+                    launch(Dispatchers.IO) {
+                        while (true) {
+                            val idx = cursor.getAndIncrement()
+                            if (idx >= total) break
+                            val url = sourceUrls[idx]
+                            val source = resolveSource(url)
+                            if (source == null) {
+                                val count = done.incrementAndGet()
+                                trySend(
+                                    BatchTestUpdate(
+                                        sourceUrl = url,
+                                        success = false,
+                                        label = "失败 · 规则不存在",
+                                        doneCount = count,
+                                        totalCount = total
+                                    )
+                                )
+                                continue
+                            }
+                            val update = testSingleSourceForBatch(
+                                source = source,
+                                keyword = keyword,
+                                verifyToc = verifyToc,
+                                done = done,
+                                total = total,
+                                pendingTimes = pendingTimes
+                            )
+                            flushRespondTimes(pendingTimes)
+                            trySend(update)
+                        }
+                    }
+                }
+            }
+        } finally {
+            flushRespondTimes(pendingTimes, force = true)
+        }
+    }
+
     fun batchTestSources(
         sources: List<BookSourceRule>,
         keyword: String = "凡人",
@@ -636,93 +792,112 @@ class OnlineBookService(
     ): Flow<BatchTestUpdate> = channelFlow {
         if (sources.isEmpty()) return@channelFlow
         val total = sources.size
-        val concurrency = if (verifyToc) 8 else BATCH_TEST_CONCURRENCY
-        val semaphore = Semaphore(concurrency)
+        val workerCount = (if (verifyToc) 8 else BATCH_TEST_CONCURRENCY).coerceAtMost(total)
+        val cursor = AtomicInteger(0)
         val done = AtomicInteger(0)
+        val pendingTimes = ConcurrentHashMap<String, Long>()
 
-        coroutineScope {
-            sources.forEach { source ->
-                launch(Dispatchers.IO) {
-                    semaphore.withPermit {
-                        if (LegadoSourceParser.isEncryptedYiciyuanSource(source)) {
-                            runCatching { bookSourceDao.updateRespondTime(source.bookSourceUrl, FAILED_RESPOND_TIME_MS) }
-                            val count = done.incrementAndGet()
-                            trySend(
-                                BatchTestUpdate(
-                                    sourceUrl = source.bookSourceUrl,
-                                    success = false,
-                                    label = "不兼容 · 异次元加密源",
-                                    doneCount = count,
-                                    totalCount = total
-                                )
+        try {
+            coroutineScope {
+                repeat(workerCount) {
+                    launch(Dispatchers.IO) {
+                        while (true) {
+                            val idx = cursor.getAndIncrement()
+                            if (idx >= total) break
+                            val update = testSingleSourceForBatch(
+                                source = sources[idx],
+                                keyword = keyword,
+                                verifyToc = verifyToc,
+                                done = done,
+                                total = total,
+                                pendingTimes = pendingTimes
                             )
-                            return@withPermit
+                            flushRespondTimes(pendingTimes)
+                            trySend(update)
                         }
-
-                        val reqWebView = LegadoSourceParser.requiresWebView(source)
-                        val t0 = System.currentTimeMillis()
-                        val jsBridge = buildJsBridge(source)
-                        val res = withTimeoutOrNull(TEST_SOURCE_TIMEOUT_MS) {
-                            runCatching { searchSingleSource(source, keyword, page = 1, jsBridge = jsBridge) }
-                        }
-                        val hits = res?.getOrNull()
-                        var tocChapters = -1
-                        var tocHeuristic = false
-                        var tocFailedMsg: String? = null
-
-                        if (verifyToc && !hits.isNullOrEmpty()) {
-                            val detail = withTimeoutOrNull(TOC_VERIFY_TIMEOUT_MS) {
-                                getBookDetailInternal(hits.first(), source, jsBridge)
-                            }
-                            if (detail == null) {
-                                tocFailedMsg = "目录超时"
-                            } else if (detail.chapters.isEmpty()) {
-                                tocFailedMsg = when {
-                                    reqWebView -> "需WebView"
-                                    !jsBridge.lastError.isNullOrBlank() -> "JS异常"
-                                    else -> "规则过时(0章)"
-                                }
-                            } else {
-                                tocChapters = detail.chapters.size
-                                tocHeuristic = detail.isHeuristicToc
-                            }
-                        }
-
-                        val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
-                        val count = done.incrementAndGet()
-                        val ok = !hits.isNullOrEmpty() && tocFailedMsg == null
-                        val dbTime = if (ok) elapsed else FAILED_RESPOND_TIME_MS
-                        runCatching { bookSourceDao.updateRespondTime(source.bookSourceUrl, dbTime) }
-                        val label = when {
-                            res == null -> "失败 · 超时"
-                            res.isFailure -> "失败 · ${res.exceptionOrNull()?.message?.take(18) ?: "异常"}"
-                            hits.isNullOrEmpty() && reqWebView -> "不兼容 · 需WebView"
-                            hits.isNullOrEmpty() && !jsBridge.lastError.isNullOrBlank() -> "失败 · JS异常"
-                            hits.isNullOrEmpty() -> "无结果 · ${elapsed}ms"
-                            tocFailedMsg == "需WebView" -> "不兼容 · 需WebView"
-                            tocFailedMsg != null -> "失败 · $tocFailedMsg"
-                            verifyToc && tocChapters > 0 && tocHeuristic -> "可用 · ${tocChapters}章(兜底) · ${elapsed}ms"
-                            verifyToc && tocChapters > 0 -> "可用 · ${tocChapters}章 · ${elapsed}ms"
-                            else -> "可用 · ${hits.size} 条 · ${elapsed}ms"
-                        }
-                        trySend(
-                            BatchTestUpdate(
-                                sourceUrl = source.bookSourceUrl,
-                                success = ok,
-                                label = label,
-                                doneCount = count,
-                                totalCount = total
-                            )
-                        )
                     }
                 }
             }
+        } finally {
+            flushRespondTimes(pendingTimes, force = true)
         }
     }
 
+    private suspend fun testSingleSourceForBatch(
+        source: BookSourceRule,
+        keyword: String,
+        verifyToc: Boolean,
+        done: AtomicInteger,
+        total: Int,
+        pendingTimes: ConcurrentHashMap<String, Long>
+    ): BatchTestUpdate {
+        if (LegadoSourceParser.isEncryptedYiciyuanSource(source)) {
+            pendingTimes[source.bookSourceUrl] = FAILED_RESPOND_TIME_MS
+            return BatchTestUpdate(
+                sourceUrl = source.bookSourceUrl,
+                success = false,
+                label = "不兼容 · 异次元加密源",
+                doneCount = done.incrementAndGet(),
+                totalCount = total
+            )
+        }
+
+        val reqWebView = LegadoSourceParser.requiresWebView(source)
+        val t0 = System.currentTimeMillis()
+        val jsBridge = buildJsBridge(source)
+        val res = withTimeoutOrNull(TEST_SOURCE_TIMEOUT_MS) {
+            runCatching { searchSingleSource(source, keyword, page = 1, jsBridge = jsBridge) }
+        }
+        val hits = res?.getOrNull()
+        var tocChapters = -1
+        var tocHeuristic = false
+        var tocFailedMsg: String? = null
+
+        if (verifyToc && !hits.isNullOrEmpty()) {
+            val detail = withTimeoutOrNull(TOC_VERIFY_TIMEOUT_MS) {
+                getBookDetailInternal(hits.first(), source, jsBridge)
+            }
+            if (detail == null) {
+                tocFailedMsg = "目录超时"
+            } else if (detail.chapters.isEmpty()) {
+                tocFailedMsg = when {
+                    reqWebView -> "需WebView"
+                    !jsBridge.lastError.isNullOrBlank() -> "JS异常"
+                    else -> "规则过时(0章)"
+                }
+            } else {
+                tocChapters = detail.chapters.size
+                tocHeuristic = detail.isHeuristicToc
+            }
+        }
+
+        val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+        val ok = !hits.isNullOrEmpty() && tocFailedMsg == null
+        pendingTimes[source.bookSourceUrl] = if (ok) elapsed else FAILED_RESPOND_TIME_MS
+        val label = when {
+            res == null -> "失败 · 超时"
+            res.isFailure -> "失败 · ${res.exceptionOrNull()?.message?.take(18) ?: "异常"}"
+            hits.isNullOrEmpty() && reqWebView -> "不兼容 · 需WebView"
+            hits.isNullOrEmpty() && !jsBridge.lastError.isNullOrBlank() -> "失败 · JS异常"
+            hits.isNullOrEmpty() -> "无结果 · ${elapsed}ms"
+            tocFailedMsg == "需WebView" -> "不兼容 · 需WebView"
+            tocFailedMsg != null -> "失败 · $tocFailedMsg"
+            verifyToc && tocChapters > 0 && tocHeuristic -> "可用 · ${tocChapters}章(兜底) · ${elapsed}ms"
+            verifyToc && tocChapters > 0 -> "可用 · ${tocChapters}章 · ${elapsed}ms"
+            else -> "可用 · ${hits.size} 条 · ${elapsed}ms"
+        }
+        return BatchTestUpdate(
+            sourceUrl = source.bookSourceUrl,
+            success = ok,
+            label = label,
+            doneCount = done.incrementAndGet(),
+            totalCount = total
+        )
+    }
+
     /**
-     * Streaming concurrent search: emits deduplicated, relevance-ranked snapshots
-     * as soon as each fast source returns so users never wait for dead sources.
+     * Streaming concurrent search: uses lightweight summary rows, bounded worker pool,
+     * lazy rule resolution, batched respondTime flushes, and throttled UI emissions.
      */
     fun searchBooksStreaming(
         keyword: String,
@@ -738,19 +913,17 @@ class OnlineBookService(
             return@channelFlow
         }
 
-        val allEnabled = getEnabledSources()
-        val rawTargets = if (sourceUrls.isNullOrEmpty()) {
-            allEnabled.filter { src ->
-                src.bookSourceType == bookSourceType &&
-                    (sourceGroup.isNullOrBlank() || src.bookSourceGroup?.contains(sourceGroup, ignoreCase = true) == true)
+        val summaries = if (sourceUrls.isNullOrEmpty()) {
+            bookSourceDao.getEnabledSummariesByType(bookSourceType).filter { src ->
+                sourceGroup.isNullOrBlank() || src.bookSourceGroup?.contains(sourceGroup, ignoreCase = true) == true
             }
         } else {
             val allowed = sourceUrls.toSet()
-            allEnabled.filter { it.bookSourceUrl in allowed }
+            bookSourceDao.getAllSummaries().filter { it.enabled && it.bookSourceUrl in allowed }
         }
         // 高速源优先调度：已测速快源 -> 未测速源 -> 曾失败慢源
-        val targets = rawTargets.sortedWith(
-            compareBy<BookSourceRule>(
+        val sortedSummaries = summaries.sortedWith(
+            compareBy(
                 { src ->
                     when {
                         src.respondTime in 1L..15_000L -> 0
@@ -759,55 +932,76 @@ class OnlineBookService(
                     }
                 },
                 { src -> if (src.respondTime in 1L..15_000L) src.respondTime else 0L },
-                { -it.weight }
+                { -it.weight },
+                { it.customOrder }
             )
         )
+        val targets = if (sourceUrls.isNullOrEmpty() && sourceGroup.isNullOrBlank() && sortedSummaries.size > MAX_SEARCH_SOURCES) {
+            sortedSummaries.take(MAX_SEARCH_SOURCES)
+        } else {
+            sortedSummaries
+        }
         val total = targets.size
         if (total == 0) {
             trySend(SearchProgressSnapshot(emptyList(), 0, 0, 0))
             return@channelFlow
         }
 
-        val semaphore = Semaphore(SEARCH_CONCURRENCY)
+        val workerCount = SEARCH_CONCURRENCY.coerceAtMost(total)
+        val cursor = AtomicInteger(0)
         val finished = AtomicInteger(0)
         val matched = AtomicInteger(0)
         val lowerKw = kw.lowercase()
-
-        // Guard shared aggregation map with a lightweight lock inside the collector channel.
+        val pendingTimes = ConcurrentHashMap<String, Long>()
         val resultChannel = Channel<Pair<BookSourceRule, List<OnlineBookItem>>>(Channel.UNLIMITED)
 
         val producerJob = launch(Dispatchers.IO) {
-            coroutineScope {
-                targets.forEach { source ->
-                    launch(Dispatchers.IO) {
-                        semaphore.withPermit {
-                            val t0 = System.currentTimeMillis()
-                            val hitResult = withTimeoutOrNull(SINGLE_SOURCE_TIMEOUT_MS) {
-                                runCatching { searchSingleSource(source, kw, page) }
-                            }
-                            val hits = hitResult?.getOrNull()
-                            if (hits != null && hits.isNotEmpty()) {
-                                val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
-                                runCatching { bookSourceDao.updateRespondTime(source.bookSourceUrl, elapsed) }
-                                matched.incrementAndGet()
-                                resultChannel.trySend(source to hits)
-                            } else {
-                                if (hitResult == null || hitResult.isFailure) {
-                                    runCatching {
-                                        bookSourceDao.updateRespondTime(source.bookSourceUrl, FAILED_RESPOND_TIME_MS)
-                                    }
+            try {
+                coroutineScope {
+                    repeat(workerCount) {
+                        launch(Dispatchers.IO) {
+                            while (true) {
+                                val idx = cursor.getAndIncrement()
+                                if (idx >= total) break
+                                val summary = targets[idx]
+                                val source = resolveSource(summary.bookSourceUrl)
+                                if (source == null) {
+                                    resultChannel.trySend(
+                                        BookSourceRule(summary.bookSourceUrl, summary.bookSourceName) to emptyList()
+                                    )
+                                    continue
                                 }
-                                resultChannel.trySend(source to emptyList())
+                                val t0 = System.currentTimeMillis()
+                                val hitResult = withTimeoutOrNull(SINGLE_SOURCE_TIMEOUT_MS) {
+                                    runCatching { searchSingleSource(source, kw, page) }
+                                }
+                                val hits = hitResult?.getOrNull()
+                                if (hits != null && hits.isNotEmpty()) {
+                                    val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                                    pendingTimes[source.bookSourceUrl] = elapsed
+                                    matched.incrementAndGet()
+                                    resultChannel.trySend(source to hits)
+                                } else {
+                                    if (hitResult == null || hitResult.isFailure) {
+                                        pendingTimes[source.bookSourceUrl] = FAILED_RESPOND_TIME_MS
+                                    }
+                                    resultChannel.trySend(source to emptyList())
+                                }
+                                flushRespondTimes(pendingTimes)
                             }
                         }
                     }
                 }
+            } finally {
+                flushRespondTimes(pendingTimes, force = true)
+                resultChannel.close()
             }
-            resultChannel.close()
         }
 
         // 同书多源折叠：主卡选最佳源，其余匹配源保留在 alternateSources
         val deduped = LinkedHashMap<String, Pair<BookSourceRule, OnlineBookItem>>()
+        var lastEmitMs = 0L
+        var emittedAnyResult = false
         for ((source, hits) in resultChannel) {
             var changed = false
             for (item in hits) {
@@ -844,7 +1038,11 @@ class OnlineBookService(
                 }
             }
             val doneCount = finished.incrementAndGet()
-            if (changed || doneCount == total || doneCount % 3 == 0) {
+            val now = System.currentTimeMillis()
+            val isFirstHit = changed && !emittedAnyResult && deduped.isNotEmpty()
+            if (isFirstHit || doneCount == total || (now - lastEmitMs >= STREAM_EMIT_INTERVAL_MS && (changed || doneCount % 3 == 0))) {
+                lastEmitMs = now
+                if (deduped.isNotEmpty()) emittedAnyResult = true
                 val sorted = sortSearchResults(deduped.values, kw, lowerKw)
                 trySend(
                     SearchProgressSnapshot(
@@ -906,7 +1104,7 @@ class OnlineBookService(
     ): List<OnlineBookItem> = withContext(Dispatchers.IO) {
         val allCats = channel.categories.distinctBy { it.sourceUrl }
         if (allCats.isEmpty()) return@withContext emptyList()
-        val sourceSpeedMap = bookSourceDao.getAll().associateBy({ it.bookSourceUrl }, { it.respondTime })
+        val sourceSpeedMap = bookSourceDao.getAllSummaries().associateBy({ it.bookSourceUrl }, { it.respondTime })
         val sortedCats = allCats.sortedBy { cat ->
             val rt = sourceSpeedMap[cat.sourceUrl] ?: 180_000L
             when {
@@ -966,51 +1164,66 @@ class OnlineBookService(
         maxSources: Int = 5,
         bookSourceType: Int = 0
     ): Flow<ExploreFeedResult> = channelFlow {
-        val allEnabled = getEnabledSources()
-        val candidates = allEnabled.filter { src ->
-            src.bookSourceType == bookSourceType &&
-                src.enabledExplore &&
-                !src.exploreUrl.isNullOrBlank() &&
-                (src.ruleExplore?.bookList?.isNotBlank() == true || src.ruleSearch?.bookList?.isNotBlank() == true)
-        }
-        if (candidates.isEmpty()) {
+        // 先用轻量摘要排序并截断，再按需加载完整规则与解析 exploreUrl，杜绝对 4,000+ 源启动前全量跑 Rhino JS
+        val summaryCandidates = bookSourceDao.getEnabledSummariesByType(bookSourceType)
+            .filter { it.enabledExplore }
+            .sortedWith(
+                compareBy(
+                    { src ->
+                        when {
+                            src.respondTime in 1L..20_000L -> 0
+                            src.respondTime < 900_000L -> 1
+                            else -> 2
+                        }
+                    },
+                    { src -> if (src.respondTime in 1L..20_000L) src.respondTime else 0L },
+                    { -it.weight },
+                    { it.customOrder }
+                )
+            )
+            .take(MAX_EXPLORE_PROBE_SOURCES * 2)
+        if (summaryCandidates.isEmpty()) {
             trySend(ExploreFeedResult(emptyList(), emptyList(), emptyList()))
             return@channelFlow
         }
 
-        val parsedCandidates = candidates.mapNotNull { src ->
+        val loadedRules = resolveSourcesBatch(summaryCandidates.map { it.bookSourceUrl })
+        val ruleByUrl = loadedRules.associateBy { it.bookSourceUrl }
+        val orderedCandidates = summaryCandidates
+            .mapNotNull { ruleByUrl[it.bookSourceUrl] }
+            .filter { src ->
+                !src.exploreUrl.isNullOrBlank() &&
+                    (src.ruleExplore?.bookList?.isNotBlank() == true || src.ruleSearch?.bookList?.isNotBlank() == true)
+            }
+            .sortedWith(
+                compareBy<BookSourceRule>(
+                    { src ->
+                        when {
+                            src.respondTime in 1L..20_000L -> 0
+                            src.respondTime < 900_000L -> 1
+                            else -> 2
+                        }
+                    },
+                    { src -> if (src.respondTime in 1L..20_000L) src.respondTime else 0L },
+                    { src -> if (src.loginUrl.isNullOrBlank()) 0 else 1 },
+                    { src ->
+                        val listRule = src.ruleExplore?.bookList?.takeIf { it.isNotBlank() } ?: src.ruleSearch?.bookList.orEmpty()
+                        if (listRule.contains("<js>") || listRule.contains("@js:")) 1 else 0
+                    },
+                    { -it.weight },
+                    { it.customOrder }
+                )
+            )
+            .take(MAX_EXPLORE_PROBE_SOURCES)
+
+        val ordered = orderedCandidates.mapNotNull { src ->
             val cats = parseExploreCategories(src, jsBridgeFactory = { buildJsBridge(src) })
             if (cats.isEmpty()) null else src to cats
         }
-        if (parsedCandidates.isEmpty()) {
+        if (ordered.isEmpty()) {
             trySend(ExploreFeedResult(emptyList(), emptyList(), emptyList()))
             return@channelFlow
         }
-
-        // Order probe queue: verified fast -> untested (no login / non-JS first) -> previously failed
-        val ordered = parsedCandidates.sortedWith(
-            compareBy<Pair<BookSourceRule, List<ExploreCategory>>>(
-                { (src, _) ->
-                    when {
-                        src.respondTime in 1L..20_000L -> 0
-                        src.respondTime < 900_000L -> 1
-                        else -> 2
-                    }
-                },
-                { (src, _) ->
-                    if (src.respondTime in 1L..20_000L) src.respondTime else 0L
-                },
-                { (src, _) ->
-                    if (src.loginUrl.isNullOrBlank()) 0 else 1
-                },
-                { (src, _) ->
-                    val listRule = src.ruleExplore?.bookList?.takeIf { it.isNotBlank() } ?: src.ruleSearch?.bookList.orEmpty()
-                    if (listRule.contains("<js>") || listRule.contains("@js:")) 1 else 0
-                },
-                { (src, _) -> -src.weight },
-                { (src, _) -> src.customOrder }
-            )
-        ).take(MAX_EXPLORE_PROBE_SOURCES)
 
         // 解除分类截断：先聚合全部候选源分类（单源最多 50 条，总池最多 400 条），让一级/二级菜单瞬时显现
         val allPooledCategories = ordered
@@ -1019,34 +1232,43 @@ class OnlineBookService(
             .take(MAX_TOTAL_EXPLORE_CATEGORIES)
         trySend(ExploreFeedResult(emptyList(), allPooledCategories, emptyList()))
 
-        val semaphore = Semaphore(EXPLORE_PROBE_CONCURRENCY)
+        val workerCount = EXPLORE_PROBE_CONCURRENCY.coerceAtMost(ordered.size)
+        val cursor = AtomicInteger(0)
         val workingCount = AtomicInteger(0)
+        val pendingTimes = ConcurrentHashMap<String, Long>()
         val ch = Channel<Triple<BookSourceRule, List<ExploreCategory>, List<OnlineBookItem>>>(Channel.UNLIMITED)
 
         val loader = launch(Dispatchers.IO) {
-            coroutineScope {
-                ordered.forEach { (src, cats) ->
-                    launch(Dispatchers.IO) {
-                        semaphore.withPermit {
-                            if (workingCount.get() >= maxSources) return@withPermit
-                            val firstCat = cats.first()
-                            val t0 = System.currentTimeMillis()
-                            val list = withTimeoutOrNull(EXPLORE_TIMEOUT_MS) {
-                                runCatching { fetchExploreBooksInternal(src, firstCat.urlTemplate, page).take(12) }.getOrNull()
-                            }
-                            if (!list.isNullOrEmpty()) {
-                                val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
-                                runCatching { bookSourceDao.updateRespondTime(src.bookSourceUrl, elapsed) }
-                                workingCount.incrementAndGet()
-                                ch.trySend(Triple(src, cats.take(MAX_CATEGORIES_PER_SOURCE), list))
-                            } else {
-                                runCatching { bookSourceDao.updateRespondTime(src.bookSourceUrl, FAILED_RESPOND_TIME_MS) }
+            try {
+                coroutineScope {
+                    repeat(workerCount) {
+                        launch(Dispatchers.IO) {
+                            while (workingCount.get() < maxSources) {
+                                val idx = cursor.getAndIncrement()
+                                if (idx >= ordered.size) break
+                                val (src, cats) = ordered[idx]
+                                val firstCat = cats.first()
+                                val t0 = System.currentTimeMillis()
+                                val list = withTimeoutOrNull(EXPLORE_TIMEOUT_MS) {
+                                    runCatching { fetchExploreBooksInternal(src, firstCat.urlTemplate, page).take(12) }.getOrNull()
+                                }
+                                if (!list.isNullOrEmpty()) {
+                                    val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                                    pendingTimes[src.bookSourceUrl] = elapsed
+                                    workingCount.incrementAndGet()
+                                    ch.trySend(Triple(src, cats.take(MAX_CATEGORIES_PER_SOURCE), list))
+                                } else {
+                                    pendingTimes[src.bookSourceUrl] = FAILED_RESPOND_TIME_MS
+                                }
+                                flushRespondTimes(pendingTimes)
                             }
                         }
                     }
                 }
+            } finally {
+                flushRespondTimes(pendingTimes, force = true)
+                ch.close()
             }
-            ch.close()
         }
 
         val perSourceBuckets = mutableListOf<List<OnlineBookItem>>()
@@ -1849,8 +2071,65 @@ class OnlineBookService(
         return TocFetchResult(chapters, firstPageHtml, firstPageUrl)
     }
 
-    private suspend fun resolveSource(sourceUrl: String): BookSourceRule? =
-        bookSourceDao.getByUrl(sourceUrl)?.toRule()
+    private suspend fun resolveSource(sourceUrl: String): BookSourceRule? {
+        val entity = bookSourceDao.getByUrl(sourceUrl) ?: run {
+            evictRuleCache(sourceUrl)
+            return null
+        }
+        synchronized(ruleCacheLock) {
+            val cached = sourceRuleCache[sourceUrl]
+            if (cached != null && cached.first == entity.lastUpdateTime) {
+                return cached.second.copy(
+                    bookSourceName = entity.bookSourceName,
+                    bookSourceGroup = entity.bookSourceGroup,
+                    bookSourceType = entity.bookSourceType,
+                    enabled = entity.enabled,
+                    enabledExplore = entity.enabledExplore,
+                    customOrder = entity.customOrder,
+                    weight = entity.weight,
+                    respondTime = entity.respondTime,
+                    lastUpdateTime = entity.lastUpdateTime
+                )
+            }
+        }
+        val decoded = entity.toRule()
+        synchronized(ruleCacheLock) {
+            sourceRuleCache[sourceUrl] = entity.lastUpdateTime to decoded
+        }
+        return decoded
+    }
+
+    private suspend fun resolveSourcesBatch(sourceUrls: List<String>): List<BookSourceRule> {
+        if (sourceUrls.isEmpty()) return emptyList()
+        val results = ArrayList<BookSourceRule>(sourceUrls.size)
+        sourceUrls.distinct().chunked(SQLITE_IN_CHUNK_SIZE).forEach { chunk ->
+            val entities = bookSourceDao.getByUrls(chunk)
+            for (entity in entities) {
+                val cached = synchronized(ruleCacheLock) { sourceRuleCache[entity.bookSourceUrl] }
+                val rule = if (cached != null && cached.first == entity.lastUpdateTime) {
+                    cached.second.copy(
+                        bookSourceName = entity.bookSourceName,
+                        bookSourceGroup = entity.bookSourceGroup,
+                        bookSourceType = entity.bookSourceType,
+                        enabled = entity.enabled,
+                        enabledExplore = entity.enabledExplore,
+                        customOrder = entity.customOrder,
+                        weight = entity.weight,
+                        respondTime = entity.respondTime,
+                        lastUpdateTime = entity.lastUpdateTime
+                    )
+                } else {
+                    entity.toRule().also { decoded ->
+                        synchronized(ruleCacheLock) {
+                            sourceRuleCache[entity.bookSourceUrl] = entity.lastUpdateTime to decoded
+                        }
+                    }
+                }
+                results.add(rule)
+            }
+        }
+        return results
+    }
 
     private suspend fun persistChapterCacheIfBookExists(
         bookId: String,
@@ -2224,6 +2503,13 @@ class OnlineBookService(
             return m?.groupValues?.getOrNull(1)?.toIntOrNull()
         }
 
+        internal const val MAX_SEARCH_SOURCES = 200
+        internal const val SQLITE_IN_CHUNK_SIZE = 400
+        internal const val UPSERT_CHUNK_SIZE = 200
+        private const val DB_PAGE_SIZE = 200
+        private const val MAX_RULE_CACHE_SIZE = 300
+        private const val RESPOND_TIME_FLUSH_BATCH = 25
+        private const val STREAM_EMIT_INTERVAL_MS = 150L
         private const val SEARCH_CONCURRENCY = 12
         private const val DOWNLOAD_CONCURRENCY = 10
         private const val BATCH_TEST_CONCURRENCY = 14

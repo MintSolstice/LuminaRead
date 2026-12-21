@@ -2,11 +2,13 @@ package com.luminaread.app.core.source
 
 import com.luminaread.app.core.model.BookInfoRule
 import com.luminaread.app.core.model.BookSourceRule
+import com.luminaread.app.core.model.BookSourceSummary
 import com.luminaread.app.core.model.ContentRule
 import com.luminaread.app.core.model.ExploreRule
 import com.luminaread.app.core.model.SearchRule
 import com.luminaread.app.core.model.TocRule
 import com.luminaread.app.data.db.BookSourceEntity
+import com.luminaread.app.data.db.BookSourceSummaryRow
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -104,7 +106,7 @@ object LegadoSourceParser {
             }
         }
         if (!skipEncrypted) {
-            return ParseSourcesReport(parsed, 0)
+            return ParseSourcesReport(dedupKeepLast(parsed), 0)
         }
         val usable = mutableListOf<BookSourceRule>()
         var skipped = 0
@@ -115,7 +117,19 @@ object LegadoSourceParser {
                 usable.add(rule)
             }
         }
-        return ParseSourcesReport(usable, skipped)
+        return ParseSourcesReport(dedupKeepLast(usable), skipped)
+    }
+
+    private fun dedupKeepLast(rules: List<BookSourceRule>): List<BookSourceRule> {
+        if (rules.size <= 1) return rules
+        val map = LinkedHashMap<String, BookSourceRule>(rules.size)
+        for (rule in rules) {
+            val url = rule.bookSourceUrl.trim()
+            if (url.isNotEmpty()) {
+                map[url] = if (url == rule.bookSourceUrl) rule else rule.copy(bookSourceUrl = url)
+            }
+        }
+        return map.values.toList()
     }
 
     fun encodeSource(rule: BookSourceRule): String = json.encodeToString(rule)
@@ -517,3 +531,17 @@ fun BookSourceEntity.toRule(): BookSourceRule =
         respondTime = respondTime,
         lastUpdateTime = lastUpdateTime
     )
+
+fun BookSourceSummaryRow.toSummary(): BookSourceSummary = BookSourceSummary(
+    bookSourceUrl = bookSourceUrl,
+    bookSourceName = bookSourceName,
+    bookSourceGroup = bookSourceGroup,
+    bookSourceType = bookSourceType,
+    enabled = enabled,
+    enabledExplore = enabledExplore,
+    customOrder = customOrder,
+    weight = weight,
+    respondTime = respondTime,
+    lastUpdateTime = lastUpdateTime,
+    requiresWebView = requiresWebViewFlag != 0
+)

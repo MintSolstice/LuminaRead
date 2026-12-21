@@ -30,6 +30,24 @@ data class BookSourceRule(
     val variableComment: String? = null
 )
 
+/**
+ * 书源轻量元数据投影（不含大体积 ruleJson），供列表展示、分组筛选、测速排序和搜书调度使用，
+ * 避免 4,000+ 书源时在主线程或 Room CursorWindow 产生全量 JSON 解码风暴与 OOM。
+ */
+data class BookSourceSummary(
+    val bookSourceUrl: String,
+    val bookSourceName: String,
+    val bookSourceGroup: String? = null,
+    val bookSourceType: Int = 0,
+    val enabled: Boolean = true,
+    val enabledExplore: Boolean = true,
+    val customOrder: Int = 0,
+    val weight: Int = 0,
+    val respondTime: Long = 180000L,
+    val lastUpdateTime: Long = 0L,
+    val requiresWebView: Boolean = false
+)
+
 @Serializable
 data class SearchRule(
     val bookList: String? = null,

@@ -27,8 +27,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -96,7 +97,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.luminaread.app.core.model.BookSourceRule
+import com.luminaread.app.core.model.BookSourceSummary
 import com.luminaread.app.core.model.OnlineBookDetail
 import com.luminaread.app.core.model.OnlineBookItem
 import com.luminaread.app.core.model.SourceDiagStatus
@@ -421,12 +422,20 @@ fun BookSourceScreen(
                         enabledSourceCount = enabledCount,
                         exactMatchOnly = state.exactMatchOnly,
                         selectedSourceGroup = state.searchSourceGroup,
-                        availableGroups = remember(scopedSources) {
-                            scopedSources
-                                .filter { it.enabled }
-                                .flatMap { splitSourceGroups(it.bookSourceGroup) }
-                                .distinct()
-                                .sorted()
+                        availableGroups = remember(scopedSources, state.searchSourceGroup) {
+                            val freq = LinkedHashMap<String, Int>()
+                            for (src in scopedSources) {
+                                if (!src.enabled) continue
+                                splitSourceGroups(src.bookSourceGroup).forEach { g ->
+                                    freq[g] = (freq[g] ?: 0) + 1
+                                }
+                            }
+                            val top = freq.entries.sortedByDescending { it.value }.take(MAX_VISIBLE_GROUP_PILLS).map { it.key }.toMutableList()
+                            val selected = state.searchSourceGroup
+                            if (!selected.isNullOrBlank() && selected !in top) {
+                                top.add(0, selected)
+                            }
+                            top
                         },
                         searchHistory = state.searchHistory,
                         startPadding = startPadding,
@@ -626,7 +635,11 @@ fun BookSourceScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth().height(260.dp)
                 ) {
-                    items(state.discoveredLinks, key = { it.url }) { link ->
+                    val linkKeys = buildUniqueLazyKeys(state.discoveredLinks) { it.url }
+                    itemsIndexed(
+                        items = state.discoveredLinks,
+                        key = { idx, _ -> linkKeys[idx] }
+                    ) { _, link ->
                         val checked = link.url in selectedUrls
                         Row(
                             modifier = Modifier
@@ -1027,6 +1040,9 @@ private fun ExploreBooksTab(
                             .height(2.dp)
                     )
                 }
+                val bookKeys = remember(books) {
+                    buildUniqueLazyKeys(books) { "${it.sourceUrl}::${it.bookUrl}" }
+                }
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(if (isExpanded) 2 else 1),
                     contentPadding = PaddingValues(
@@ -1039,11 +1055,11 @@ private fun ExploreBooksTab(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(
+                    itemsIndexed(
                         items = books,
-                        key = { "${it.sourceUrl}::${it.bookUrl}" },
-                        contentType = { "explore_book_card" }
-                    ) { book ->
+                        key = { idx, _ -> bookKeys[idx] },
+                        contentType = { _, _ -> "explore_book_card" }
+                    ) { _, book ->
                         OnlineBookCard(
                             book = book,
                             onClick = { onSelectBook(book) }
@@ -1293,6 +1309,9 @@ private fun SearchBooksTab(
                 }
             }
         } else {
+            val resultKeys = remember(results) {
+                buildUniqueLazyKeys(results) { "${it.sourceUrl}::${it.bookUrl}" }
+            }
             LazyColumn(
                 state = listState,
                 contentPadding = PaddingValues(
@@ -1304,11 +1323,11 @@ private fun SearchBooksTab(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(
+                itemsIndexed(
                     items = results,
-                    key = { "${it.sourceUrl}::${it.bookUrl}" },
-                    contentType = { "search_book_card" }
-                ) { book ->
+                    key = { idx, _ -> resultKeys[idx] },
+                    contentType = { _, _ -> "search_book_card" }
+                ) { _, book ->
                     OnlineBookCard(
                         book = book,
                         onClick = { onSelectBook(book) }
@@ -1439,7 +1458,7 @@ private fun OnlineBookCard(
 @Composable
 private fun ManageSourcesTab(
     isComicMode: Boolean,
-    sources: List<BookSourceRule>,
+    sources: List<BookSourceSummary>,
     selectedGroup: String?,
     searchQuery: String,
     testingUrls: Set<String>,
@@ -1460,11 +1479,11 @@ private fun ManageSourcesTab(
     onReclassifyAll: () -> Unit,
     onSetFilteredEnabled: (List<String>, Boolean) -> Unit,
     onDeleteFiltered: (List<String>) -> Unit,
-    onToggleEnabled: (BookSourceRule) -> Unit,
-    onToggleType: (BookSourceRule) -> Unit,
-    onTest: (BookSourceRule) -> Unit,
-    onDiagnose: (BookSourceRule) -> Unit,
-    onDelete: (BookSourceRule) -> Unit
+    onToggleEnabled: (BookSourceSummary) -> Unit,
+    onToggleType: (BookSourceSummary) -> Unit,
+    onTest: (BookSourceSummary) -> Unit,
+    onDiagnose: (BookSourceSummary) -> Unit,
+    onDelete: (BookSourceSummary) -> Unit
 ) {
     val palette = LocalReaderPalette.current
     var showBatchMenu by remember { mutableStateOf(false) }
@@ -1500,8 +1519,10 @@ private fun ManageSourcesTab(
             matchGroup && matchQuery
         }.sortedByDescending { it.enabled } // 启用源优先，已停用源自动沉底
     }
-    val disabledInFilteredCount = remember(filtered) { filtered.count { !it.enabled } }
-    val firstDisabledIndex = remember(filtered) { filtered.indexOfFirst { !it.enabled } }
+    val enabledList = remember(filtered) { filtered.filter { it.enabled } }
+    val disabledList = remember(filtered) { filtered.filter { !it.enabled } }
+    val enabledKeys = remember(enabledList) { buildUniqueLazyKeys(enabledList) { it.bookSourceUrl } }
+    val disabledKeys = remember(disabledList) { buildUniqueLazyKeys(disabledList) { it.bookSourceUrl } }
 
     Column(modifier = Modifier.fillMaxSize()) {
         // 顶部实时筛选输入框（仅筛选当前舱位：小说源或漫画源）
@@ -1695,8 +1716,15 @@ private fun ManageSourcesTab(
         }
 
         if (groupCounts.isNotEmpty()) {
-            val groupOptions = remember(groupCounts, sources.size) {
-                listOf("" to "全部 (${sources.size})") + groupCounts.map { (key, count) ->
+            val groupOptions = remember(groupCounts, sources.size, selectedGroup) {
+                val ungroupedPair = groupCounts.firstOrNull { it.first == UNGROUPED_SOURCE_KEY }
+                val regular = groupCounts.filter { it.first != UNGROUPED_SOURCE_KEY }
+                val visibleRegular = regular.take(MAX_VISIBLE_GROUP_PILLS).toMutableList()
+                if (selectedGroup != null && selectedGroup != UNGROUPED_SOURCE_KEY && visibleRegular.none { it.first == selectedGroup }) {
+                    regular.firstOrNull { it.first == selectedGroup }?.let { visibleRegular.add(0, it) }
+                }
+                val combined = if (ungroupedPair != null) visibleRegular + ungroupedPair else visibleRegular
+                listOf("" to "全部 (${sources.size})") + combined.map { (key, count) ->
                     val label = if (key == UNGROUPED_SOURCE_KEY) "未分组" else key
                     key to "$label ($count)"
                 }
@@ -1733,166 +1761,223 @@ private fun ManageSourcesTab(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                filtered.forEachIndexed { idx, src ->
-                    if (idx == firstDisabledIndex && firstDisabledIndex >= 0) {
-                        item(key = "__disabled_header__", contentType = "disabled_divider") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = if (idx == 0) 2.dp else 10.dp, bottom = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                HorizontalDivider(modifier = Modifier.weight(1f), color = palette.divider)
-                                Text(
-                                    text = "已停用 ($disabledInFilteredCount) · 不参与搜书与发现",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.textSecondary
-                                )
-                                HorizontalDivider(modifier = Modifier.weight(1f), color = palette.divider)
-                            }
-                        }
-                    }
-                    item(
-                        key = src.bookSourceUrl,
-                        contentType = "source_manage_card"
-                    ) {
-                        val isTesting = testingUrls.contains(src.bookSourceUrl)
-                        val testInfo = testResults[src.bookSourceUrl]
-                        GlassSurface(
-                            tier = GlassTier.CARD,
+                itemsIndexed(
+                    items = enabledList,
+                    key = { idx, _ -> enabledKeys[idx] },
+                    contentType = { _, _ -> "source_manage_card" }
+                ) { _, src ->
+                    SourceManageCard(
+                        src = src,
+                        isTesting = testingUrls.contains(src.bookSourceUrl),
+                        testInfo = testResults[src.bookSourceUrl],
+                        onToggleEnabled = onToggleEnabled,
+                        onToggleType = onToggleType,
+                        onTest = onTest,
+                        onDiagnose = onDiagnose,
+                        onDelete = onDelete
+                    )
+                }
+                if (disabledList.isNotEmpty()) {
+                    item(key = "__disabled_header__", contentType = "disabled_divider") {
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .alpha(if (src.enabled) 1f else 0.58f)
+                                .padding(top = if (enabledList.isEmpty()) 2.dp else 10.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = src.bookSourceName,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = palette.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(
-                                                    if (src.bookSourceType == 2) palette.accent.copy(alpha = 0.16f)
-                                                    else palette.surfaceVariant.copy(alpha = 0.6f)
-                                                )
-                                                .clickable { onToggleType(src) }
-                                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.SwapHoriz,
-                                                contentDescription = null,
-                                                tint = if (src.bookSourceType == 2) palette.accent else palette.textSecondary,
-                                                modifier = Modifier.size(12.dp)
-                                            )
-                                            Text(
-                                                text = if (src.bookSourceType == 2) "转小说" else "转漫画",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (src.bookSourceType == 2) palette.accent else palette.textSecondary
-                                            )
-                                        }
-                                        if (com.luminaread.app.core.source.LegadoSourceParser.requiresWebView(src)) {
-                                            Surface(
-                                                shape = RoundedCornerShape(6.dp),
-                                                color = Color(0xFFB87A35).copy(alpha = 0.16f)
-                                            ) {
-                                                Text(
-                                                    text = "需WebView",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = Color(0xFFB87A35),
-                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Text(
-                                        text = src.bookSourceUrl,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = palette.textSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Switch(
-                                    checked = src.enabled,
-                                    onCheckedChange = { onToggleEnabled(src) },
-                                    colors = SwitchDefaults.colors(
-                                        checkedTrackColor = palette.accent,
-                                        checkedThumbColor = Color.White
-                                    )
+                            HorizontalDivider(modifier = Modifier.weight(1f), color = palette.divider)
+                            Text(
+                                text = "已停用 (${disabledList.size}) · 不参与搜书与发现",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary
+                            )
+                            HorizontalDivider(modifier = Modifier.weight(1f), color = palette.divider)
+                        }
+                    }
+                    itemsIndexed(
+                        items = disabledList,
+                        key = { idx, _ -> disabledKeys[idx] },
+                        contentType = { _, _ -> "source_manage_card" }
+                    ) { _, src ->
+                        SourceManageCard(
+                            src = src,
+                            isTesting = testingUrls.contains(src.bookSourceUrl),
+                            testInfo = testResults[src.bookSourceUrl],
+                            onToggleEnabled = onToggleEnabled,
+                            onToggleType = onToggleType,
+                            onTest = onTest,
+                            onDiagnose = onDiagnose,
+                            onDelete = onDelete
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourceManageCard(
+    src: BookSourceSummary,
+    isTesting: Boolean,
+    testInfo: String?,
+    onToggleEnabled: (BookSourceSummary) -> Unit,
+    onToggleType: (BookSourceSummary) -> Unit,
+    onTest: (BookSourceSummary) -> Unit,
+    onDiagnose: (BookSourceSummary) -> Unit,
+    onDelete: (BookSourceSummary) -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    GlassSurface(
+        tier = GlassTier.CARD,
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (src.enabled) 1f else 0.58f)
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = src.bookSourceName,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    if (src.bookSourceType == 2) palette.accent.copy(alpha = 0.16f)
+                                    else palette.surfaceVariant.copy(alpha = 0.6f)
                                 )
-                            }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                .clickable { onToggleType(src) }
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.SwapHoriz,
+                                contentDescription = null,
+                                tint = if (src.bookSourceType == 2) palette.accent else palette.textSecondary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = if (src.bookSourceType == 2) "转小说" else "转漫画",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (src.bookSourceType == 2) palette.accent else palette.textSecondary
+                            )
+                        }
+                        if (src.requiresWebView) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color(0xFFB87A35).copy(alpha = 0.16f)
                             ) {
                                 Text(
-                                    text = when {
-                                        isTesting -> "正在测速..."
-                                        testInfo != null -> testInfo
-                                        src.respondTime in 1L..60_000L -> "延迟 ${src.respondTime}ms"
-                                        !src.bookSourceGroup.isNullOrBlank() -> "分组：${src.bookSourceGroup}"
-                                        else -> "未分组"
-                                    },
+                                    text = "需WebView",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = when {
-                                        testInfo?.startsWith("可用") == true -> palette.accent
-                                        testInfo?.startsWith("失败") == true -> Color(0xFFB84C4C)
-                                        else -> palette.textSecondary
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
+                                    color = Color(0xFFB87A35),
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                                 )
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    TextButton(
-                                        onClick = { onDiagnose(src) },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                                    ) {
-                                        Text("诊断", color = palette.accent)
-                                    }
-                                    TextButton(
-                                        onClick = { onTest(src) },
-                                        enabled = !isTesting,
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                                    ) {
-                                        Icon(Icons.Outlined.Speed, null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(3.dp))
-                                        Text("测试")
-                                    }
-                                    IconButton(
-                                        onClick = { onDelete(src) },
-                                        modifier = Modifier.size(34.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Outlined.DeleteOutline,
-                                            contentDescription = "删除书源",
-                                            tint = Color(0xFFB84C4C),
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
                             }
                         }
                     }
+                    Text(
+                        text = src.bookSourceUrl,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
+                Switch(
+                    checked = src.enabled,
+                    onCheckedChange = { onToggleEnabled(src) },
+                    colors = SwitchDefaults.colors(
+                        checkedTrackColor = palette.accent,
+                        checkedThumbColor = Color.White
+                    )
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = when {
+                        isTesting -> "正在测速..."
+                        testInfo != null -> testInfo
+                        src.respondTime in 1L..60_000L -> "延迟 ${src.respondTime}ms"
+                        !src.bookSourceGroup.isNullOrBlank() -> "分组：${src.bookSourceGroup}"
+                        else -> "未分组"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = when {
+                        testInfo?.startsWith("可用") == true -> palette.accent
+                        testInfo?.startsWith("失败") == true -> Color(0xFFB84C4C)
+                        else -> palette.textSecondary
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        onClick = { onDiagnose(src) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) {
+                        Text("诊断", color = palette.accent)
+                    }
+                    TextButton(
+                        onClick = { onTest(src) },
+                        enabled = !isTesting,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) {
+                        Icon(Icons.Outlined.Speed, null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text("测试")
+                    }
+                    IconButton(
+                        onClick = { onDelete(src) },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.DeleteOutline,
+                            contentDescription = "删除书源",
+                            tint = Color(0xFFB84C4C),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
+        }
+    }
+}
+
+private const val MAX_VISIBLE_GROUP_PILLS = 24
+
+/**
+ * 为 Compose Lazy 列表生成 100% 唯一的稳定 key：
+ * 首个出现保留原始 key（不破坏滚动锚点），重复项自动追加 `#2`、`#3`…，
+ * 从根本上杜绝异常书源重复 bookUrl 导致的 IllegalArgumentException 崩溃。
+ */
+internal fun <T> buildUniqueLazyKeys(items: List<T>, baseKey: (T) -> String): List<String> {
+    if (items.isEmpty()) return emptyList()
+    val counts = HashMap<String, Int>(items.size)
+    return ArrayList<String>(items.size).apply {
+        for (item in items) {
+            val base = baseKey(item)
+            val seen = (counts[base] ?: 0) + 1
+            counts[base] = seen
+            add(if (seen == 1) base else "$base#$seen")
         }
     }
 }
@@ -2226,7 +2311,11 @@ private fun BookDetailPane(
             }
         } else {
             LazyColumn(modifier = Modifier.weight(1f)) {
-                items(detail.chapters, key = { it.index }) { ch ->
+                val chapterKeys = buildUniqueLazyKeys(detail.chapters) { "${it.index}::${it.url}" }
+                itemsIndexed(
+                    items = detail.chapters,
+                    key = { idx, _ -> chapterKeys[idx] }
+                ) { _, ch ->
                     Text(
                         text = ch.title,
                         style = MaterialTheme.typography.bodyMedium,
@@ -2249,7 +2338,7 @@ private fun BookDetailPane(
 
 @Composable
 private fun SourceDiagnosticDialog(
-    source: BookSourceRule,
+    source: BookSourceSummary,
     isDiagnosing: Boolean,
     report: SourceDiagnosticReport?,
     onRetest: () -> Unit,

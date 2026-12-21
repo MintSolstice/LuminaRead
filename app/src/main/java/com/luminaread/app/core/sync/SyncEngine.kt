@@ -401,6 +401,20 @@ class SyncEngine(
         )
     }
 
+    suspend fun recordDeletionTombstonesBatch(entityType: String, entityKeys: Collection<String>) {
+        if (entityKeys.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val entities = entityKeys
+            .asSequence()
+            .filter { it.isNotBlank() }
+            .distinct()
+            .map { key -> SyncTombstoneEntity(entityType = entityType, entityKey = key, deletedAt = now) }
+            .toList()
+        entities.chunked(400).forEach { chunk ->
+            database.syncTombstoneDao().upsertAll(chunk)
+        }
+    }
+
     private suspend fun ensureAllBookSyncKeys() {
         val books = database.bookDao().getAll()
         for (book in books) {
@@ -774,20 +788,32 @@ class SyncEngine(
     }
 
     private suspend fun buildLocalSourcesBundle(now: Long): SourcesBundle {
-        val list = database.bookSourceDao().getAll().map {
-            SyncedSource(
-                bookSourceUrl = it.bookSourceUrl,
-                bookSourceName = it.bookSourceName,
-                bookSourceGroup = it.bookSourceGroup,
-                bookSourceType = it.bookSourceType,
-                enabled = it.enabled,
-                enabledExplore = it.enabledExplore,
-                customOrder = it.customOrder,
-                weight = it.weight,
-                respondTime = it.respondTime,
-                ruleJson = it.ruleJson,
-                lastUpdateTime = it.lastUpdateTime
-            )
+        val dao = database.bookSourceDao()
+        val list = mutableListOf<SyncedSource>()
+        var offset = 0
+        val pageSize = 200
+        while (true) {
+            val chunk = dao.getAllChunked(pageSize, offset)
+            if (chunk.isEmpty()) break
+            for (it in chunk) {
+                list.add(
+                    SyncedSource(
+                        bookSourceUrl = it.bookSourceUrl,
+                        bookSourceName = it.bookSourceName,
+                        bookSourceGroup = it.bookSourceGroup,
+                        bookSourceType = it.bookSourceType,
+                        enabled = it.enabled,
+                        enabledExplore = it.enabledExplore,
+                        customOrder = it.customOrder,
+                        weight = it.weight,
+                        respondTime = it.respondTime,
+                        ruleJson = it.ruleJson,
+                        lastUpdateTime = it.lastUpdateTime
+                    )
+                )
+            }
+            if (chunk.size < pageSize) break
+            offset += chunk.size
         }
         return SourcesBundle(updatedAt = now, sources = list)
     }
@@ -826,7 +852,11 @@ class SyncEngine(
                 }
             }
         }
-        if (toUpsert.isNotEmpty()) dao.upsertAll(toUpsert)
+        if (toUpsert.isNotEmpty()) {
+            toUpsert.chunked(200).forEach { chunk ->
+                dao.upsertAll(chunk)
+            }
+        }
         return SourcesBundle(
             updatedAt = now,
             sources = map.values.filter { tombstones["${SyncEntityTypes.SOURCE}:${it.bookSourceUrl}"] == null }

@@ -15,6 +15,7 @@ import com.luminaread.app.core.ai.AiRequestMessage
 import com.luminaread.app.core.ai.RecallSnippet
 import com.luminaread.app.core.model.BookOriginType
 import com.luminaread.app.core.model.BookSourceRule
+import com.luminaread.app.core.model.BookSourceSummary
 import com.luminaread.app.core.model.ChapterBlock
 import com.luminaread.app.core.model.ChapterContent
 import com.luminaread.app.core.model.ChapterMeta
@@ -40,6 +41,7 @@ import com.luminaread.app.core.source.StandardExploreChannel
 import com.luminaread.app.core.source.StandardPrimaryGroup
 import com.luminaread.app.core.source.toEntity
 import com.luminaread.app.core.source.toRule
+import com.luminaread.app.core.source.toSummary
 import com.luminaread.app.data.db.AiChatMessageEntity
 import com.luminaread.app.data.db.BookEntity
 import com.luminaread.app.data.db.BookmarkEntity
@@ -60,6 +62,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -2374,7 +2379,7 @@ data class DownloadTaskState(
 )
 
 data class SourceUiState(
-    val sources: List<BookSourceRule> = emptyList(),
+    val sources: List<BookSourceSummary> = emptyList(),
     val sourceMediaType: Int = 0, // 0=小说, 2=漫画
     val selectedGroup: String? = null,
     val testingUrls: Set<String> = emptySet(),
@@ -2421,7 +2426,7 @@ data class SourceUiState(
     val selectedBookDetail: OnlineBookDetail? = null,
     val isLoadingDetail: Boolean = false,
     val downloadState: DownloadTaskState = DownloadTaskState(),
-    val diagnosingSource: BookSourceRule? = null,
+    val diagnosingSource: BookSourceSummary? = null,
     val diagnosticReport: com.luminaread.app.core.model.SourceDiagnosticReport? = null,
     val isDiagnosing: Boolean = false,
     val toastMessage: String? = null
@@ -2449,16 +2454,25 @@ class SourceViewModel(
 
     init {
         viewModelScope.launch {
-            bookSourceDao.observeAll().collect { list ->
-                val rules = list.map { it.toRule() }
-                _uiState.update { state ->
-                    state.copy(sources = rules)
+            var isFirstEmission = true
+            bookSourceDao.observeAllSummaries()
+                .map { rows -> rows.map { it.toSummary() } }
+                .flowOn(Dispatchers.IO)
+                .conflate()
+                .collect { summaries ->
+                    _uiState.update { state ->
+                        state.copy(sources = summaries)
+                    }
+                    if (!didAutoLoadExplore && summaries.any { it.enabled }) {
+                        didAutoLoadExplore = true
+                        loadExploreFeed(forceRefresh = false)
+                    }
+                    if (isFirstEmission) {
+                        isFirstEmission = false
+                    } else {
+                        delay(120L)
+                    }
                 }
-                if (!didAutoLoadExplore && rules.any { it.enabled }) {
-                    didAutoLoadExplore = true
-                    loadExploreFeed(forceRefresh = false)
-                }
-            }
         }
         viewModelScope.launch {
             services.container.readerPreferences.globalConfigFlow.collect { cfg ->
@@ -2631,7 +2645,7 @@ class SourceViewModel(
         }
     }
 
-    fun toggleSourceType(source: BookSourceRule) {
+    fun toggleSourceType(source: BookSourceSummary) {
         val next = if (source.bookSourceType == 2) 0 else 2
         viewModelScope.launch(Dispatchers.IO) {
             services.onlineBookService.setSourceType(source.bookSourceUrl, next)
@@ -2688,33 +2702,30 @@ class SourceViewModel(
         }
     }
 
-    fun toggleSourceEnabled(source: BookSourceRule) {
+    fun toggleSourceEnabled(source: BookSourceSummary) {
         viewModelScope.launch(Dispatchers.IO) {
             bookSourceDao.setEnabled(source.bookSourceUrl, !source.enabled)
         }
     }
 
-    fun deleteSource(source: BookSourceRule) {
+    fun deleteSource(source: BookSourceSummary) {
         viewModelScope.launch(Dispatchers.IO) {
             services.syncEngine.recordDeletionTombstone(
                 com.luminaread.app.core.sync.SyncEntityTypes.SOURCE,
                 source.bookSourceUrl
             )
-            bookSourceDao.deleteByUrl(source.bookSourceUrl)
+            services.onlineBookService.deleteSourcesByUrls(listOf(source.bookSourceUrl))
         }
         _uiState.update { it.copy(toastMessage = "已删除书源「${source.bookSourceName}」") }
     }
 
-    fun testSource(source: BookSourceRule, keyword: String? = null) {
+    fun testSource(source: BookSourceSummary, keyword: String? = null) {
         val url = source.bookSourceUrl
-        val effectiveKeyword = keyword?.takeIf { it.isNotBlank() }
-            ?: source.ruleSearch?.checkKeyWord?.takeIf { it.isNotBlank() }
-            ?: if (source.bookSourceType == 2) "海贼" else "凡人"
         _uiState.update { it.copy(testingUrls = it.testingUrls + url) }
         viewModelScope.launch {
             val start = System.currentTimeMillis()
             val result = withContext(Dispatchers.IO) {
-                services.onlineBookService.testSource(source, effectiveKeyword)
+                services.onlineBookService.testSourceByUrl(url, keyword)
             }
             val elapsed = System.currentTimeMillis() - start
             val label = result.fold(
@@ -2741,8 +2752,10 @@ class SourceViewModel(
         val mediaType = _uiState.value.sourceMediaType
         val effectiveKeyword = keyword?.takeIf { it.isNotBlank() }
             ?: if (mediaType == 2) "海贼" else "凡人"
-        val targets = _uiState.value.sources.filter { it.enabled && it.bookSourceType == mediaType }
-        if (targets.isEmpty()) {
+        val targetUrls = _uiState.value.sources
+            .filter { it.enabled && it.bookSourceType == mediaType }
+            .map { it.bookSourceUrl }
+        if (targetUrls.isEmpty()) {
             _uiState.update {
                 it.copy(toastMessage = if (mediaType == 2) "当前没有已启用的漫画源" else "当前没有已启用的小说源")
             }
@@ -2753,29 +2766,40 @@ class SourceViewModel(
             it.copy(
                 isBatchTesting = true,
                 batchTestDone = 0,
-                batchTestTotal = targets.size,
+                batchTestTotal = targetUrls.size,
                 failedSourceUrls = emptySet()
             )
         }
+        val localResults = _uiState.value.testResults.toMutableMap()
+        val localFailed = mutableSetOf<String>()
+        var lastEmitMs = 0L
         batchTestJob = viewModelScope.launch {
             try {
-                services.onlineBookService.batchTestSources(targets, effectiveKeyword, verifyToc = verifyToc).collect { upd ->
-                    _uiState.update { st ->
-                        st.copy(
-                            batchTestDone = upd.doneCount,
-                            batchTestTotal = upd.totalCount,
-                            testResults = st.testResults + (upd.sourceUrl to upd.label),
-                            failedSourceUrls = if (upd.success) st.failedSourceUrls - upd.sourceUrl else st.failedSourceUrls + upd.sourceUrl
-                        )
+                services.onlineBookService.batchTestSourceUrls(targetUrls, effectiveKeyword, verifyToc = verifyToc).collect { upd ->
+                    localResults[upd.sourceUrl] = upd.label
+                    if (upd.success) localFailed.remove(upd.sourceUrl) else localFailed.add(upd.sourceUrl)
+                    val now = System.currentTimeMillis()
+                    if (upd.doneCount == upd.totalCount || now - lastEmitMs >= 150L) {
+                        lastEmitMs = now
+                        val resultsSnap = HashMap(localResults)
+                        val failedSnap = HashSet(localFailed)
+                        _uiState.update { st ->
+                            st.copy(
+                                batchTestDone = upd.doneCount,
+                                batchTestTotal = upd.totalCount,
+                                testResults = resultsSnap,
+                                failedSourceUrls = failedSnap
+                            )
+                        }
                     }
                 }
-                val failCount = _uiState.value.failedSourceUrls.size
+                val failCount = localFailed.size
                 val mediaLabel = if (mediaType == 2) "漫画源" else "小说源"
                 val modeLabel = if (verifyToc) "深度体检" else "测速"
                 _uiState.update {
                     it.copy(
                         isBatchTesting = false,
-                        toastMessage = "${mediaLabel}${modeLabel}完成：可用 ${targets.size - failCount} 个，失效 $failCount 个"
+                        toastMessage = "${mediaLabel}${modeLabel}完成：可用 ${targetUrls.size - failCount} 个，失效 $failCount 个"
                     )
                 }
             } catch (e: CancellationException) {
@@ -2792,34 +2816,46 @@ class SourceViewModel(
         }
         val mediaType = _uiState.value.sourceMediaType
         val effectiveKeyword = if (mediaType == 2) "海贼" else "凡人"
-        val targets = _uiState.value.sources.filter {
-            !it.enabled && it.bookSourceType == mediaType &&
-                !com.luminaread.app.core.source.LegadoSourceParser.isEncryptedYiciyuanSource(it)
-        }
-        if (targets.isEmpty()) {
+        val targetUrls = _uiState.value.sources
+            .filter { !it.enabled && it.bookSourceType == mediaType }
+            .map { it.bookSourceUrl }
+        if (targetUrls.isEmpty()) {
             _uiState.update { it.copy(toastMessage = "当前没有可复测的已停用源") }
             return
         }
         batchTestJob?.cancel()
         val revived = mutableListOf<String>()
+        val localResults = _uiState.value.testResults.toMutableMap()
+        val localFailed = _uiState.value.failedSourceUrls.toMutableSet()
+        var lastEmitMs = 0L
         _uiState.update {
             it.copy(
                 isBatchTesting = true,
                 batchTestDone = 0,
-                batchTestTotal = targets.size
+                batchTestTotal = targetUrls.size
             )
         }
         batchTestJob = viewModelScope.launch {
             try {
-                services.onlineBookService.batchTestSources(targets, effectiveKeyword, verifyToc = false).collect { upd ->
-                    if (upd.success) revived.add(upd.sourceUrl)
-                    _uiState.update { st ->
-                        st.copy(
-                            batchTestDone = upd.doneCount,
-                            batchTestTotal = upd.totalCount,
-                            testResults = st.testResults + (upd.sourceUrl to upd.label),
-                            failedSourceUrls = if (upd.success) st.failedSourceUrls - upd.sourceUrl else st.failedSourceUrls
-                        )
+                services.onlineBookService.batchTestSourceUrls(targetUrls, effectiveKeyword, verifyToc = false).collect { upd ->
+                    if (upd.success) {
+                        revived.add(upd.sourceUrl)
+                        localFailed.remove(upd.sourceUrl)
+                    }
+                    localResults[upd.sourceUrl] = upd.label
+                    val now = System.currentTimeMillis()
+                    if (upd.doneCount == upd.totalCount || now - lastEmitMs >= 150L) {
+                        lastEmitMs = now
+                        val resultsSnap = HashMap(localResults)
+                        val failedSnap = HashSet(localFailed)
+                        _uiState.update { st ->
+                            st.copy(
+                                batchTestDone = upd.doneCount,
+                                batchTestTotal = upd.totalCount,
+                                testResults = resultsSnap,
+                                failedSourceUrls = failedSnap
+                            )
+                        }
                     }
                 }
                 if (revived.isNotEmpty()) {
@@ -2842,7 +2878,7 @@ class SourceViewModel(
         }
     }
 
-    fun runSourceDiagnostic(source: BookSourceRule) {
+    fun runSourceDiagnostic(source: BookSourceSummary) {
         diagnosticJob?.cancel()
         _uiState.update {
             it.copy(
@@ -2852,7 +2888,7 @@ class SourceViewModel(
             )
         }
         diagnosticJob = viewModelScope.launch {
-            val report = services.onlineBookService.diagnoseSource(source)
+            val report = services.onlineBookService.diagnoseSourceByUrl(source.bookSourceUrl)
             _uiState.update {
                 it.copy(
                     diagnosticReport = report,
@@ -2878,12 +2914,10 @@ class SourceViewModel(
         viewModelScope.launch {
             val removedUrls = withContext(Dispatchers.IO) {
                 val urls = services.onlineBookService.deleteEncryptedSources()
-                urls.forEach { url ->
-                    services.syncEngine.recordDeletionTombstone(
-                        com.luminaread.app.core.sync.SyncEntityTypes.SOURCE,
-                        url
-                    )
-                }
+                services.syncEngine.recordDeletionTombstonesBatch(
+                    com.luminaread.app.core.sync.SyncEntityTypes.SOURCE,
+                    urls
+                )
                 urls
             }
             _uiState.update {
@@ -2930,12 +2964,10 @@ class SourceViewModel(
         if (urls.isEmpty()) return
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
-                urls.forEach { url ->
-                    services.syncEngine.recordDeletionTombstone(
-                        com.luminaread.app.core.sync.SyncEntityTypes.SOURCE,
-                        url
-                    )
-                }
+                services.syncEngine.recordDeletionTombstonesBatch(
+                    com.luminaread.app.core.sync.SyncEntityTypes.SOURCE,
+                    urls
+                )
                 services.onlineBookService.deleteSourcesByUrls(urls)
             }
             _uiState.update { it.copy(selectedGroup = null, toastMessage = "已删除 ${urls.size} 个源") }
@@ -3147,9 +3179,14 @@ class SourceViewModel(
         val mediaType = _uiState.value.sourceMediaType
         val exactOnly = _uiState.value.exactMatchOnly
         val group = _uiState.value.searchSourceGroup
-        val enabledTotal = _uiState.value.sources.count {
+        val matchingCount = _uiState.value.sources.count {
             it.enabled && it.bookSourceType == mediaType &&
                 (group.isNullOrBlank() || it.bookSourceGroup?.contains(group, ignoreCase = true) == true)
+        }
+        val enabledTotal = if (group.isNullOrBlank()) {
+            matchingCount.coerceAtMost(OnlineBookService.MAX_SEARCH_SOURCES)
+        } else {
+            matchingCount
         }
         _uiState.update {
             it.copy(
