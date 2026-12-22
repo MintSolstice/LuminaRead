@@ -89,7 +89,7 @@ class AppServices(
     }
 
     val mainstreamBookstoreService: MainstreamBookstoreService by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        MainstreamBookstoreService(container.okHttpClient)
+        MainstreamBookstoreService(container.okHttpClient, mainstreamRankService)
     }
 
     // 严格懒加载：仅书源/在线书页面访问此属性

@@ -14,6 +14,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +44,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.AutoStories
@@ -61,6 +63,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -160,16 +163,17 @@ fun BookSourceScreen(
     val palette = LocalReaderPalette.current
     val context = LocalContext.current
 
-    BackHandler(enabled = state.selectedBookDetail != null || state.matchingRankBook != null) {
-        if (state.selectedBookDetail != null) {
-            viewModel.dismissBookDetail()
-        } else if (state.matchingRankBook != null) {
-            viewModel.dismissRankBookMatcher()
+    // 0=精选书城主屏, 1=搜书结果页, 2=书源管理页
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var mallScrolledDown by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = state.selectedBookDetail != null || state.matchingRankBook != null || selectedTab != 0) {
+        when {
+            state.selectedBookDetail != null -> viewModel.dismissBookDetail()
+            state.matchingRankBook != null -> viewModel.dismissRankBookMatcher()
+            selectedTab != 0 -> selectedTab = 0
         }
     }
-
-    // 0=发现推荐, 1=聚合搜书, 2=书源管理
-    var selectedTab by remember { mutableIntStateOf(0) }
     var showImportMenu by remember { mutableStateOf(false) }
     var showUrlDialog by remember { mutableStateOf(false) }
     var showJsonDialog by remember { mutableStateOf(false) }
@@ -210,121 +214,153 @@ fun BookSourceScreen(
                     .weight(1f)
                     .fillMaxHeight()
             ) {
-                // 顶栏
+                // 极简单行顶栏（瘦身：小说/漫画切换 + 管理入口 + 导入，释放 ~120dp 列表视野）
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = startPadding, end = endPadding, top = 16.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(start = startPadding, end = endPadding, top = 10.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (isComicMode) "在线漫画" else "在线书源",
-                            style = MaterialTheme.typography.headlineSmall.copy(fontFamily = FontFamily.Serif),
-                            color = palette.textPrimary
+                    if (selectedTab == 0) {
+                        GlassSegmentedControl(
+                            options = listOf(
+                                0 to "小说",
+                                2 to "漫画"
+                            ),
+                            selected = state.sourceMediaType,
+                            height = 34.dp,
+                            onSelect = {
+                                mallScrolledDown = false
+                                viewModel.setSourceMediaType(it)
+                            },
+                            modifier = Modifier.width(126.dp)
                         )
-                        Text(
-                            text = "${if (isComicMode) "漫画" else "小说"} · 已启用 $enabledCount / ${scopedSources.size}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = palette.textSecondary
-                        )
-                    }
-
-                    Box {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = palette.accent,
+                        Spacer(modifier = Modifier.weight(1f))
+                        Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { showImportMenu = true }
+                                .clip(RoundedCornerShape(50))
+                                .background(palette.surface.copy(alpha = if (palette.isDark) 0.55f else 0.78f))
+                                .border(0.65.dp, palette.divider, RoundedCornerShape(50))
+                                .clickable { selectedTab = 2 }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                val onAccent = ReaderThemes.contrastTextOn(palette.accent)
-                                Icon(Icons.Outlined.Add, null, tint = onAccent, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(if (isComicMode) "导入漫画源" else "导入书源", color = onAccent, style = MaterialTheme.typography.labelLarge)
-                            }
+                            Icon(
+                                imageVector = Icons.Outlined.Tune,
+                                contentDescription = "书源管理",
+                                tint = palette.textPrimary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "管理 · $enabledCount",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                color = palette.textPrimary
+                            )
                         }
-                        LuminaDropdownMenu(
-                            expanded = showImportMenu,
-                            onDismissRequest = { showImportMenu = false }
+                    } else {
+                        IconButton(
+                            onClick = { selectedTab = 0 },
+                            modifier = Modifier.size(34.dp)
                         ) {
-                            LuminaDropdownItem(
-                                text = "订阅 URL 导入",
-                                leadingIcon = Icons.Outlined.Link,
-                                onClick = {
-                                    showImportMenu = false
-                                    showUrlDialog = true
-                                }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                contentDescription = "返回书城",
+                                tint = palette.textPrimary
                             )
-                            LuminaDropdownItem(
-                                text = "本地 JSON 文件导入",
-                                leadingIcon = Icons.Outlined.FileOpen,
-                                onClick = {
-                                    showImportMenu = false
-                                    jsonFileLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                                }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (selectedTab == 1) {
+                                    if (isComicMode) "搜索漫画" else "搜索小说"
+                                } else {
+                                    "${if (isComicMode) "漫画" else "小说"}书源管理"
+                                },
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.textPrimary
                             )
-                            LuminaDropdownItem(
-                                text = "从剪贴板导入 JSON / URL",
-                                leadingIcon = Icons.Outlined.ContentPaste,
-                                onClick = {
-                                    showImportMenu = false
-                                    val cm = context.getSystemService(ClipboardManager::class.java)
-                                    val clip = cm?.primaryClip?.takeIf { it.itemCount > 0 }
-                                        ?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
-                                    if (clip.startsWith("http://") || clip.startsWith("https://")) {
-                                        viewModel.importSourcesFromUrl(clip)
-                                    } else if (clip.isNotBlank()) {
-                                        viewModel.importSourcesFromJson(clip)
-                                    } else {
-                                        showJsonDialog = true
-                                    }
-                                }
-                            )
-                            if (onOpenWebArticle != null) {
-                                HorizontalDivider(color = palette.divider.copy(alpha = 0.5f))
-                                LuminaDropdownItem(
-                                    text = "网址净化阅读（免书源）",
-                                    leadingIcon = Icons.Outlined.AutoStories,
-                                    onClick = {
-                                        showImportMenu = false
-                                        showWebArticleDialog = true
-                                    }
+                            if (selectedTab == 2) {
+                                Text(
+                                    text = "已启用 $enabledCount / ${scopedSources.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textSecondary
                                 )
                             }
                         }
                     }
-                }
 
-                // 小说 / 漫画 双频道切换 + Q 弹三段液态玻璃切换
-                GlassSegmentedControl(
-                    options = listOf(
-                        0 to "小说 ($novelCount)",
-                        2 to "漫画 ($comicCount)"
-                    ),
-                    selected = state.sourceMediaType,
-                    height = 36.dp,
-                    onSelect = { viewModel.setSourceMediaType(it) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = startPadding, end = endPadding, top = 2.dp, bottom = 4.dp)
-                )
-                GlassSegmentedControl(
-                    options = listOf(
-                        0 to "发现推荐",
-                        1 to if (isComicMode) "聚合搜漫" else "聚合搜书",
-                        2 to "管理 (${scopedSources.size})"
-                    ),
-                    selected = selectedTab,
-                    onSelect = { selectedTab = it },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = startPadding, end = endPadding, top = 2.dp, bottom = 6.dp)
-                )
+                    if (selectedTab != 1) {
+                        Box {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = palette.accent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { showImportMenu = true }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    val onAccent = ReaderThemes.contrastTextOn(palette.accent)
+                                    Icon(Icons.Outlined.Add, null, tint = onAccent, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(2.dp))
+                                    Text("导入", color = onAccent, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                            LuminaDropdownMenu(
+                                expanded = showImportMenu,
+                                onDismissRequest = { showImportMenu = false }
+                            ) {
+                                LuminaDropdownItem(
+                                    text = "订阅 URL 导入",
+                                    leadingIcon = Icons.Outlined.Link,
+                                    onClick = {
+                                        showImportMenu = false
+                                        showUrlDialog = true
+                                    }
+                                )
+                                LuminaDropdownItem(
+                                    text = "本地 JSON 文件导入",
+                                    leadingIcon = Icons.Outlined.FileOpen,
+                                    onClick = {
+                                        showImportMenu = false
+                                        jsonFileLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                    }
+                                )
+                                LuminaDropdownItem(
+                                    text = "从剪贴板导入 JSON / URL",
+                                    leadingIcon = Icons.Outlined.ContentPaste,
+                                    onClick = {
+                                        showImportMenu = false
+                                        val cm = context.getSystemService(ClipboardManager::class.java)
+                                        val clip = cm?.primaryClip?.takeIf { it.itemCount > 0 }
+                                            ?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                                        if (clip.startsWith("http://") || clip.startsWith("https://")) {
+                                            viewModel.importSourcesFromUrl(clip)
+                                        } else if (clip.isNotBlank()) {
+                                            viewModel.importSourcesFromJson(clip)
+                                        } else {
+                                            showJsonDialog = true
+                                        }
+                                    }
+                                )
+                                if (onOpenWebArticle != null) {
+                                    HorizontalDivider(color = palette.divider.copy(alpha = 0.5f))
+                                    LuminaDropdownItem(
+                                        text = "网址净化阅读（免书源）",
+                                        leadingIcon = Icons.Outlined.AutoStories,
+                                        onClick = {
+                                            showImportMenu = false
+                                            showWebArticleDialog = true
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
 
                 // 高速下载 EPUB 进度条横幅（支持一键取消）
                 AnimatedVisibility(visible = state.downloadState.isDownloading || state.downloadState.completedBookId != null) {
@@ -430,13 +466,10 @@ fun BookSourceScreen(
                         0 -> ExploreBooksTab(
                         isComicMode = isComicMode,
                         exploreFeedMode = state.exploreFeedMode,
-                        selectedRankPlatformId = state.selectedRankPlatformId,
-                        selectedRankBoardId = state.selectedRankBoardId,
-                        mainstreamRankBooks = state.mainstreamRankBooks,
-                        isLoadingMainstreamRank = state.isLoadingMainstreamRank,
-                        mainstreamRankError = state.mainstreamRankError,
+                        mallScrolledDown = mallScrolledDown,
                         selectedBookstorePlatformId = state.selectedBookstorePlatformId,
                         selectedBookstoreCategoryId = state.selectedBookstoreCategoryId,
+                        selectedBookstoreTabIsRank = state.selectedBookstoreTabIsRank,
                         selectedBookstoreRegionId = state.selectedBookstoreRegionId,
                         selectedBookstoreStatusId = state.selectedBookstoreStatusId,
                         selectedBookstoreSortId = state.selectedBookstoreSortId,
@@ -459,12 +492,19 @@ fun BookSourceScreen(
                         isExpanded = layout.isExpanded,
                         startPadding = startPadding,
                         endPadding = endPadding,
-                        onSetExploreFeedMode = viewModel::setExploreFeedMode,
-                        onSelectRankPlatform = viewModel::selectRankPlatform,
-                        onSelectRankSubBoard = viewModel::selectRankSubBoard,
-                        onRefreshMainstreamRank = viewModel::refreshMainstreamRank,
-                        onSelectBookstorePlatform = viewModel::selectBookstorePlatform,
-                        onSelectBookstoreCategory = viewModel::selectBookstoreCategory,
+                        onSetExploreFeedMode = {
+                            mallScrolledDown = false
+                            viewModel.setExploreFeedMode(it)
+                        },
+                        onMallScrolledDownChanged = { mallScrolledDown = it },
+                        onSelectBookstorePlatform = {
+                            mallScrolledDown = false
+                            viewModel.selectBookstorePlatform(it)
+                        },
+                        onSelectUnifiedMallTab = { tabId, isRank ->
+                            mallScrolledDown = false
+                            viewModel.selectUnifiedMallTab(tabId, isRank)
+                        },
                         onSelectBookstoreRegion = viewModel::selectBookstoreRegion,
                         onSelectBookstoreStatus = viewModel::selectBookstoreStatus,
                         onSelectBookstoreSort = viewModel::selectBookstoreSort,
@@ -473,9 +513,9 @@ fun BookSourceScreen(
                         onSelectRankBook = viewModel::openRankBookMatcher,
                         onKeywordChange = viewModel::setSearchKeyword,
                         onQuickSearch = {
+                            selectedTab = 1
                             if (state.searchKeyword.isNotBlank()) {
-                                selectedTab = 1
-                                viewModel.searchBooks()
+                                viewModel.searchMainstreamCatalog()
                             }
                         },
                         onSelectPrimaryGroup = viewModel::selectPrimaryGroup,
@@ -485,45 +525,111 @@ fun BookSourceScreen(
                         onGoManageSources = { selectedTab = 2 }
                     )
 
-                    1 -> SearchBooksTab(
-                        isComicMode = isComicMode,
-                        keyword = state.searchKeyword,
-                        searchSessionId = state.searchSessionId,
-                        isSearching = state.isSearching,
-                        results = state.searchResults,
-                        finishedSources = state.searchFinishedSources,
-                        totalSources = state.searchTotalSources,
-                        matchedSources = state.searchMatchedSources,
-                        enabledSourceCount = enabledCount,
-                        exactMatchOnly = state.exactMatchOnly,
-                        selectedSourceGroup = state.searchSourceGroup,
-                        availableGroups = remember(scopedSources, state.searchSourceGroup) {
-                            val freq = LinkedHashMap<String, Int>()
-                            for (src in scopedSources) {
-                                if (!src.enabled) continue
-                                splitSourceGroups(src.bookSourceGroup).forEach { g ->
-                                    freq[g] = (freq[g] ?: 0) + 1
+                    1 -> Column(modifier = Modifier.fillMaxSize()) {
+                        GlassSegmentedControl(
+                            options = listOf(
+                                0 to "大厂目录秒搜",
+                                1 to "我的书源直搜 ($enabledCount)"
+                            ),
+                            selected = state.metaSearchMode,
+                            onSelect = viewModel::setMetaSearchMode,
+                            height = 34.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = startPadding, end = endPadding, top = 2.dp, bottom = 6.dp)
+                        )
+
+                        if (state.metaSearchMode == 0) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = startPadding, end = endPadding, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                LuminaSingleLineSearchBar(
+                                    value = state.searchKeyword,
+                                    onValueChange = viewModel::setSearchKeyword,
+                                    placeholder = if (isComicMode) "搜漫画名或作者（大厂秒搜）..." else "搜书名或作者（大厂秒搜）...",
+                                    onSearchAction = viewModel::searchMainstreamCatalog,
+                                    height = 42.dp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Button(
+                                    onClick = viewModel::searchMainstreamCatalog,
+                                    enabled = state.searchKeyword.isNotBlank(),
+                                    shape = RoundedCornerShape(13.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                                    contentPadding = PaddingValues(horizontal = 14.dp),
+                                    modifier = Modifier.height(42.dp)
+                                ) {
+                                    Text(if (isComicMode) "搜漫" else "搜书", color = ReaderThemes.contrastTextOn(palette.accent))
                                 }
                             }
-                            val top = freq.entries.sortedByDescending { it.value }.take(MAX_VISIBLE_GROUP_PILLS).map { it.key }.toMutableList()
-                            val selected = state.searchSourceGroup
-                            if (!selected.isNullOrBlank() && selected !in top) {
-                                top.add(0, selected)
-                            }
-                            top
-                        },
-                        searchHistory = state.searchHistory,
-                        startPadding = startPadding,
-                        endPadding = endPadding,
-                        onKeywordChange = viewModel::setSearchKeyword,
-                        onSearch = viewModel::searchBooks,
-                        onStopSearch = viewModel::stopSearch,
-                        onToggleExactMatch = viewModel::setExactMatchOnly,
-                        onSelectSourceGroup = viewModel::setSearchSourceGroup,
-                        onClearHistory = viewModel::clearSearchHistory,
-                        onSelectBook = viewModel::openBookDetail,
-                        onGoManageSources = { selectedTab = 2 }
-                    )
+                            MainstreamMetaSearchPane(
+                                isComicMode = isComicMode,
+                                keyword = state.searchKeyword,
+                                isSearching = state.isMetaSearching,
+                                hasQueried = state.metaSearchHasQueried,
+                                results = state.metaSearchResults,
+                                searchHistory = state.searchHistory,
+                                enabledSourceCount = enabledCount,
+                                isExpanded = layout.isExpanded,
+                                startPadding = startPadding,
+                                endPadding = endPadding,
+                                onClickHistory = { term ->
+                                    viewModel.setSearchKeyword(term)
+                                    viewModel.searchMainstreamCatalog()
+                                },
+                                onClearHistory = viewModel::clearSearchHistory,
+                                onSelectMetaBook = viewModel::openRankBookMatcher,
+                                onFallbackDirectSourceSearch = {
+                                    viewModel.setMetaSearchMode(1)
+                                    viewModel.searchBooks()
+                                }
+                            )
+                        } else {
+                            SearchBooksTab(
+                                isComicMode = isComicMode,
+                                keyword = state.searchKeyword,
+                                searchSessionId = state.searchSessionId,
+                                isSearching = state.isSearching,
+                                results = state.searchResults,
+                                finishedSources = state.searchFinishedSources,
+                                totalSources = state.searchTotalSources,
+                                matchedSources = state.searchMatchedSources,
+                                enabledSourceCount = enabledCount,
+                                exactMatchOnly = state.exactMatchOnly,
+                                selectedSourceGroup = state.searchSourceGroup,
+                                availableGroups = remember(scopedSources, state.searchSourceGroup) {
+                                    val freq = LinkedHashMap<String, Int>()
+                                    for (src in scopedSources) {
+                                        if (!src.enabled) continue
+                                        splitSourceGroups(src.bookSourceGroup).forEach { g ->
+                                            freq[g] = (freq[g] ?: 0) + 1
+                                        }
+                                    }
+                                    val top = freq.entries.sortedByDescending { it.value }.take(MAX_VISIBLE_GROUP_PILLS).map { it.key }.toMutableList()
+                                    val selected = state.searchSourceGroup
+                                    if (!selected.isNullOrBlank() && selected !in top) {
+                                        top.add(0, selected)
+                                    }
+                                    top
+                                },
+                                searchHistory = state.searchHistory,
+                                startPadding = startPadding,
+                                endPadding = endPadding,
+                                onKeywordChange = viewModel::setSearchKeyword,
+                                onSearch = viewModel::searchBooks,
+                                onStopSearch = viewModel::stopSearch,
+                                onToggleExactMatch = viewModel::setExactMatchOnly,
+                                onSelectSourceGroup = viewModel::setSearchSourceGroup,
+                                onClearHistory = viewModel::clearSearchHistory,
+                                onSelectBook = viewModel::openBookDetail,
+                                onGoManageSources = { selectedTab = 2 }
+                            )
+                        }
+                    }
 
                     else -> ManageSourcesTab(
                         isComicMode = isComicMode,
@@ -612,6 +718,7 @@ fun BookSourceScreen(
                 viewModel.dismissRankBookMatcher()
                 viewModel.setSearchKeyword(title)
                 selectedTab = 1
+                viewModel.setMetaSearchMode(1)
                 viewModel.searchBooks()
             },
             onGoImportSources = {
@@ -853,13 +960,10 @@ fun BookSourceScreen(
 private fun ExploreBooksTab(
     isComicMode: Boolean,
     exploreFeedMode: Int,
-    selectedRankPlatformId: String,
-    selectedRankBoardId: String,
-    mainstreamRankBooks: List<MainstreamRankBook>,
-    isLoadingMainstreamRank: Boolean,
-    mainstreamRankError: String?,
+    mallScrolledDown: Boolean,
     selectedBookstorePlatformId: String,
     selectedBookstoreCategoryId: String,
+    selectedBookstoreTabIsRank: Boolean,
     selectedBookstoreRegionId: String,
     selectedBookstoreStatusId: String,
     selectedBookstoreSortId: String,
@@ -883,11 +987,9 @@ private fun ExploreBooksTab(
     startPadding: Dp,
     endPadding: Dp,
     onSetExploreFeedMode: (Int) -> Unit,
-    onSelectRankPlatform: (String) -> Unit,
-    onSelectRankSubBoard: (String) -> Unit,
-    onRefreshMainstreamRank: () -> Unit,
+    onMallScrolledDownChanged: (Boolean) -> Unit,
     onSelectBookstorePlatform: (String) -> Unit,
-    onSelectBookstoreCategory: (String) -> Unit,
+    onSelectUnifiedMallTab: (String, Boolean) -> Unit,
     onSelectBookstoreRegion: (String) -> Unit,
     onSelectBookstoreStatus: (String) -> Unit,
     onSelectBookstoreSort: (String) -> Unit,
@@ -946,73 +1048,55 @@ private fun ExploreBooksTab(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // 顶部单行快捷搜索栏（回车即跳「聚合搜书/搜漫」流式秒出）
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = startPadding, end = endPadding, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            LuminaSingleLineSearchBar(
-                value = keyword,
-                onValueChange = onKeywordChange,
-                placeholder = if (isComicMode) "搜漫画名或「漫名 作者」..." else "搜书名或「书名 作者」...",
-                onSearchAction = onQuickSearch,
-                modifier = Modifier.weight(1f)
-            )
-            Button(
-                onClick = onQuickSearch,
-                enabled = keyword.isNotBlank(),
-                shape = RoundedCornerShape(13.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                contentPadding = PaddingValues(horizontal = 14.dp),
-                modifier = Modifier.height(44.dp)
+        // 统一单行搜索栏：书城向下滑动时柔和自动收起，释放近 80% 屏幕视野；点搜索走大厂目录秒搜
+        AnimatedVisibility(visible = !mallScrolledDown || exploreFeedMode != 0) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = startPadding, end = endPadding, top = 2.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(if (isComicMode) "搜漫" else "搜书", color = ReaderThemes.contrastTextOn(palette.accent))
+                LuminaSingleLineSearchBar(
+                    value = keyword,
+                    onValueChange = onKeywordChange,
+                    placeholder = if (isComicMode) "搜漫画名或作者（大厂秒搜）..." else "搜书名或作者（大厂秒搜）...",
+                    onSearchAction = onQuickSearch,
+                    height = 42.dp,
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = onQuickSearch,
+                    shape = RoundedCornerShape(13.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                    contentPadding = PaddingValues(horizontal = 14.dp),
+                    modifier = Modifier.height(42.dp)
+                ) {
+                    Text(if (isComicMode) "搜漫" else "搜书", color = ReaderThemes.contrastTextOn(palette.accent))
+                }
             }
         }
 
-        // 发现源模式切换：主流热榜 | 全分类书库（无限分页） | 我的书源
+        // 精简双视角切换：精选书城（榜+全分类合一） | 我的书源
         GlassSegmentedControl(
             options = listOf(
-                0 to "主流热榜",
-                1 to "全分类书库",
-                2 to "我的书源"
+                0 to "精选书城",
+                1 to "我的书源"
             ),
             selected = exploreFeedMode,
             onSelect = onSetExploreFeedMode,
-            height = 36.dp,
+            height = 34.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = startPadding, end = endPadding, bottom = 6.dp)
+                .padding(start = startPadding, end = endPadding, bottom = 5.dp)
         )
 
         if (exploreFeedMode == 0) {
-            MainstreamRankPane(
-                isComicMode = isComicMode,
-                selectedPlatformId = selectedRankPlatformId,
-                selectedBoardId = selectedRankBoardId,
-                books = mainstreamRankBooks,
-                isLoading = isLoadingMainstreamRank,
-                errorMessage = mainstreamRankError,
-                isExpanded = isExpanded,
-                startPadding = startPadding,
-                endPadding = endPadding,
-                onSelectPlatform = onSelectRankPlatform,
-                onSelectSubBoard = onSelectRankSubBoard,
-                onRefresh = onRefreshMainstreamRank,
-                onSelectRankBook = onSelectRankBook,
-                onSwitchToMySources = { onSetExploreFeedMode(2) }
-            )
-            return
-        }
-
-        if (exploreFeedMode == 1) {
-            MainstreamBookstorePane(
+            UnifiedMallPane(
                 isComicMode = isComicMode,
                 selectedPlatformId = selectedBookstorePlatformId,
-                selectedCategoryId = selectedBookstoreCategoryId,
+                selectedTabId = selectedBookstoreCategoryId,
+                selectedTabIsRank = selectedBookstoreTabIsRank,
                 selectedRegionId = selectedBookstoreRegionId,
                 selectedStatusId = selectedBookstoreStatusId,
                 selectedSortId = selectedBookstoreSortId,
@@ -1026,14 +1110,15 @@ private fun ExploreBooksTab(
                 startPadding = startPadding,
                 endPadding = endPadding,
                 onSelectPlatform = onSelectBookstorePlatform,
-                onSelectCategory = onSelectBookstoreCategory,
+                onSelectTab = onSelectUnifiedMallTab,
                 onSelectRegion = onSelectBookstoreRegion,
                 onSelectStatus = onSelectBookstoreStatus,
                 onSelectSort = onSelectBookstoreSort,
                 onRefresh = onRefreshBookstore,
                 onLoadMore = onLoadMoreBookstore,
                 onSelectBook = onSelectRankBook,
-                onSwitchToMySources = { onSetExploreFeedMode(2) }
+                onSwitchToMySources = { onSetExploreFeedMode(1) },
+                onScrolledDownChanged = onMallScrolledDownChanged
             )
             return
         }

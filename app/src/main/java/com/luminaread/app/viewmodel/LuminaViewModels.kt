@@ -2844,16 +2844,17 @@ data class SourceUiState(
     val discoveredLinks: List<SniffedSourceLink> = emptyList(),
     val isImportingUrl: Boolean = false,
 
-    // 发现模式：0 = 主流热榜，1 = 全分类书库（无限分页），2 = 我的书源发现
+    // 发现模式：0 = 精选书城（大厂热榜 + 全分类无限书库合一），1 = 我的书源
     val exploreFeedMode: Int = 0,
     val selectedRankPlatformId: String = MainstreamRankService.PLATFORM_QIDIAN,
     val selectedRankBoardId: String = "hotsales",
     val mainstreamRankBooks: List<MainstreamRankBook> = emptyList(),
     val isLoadingMainstreamRank: Boolean = false,
     val mainstreamRankError: String? = null,
-    // 全分类无限分页书库状态（小说：微信读书/纵横网文；漫画：快看/腾讯动漫）
-    val selectedBookstorePlatformId: String = MainstreamBookstoreService.STORE_WEREAD,
-    val selectedBookstoreCategoryId: String = "1900000",
+    // 统一大厂书城状态（热榜 + 全分类无限分页合一）
+    val selectedBookstorePlatformId: String = MainstreamBookstoreService.MALL_WEREAD,
+    val selectedBookstoreCategoryId: String = "general_novel_rising",
+    val selectedBookstoreTabIsRank: Boolean = true,
     val selectedBookstoreRegionId: String = "",
     val selectedBookstoreStatusId: String = "",
     val selectedBookstoreSortId: String = "",
@@ -2863,7 +2864,12 @@ data class SourceUiState(
     val isLoadingBookstore: Boolean = false,
     val isLoadingMoreBookstore: Boolean = false,
     val bookstoreError: String? = null,
-    // 主流榜单 / 全分类书库作品点击后的流式三维对齐 & 真可看验货状态
+    // 大厂目录并发秒搜状态（0 = 大厂目录秒搜，1 = 我的书源直搜）
+    val metaSearchMode: Int = 0,
+    val metaSearchResults: List<MainstreamRankBook> = emptyList(),
+    val isMetaSearching: Boolean = false,
+    val metaSearchHasQueried: Boolean = false,
+    // 主流榜单 / 书城 / 大厂搜索作品点击后的流式三维对齐 & 真可看验货状态
     val matchingRankBook: MainstreamRankBook? = null,
     val rankMatchSnapshot: VerifiedSourceMatchSnapshot? = null,
     val isMatchingRankBook: Boolean = false,
@@ -2898,6 +2904,7 @@ class SourceViewModel(
     private var exploreJob: Job? = null
     private var rankJob: Job? = null
     private var bookstoreJob: Job? = null
+    private var metaSearchJob: Job? = null
     private var rankMatchJob: Job? = null
     private var detailJob: Job? = null
     private var batchTestJob: Job? = null
@@ -2906,9 +2913,15 @@ class SourceViewModel(
     private var didAutoLoadExplore = false
 
     init {
-        loadMainstreamRank(
-            platformId = MainstreamRankService.PLATFORM_QIDIAN,
-            boardId = "hotsales",
+        val initStore = services.mainstreamBookstoreService.defaultPlatform(0)
+        val initTab = initStore.allTabs.first()
+        loadBookstoreFirstPage(
+            platformId = initStore.id,
+            tabId = initTab.id,
+            isRank = initTab.isRank,
+            regionId = initStore.regions.firstOrNull()?.id.orEmpty(),
+            statusId = initStore.statuses.firstOrNull()?.id.orEmpty(),
+            sortId = initStore.sorts.firstOrNull()?.id.orEmpty(),
             forceRefresh = false
         )
         viewModelScope.launch {
@@ -3521,12 +3534,11 @@ class SourceViewModel(
         searchJob?.cancel()
         rankJob?.cancel()
         bookstoreJob?.cancel()
+        metaSearchJob?.cancel()
         rankMatchJob?.cancel()
         detailJob?.cancel()
-        val defaultPlatform = services.mainstreamRankService.platformsForMedia(mediaType).first()
-        val defaultBoard = defaultPlatform.subBoards.first()
         val defaultStore = services.mainstreamBookstoreService.defaultPlatform(mediaType)
-        val defaultStoreCat = defaultStore.categories.first().id
+        val defaultTab = defaultStore.allTabs.first()
         val defaultStoreRegion = defaultStore.regions.firstOrNull()?.id.orEmpty()
         val defaultStoreStatus = defaultStore.statuses.firstOrNull()?.id.orEmpty()
         val defaultStoreSort = defaultStore.sorts.firstOrNull()?.id.orEmpty()
@@ -3537,12 +3549,9 @@ class SourceViewModel(
                 manageSearchQuery = "",
                 searchSourceGroup = null,
                 failedSourceUrls = emptySet(),
-                selectedRankPlatformId = defaultPlatform.id,
-                selectedRankBoardId = defaultBoard.id,
-                mainstreamRankBooks = emptyList(),
-                mainstreamRankError = null,
                 selectedBookstorePlatformId = defaultStore.id,
-                selectedBookstoreCategoryId = defaultStoreCat,
+                selectedBookstoreCategoryId = defaultTab.id,
+                selectedBookstoreTabIsRank = defaultTab.isRank,
                 selectedBookstoreRegionId = defaultStoreRegion,
                 selectedBookstoreStatusId = defaultStoreStatus,
                 selectedBookstoreSortId = defaultStoreSort,
@@ -3552,6 +3561,9 @@ class SourceViewModel(
                 isLoadingBookstore = false,
                 isLoadingMoreBookstore = false,
                 bookstoreError = null,
+                metaSearchResults = emptyList(),
+                isMetaSearching = false,
+                metaSearchHasQueried = false,
                 matchingRankBook = null,
                 rankMatchSnapshot = null,
                 isMatchingRankBook = false,
@@ -3568,17 +3580,18 @@ class SourceViewModel(
                 selectedBookDetail = null
             )
         }
-        when (_uiState.value.exploreFeedMode) {
-            0 -> loadMainstreamRank(defaultPlatform.id, defaultBoard.id, forceRefresh = false)
-            1 -> loadBookstoreFirstPage(
+        if (_uiState.value.exploreFeedMode == 0) {
+            loadBookstoreFirstPage(
                 platformId = defaultStore.id,
-                categoryId = defaultStoreCat,
+                tabId = defaultTab.id,
+                isRank = defaultTab.isRank,
                 regionId = defaultStoreRegion,
                 statusId = defaultStoreStatus,
                 sortId = defaultStoreSort,
                 forceRefresh = false
             )
-            else -> loadExploreFeed(forceRefresh = true, page = 1)
+        } else {
+            loadExploreFeed(forceRefresh = true, page = 1)
         }
     }
 
@@ -3586,22 +3599,61 @@ class SourceViewModel(
         if (_uiState.value.exploreFeedMode == mode) return
         _uiState.update { it.copy(exploreFeedMode = mode) }
         when (mode) {
-            0 -> if (_uiState.value.mainstreamRankBooks.isEmpty()) {
-                loadMainstreamRank(_uiState.value.selectedRankPlatformId, _uiState.value.selectedRankBoardId, forceRefresh = false)
-            }
-            1 -> if (_uiState.value.bookstoreBooks.isEmpty()) {
+            0 -> if (_uiState.value.bookstoreBooks.isEmpty()) {
                 val st = _uiState.value
                 loadBookstoreFirstPage(
                     platformId = st.selectedBookstorePlatformId,
-                    categoryId = st.selectedBookstoreCategoryId,
+                    tabId = st.selectedBookstoreCategoryId,
+                    isRank = st.selectedBookstoreTabIsRank,
                     regionId = st.selectedBookstoreRegionId,
                     statusId = st.selectedBookstoreStatusId,
                     sortId = st.selectedBookstoreSortId,
                     forceRefresh = false
                 )
             }
-            2 -> if (_uiState.value.exploreBooks.isEmpty()) {
+            1 -> if (_uiState.value.exploreBooks.isEmpty()) {
                 loadExploreFeed(forceRefresh = false, page = 1)
+            }
+        }
+    }
+
+    fun setMetaSearchMode(mode: Int) {
+        if (_uiState.value.metaSearchMode == mode) return
+        _uiState.update { it.copy(metaSearchMode = mode) }
+        val kw = _uiState.value.searchKeyword.trim()
+        if (kw.isNotEmpty()) {
+            if (mode == 0 && _uiState.value.metaSearchResults.isEmpty() && !_uiState.value.isMetaSearching) {
+                searchMainstreamCatalog()
+            } else if (mode == 1 && _uiState.value.searchResults.isEmpty() && !_uiState.value.isSearching) {
+                searchBooks()
+            }
+        }
+    }
+
+    fun searchMainstreamCatalog() {
+        val kw = _uiState.value.searchKeyword.trim()
+        if (kw.isEmpty()) return
+        metaSearchJob?.cancel()
+        val mediaType = _uiState.value.sourceMediaType
+        val newHistory = (listOf(kw) + _uiState.value.searchHistory.filterNot { it == kw }).take(12)
+        _uiState.update {
+            it.copy(
+                metaSearchMode = 0,
+                isMetaSearching = true,
+                metaSearchHasQueried = true,
+                metaSearchResults = emptyList(),
+                searchHistory = newHistory
+            )
+        }
+        metaSearchJob = viewModelScope.launch {
+            val results = services.mainstreamBookstoreService.searchMainstreamCatalog(kw, mediaType)
+            _uiState.update { cur ->
+                if (cur.searchKeyword.trim() == kw && cur.sourceMediaType == mediaType) {
+                    cur.copy(
+                        isMetaSearching = false,
+                        metaSearchResults = results
+                    )
+                } else cur
             }
         }
     }
@@ -3609,19 +3661,20 @@ class SourceViewModel(
     fun selectBookstorePlatform(platformId: String) {
         val platforms = services.mainstreamBookstoreService.platformsForMedia(_uiState.value.sourceMediaType)
         val platform = platforms.firstOrNull { it.id == platformId } ?: return
-        val catId = platform.categories.first().id
+        val firstTab = platform.allTabs.firstOrNull() ?: return
         val regionId = platform.regions.firstOrNull()?.id.orEmpty()
         val statusId = platform.statuses.firstOrNull()?.id.orEmpty()
         val sortId = platform.sorts.firstOrNull()?.id.orEmpty()
-        loadBookstoreFirstPage(platform.id, catId, regionId, statusId, sortId, forceRefresh = false)
+        loadBookstoreFirstPage(platform.id, firstTab.id, firstTab.isRank, regionId, statusId, sortId, forceRefresh = false)
     }
 
-    fun selectBookstoreCategory(categoryId: String) {
+    fun selectUnifiedMallTab(tabId: String, isRank: Boolean) {
         val st = _uiState.value
-        if (st.selectedBookstoreCategoryId == categoryId && st.bookstoreBooks.isNotEmpty()) return
+        if (st.selectedBookstoreCategoryId == tabId && st.selectedBookstoreTabIsRank == isRank && st.bookstoreBooks.isNotEmpty()) return
         loadBookstoreFirstPage(
             platformId = st.selectedBookstorePlatformId,
-            categoryId = categoryId,
+            tabId = tabId,
+            isRank = isRank,
             regionId = st.selectedBookstoreRegionId,
             statusId = st.selectedBookstoreStatusId,
             sortId = st.selectedBookstoreSortId,
@@ -3634,7 +3687,8 @@ class SourceViewModel(
         if (st.selectedBookstoreRegionId == regionId && st.bookstoreBooks.isNotEmpty()) return
         loadBookstoreFirstPage(
             platformId = st.selectedBookstorePlatformId,
-            categoryId = st.selectedBookstoreCategoryId,
+            tabId = st.selectedBookstoreCategoryId,
+            isRank = st.selectedBookstoreTabIsRank,
             regionId = regionId,
             statusId = st.selectedBookstoreStatusId,
             sortId = st.selectedBookstoreSortId,
@@ -3647,7 +3701,8 @@ class SourceViewModel(
         if (st.selectedBookstoreStatusId == statusId && st.bookstoreBooks.isNotEmpty()) return
         loadBookstoreFirstPage(
             platformId = st.selectedBookstorePlatformId,
-            categoryId = st.selectedBookstoreCategoryId,
+            tabId = st.selectedBookstoreCategoryId,
+            isRank = st.selectedBookstoreTabIsRank,
             regionId = st.selectedBookstoreRegionId,
             statusId = statusId,
             sortId = st.selectedBookstoreSortId,
@@ -3660,7 +3715,8 @@ class SourceViewModel(
         if (st.selectedBookstoreSortId == sortId && st.bookstoreBooks.isNotEmpty()) return
         loadBookstoreFirstPage(
             platformId = st.selectedBookstorePlatformId,
-            categoryId = st.selectedBookstoreCategoryId,
+            tabId = st.selectedBookstoreCategoryId,
+            isRank = st.selectedBookstoreTabIsRank,
             regionId = st.selectedBookstoreRegionId,
             statusId = st.selectedBookstoreStatusId,
             sortId = sortId,
@@ -3672,7 +3728,8 @@ class SourceViewModel(
         val st = _uiState.value
         loadBookstoreFirstPage(
             platformId = st.selectedBookstorePlatformId,
-            categoryId = st.selectedBookstoreCategoryId,
+            tabId = st.selectedBookstoreCategoryId,
+            isRank = st.selectedBookstoreTabIsRank,
             regionId = st.selectedBookstoreRegionId,
             statusId = st.selectedBookstoreStatusId,
             sortId = st.selectedBookstoreSortId,
@@ -3682,7 +3739,8 @@ class SourceViewModel(
 
     private fun loadBookstoreFirstPage(
         platformId: String,
-        categoryId: String,
+        tabId: String,
+        isRank: Boolean,
         regionId: String,
         statusId: String,
         sortId: String,
@@ -3692,7 +3750,8 @@ class SourceViewModel(
         _uiState.update {
             it.copy(
                 selectedBookstorePlatformId = platformId,
-                selectedBookstoreCategoryId = categoryId,
+                selectedBookstoreCategoryId = tabId,
+                selectedBookstoreTabIsRank = isRank,
                 selectedBookstoreRegionId = regionId,
                 selectedBookstoreStatusId = statusId,
                 selectedBookstoreSortId = sortId,
@@ -3705,9 +3764,10 @@ class SourceViewModel(
             )
         }
         bookstoreJob = viewModelScope.launch {
-            val res = services.mainstreamBookstoreService.fetchCategoryPage(
+            val res = services.mainstreamBookstoreService.fetchUnifiedTabPage(
                 platformId = platformId,
-                categoryId = categoryId,
+                tabId = tabId,
+                isRank = isRank,
                 regionId = regionId,
                 statusId = statusId,
                 sortId = sortId,
@@ -3717,7 +3777,8 @@ class SourceViewModel(
             res.onSuccess { pageResult ->
                 _uiState.update { st ->
                     if (st.selectedBookstorePlatformId == platformId &&
-                        st.selectedBookstoreCategoryId == categoryId &&
+                        st.selectedBookstoreCategoryId == tabId &&
+                        st.selectedBookstoreTabIsRank == isRank &&
                         st.selectedBookstoreRegionId == regionId &&
                         st.selectedBookstoreStatusId == statusId &&
                         st.selectedBookstoreSortId == sortId
@@ -3734,11 +3795,11 @@ class SourceViewModel(
             }.onFailure { err ->
                 _uiState.update { st ->
                     if (st.selectedBookstorePlatformId == platformId &&
-                        st.selectedBookstoreCategoryId == categoryId
+                        st.selectedBookstoreCategoryId == tabId
                     ) {
                         st.copy(
                             isLoadingBookstore = false,
-                            bookstoreError = err.message ?: "书库加载失败，请重试"
+                            bookstoreError = err.message ?: "书城加载失败，请重试"
                         )
                     } else st
                 }
@@ -3748,18 +3809,19 @@ class SourceViewModel(
 
     fun loadMoreBookstorePage() {
         val st = _uiState.value
-        if (st.isLoadingBookstore || st.isLoadingMoreBookstore || !st.bookstoreHasMore) return
+        if (st.selectedBookstoreTabIsRank || st.isLoadingBookstore || st.isLoadingMoreBookstore || !st.bookstoreHasMore) return
         val nextPage = st.bookstorePage + 1
         val platformId = st.selectedBookstorePlatformId
-        val categoryId = st.selectedBookstoreCategoryId
+        val tabId = st.selectedBookstoreCategoryId
         val regionId = st.selectedBookstoreRegionId
         val statusId = st.selectedBookstoreStatusId
         val sortId = st.selectedBookstoreSortId
         _uiState.update { it.copy(isLoadingMoreBookstore = true) }
         bookstoreJob = viewModelScope.launch {
-            val res = services.mainstreamBookstoreService.fetchCategoryPage(
+            val res = services.mainstreamBookstoreService.fetchUnifiedTabPage(
                 platformId = platformId,
-                categoryId = categoryId,
+                tabId = tabId,
+                isRank = false,
                 regionId = regionId,
                 statusId = statusId,
                 sortId = sortId,
@@ -3769,7 +3831,8 @@ class SourceViewModel(
             res.onSuccess { pageResult ->
                 _uiState.update { cur ->
                     if (cur.selectedBookstorePlatformId == platformId &&
-                        cur.selectedBookstoreCategoryId == categoryId &&
+                        cur.selectedBookstoreCategoryId == tabId &&
+                        !cur.selectedBookstoreTabIsRank &&
                         cur.selectedBookstoreRegionId == regionId &&
                         cur.selectedBookstoreStatusId == statusId &&
                         cur.selectedBookstoreSortId == sortId

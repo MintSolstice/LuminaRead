@@ -298,4 +298,55 @@ class MainstreamRankAndSearchTest {
         assertEquals("玄幻 · 战斗", qq.books[0].category)
         assertEquals("更新至845话", qq.books[0].badge)
     }
+
+    @Test
+    fun `Expanded mainstream platforms and concurrent meta-search dedup work accurately`() {
+        val jjwxcJson = """
+            [{"channelName":"VIP强推","data":[{"novelName":"乱浮生","authorName":"柿橙","cover":"https://img/1.jpg","novelIntroShort":"破镜重圆","novelSizeformat":"32万字"}]}]
+        """.trimIndent()
+        val jj = MainstreamRankService.parseJjwxcFullPageJson(jjwxcJson, targetBlockIndex = 0)
+        assertEquals(1, jj.size)
+        assertEquals("乱浮生", jj[0].title)
+        assertEquals("柿橙", jj[0].author)
+
+        val sfRank = """
+            <ul><li class="bd_PHB_li1">月票榜</li><li class="bd_PHB_list"><span>1</span><span><a href="/Novel/1/">黑道公主</a></span>999</li></ul>
+        """.trimIndent()
+        assertEquals("黑道公主", MainstreamRankService.parseSfacgRankHtml(sfRank)[0].title)
+
+        val zhSearch = """
+            {"code":0,"data":{"datas":{"list":[{"name":"<font color=\"RED\">剑来</font>","authorName":"烽火戏诸侯","coverUrl":"/cover/a.jpg","catePName":"武侠仙侠","description":"陈平安","serialStatus":1}]}}}
+        """.trimIndent()
+        val zhs = MainstreamBookstoreService.parseZonghengSearchJson(zhSearch)
+        assertEquals(1, zhs.size)
+        assertEquals("剑来", zhs[0].title)
+        assertEquals("https://static.zongheng.com/upload/s_image/cover/a.jpg", zhs[0].coverUrl)
+
+        val mkzFilter = """
+            {"data":{"list":[{"title":"妖神记","author_title":"踏雪动漫","cover":"http://oss.mkzcdn.com/1.jpg","feature":"妖灵之书","chapter_title":"第542话","finish":"1"}]}}
+        """.trimIndent()
+        val mkz = MainstreamBookstoreService.parseMkzhanFilterJson(mkzFilter, page = 1)
+        assertEquals(1, mkz.books.size)
+        assertEquals("妖神记", mkz.books[0].title)
+        assertEquals("https://oss.mkzcdn.com/1.jpg", mkz.books[0].coverUrl)
+
+        val dmTop = """
+            <ul><li><img src="https://cdn.dongmanmanhua.cn/1.jpg"/><p class="genre">恋爱</p><p class="subj">地堡的白昼</p><p class="author">Lee</p><p class="summary">悬疑故事</p></li></ul>
+        """.trimIndent()
+        val dm = MainstreamRankService.parseDongmanTopHtml(dmTop)
+        assertEquals(1, dm.size)
+        assertEquals("地堡的白昼", dm[0].title)
+
+        val merged = MainstreamBookstoreService.mergeAndRankMetaSearchResults(
+            keyword = "剑来",
+            items = listOf(
+                MainstreamRankBook(1, "剑来外传", "其他作者", null, null, null, null, "p1", "源1", 0),
+                MainstreamRankBook(2, "剑来", "烽火戏诸侯", null, null, null, null, "p1", "源1", 0),
+                MainstreamRankBook(1, "剑来", "烽火戏诸侯", "https://img/hd.jpg", "大千世界", "仙侠", null, "p2", "微信读书", 0)
+            )
+        )
+        assertEquals(2, merged.size)
+        assertEquals("剑来", merged[0].title)
+        assertEquals("https://img/hd.jpg", merged[0].coverUrl)
+    }
 }

@@ -98,9 +98,12 @@ class MainstreamRankService(
                 PLATFORM_QIMAO -> fetchQimaoRank(boardId)
                 PLATFORM_ZONGHENG -> fetchZonghengRank(boardId)
                 PLATFORM_WEREAD -> fetchWeReadRank(boardId)
+                PLATFORM_JJWXC -> fetchJjwxcRank(boardId)
+                PLATFORM_SFACG -> fetchSfacgRank(boardId)
                 PLATFORM_BILICOMIC -> fetchBiliComicRank(boardId)
                 PLATFORM_KUAIKAN -> fetchKuaikanRank(boardId)
                 PLATFORM_QQCOMIC -> fetchQqComicRank(boardId)
+                PLATFORM_DONGMAN -> fetchDongmanRank(boardId)
                 else -> emptyList()
             }
             if (books.isEmpty()) {
@@ -267,15 +270,42 @@ class MainstreamRankService(
         return parseQqComicMobileHtml(html)
     }
 
+    private fun fetchJjwxcRank(boardId: String): List<MainstreamRankBook> {
+        // boardId 格式："yq:0"（言情第0个有效榜）/ "yq:1" / "nocp:0" / "bh:0"
+        val parts = boardId.split(":")
+        val channel = parts.getOrNull(0)?.takeIf { it in setOf("yq", "nocp", "bh") } ?: "yq"
+        val blockIndex = parts.getOrNull(1)?.toIntOrNull() ?: 0
+        val jsonText = fetchGet(
+            url = "https://app-cdn.jjwxc.net/bookstore/getFullPage?channel=$channel&version=3",
+            mobileUa = true,
+            acceptJson = true
+        )
+        return parseJjwxcFullPageJson(jsonText, blockIndex)
+    }
+
+    private fun fetchSfacgRank(boardId: String): List<MainstreamRankBook> {
+        val html = fetchGet("https://book.sfacg.com/rank/", mobileUa = false, referer = "https://book.sfacg.com/")
+        val boardIdx = boardId.toIntOrNull() ?: 0
+        return parseSfacgRankHtml(html, boardIdx)
+    }
+
+    private fun fetchDongmanRank(boardId: String): List<MainstreamRankBook> {
+        val html = fetchGet("https://www.dongmanmanhua.cn/top", mobileUa = false, referer = "https://www.dongmanmanhua.cn/")
+        return parseDongmanTopHtml(html)
+    }
+
     companion object {
         const val PLATFORM_QIDIAN = "qidian"
         const val PLATFORM_QIMAO = "qimao"
         const val PLATFORM_ZONGHENG = "zongheng"
         const val PLATFORM_WEREAD = "weread"
+        const val PLATFORM_JJWXC = "jjwxc"
+        const val PLATFORM_SFACG = "sfacg"
 
         const val PLATFORM_BILICOMIC = "bilicomic"
         const val PLATFORM_KUAIKAN = "kuaikan"
         const val PLATFORM_QQCOMIC = "qqcomic"
+        const val PLATFORM_DONGMAN = "dongman"
 
         private const val CACHE_TTL_MS = 30 * 60 * 1000L
         private const val UA_MOBILE =
@@ -335,6 +365,28 @@ class MainstreamRankService(
                     MainstreamRankSubBoard("girl_over", "女频完结", PLATFORM_QIMAO, 0),
                     MainstreamRankSubBoard("boy_update", "热门连载", PLATFORM_QIMAO, 0)
                 )
+            ),
+            MainstreamRankPlatform(
+                id = PLATFORM_JJWXC,
+                name = "晋江",
+                mediaType = 0,
+                subBoards = listOf(
+                    MainstreamRankSubBoard("yq:1", "言情强推", PLATFORM_JJWXC, 0),
+                    MainstreamRankSubBoard("yq:2", "封面推荐", PLATFORM_JJWXC, 0),
+                    MainstreamRankSubBoard("yq:4", "言情馆藏", PLATFORM_JJWXC, 0),
+                    MainstreamRankSubBoard("nocp:1", "无CP佳作", PLATFORM_JJWXC, 0),
+                    MainstreamRankSubBoard("bh:1", "百合佳作", PLATFORM_JJWXC, 0)
+                )
+            ),
+            MainstreamRankPlatform(
+                id = PLATFORM_SFACG,
+                name = "菠萝包",
+                mediaType = 0,
+                subBoards = listOf(
+                    MainstreamRankSubBoard("0", "月票总榜", PLATFORM_SFACG, 0),
+                    MainstreamRankSubBoard("1", "点击热榜", PLATFORM_SFACG, 0),
+                    MainstreamRankSubBoard("2", "新书热榜", PLATFORM_SFACG, 0)
+                )
             )
         )
 
@@ -377,6 +429,14 @@ class MainstreamRankService(
                     MainstreamRankSubBoard("changxiao", "畅销榜", PLATFORM_QQCOMIC, 2),
                     MainstreamRankSubBoard("zhenxiang", "人气热推", PLATFORM_QQCOMIC, 2),
                     MainstreamRankSubBoard("xinzuo", "新作榜", PLATFORM_QQCOMIC, 2)
+                )
+            ),
+            MainstreamRankPlatform(
+                id = PLATFORM_DONGMAN,
+                name = "咚漫",
+                mediaType = 2,
+                subBoards = listOf(
+                    MainstreamRankSubBoard("top", "人气总榜", PLATFORM_DONGMAN, 2)
                 )
             )
         )
@@ -856,6 +916,114 @@ class MainstreamRankService(
                         mediaType = 2
                     )
                 )
+            }
+            return out
+        }
+
+        internal fun parseJjwxcFullPageJson(jsonText: String, targetBlockIndex: Int = 1): List<MainstreamRankBook> {
+            val arr = runCatching { json.parseToJsonElement(jsonText) as? JsonArray }.getOrNull() ?: return emptyList()
+            val validBlocks = arr.mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                val data = obj["data"] as? JsonArray ?: return@mapNotNull null
+                val books = data.mapNotNull { it as? JsonObject }
+                    .filter { !(it["novelName"] ?: it["novelname"])?.let { p -> (p as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull }.isNullOrBlank() }
+                if (books.isEmpty()) null else Pair(obj, books)
+            }
+            if (validBlocks.isEmpty()) return emptyList()
+            val chosen = validBlocks.getOrNull(targetBlockIndex) ?: validBlocks.first()
+            val boardLabel = (chosen.first["channelName"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim()
+            val out = ArrayList<MainstreamRankBook>(chosen.second.size)
+            val seen = HashSet<String>()
+            chosen.second.forEach { item ->
+                val title = ((item["novelName"] ?: item["novelname"]) as? kotlinx.serialization.json.JsonPrimitive)
+                    ?.contentOrNull?.trim().orEmpty()
+                if (title.isBlank() || !seen.add(title)) return@forEach
+                val author = ((item["authorName"] ?: item["authorname"]) as? kotlinx.serialization.json.JsonPrimitive)
+                    ?.contentOrNull?.trim().orEmpty()
+                val rawCover = (item["cover"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                    ?: (item["localImg"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                val intro = ((item["novelIntroShort"] ?: item["novelIntro"]) as? kotlinx.serialization.json.JsonPrimitive)
+                    ?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                val tags = ((item["tags"] ?: item["novelClass"]) as? kotlinx.serialization.json.JsonPrimitive)
+                    ?.contentOrNull?.trim()?.split(' ', ',')?.filter { it.isNotBlank() }?.take(2)?.joinToString(" · ")
+                    ?.takeIf { it.isNotBlank() }
+                val words = (item["novelSizeformat"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                out.add(
+                    MainstreamRankBook(
+                        rank = out.size + 1,
+                        title = title,
+                        author = author,
+                        coverUrl = normalizeCoverUrl(rawCover),
+                        intro = intro,
+                        category = tags ?: boardLabel,
+                        badge = words,
+                        platformId = PLATFORM_JJWXC,
+                        platformName = "晋江",
+                        mediaType = 0
+                    )
+                )
+            }
+            return out
+        }
+
+        internal fun parseSfacgRankHtml(html: String, boardIndex: Int = 0): List<MainstreamRankBook> {
+            val doc = Jsoup.parse(html, "https://book.sfacg.com/")
+            val lists = doc.select("ul:has(li.bd_PHB_list)")
+            val targetUl = lists.getOrNull(boardIndex) ?: lists.firstOrNull() ?: return emptyList()
+            val out = ArrayList<MainstreamRankBook>()
+            val seen = HashSet<String>()
+            for (li in targetUl.select("li.bd_PHB_list")) {
+                val link = li.selectFirst("a[href*=/Novel/]") ?: continue
+                val title = link.text().trim()
+                if (title.isBlank() || !seen.add(title)) continue
+                out.add(
+                    MainstreamRankBook(
+                        rank = out.size + 1,
+                        title = title,
+                        author = "",
+                        coverUrl = null,
+                        intro = null,
+                        category = "轻小说",
+                        badge = null,
+                        platformId = PLATFORM_SFACG,
+                        platformName = "菠萝包",
+                        mediaType = 0
+                    )
+                )
+                if (out.size >= 30) break
+            }
+            return out
+        }
+
+        internal fun parseDongmanTopHtml(html: String): List<MainstreamRankBook> {
+            val doc = Jsoup.parse(html, "https://www.dongmanmanhua.cn/")
+            val out = ArrayList<MainstreamRankBook>()
+            val seen = HashSet<String>()
+            for (li in doc.select("li:has(p.subj)")) {
+                val title = li.selectFirst("p.subj")?.text()?.trim().orEmpty()
+                if (title.isBlank() || !seen.add(title)) continue
+                val author = li.selectFirst("p.author")?.text()?.trim().orEmpty()
+                val genre = li.selectFirst("p.genre, span.genre")?.text()?.trim()?.takeIf { it.isNotBlank() }
+                val intro = li.selectFirst("p.summary")?.text()?.trim()?.takeIf { it.isNotBlank() }
+                val img = li.selectFirst("img")
+                val rawCover = img?.attr("data-url")?.takeIf { it.isNotBlank() }
+                    ?: img?.attr("src")?.takeIf { it.startsWith("http") || it.startsWith("//") }
+                out.add(
+                    MainstreamRankBook(
+                        rank = out.size + 1,
+                        title = title,
+                        author = author,
+                        coverUrl = normalizeCoverUrl(rawCover),
+                        intro = intro,
+                        category = genre,
+                        badge = null,
+                        platformId = PLATFORM_DONGMAN,
+                        platformName = "咚漫",
+                        mediaType = 2
+                    )
+                )
+                if (out.size >= 40) break
             }
             return out
         }

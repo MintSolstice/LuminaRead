@@ -78,11 +78,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.luminaread.app.core.model.OnlineBookDetail
-import com.luminaread.app.core.source.BookstorePlatform
+import com.luminaread.app.core.source.BookstoreFilterOption
 import com.luminaread.app.core.source.MainstreamBookstoreService
 import com.luminaread.app.core.source.MainstreamRankBook
 import com.luminaread.app.core.source.MainstreamRankPlatform
 import com.luminaread.app.core.source.MainstreamRankService
+import com.luminaread.app.core.source.UnifiedMallPlatform
 import com.luminaread.app.core.source.VerifiedSourceCandidate
 import com.luminaread.app.core.source.VerifiedSourceMatchSnapshot
 import com.luminaread.app.core.source.VerifiedSourceStatus
@@ -92,6 +93,8 @@ import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
 import com.luminaread.app.ui.glass.LocalLuminaBackdrop
 import com.luminaread.app.ui.glass.LocalLuminaHazeState
+import com.luminaread.app.ui.glass.LuminaDropdownItem
+import com.luminaread.app.ui.glass.LuminaDropdownMenu
 import com.luminaread.app.ui.glass.luminaPressable
 import com.luminaread.app.ui.theme.LocalReaderPalette
 import com.luminaread.app.ui.theme.ReaderThemes
@@ -874,17 +877,84 @@ private fun VerifiedSourceRow(
 }
 
 /**
- * 大厂全分类无限分页书库视图（小说：微信读书全量 28 类 + 纵横网文 20 类；漫画：快看 23 类 + 腾讯动漫 23 类）：
- * - 支持横向滚动 + 一键流式矩阵展开全部细分分类；
- * - 支持地区 / 连载完结 / 热门最新多维筛选；
- * - 列表滚近底部自动触发下一页无限加载；点击任意作品直通流式三维对齐 & 真可看验货找源弹窗。
+ * 紧凑下拉小胶囊（平台 / 地区 / 进度 / 排序），彻底解决多排平铺挤压屏幕问题。
+ */
+@Composable
+private fun CompactFilterDropdownPill(
+    label: String,
+    accentHighlight: Boolean = false,
+    options: List<Pair<String, String>>,
+    selectedId: String,
+    onSelect: (String) -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(
+                    if (accentHighlight) palette.accent.copy(alpha = 0.14f)
+                    else palette.surface.copy(alpha = if (palette.isDark) 0.55f else 0.78f)
+                )
+                .border(
+                    width = 0.65.dp,
+                    color = if (accentHighlight) palette.accent.copy(alpha = 0.55f) else palette.divider,
+                    shape = RoundedCornerShape(50)
+                )
+                .clickable { expanded = true }
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (accentHighlight) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = if (accentHighlight) palette.accent else palette.textPrimary,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+            Icon(
+                imageVector = Icons.Outlined.ExpandMore,
+                contentDescription = null,
+                tint = if (accentHighlight) palette.accent else palette.textSecondary,
+                modifier = Modifier.size(14.dp)
+            )
+        }
+        LuminaDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            options.forEach { (id, text) ->
+                LuminaDropdownItem(
+                    text = text,
+                    selected = id == selectedId,
+                    onClick = {
+                        expanded = false
+                        onSelect(id)
+                    }
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 统一大厂书城视图（热榜 + 全分类无限书库合一，极简 2 行紧凑控制条）：
+ * - 行 A（34dp）：[ 平台 ▾ ] + 可选紧凑下拉筛选（仅全分类且支持时露出）+ [ 全部 ▾ ] 分组矩阵 + 刷新；
+ * - 行 B（32dp）：同一行融合「🔥 实时热榜」与「全部分类（无限分页）」胶囊条；
+ * - 列表向下滚动时通知外层柔和收起搜索栏，释放 ~80% 屏幕视野；点书无缝直通流式三维验货找源。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun MainstreamBookstorePane(
+internal fun UnifiedMallPane(
     isComicMode: Boolean,
     selectedPlatformId: String,
-    selectedCategoryId: String,
+    selectedTabId: String,
+    selectedTabIsRank: Boolean,
     selectedRegionId: String,
     selectedStatusId: String,
     selectedSortId: String,
@@ -898,34 +968,50 @@ internal fun MainstreamBookstorePane(
     startPadding: Dp,
     endPadding: Dp,
     onSelectPlatform: (String) -> Unit,
-    onSelectCategory: (String) -> Unit,
+    onSelectTab: (tabId: String, isRank: Boolean) -> Unit,
     onSelectRegion: (String) -> Unit,
     onSelectStatus: (String) -> Unit,
     onSelectSort: (String) -> Unit,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
     onSelectBook: (MainstreamRankBook) -> Unit,
-    onSwitchToMySources: () -> Unit
+    onSwitchToMySources: () -> Unit,
+    onScrolledDownChanged: (Boolean) -> Unit
 ) {
     val palette = LocalReaderPalette.current
-    val platforms: List<BookstorePlatform> = remember(isComicMode) {
-        if (isComicMode) MainstreamBookstoreService.COMIC_PLATFORMS else MainstreamBookstoreService.NOVEL_PLATFORMS
+    val platforms: List<UnifiedMallPlatform> = remember(isComicMode) {
+        if (isComicMode) MainstreamBookstoreService.COMIC_MALL_PLATFORMS else MainstreamBookstoreService.NOVEL_MALL_PLATFORMS
     }
     val activePlatform = remember(platforms, selectedPlatformId) {
         platforms.firstOrNull { it.id == selectedPlatformId } ?: platforms.first()
     }
-    val platformOptions = remember(platforms) { platforms.map { it.id to it.name } }
-    val categoryOptions = remember(activePlatform) { activePlatform.categories.map { it.id to it.name } }
-    val activeCatId = remember(activePlatform, selectedCategoryId) {
-        if (activePlatform.categories.any { it.id == selectedCategoryId }) selectedCategoryId
-        else activePlatform.categories.first().id
+    val allTabs = remember(activePlatform) { activePlatform.allTabs }
+    val activeTab = remember(allTabs, selectedTabId, selectedTabIsRank) {
+        allTabs.firstOrNull { it.id == selectedTabId && it.isRank == selectedTabIsRank }
+            ?: allTabs.firstOrNull { it.id == selectedTabId }
+            ?: allTabs.first()
     }
-    var expandAllCategories by remember(activePlatform.id) { mutableStateOf(false) }
+    val tabOptions = remember(allTabs) {
+        allTabs.map { tab ->
+            val key = "${if (tab.isRank) "R" else "C"}::${tab.id}"
+            val label = if (tab.isRank) "🔥 ${tab.title}" else tab.title
+            key to label
+        }
+    }
+    val activeTabKey = "${if (activeTab.isRank) "R" else "C"}::${activeTab.id}"
+    var expandCatalogMatrix by remember(activePlatform.id) { mutableStateOf(false) }
 
     val gridState = rememberLazyGridState()
-    val shouldTriggerLoadMore by remember(books.size, hasMore, isLoading, isLoadingMore) {
+    val isScrolledDown by remember {
+        derivedStateOf { gridState.firstVisibleItemIndex >= 2 }
+    }
+    LaunchedEffect(isScrolledDown) {
+        onScrolledDownChanged(isScrolledDown)
+    }
+
+    val shouldTriggerLoadMore by remember(books.size, hasMore, isLoading, isLoadingMore, activeTab.isRank) {
         derivedStateOf {
-            if (!hasMore || isLoading || isLoadingMore || books.isEmpty()) {
+            if (activeTab.isRank || !hasMore || isLoading || isLoadingMore || books.isEmpty()) {
                 false
             } else {
                 val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -939,8 +1025,11 @@ internal fun MainstreamBookstorePane(
         }
     }
 
+    val showFilters = !activeTab.isRank &&
+        (activePlatform.regions.isNotEmpty() || activePlatform.statuses.isNotEmpty() || activePlatform.sorts.isNotEmpty())
+
     Column(modifier = Modifier.fillMaxSize()) {
-        // 第一行：书库平台切换 + 展开全部分类按钮 + 刷新
+        // 行 A：单行极简平台下拉 + 可选紧凑筛选下拉 + 「全部(N)」分组矩阵 + 刷新
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -948,55 +1037,104 @@ internal fun MainstreamBookstorePane(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Box(modifier = Modifier.weight(1f)) {
-                GlassSlidingPillRow(
-                    options = platformOptions,
-                    selected = activePlatform.id,
-                    onSelect = onSelectPlatform
-                )
+            CompactFilterDropdownPill(
+                label = activePlatform.name,
+                accentHighlight = true,
+                options = platforms.map { p ->
+                    val tag = when {
+                        p.rankTabs.isNotEmpty() && p.categoryTabs.isNotEmpty() -> "${p.name}（榜+全分类）"
+                        p.rankTabs.isNotEmpty() -> "${p.name}（热榜）"
+                        else -> "${p.name}（全分类）"
+                    }
+                    p.id to tag
+                },
+                selectedId = activePlatform.id,
+                onSelect = onSelectPlatform
+            )
+
+            if (showFilters) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (activePlatform.regions.isNotEmpty()) {
+                        val cur = activePlatform.regions.firstOrNull { it.id == selectedRegionId } ?: activePlatform.regions.first()
+                        CompactFilterDropdownPill(
+                            label = cur.name.removePrefix("全部"),
+                            options = activePlatform.regions.map { it.id to it.name },
+                            selectedId = cur.id,
+                            onSelect = onSelectRegion
+                        )
+                    }
+                    if (activePlatform.statuses.isNotEmpty()) {
+                        val cur = activePlatform.statuses.firstOrNull { it.id == selectedStatusId } ?: activePlatform.statuses.first()
+                        CompactFilterDropdownPill(
+                            label = if (cur.name == "全部进度") "进度" else cur.name,
+                            options = activePlatform.statuses.map { it.id to it.name },
+                            selectedId = cur.id,
+                            onSelect = onSelectStatus
+                        )
+                    }
+                    if (activePlatform.sorts.isNotEmpty()) {
+                        val cur = activePlatform.sorts.firstOrNull { it.id == selectedSortId } ?: activePlatform.sorts.first()
+                        CompactFilterDropdownPill(
+                            label = cur.name.take(4),
+                            options = activePlatform.sorts.map { it.id to it.name },
+                            selectedId = cur.id,
+                            onSelect = onSelectSort
+                        )
+                    }
+                }
+            } else {
+                Spacer(modifier = Modifier.weight(1f))
             }
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(if (expandAllCategories) palette.accent.copy(alpha = 0.14f) else palette.surfaceVariant.copy(alpha = 0.7f))
-                    .border(
-                        width = 0.6.dp,
-                        color = if (expandAllCategories) palette.accent.copy(alpha = 0.55f) else palette.divider,
-                        shape = RoundedCornerShape(50)
+
+            if (allTabs.size > 4) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (expandCatalogMatrix) palette.accent.copy(alpha = 0.14f) else palette.surfaceVariant.copy(alpha = 0.72f))
+                        .border(
+                            width = 0.6.dp,
+                            color = if (expandCatalogMatrix) palette.accent.copy(alpha = 0.55f) else palette.divider,
+                            shape = RoundedCornerShape(50)
+                        )
+                        .clickable { expandCatalogMatrix = !expandCatalogMatrix }
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = if (expandCatalogMatrix) "收起" else "全部",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (expandCatalogMatrix) palette.accent else palette.textPrimary
                     )
-                    .clickable { expandAllCategories = !expandAllCategories }
-                    .padding(horizontal = 9.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = if (expandAllCategories) "收起分类" else "全部(${activePlatform.categories.size})",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = if (expandAllCategories) palette.accent else palette.textPrimary
-                )
-                Icon(
-                    imageVector = if (expandAllCategories) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                    contentDescription = null,
-                    tint = if (expandAllCategories) palette.accent else palette.textSecondary,
-                    modifier = Modifier.size(14.dp)
-                )
+                    Icon(
+                        imageVector = if (expandCatalogMatrix) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        contentDescription = null,
+                        tint = if (expandCatalogMatrix) palette.accent else palette.textSecondary,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
             }
+
             IconButton(
                 onClick = onRefresh,
                 enabled = !isLoading,
-                modifier = Modifier.size(32.dp)
+                modifier = Modifier.size(30.dp)
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Refresh,
-                    contentDescription = "刷新书库",
+                    contentDescription = "刷新",
                     tint = palette.accent,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(17.dp)
                 )
             }
         }
 
-        // 第二行：横向分类条 或 全量细分分类流式矩阵
-        AnimatedVisibility(visible = !expandAllCategories) {
+        // 行 B：榜单 + 全分类合一横滑胶囊条（或点击「全部」展开热榜/分类双组矩阵）
+        AnimatedVisibility(visible = !expandCatalogMatrix) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1004,105 +1142,74 @@ internal fun MainstreamBookstorePane(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 GlassSlidingPillRow(
-                    options = categoryOptions,
-                    selected = activeCatId,
-                    onSelect = onSelectCategory,
-                    itemHorizontalPadding = 11.dp,
+                    options = tabOptions,
+                    selected = activeTabKey,
+                    onSelect = { key ->
+                        val isRank = key.startsWith("R::")
+                        val rawId = key.substringAfter("::")
+                        onSelectTab(rawId, isRank)
+                    },
+                    itemHorizontalPadding = 10.dp,
                     itemVerticalPadding = 5.dp
                 )
             }
         }
-        AnimatedVisibility(visible = expandAllCategories) {
+
+        AnimatedVisibility(visible = expandCatalogMatrix) {
             GlassSurface(
                 tier = GlassTier.CARD,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = startPadding, end = endPadding, bottom = 6.dp)
             ) {
-                FlowRow(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 10.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    activePlatform.categories.forEach { cat ->
-                        val selected = cat.id == activeCatId
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(
-                                    if (selected) palette.accent.copy(alpha = 0.16f)
-                                    else palette.surfaceVariant.copy(alpha = 0.65f)
-                                )
-                                .border(
-                                    width = if (selected) 0.85.dp else 0.5.dp,
-                                    color = if (selected) palette.accent.copy(alpha = 0.65f) else palette.divider,
-                                    shape = RoundedCornerShape(50)
-                                )
-                                .clickable {
-                                    expandAllCategories = false
-                                    onSelectCategory(cat.id)
-                                }
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                    if (activePlatform.rankTabs.isNotEmpty()) {
+                        Text(
+                            text = "🔥 实时热榜",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.accent
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
-                                text = cat.name,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (selected) palette.accent else palette.textPrimary
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 第三行（可选）：地区 / 进度 / 排序紧凑多维筛选条
-        if (activePlatform.regions.isNotEmpty() || activePlatform.statuses.isNotEmpty() || activePlatform.sorts.isNotEmpty()) {
-            val activeRegion = selectedRegionId.ifBlank { activePlatform.regions.firstOrNull()?.id.orEmpty() }
-            val activeStatus = selectedStatusId.ifBlank { activePlatform.statuses.firstOrNull()?.id.orEmpty() }
-            val activeSort = selectedSortId.ifBlank { activePlatform.sorts.firstOrNull()?.id.orEmpty() }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = startPadding, end = endPadding, bottom = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                if (activePlatform.regions.isNotEmpty()) {
-                    GlassSlidingPillRow(
-                        options = activePlatform.regions.map { it.id to it.name },
-                        selected = activeRegion,
-                        onSelect = onSelectRegion,
-                        itemHorizontalPadding = 10.dp,
-                        itemVerticalPadding = 4.dp
-                    )
-                }
-                if (activePlatform.statuses.isNotEmpty() || activePlatform.sorts.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (activePlatform.statuses.isNotEmpty()) {
-                            Box(modifier = Modifier.weight(1f)) {
-                                GlassSlidingPillRow(
-                                    options = activePlatform.statuses.map { it.id to it.name },
-                                    selected = activeStatus,
-                                    onSelect = onSelectStatus,
-                                    itemHorizontalPadding = 9.dp,
-                                    itemVerticalPadding = 4.dp
+                            activePlatform.rankTabs.forEach { tab ->
+                                val selected = tab.id == activeTab.id && activeTab.isRank
+                                CatalogMatrixChip(
+                                    label = tab.title,
+                                    selected = selected,
+                                    onClick = {
+                                        expandCatalogMatrix = false
+                                        onSelectTab(tab.id, true)
+                                    }
                                 )
                             }
                         }
-                        if (activePlatform.sorts.isNotEmpty()) {
-                            Box(modifier = Modifier.weight(1f)) {
-                                GlassSlidingPillRow(
-                                    options = activePlatform.sorts.map { it.id to it.name },
-                                    selected = activeSort,
-                                    onSelect = onSelectSort,
-                                    itemHorizontalPadding = 9.dp,
-                                    itemVerticalPadding = 4.dp
+                    }
+                    if (activePlatform.categoryTabs.isNotEmpty()) {
+                        Text(
+                            text = "全部分类（下滑无限翻页）",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.textSecondary
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            activePlatform.categoryTabs.forEach { tab ->
+                                val selected = tab.id == activeTab.id && !activeTab.isRank
+                                CatalogMatrixChip(
+                                    label = tab.title,
+                                    selected = selected,
+                                    onClick = {
+                                        expandCatalogMatrix = false
+                                        onSelectTab(tab.id, false)
+                                    }
                                 )
                             }
                         }
@@ -1118,7 +1225,7 @@ internal fun MainstreamBookstorePane(
                         CircularProgressIndicator(color = palette.accent, strokeWidth = 2.5.dp)
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "正在加载${activePlatform.name}作品...",
+                            text = "正在加载${activePlatform.name} · ${activeTab.title}...",
                             style = MaterialTheme.typography.bodyMedium,
                             color = palette.textSecondary
                         )
@@ -1133,7 +1240,7 @@ internal fun MainstreamBookstorePane(
                         modifier = Modifier.padding(horizontal = 28.dp)
                     ) {
                         Text(
-                            text = errorMessage ?: "${activePlatform.name}该分类暂无数据",
+                            text = errorMessage ?: "${activePlatform.name}暂时未能拉取数据（如开 VPN 可尝试切换其他书城）",
                             style = MaterialTheme.typography.bodyMedium,
                             color = palette.textSecondary
                         )
@@ -1163,8 +1270,8 @@ internal fun MainstreamBookstorePane(
                 ) {
                     items(
                         items = books,
-                        key = { "${it.platformId}_${activeCatId}_${it.rank}_${it.title}" },
-                        contentType = { "bookstore_book_card" }
+                        key = { "${it.platformId}_${activeTabKey}_${it.rank}_${it.title}" },
+                        contentType = { "unified_mall_book_card" }
                     ) { book ->
                         MainstreamRankBookCard(
                             book = book,
@@ -1172,49 +1279,277 @@ internal fun MainstreamBookstorePane(
                         )
                     }
 
-                    // 无限分页底部状态条（自动加载中 / 点击继续加载 / 已到底部）
-                    item(span = { GridItemSpan(cols) }, key = "bookstore_footer") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 12.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            when {
-                                isLoadingMore -> {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        CircularProgressIndicator(
-                                            color = palette.accent,
-                                            strokeWidth = 2.dp,
-                                            modifier = Modifier.size(16.dp)
-                                        )
+                    if (!activeTab.isRank) {
+                        item(span = { GridItemSpan(cols) }, key = "mall_footer") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                when {
+                                    isLoadingMore -> {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            CircularProgressIndicator(
+                                                color = palette.accent,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "正在加载第 ${currentPage + 1} 页...",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = palette.textSecondary
+                                            )
+                                        }
+                                    }
+                                    hasMore -> {
+                                        TextButton(onClick = onLoadMore) {
+                                            Text(
+                                                text = "已加载 ${books.size} 本 · 加载下一页",
+                                                color = palette.accent,
+                                                style = MaterialTheme.typography.labelMedium
+                                            )
+                                        }
+                                    }
+                                    else -> {
                                         Text(
-                                            text = "正在加载第 ${currentPage + 1} 页...",
-                                            style = MaterialTheme.typography.labelMedium,
+                                            text = "已展示全部 ${books.size} 本作品",
+                                            style = MaterialTheme.typography.labelSmall,
                                             color = palette.textSecondary
                                         )
                                     }
                                 }
-                                hasMore -> {
-                                    TextButton(onClick = onLoadMore) {
-                                        Text(
-                                            text = "已加载 ${books.size} 本 · 加载下一页",
-                                            color = palette.accent,
-                                            style = MaterialTheme.typography.labelMedium
-                                        )
-                                    }
-                                }
-                                else -> {
-                                    Text(
-                                        text = "已展示全部 ${books.size} 本作品",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = palette.textSecondary
-                                    )
-                                }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CatalogMatrixChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (selected) palette.accent.copy(alpha = 0.16f) else palette.surfaceVariant.copy(alpha = 0.65f))
+            .border(
+                width = if (selected) 0.85.dp else 0.5.dp,
+                color = if (selected) palette.accent.copy(alpha = 0.65f) else palette.divider,
+                shape = RoundedCornerShape(50)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) palette.accent else palette.textPrimary
+        )
+    }
+}
+
+/**
+ * 大厂目录秒搜结果页：先呈现主流平台干净高清封面/作者/简介，点中作品才触发本地 600+ 书源流式验货；
+ * 底部常驻「没找到？直接搜我的书源」一键兜底，冷门小众书零遗漏。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun MainstreamMetaSearchPane(
+    isComicMode: Boolean,
+    keyword: String,
+    isSearching: Boolean,
+    hasQueried: Boolean,
+    results: List<MainstreamRankBook>,
+    searchHistory: List<String>,
+    enabledSourceCount: Int,
+    isExpanded: Boolean,
+    startPadding: Dp,
+    endPadding: Dp,
+    onClickHistory: (String) -> Unit,
+    onClearHistory: () -> Unit,
+    onSelectMetaBook: (MainstreamRankBook) -> Unit,
+    onFallbackDirectSourceSearch: () -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    val platformHint = if (isComicMode) "快看 · 腾讯动漫 · 漫客栈 · 咚漫" else "微信读书 · 起点 · 纵横 · 菠萝包 · 晋江"
+
+    when {
+        isSearching -> {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = palette.accent, strokeWidth = 2.5.dp)
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "正在秒搜主流大厂目录...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textPrimary
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = platformHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary
+                    )
+                }
+            }
+        }
+
+        !hasQueried && results.isEmpty() -> {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = startPadding, end = endPadding, top = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "优先并发秒查 $platformHint 正版书库，点选心仪作品后再流式验货本地 $enabledSourceCount 个书源。",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.textSecondary
+                )
+                if (searchHistory.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "搜索历史",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.textPrimary
+                        )
+                        TextButton(onClick = onClearHistory) {
+                            Text("清空", color = palette.textSecondary, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        searchHistory.forEach { term ->
+                            CatalogMatrixChip(
+                                label = term,
+                                selected = false,
+                                onClick = { onClickHistory(term) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        results.isEmpty() -> {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(horizontal = 28.dp)
+                ) {
+                    Text(
+                        text = "主流大厂目录暂未找到「$keyword」",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = palette.textPrimary
+                    )
+                    Text(
+                        text = "可能是冷门/同人/小众作品，可直接用你导入的本地书源全网并发直搜。",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.textSecondary
+                    )
+                    Button(
+                        onClick = onFallbackDirectSourceSearch,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
+                    ) {
+                        Text(
+                            text = "直接搜我的 $enabledSourceCount 个书源",
+                            color = ReaderThemes.contrastTextOn(palette.accent)
+                        )
+                    }
+                }
+            }
+        }
+
+        else -> {
+            val cols = if (isExpanded) 2 else 1
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(cols),
+                contentPadding = PaddingValues(
+                    start = startPadding,
+                    end = endPadding,
+                    top = 4.dp,
+                    bottom = 96.dp
+                ),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                item(span = { GridItemSpan(cols) }, key = "meta_search_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "大厂目录匹配 ${results.size} 部 · 点击作品自动验货找源",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.textSecondary
+                        )
+                    }
+                }
+                items(
+                    items = results,
+                    key = { "meta_${it.platformId}_${it.rank}_${it.title}_${it.author}" },
+                    contentType = { "meta_search_book_card" }
+                ) { book ->
+                    MainstreamRankBookCard(
+                        book = book,
+                        onClick = { onSelectMetaBook(book) }
+                    )
+                }
+                item(span = { GridItemSpan(cols) }, key = "meta_search_fallback_footer") {
+                    GlassSurface(
+                        tier = GlassTier.CARD,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                            .luminaPressable(onClick = onFallbackDirectSourceSearch)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "没找到想要的？直接搜我的书源",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.textPrimary
+                                )
+                                Text(
+                                    text = "立即对已启用的 $enabledSourceCount 个${if (isComicMode) "漫画" else "小说"}源并发直搜",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textSecondary
+                                )
+                            }
+                            Text(
+                                text = "全源直搜 ›",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.accent
+                            )
                         }
                     }
                 }
