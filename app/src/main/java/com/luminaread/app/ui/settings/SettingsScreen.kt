@@ -972,6 +972,7 @@ private fun GlassRefractionPreviewCard(
             ) {
                 com.luminaread.app.ui.glass.GlassPill(
                     selected = true,
+                    backdrop = previewBackdrop,
                     config = config
                 ) {
                     Text(
@@ -983,6 +984,7 @@ private fun GlassRefractionPreviewCard(
                 }
                 com.luminaread.app.ui.glass.GlassPill(
                     selected = false,
+                    backdrop = previewBackdrop,
                     config = config
                 ) {
                     Text(
@@ -1467,76 +1469,94 @@ private fun LazyListScope.liquidGlassItems(
 ) {
     item(key = "glass_material", contentType = "section_card") {
         val palette = LocalReaderPalette.current
-        val modeLabel = when (config.glassMode) {
-            GlassMode.LIQUID_BLUR -> "真模糊"
-            GlassMode.FROSTED_LITE -> "轻磨砂"
-            GlassMode.PURE_PAPER -> "纯纸面"
-        }
-        val glowLabel = if (config.ambientGlowEnabled) "光晕 ${(config.ambientGlowStrength * 100).roundToInt()}%" else "无光晕"
-        val currentStylePreset = remember(config.glassMode, config.glassBlurDp, config.glassOpacity) {
+        // 方案 A：合二为一的四档玻璃材质（每个状态 100% 唯一映射，杜绝上下两行打架与错亮）
+        val activeGlassStyle = remember(config.glassMode, config.glassOpacity) {
             when {
                 config.glassMode == GlassMode.PURE_PAPER -> "paper"
-                config.glassMode == GlassMode.LIQUID_BLUR && config.glassOpacity <= 0.42f -> "crystal"
-                config.glassMode == GlassMode.LIQUID_BLUR && config.glassOpacity >= 0.68f -> "mist"
-                config.glassMode == GlassMode.LIQUID_BLUR -> "balanced"
-                else -> ""
+                config.glassMode == GlassMode.FROSTED_LITE -> "lite"
+                config.glassOpacity <= 0.42f -> "crystal"
+                else -> "balanced"
             }
         }
+        val styleLabel = when (activeGlassStyle) {
+            "crystal" -> "清透水晶"
+            "balanced" -> "均衡磨砂"
+            "lite" -> "轻磨砂"
+            else -> "纯纸面"
+        }
+        val styleDesc = when (activeGlassStyle) {
+            "crystal" -> "GPU 实时背景模糊 + 边缘透镜折射，高通透水晶质感"
+            "balanced" -> "GPU 实时背景模糊 + 适度遮罩，通透与文字清晰度兼得"
+            "lite" -> "轻量半透明磨砂底色，无实时模糊开销，续航更省电"
+            else -> "100% 不透明实体纸面卡片，彻底零透字"
+        }
+        val glowLabel = if (config.ambientGlowEnabled) "光晕 ${(config.ambientGlowStrength * 100).roundToInt()}%" else "无光晕"
+        val summaryText = if (config.glassMode == GlassMode.PURE_PAPER) {
+            "$styleLabel · $glowLabel"
+        } else {
+            "$styleLabel · 透 ${(config.glassOpacity * 100).roundToInt()}% · $glowLabel"
+        }
+
         SettingsSectionCard(
             title = "玻璃材质与光晕",
-            summary = "$modeLabel · 透 ${(config.glassOpacity * 100).roundToInt()}% · $glowLabel"
+            summary = summaryText
         ) {
-            Text(
-                text = "作用于底栏、阅读顶底菜单、弹窗与悬浮书名胶囊（拖动下方滑块时上方预览台实时同步）",
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.textSecondary
-            )
-
-            // 一键风格预设：一眼切出鲜明质感差异
-            GlassSlidingPillRow(
+            GlassSegmentedControl(
                 options = listOf(
                     "crystal" to "清透水晶",
                     "balanced" to "均衡磨砂",
-                    "mist" to "柔和雾面",
-                    "paper" to "纯净纸面"
+                    "lite" to "轻磨砂",
+                    "paper" to "纯纸面"
                 ),
-                selected = currentStylePreset,
-                onSelect = { preset ->
-                    if (!canInteract()) return@GlassSlidingPillRow
-                    val updater: (ReaderConfig) -> ReaderConfig = when (preset) {
-                        "crystal" -> { it -> it.copy(glassMode = GlassMode.LIQUID_BLUR, glassBlurDp = 24f, glassOpacity = 0.30f, glassLensEnabled = true, glassLensStrength = 1.2f) }
-                        "balanced" -> { it -> it.copy(glassMode = GlassMode.LIQUID_BLUR, glassBlurDp = 20f, glassOpacity = 0.52f, glassLensEnabled = true, glassLensStrength = 1.0f) }
-                        "mist" -> { it -> it.copy(glassMode = GlassMode.LIQUID_BLUR, glassBlurDp = 16f, glassOpacity = 0.78f, glassLensEnabled = false) }
+                selected = activeGlassStyle,
+                onSelect = { style ->
+                    if (!canInteract()) return@GlassSegmentedControl
+                    val updater: (ReaderConfig) -> ReaderConfig = when (style) {
+                        "crystal" -> { it ->
+                            it.copy(
+                                glassMode = GlassMode.LIQUID_BLUR,
+                                glassOpacity = 0.28f,
+                                glassBlurDp = 22f,
+                                glassLensEnabled = true,
+                                glassLensStrength = 1.25f
+                            )
+                        }
+                        "balanced" -> { it ->
+                            it.copy(
+                                glassMode = GlassMode.LIQUID_BLUR,
+                                glassOpacity = 0.54f,
+                                glassBlurDp = 18f,
+                                glassLensEnabled = true,
+                                glassLensStrength = 0.85f
+                            )
+                        }
+                        "lite" -> { it ->
+                            it.copy(
+                                glassMode = GlassMode.FROSTED_LITE,
+                                glassOpacity = it.glassOpacity.coerceIn(0.45f, 0.80f)
+                            )
+                        }
                         else -> { it -> it.copy(glassMode = GlassMode.PURE_PAPER) }
                     }
                     onPreviewChange(updater)
                     onUpdateGlobal(updater)
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            GlassSegmentedControl(
-                options = listOf(
-                    GlassMode.LIQUID_BLUR to "真模糊",
-                    GlassMode.FROSTED_LITE to "轻磨砂",
-                    GlassMode.PURE_PAPER to "纯纸面"
-                ),
-                selected = config.glassMode,
-                onSelect = { m ->
-                    if (canInteract()) {
-                        onPreviewChange { it.copy(glassMode = m) }
-                        onUpdateGlobal { it.copy(glassMode = m) }
-                    }
                 }
             )
 
-            // 仅在非纯纸面时展示不透明度；模糊与折射仅在真正生效的「真模糊」模式下展示（彻底消灭空转假滑块）
+            Text(
+                text = styleDesc,
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary
+            )
+
+            // 仅展示当前材质下真正生效的光学参数，杜绝空转假滑块
             LuminaAnimatedExpand(visible = config.glassMode != GlassMode.PURE_PAPER) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val opacityRange = if (config.glassMode == GlassMode.LIQUID_BLUR) 0.18f..0.88f else 0.25f..0.90f
                     SafeSettingsSlider(
                         label = "不透明度",
-                        value = config.glassOpacity,
-                        range = 0.25f..0.90f,
+                        value = config.glassOpacity.coerceIn(opacityRange.start, opacityRange.endInclusive),
+                        range = opacityRange,
                         step = 0.05f,
                         formatValue = { "${(it * 100f).roundToInt()}%" },
                         canInteract = canInteract,
@@ -1546,24 +1566,24 @@ private fun LazyListScope.liquidGlassItems(
                     LuminaAnimatedExpand(visible = config.glassMode == GlassMode.LIQUID_BLUR) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             SafeSettingsSlider(
-                                label = "模糊半径（低值自动补遮罩防透字）",
-                                value = config.glassBlurDp,
-                                range = 6f..30f,
+                                label = "模糊半径",
+                                value = config.glassBlurDp.coerceIn(4f, 32f),
+                                range = 4f..32f,
                                 step = 1f,
                                 formatValue = { "${it.roundToInt()} dp" },
                                 canInteract = canInteract,
                                 onValuePreview = { v -> onPreviewChange { it.copy(glassBlurDp = v) } },
                                 onValueCommit = { v -> onUpdateGlobal { it.copy(glassBlurDp = v) } }
                             )
-                            MiniSwitch("折射透镜", config.glassLensEnabled, canInteract) { v ->
+                            MiniSwitch("边缘透镜折射", config.glassLensEnabled, canInteract) { v ->
                                 onPreviewChange { it.copy(glassLensEnabled = v) }
                                 onUpdateGlobal { it.copy(glassLensEnabled = v) }
                             }
                             LuminaAnimatedExpand(visible = config.glassLensEnabled) {
                                 SafeSettingsSlider(
                                     label = "折射强度",
-                                    value = config.glassLensStrength,
-                                    range = 0.4f..1.6f,
+                                    value = config.glassLensStrength.coerceIn(0.3f, 1.6f),
+                                    range = 0.3f..1.6f,
                                     step = 0.1f,
                                     formatValue = { "${(it * 100f).roundToInt()}%" },
                                     canInteract = canInteract,

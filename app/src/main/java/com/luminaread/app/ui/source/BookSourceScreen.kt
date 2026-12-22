@@ -435,6 +435,17 @@ fun BookSourceScreen(
                         mainstreamRankBooks = state.mainstreamRankBooks,
                         isLoadingMainstreamRank = state.isLoadingMainstreamRank,
                         mainstreamRankError = state.mainstreamRankError,
+                        selectedBookstorePlatformId = state.selectedBookstorePlatformId,
+                        selectedBookstoreCategoryId = state.selectedBookstoreCategoryId,
+                        selectedBookstoreRegionId = state.selectedBookstoreRegionId,
+                        selectedBookstoreStatusId = state.selectedBookstoreStatusId,
+                        selectedBookstoreSortId = state.selectedBookstoreSortId,
+                        bookstoreBooks = state.bookstoreBooks,
+                        bookstorePage = state.bookstorePage,
+                        bookstoreHasMore = state.bookstoreHasMore,
+                        isLoadingBookstore = state.isLoadingBookstore,
+                        isLoadingMoreBookstore = state.isLoadingMoreBookstore,
+                        bookstoreError = state.bookstoreError,
                         keyword = state.searchKeyword,
                         books = state.exploreBooks,
                         primaryGroups = state.explorePrimaryGroups,
@@ -452,6 +463,13 @@ fun BookSourceScreen(
                         onSelectRankPlatform = viewModel::selectRankPlatform,
                         onSelectRankSubBoard = viewModel::selectRankSubBoard,
                         onRefreshMainstreamRank = viewModel::refreshMainstreamRank,
+                        onSelectBookstorePlatform = viewModel::selectBookstorePlatform,
+                        onSelectBookstoreCategory = viewModel::selectBookstoreCategory,
+                        onSelectBookstoreRegion = viewModel::selectBookstoreRegion,
+                        onSelectBookstoreStatus = viewModel::selectBookstoreStatus,
+                        onSelectBookstoreSort = viewModel::selectBookstoreSort,
+                        onRefreshBookstore = viewModel::refreshBookstore,
+                        onLoadMoreBookstore = viewModel::loadMoreBookstorePage,
                         onSelectRankBook = viewModel::openRankBookMatcher,
                         onKeywordChange = viewModel::setSearchKeyword,
                         onQuickSearch = {
@@ -840,6 +858,17 @@ private fun ExploreBooksTab(
     mainstreamRankBooks: List<MainstreamRankBook>,
     isLoadingMainstreamRank: Boolean,
     mainstreamRankError: String?,
+    selectedBookstorePlatformId: String,
+    selectedBookstoreCategoryId: String,
+    selectedBookstoreRegionId: String,
+    selectedBookstoreStatusId: String,
+    selectedBookstoreSortId: String,
+    bookstoreBooks: List<MainstreamRankBook>,
+    bookstorePage: Int,
+    bookstoreHasMore: Boolean,
+    isLoadingBookstore: Boolean,
+    isLoadingMoreBookstore: Boolean,
+    bookstoreError: String?,
     keyword: String,
     books: List<OnlineBookItem>,
     primaryGroups: List<StandardPrimaryGroup>,
@@ -857,6 +886,13 @@ private fun ExploreBooksTab(
     onSelectRankPlatform: (String) -> Unit,
     onSelectRankSubBoard: (String) -> Unit,
     onRefreshMainstreamRank: () -> Unit,
+    onSelectBookstorePlatform: (String) -> Unit,
+    onSelectBookstoreCategory: (String) -> Unit,
+    onSelectBookstoreRegion: (String) -> Unit,
+    onSelectBookstoreStatus: (String) -> Unit,
+    onSelectBookstoreSort: (String) -> Unit,
+    onRefreshBookstore: () -> Unit,
+    onLoadMoreBookstore: () -> Unit,
     onSelectRankBook: (MainstreamRankBook) -> Unit,
     onKeywordChange: (String) -> Unit,
     onQuickSearch: () -> Unit,
@@ -937,11 +973,12 @@ private fun ExploreBooksTab(
             }
         }
 
-        // 发现源模式切换：主流大厂风向榜 vs 我的书源发现
+        // 发现源模式切换：主流热榜 | 全分类书库（无限分页） | 我的书源
         GlassSegmentedControl(
             options = listOf(
-                0 to if (isComicMode) "主流漫画榜" else "主流风向榜",
-                1 to "我的书源发现"
+                0 to "主流热榜",
+                1 to "全分类书库",
+                2 to "我的书源"
             ),
             selected = exploreFeedMode,
             onSelect = onSetExploreFeedMode,
@@ -966,7 +1003,37 @@ private fun ExploreBooksTab(
                 onSelectSubBoard = onSelectRankSubBoard,
                 onRefresh = onRefreshMainstreamRank,
                 onSelectRankBook = onSelectRankBook,
-                onSwitchToMySources = { onSetExploreFeedMode(1) }
+                onSwitchToMySources = { onSetExploreFeedMode(2) }
+            )
+            return
+        }
+
+        if (exploreFeedMode == 1) {
+            MainstreamBookstorePane(
+                isComicMode = isComicMode,
+                selectedPlatformId = selectedBookstorePlatformId,
+                selectedCategoryId = selectedBookstoreCategoryId,
+                selectedRegionId = selectedBookstoreRegionId,
+                selectedStatusId = selectedBookstoreStatusId,
+                selectedSortId = selectedBookstoreSortId,
+                books = bookstoreBooks,
+                currentPage = bookstorePage,
+                hasMore = bookstoreHasMore,
+                isLoading = isLoadingBookstore,
+                isLoadingMore = isLoadingMoreBookstore,
+                errorMessage = bookstoreError,
+                isExpanded = isExpanded,
+                startPadding = startPadding,
+                endPadding = endPadding,
+                onSelectPlatform = onSelectBookstorePlatform,
+                onSelectCategory = onSelectBookstoreCategory,
+                onSelectRegion = onSelectBookstoreRegion,
+                onSelectStatus = onSelectBookstoreStatus,
+                onSelectSort = onSelectBookstoreSort,
+                onRefresh = onRefreshBookstore,
+                onLoadMore = onLoadMoreBookstore,
+                onSelectBook = onSelectRankBook,
+                onSwitchToMySources = { onSetExploreFeedMode(2) }
             )
             return
         }

@@ -298,17 +298,15 @@ class MainstreamRankService(
                 )
             ),
             MainstreamRankPlatform(
-                id = PLATFORM_QIMAO,
-                name = "七猫",
+                id = PLATFORM_WEREAD,
+                name = "微信读书",
                 mediaType = 0,
                 subBoards = listOf(
-                    MainstreamRankSubBoard("boy_hot", "男频大热", PLATFORM_QIMAO, 0),
-                    MainstreamRankSubBoard("girl_hot", "女频大热", PLATFORM_QIMAO, 0),
-                    MainstreamRankSubBoard("boy_new", "男频新书", PLATFORM_QIMAO, 0),
-                    MainstreamRankSubBoard("girl_new", "女频新书", PLATFORM_QIMAO, 0),
-                    MainstreamRankSubBoard("boy_over", "男频完结", PLATFORM_QIMAO, 0),
-                    MainstreamRankSubBoard("girl_over", "女频完结", PLATFORM_QIMAO, 0),
-                    MainstreamRankSubBoard("boy_update", "热门连载", PLATFORM_QIMAO, 0)
+                    MainstreamRankSubBoard("general_novel_rising", "小说飙升", PLATFORM_WEREAD, 0),
+                    MainstreamRankSubBoard("rising", "全站飙升", PLATFORM_WEREAD, 0),
+                    MainstreamRankSubBoard("hot_search", "热搜榜", PLATFORM_WEREAD, 0),
+                    MainstreamRankSubBoard("all", "总榜神作", PLATFORM_WEREAD, 0),
+                    MainstreamRankSubBoard("newbook", "新书榜", PLATFORM_WEREAD, 0)
                 )
             ),
             MainstreamRankPlatform(
@@ -325,15 +323,17 @@ class MainstreamRankService(
                 )
             ),
             MainstreamRankPlatform(
-                id = PLATFORM_WEREAD,
-                name = "微信读书",
+                id = PLATFORM_QIMAO,
+                name = "七猫",
                 mediaType = 0,
                 subBoards = listOf(
-                    MainstreamRankSubBoard("general_novel_rising", "小说飙升", PLATFORM_WEREAD, 0),
-                    MainstreamRankSubBoard("rising", "全站飙升", PLATFORM_WEREAD, 0),
-                    MainstreamRankSubBoard("hot_search", "热搜榜", PLATFORM_WEREAD, 0),
-                    MainstreamRankSubBoard("all", "总榜神作", PLATFORM_WEREAD, 0),
-                    MainstreamRankSubBoard("newbook", "新书榜", PLATFORM_WEREAD, 0)
+                    MainstreamRankSubBoard("boy_hot", "男频大热", PLATFORM_QIMAO, 0),
+                    MainstreamRankSubBoard("girl_hot", "女频大热", PLATFORM_QIMAO, 0),
+                    MainstreamRankSubBoard("boy_new", "男频新书", PLATFORM_QIMAO, 0),
+                    MainstreamRankSubBoard("girl_new", "女频新书", PLATFORM_QIMAO, 0),
+                    MainstreamRankSubBoard("boy_over", "男频完结", PLATFORM_QIMAO, 0),
+                    MainstreamRankSubBoard("girl_over", "女频完结", PLATFORM_QIMAO, 0),
+                    MainstreamRankSubBoard("boy_update", "热门连载", PLATFORM_QIMAO, 0)
                 )
             )
         )

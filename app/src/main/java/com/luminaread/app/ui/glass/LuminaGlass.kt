@@ -147,8 +147,7 @@ fun cardCornerDp(style: CornerRadiusStyle): Dp = glassCornerRadius(GlassTier.CAR
 fun agslLiquidGlassAvailable(backdrop: Backdrop?, config: ReaderConfig): Boolean =
     Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
         backdrop != null &&
-        config.glassMode == GlassMode.LIQUID_BLUR &&
-        config.glassLensEnabled
+        config.glassMode == GlassMode.LIQUID_BLUR
 
 /**
  * 全应用共享背景氛围底板（高色温层次光晕 + 斜向柔光，给玻璃提供真正可折射的丰富色彩）。
@@ -291,36 +290,32 @@ fun GlassSurface(
     val palette = LocalReaderPalette.current
     val cornerRadius = glassCornerRadius(tier, config.cornerRadiusStyle)
     val effectiveShape = shape ?: remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
-    val baseOpacity = config.glassOpacity.coerceIn(0.25f, 0.90f)
+    val baseOpacity = config.glassOpacity.coerceIn(0.18f, 0.90f)
 
-    // 真实宽动态范围映射（25%..90% -> 清透水晶到厚实磨砂）+ 低模糊度防透字保护
-    val t = ((baseOpacity - 0.25f) / 0.65f).coerceIn(0f, 1f)
+    // 真实宽动态范围光学映射（18%..90% -> 清透水晶到柔润磨砂），确保滑动不透明度与模糊半径各自独立、连续可见
+    val t = ((baseOpacity - 0.18f) / 0.72f).coerceIn(0f, 1f)
     val rawAlpha = when (config.glassMode) {
         GlassMode.PURE_PAPER -> 1f
         GlassMode.FROSTED_LITE -> when (tier) {
-            GlassTier.CHROME -> 0.52f + 0.42f * t
-            GlassTier.SHEET -> 0.60f + 0.36f * t
-            GlassTier.CARD -> 0.54f + 0.40f * t
-            GlassTier.PILL -> 0.58f + 0.36f * t
+            GlassTier.CHROME -> 0.44f + 0.50f * t
+            GlassTier.SHEET -> 0.52f + 0.44f * t
+            GlassTier.CARD -> 0.48f + 0.46f * t
+            GlassTier.PILL -> 0.50f + 0.44f * t
         }
         GlassMode.LIQUID_BLUR -> when (tier) {
-            GlassTier.CHROME -> (if (palette.isDark) 0.26f else 0.24f) + 0.62f * t
-            GlassTier.SHEET -> (if (palette.isDark) 0.32f else 0.30f) + 0.58f * t
-            GlassTier.CARD -> (if (palette.isDark) 0.38f else 0.36f) + 0.54f * t
-            GlassTier.PILL -> (if (palette.isDark) 0.28f else 0.26f) + 0.60f * t
+            GlassTier.CHROME -> (if (palette.isDark) 0.18f else 0.16f) + 0.72f * t
+            GlassTier.SHEET -> (if (palette.isDark) 0.24f else 0.22f) + 0.68f * t
+            GlassTier.CARD -> (if (palette.isDark) 0.30f else 0.28f) + 0.64f * t
+            GlassTier.PILL -> (if (palette.isDark) 0.22f else 0.20f) + 0.68f * t
         }
     }
-    // 低模糊度自适应防透字补偿：模糊半径 < 16dp 时平滑抬高浮层最低遮罩下限，避免阅读页书名与底层正文重影
-    val computedAlpha = if (config.glassMode == GlassMode.LIQUID_BLUR && tier != GlassTier.CARD) {
-        val lowBlurGuard = ((16f - config.glassBlurDp) / 10f).coerceIn(0f, 1f)
-        val minReadableAlpha = if (tier == GlassTier.PILL) {
-            0.34f + 0.50f * lowBlurGuard
-        } else {
-            0.28f + 0.52f * lowBlurGuard
-        }
-        maxOf(rawAlpha, minReadableAlpha).coerceIn(0.22f, 0.96f)
+    // 温和防重影底线：仅在极低模糊（< 10dp）且极低不透明度时轻度抬底（至多 +0.16），绝不吞掉不透明度与低模糊滑块变化
+    val computedAlpha = if (config.glassMode == GlassMode.LIQUID_BLUR && tier != GlassTier.CARD && config.glassBlurDp < 10f) {
+        val lowBlurRatio = ((10f - config.glassBlurDp) / 6f).coerceIn(0f, 1f)
+        val gentleFloor = (if (tier == GlassTier.PILL) 0.32f else 0.26f) + 0.16f * lowBlurRatio
+        maxOf(rawAlpha, gentleFloor).coerceIn(0.16f, 0.96f)
     } else {
-        rawAlpha.coerceIn(0.22f, 1f)
+        rawAlpha.coerceIn(0.16f, 1f)
     }
 
     val hasExplicitTranslucentTint = tintOverride != null && tintOverride.alpha < 0.99f
@@ -356,16 +351,23 @@ fun GlassSurface(
     }
 
     if (useAgslLens && backdrop != null) {
-        val blurRadius = config.glassBlurDp.coerceIn(6f, 32f).dp
-        val strength = config.glassLensStrength.coerceIn(0.4f, 1.6f)
-        val refractHeight = (if (tier == GlassTier.SHEET) 14f else 12f) * strength
-        val refractAmount = (if (tier == GlassTier.SHEET) 24f else 22f) * strength
+        val blurRadius = config.glassBlurDp.coerceIn(4f, 32f).dp
+        val strength = config.glassLensStrength.coerceIn(0.25f, 1.60f)
+        val lensOn = config.glassLensEnabled
+        val refractHeight = (if (tier == GlassTier.SHEET) 16f else 14f) * strength
+        val refractAmount = (if (tier == GlassTier.SHEET) 28f else 26f) * strength
         val glassShadowRadius = elevation ?: if (tier == GlassTier.SHEET) 16.dp else 12.dp
-        val sheenBrush = remember(palette.isDark) {
+        val crystalFactor = (1f - t).coerceIn(0f, 1f)
+        val sheenTopAlpha = if (palette.isDark) {
+            (0.06f + 0.08f * crystalFactor + (if (lensOn) 0.05f * (strength / 1.6f) else 0f)).coerceIn(0.04f, 0.20f)
+        } else {
+            (0.14f + 0.16f * crystalFactor + (if (lensOn) 0.10f * (strength / 1.6f) else 0f)).coerceIn(0.10f, 0.42f)
+        }
+        val sheenBrush = remember(palette.isDark, sheenTopAlpha) {
             Brush.linearGradient(
-                0f to Color.White.copy(alpha = if (palette.isDark) 0.10f else 0.24f),
+                0f to Color.White.copy(alpha = sheenTopAlpha),
                 0.42f to Color.Transparent,
-                1f to Color.White.copy(alpha = if (palette.isDark) 0.02f else 0.06f)
+                1f to Color.White.copy(alpha = sheenTopAlpha * 0.24f)
             )
         }
 
@@ -377,13 +379,13 @@ fun GlassSurface(
                     effects = {
                         vibrancy()
                         blur(blurRadius.toPx())
-                        if (size.minDimension > 2f) {
-                            val clampedH = minOf(refractHeight.dp.toPx(), size.minDimension * 0.45f)
-                            val clampedA = minOf(refractAmount.dp.toPx(), size.minDimension * 0.65f)
+                        if (lensOn && size.minDimension > 2f) {
+                            val clampedH = minOf(refractHeight.dp.toPx(), size.minDimension * 0.46f)
+                            val clampedA = minOf(refractAmount.dp.toPx(), size.minDimension * 0.72f)
                             lens(clampedH, clampedA)
                         }
                     },
-                    highlight = { Highlight.Default },
+                    highlight = { if (lensOn) Highlight.Default else null },
                     shadow = {
                         if (glassShadowRadius > 0.dp) {
                             Shadow(radius = glassShadowRadius, color = shadowColor)
@@ -401,6 +403,8 @@ fun GlassSurface(
                 .then(
                     if (borderColorOverride != null) {
                         Modifier.border(0.75.dp, borderColorOverride, effectiveShape)
+                    } else if (!lensOn) {
+                        Modifier.border(0.5.dp, outerBorder, effectiveShape)
                     } else {
                         Modifier
                     }
@@ -506,6 +510,7 @@ fun GlassSurface(
 fun GlassPill(
     selected: Boolean = false,
     modifier: Modifier = Modifier,
+    backdrop: Backdrop? = LocalLuminaBackdrop.current,
     config: ReaderConfig = LocalLuminaConfig.current,
     content: @Composable BoxScope.() -> Unit
 ) {
@@ -518,6 +523,7 @@ fun GlassPill(
         modifier = modifier,
         tier = GlassTier.PILL,
         shape = shape,
+        backdrop = backdrop,
         config = config,
         baseColorOverride = if (selected) selectedBase else null,
         borderColorOverride = if (selected) palette.accent.copy(alpha = 0.58f) else null,
@@ -644,8 +650,8 @@ fun <T> GlassSlidingPillRow(
 
     val itemBounds = remember { mutableStateMapOf<Int, Pair<Dp, Dp>>() } // index -> (xDp, widthDp)
     var rowHeightDp by remember { mutableStateOf(0.dp) }
-    val selectedIdx = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
-    val targetBounds = itemBounds[selectedIdx]
+    val rawSelectedIdx = options.indexOfFirst { it.first == selected }
+    val targetBounds = if (rawSelectedIdx >= 0) itemBounds[rawSelectedIdx] else null
 
     val springSpec = LuminaMotion.detentSpring<Dp>(config)
     val animXState = animateDpAsState(

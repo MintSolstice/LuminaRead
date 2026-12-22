@@ -234,4 +234,68 @@ class MainstreamRankAndSearchTest {
 
         assertEquals("三九音域", OnlineBookService.sanitizeAuthor("作者：三九音域"))
     }
+
+    @Test
+    fun `MainstreamBookstoreService parses all 4 paginated category bookstore formats`() {
+        val wereadJson = """
+            {"hasMore":1,"books":[{"bookInfo":{"title":"剑来","author":"烽火戏诸侯","cover":"https://wfqqreader.cn/s_1.jpg","intro":"大千世界","category":"男生小说-东方玄幻","newRating":942}}]}
+        """.trimIndent()
+        val wr = MainstreamBookstoreService.parseWeReadCategoryJson(wereadJson, page = 2, startRank = 21)
+        assertTrue(wr.hasMore)
+        assertEquals(1, wr.books.size)
+        assertEquals(21, wr.books[0].rank)
+        assertEquals("剑来", wr.books[0].title)
+        assertEquals("https://wfqqreader.cn/t6_1.jpg", wr.books[0].coverUrl)
+
+        val zonghengHtml = """
+            <div class="bookbox fl">
+              <div class="bookimg"><img src="https://static.zongheng.com/c.jpg"/></div>
+              <div class="bookinfo">
+                <div class="bookname"><a href="/book/1.html">元尊</a></div>
+                <div class="bookilnk"><a href="/u/1">天蚕土豆</a>|<a href="/c/8101">玄幻奇幻</a>|<span>已完结</span></div>
+                <div class="bookintro">天地为炉，万物为铜。</div>
+              </div>
+            </div>
+            <a class="scrollpage" page="2">2</a>
+        """.trimIndent()
+        val zh = MainstreamBookstoreService.parseZonghengStoreHtml(zonghengHtml, page = 1, startRank = 1)
+        assertTrue(zh.hasMore)
+        assertEquals(1, zh.books.size)
+        assertEquals("元尊", zh.books[0].title)
+        assertEquals("天蚕土豆", zh.books[0].author)
+        assertEquals("玄幻奇幻", zh.books[0].category)
+
+        val kuaikanJson = """
+            {"total":1587,"hits":{"topicMessageList":[{"title":"魔皇大管家","author_name":"天蚕","vertical_image_url":"https://hs1.v3mh.com/m.webp","category":["玄幻","热血"],"comics_count":620,"description":"魔皇重生"}]}}
+        """.trimIndent()
+        val kk = MainstreamBookstoreService.parseKuaikanFilterJson(kuaikanJson, page = 1, startRank = 1)
+        assertTrue(kk.hasMore)
+        assertEquals(1, kk.books.size)
+        assertEquals("魔皇大管家", kk.books[0].title)
+        assertEquals("共 620 话", kk.books[0].badge)
+        assertEquals(2, kk.books[0].mediaType)
+
+        val qqHtml = """
+            <li class="ret-search-item">
+              <div class="ret-works-cover">
+                <img data-original="https://manhua.acimg.cn/1.jpg/420" src="//gtimgcdn.ac.qq.com/blank.gif"/>
+                <span class="mod-cover-list-text">更新至845话</span>
+              </div>
+              <div class="ret-works-info">
+                <h3 class="ret-works-title"><a title="一人之下">一人之下</a></h3>
+                <p class="ret-works-author" title="米二">米二</p>
+                <p class="ret-works-tags"><span>玄幻</span><span>战斗</span><span>人气：99亿</span></p>
+                <p class="ret-works-decs">异人世界。</p>
+              </div>
+            </li>
+            <a class="ret-page-next" href="/Comic/all/page/2">下一页</a>
+        """.trimIndent()
+        val qq = MainstreamBookstoreService.parseQqComicStoreHtml(qqHtml, page = 1, startRank = 1)
+        assertTrue(qq.hasMore)
+        assertEquals(1, qq.books.size)
+        assertEquals("一人之下", qq.books[0].title)
+        assertEquals("米二", qq.books[0].author)
+        assertEquals("玄幻 · 战斗", qq.books[0].category)
+        assertEquals("更新至845话", qq.books[0].badge)
+    }
 }
