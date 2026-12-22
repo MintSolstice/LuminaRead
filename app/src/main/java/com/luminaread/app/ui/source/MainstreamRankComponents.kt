@@ -985,21 +985,46 @@ internal fun UnifiedMallPane(
     val activePlatform = remember(platforms, selectedPlatformId) {
         platforms.firstOrNull { it.id == selectedPlatformId } ?: platforms.first()
     }
+    val platformOptions = remember(platforms) {
+        platforms.map { p ->
+            val shortName = when (p.id) {
+                MainstreamBookstoreService.MALL_QIDIAN -> "起点"
+                MainstreamBookstoreService.MALL_ZONGHENG -> "纵横"
+                MainstreamBookstoreService.MALL_JJWXC -> "晋江"
+                MainstreamBookstoreService.MALL_SFACG -> "菠萝包"
+                MainstreamBookstoreService.MALL_QIMAO -> "七猫"
+                MainstreamBookstoreService.MALL_17K -> "17K"
+                MainstreamBookstoreService.MALL_KUAIKAN -> "快看"
+                MainstreamBookstoreService.MALL_QQCOMIC -> "腾讯"
+                MainstreamBookstoreService.MALL_BILICOMIC -> "B站"
+                else -> p.name
+            }
+            p.id to shortName
+        }
+    }
     val allTabs = remember(activePlatform) { activePlatform.allTabs }
     val activeTab = remember(allTabs, selectedTabId, selectedTabIsRank) {
         allTabs.firstOrNull { it.id == selectedTabId && it.isRank == selectedTabIsRank }
             ?: allTabs.firstOrNull { it.id == selectedTabId }
             ?: allTabs.first()
     }
-    val tabOptions = remember(allTabs) {
-        allTabs.map { tab ->
+    val hasBothModes = activePlatform.rankTabs.isNotEmpty() && activePlatform.categoryTabs.isNotEmpty()
+    val visibleTabs = remember(activePlatform, activeTab.isRank, hasBothModes) {
+        when {
+            !hasBothModes -> activePlatform.allTabs
+            activeTab.isRank -> activePlatform.rankTabs
+            else -> activePlatform.categoryTabs
+        }
+    }
+    val tabOptions = remember(visibleTabs) {
+        visibleTabs.map { tab ->
             val key = "${if (tab.isRank) "R" else "C"}::${tab.id}"
             val label = if (tab.isRank) "🔥 ${tab.title}" else tab.title
             key to label
         }
     }
     val activeTabKey = "${if (activeTab.isRank) "R" else "C"}::${activeTab.id}"
-    var expandCatalogMatrix by remember(activePlatform.id) { mutableStateOf(false) }
+    var expandCatalogMatrix by remember(activePlatform.id, activeTab.isRank) { mutableStateOf(false) }
 
     val gridState = rememberLazyGridState()
     val isScrolledDown by remember {
@@ -1027,70 +1052,114 @@ internal fun UnifiedMallPane(
 
     val showFilters = !activeTab.isRank &&
         (activePlatform.regions.isNotEmpty() || activePlatform.statuses.isNotEmpty() || activePlatform.sorts.isNotEmpty())
+    val showExpandBtn = visibleTabs.size > 4 || showFilters
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // 行 A：单行极简平台下拉 + 可选紧凑筛选下拉 + 「全部(N)」分组矩阵 + 刷新
+        // 行 A：大厂书城全铺开横滑直选条（零留白浪费、一眼看全所有平台、一键直切）+ 刷新
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = startPadding, end = endPadding, top = 2.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Box(modifier = Modifier.weight(1f)) {
+                GlassSlidingPillRow(
+                    options = platformOptions,
+                    selected = activePlatform.id,
+                    onSelect = onSelectPlatform,
+                    itemHorizontalPadding = 11.dp,
+                    itemVerticalPadding = 5.dp
+                )
+            }
+            IconButton(
+                onClick = onRefresh,
+                enabled = !isLoading,
+                modifier = Modifier.size(30.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Refresh,
+                    contentDescription = "刷新",
+                    tint = palette.accent,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+        }
+
+        // 行 B：[ 热榜 | 分类 ] 前置秒切小胶囊 + 对应子榜/分类横滑条 + 右侧「全部/筛选 ▾」
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = startPadding, end = endPadding, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            CompactFilterDropdownPill(
-                label = activePlatform.name,
-                accentHighlight = true,
-                options = platforms.map { p ->
-                    val tag = when {
-                        p.rankTabs.isNotEmpty() && p.categoryTabs.isNotEmpty() -> "${p.name}（榜+全分类）"
-                        p.rankTabs.isNotEmpty() -> "${p.name}（热榜）"
-                        else -> "${p.name}（全分类）"
-                    }
-                    p.id to tag
-                },
-                selectedId = activePlatform.id,
-                onSelect = onSelectPlatform
-            )
-
-            if (showFilters) {
+            if (hasBothModes) {
                 Row(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(palette.surface.copy(alpha = if (palette.isDark) 0.50f else 0.76f))
+                        .border(0.65.dp, palette.divider, RoundedCornerShape(50))
+                        .padding(2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (activePlatform.regions.isNotEmpty()) {
-                        val cur = activePlatform.regions.firstOrNull { it.id == selectedRegionId } ?: activePlatform.regions.first()
-                        CompactFilterDropdownPill(
-                            label = cur.name.removePrefix("全部"),
-                            options = activePlatform.regions.map { it.id to it.name },
-                            selectedId = cur.id,
-                            onSelect = onSelectRegion
+                    val onAccent = ReaderThemes.contrastTextOn(palette.accent)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (activeTab.isRank) palette.accent else Color.Transparent)
+                            .clickable {
+                                if (!activeTab.isRank) {
+                                    activePlatform.rankTabs.firstOrNull()?.let { onSelectTab(it.id, true) }
+                                }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "热榜",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (activeTab.isRank) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = if (activeTab.isRank) onAccent else palette.textSecondary
                         )
                     }
-                    if (activePlatform.statuses.isNotEmpty()) {
-                        val cur = activePlatform.statuses.firstOrNull { it.id == selectedStatusId } ?: activePlatform.statuses.first()
-                        CompactFilterDropdownPill(
-                            label = if (cur.name == "全部进度") "进度" else cur.name,
-                            options = activePlatform.statuses.map { it.id to it.name },
-                            selectedId = cur.id,
-                            onSelect = onSelectStatus
-                        )
-                    }
-                    if (activePlatform.sorts.isNotEmpty()) {
-                        val cur = activePlatform.sorts.firstOrNull { it.id == selectedSortId } ?: activePlatform.sorts.first()
-                        CompactFilterDropdownPill(
-                            label = cur.name.take(4),
-                            options = activePlatform.sorts.map { it.id to it.name },
-                            selectedId = cur.id,
-                            onSelect = onSelectSort
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (!activeTab.isRank) palette.accent else Color.Transparent)
+                            .clickable {
+                                if (activeTab.isRank) {
+                                    activePlatform.categoryTabs.firstOrNull()?.let { onSelectTab(it.id, false) }
+                                }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "分类",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (!activeTab.isRank) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = if (!activeTab.isRank) onAccent else palette.textSecondary
                         )
                     }
                 }
-            } else {
-                Spacer(modifier = Modifier.weight(1f))
             }
 
-            if (allTabs.size > 4) {
+            Box(modifier = Modifier.weight(1f)) {
+                GlassSlidingPillRow(
+                    options = tabOptions,
+                    selected = activeTabKey,
+                    onSelect = { key ->
+                        val isRank = key.startsWith("R::")
+                        val rawId = key.substringAfter("::")
+                        onSelectTab(rawId, isRank)
+                    },
+                    itemHorizontalPadding = 10.dp,
+                    itemVerticalPadding = 5.dp
+                )
+            }
+
+            if (showExpandBtn) {
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
@@ -1106,7 +1175,11 @@ internal fun UnifiedMallPane(
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        text = if (expandCatalogMatrix) "收起" else "全部",
+                        text = when {
+                            expandCatalogMatrix -> "收起"
+                            showFilters -> "筛选"
+                            else -> "全部"
+                        },
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = if (expandCatalogMatrix) palette.accent else palette.textPrimary
                     )
@@ -1118,43 +1191,9 @@ internal fun UnifiedMallPane(
                     )
                 }
             }
-
-            IconButton(
-                onClick = onRefresh,
-                enabled = !isLoading,
-                modifier = Modifier.size(30.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Refresh,
-                    contentDescription = "刷新",
-                    tint = palette.accent,
-                    modifier = Modifier.size(17.dp)
-                )
-            }
         }
 
-        // 行 B：榜单 + 全分类合一横滑胶囊条（或点击「全部」展开热榜/分类双组矩阵）
-        AnimatedVisibility(visible = !expandCatalogMatrix) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = startPadding, end = endPadding, bottom = 5.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                GlassSlidingPillRow(
-                    options = tabOptions,
-                    selected = activeTabKey,
-                    onSelect = { key ->
-                        val isRank = key.startsWith("R::")
-                        val rawId = key.substringAfter("::")
-                        onSelectTab(rawId, isRank)
-                    },
-                    itemHorizontalPadding = 10.dp,
-                    itemVerticalPadding = 5.dp
-                )
-            }
-        }
-
+        // 展开面板：收拢全部细分分类 + 地区/进度/排序筛选，不占主屏行数
         AnimatedVisibility(visible = expandCatalogMatrix) {
             GlassSurface(
                 tier = GlassTier.CARD,
@@ -1168,50 +1207,60 @@ internal fun UnifiedMallPane(
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (activePlatform.rankTabs.isNotEmpty()) {
-                        Text(
-                            text = "🔥 实时热榜",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = palette.accent
-                        )
-                        FlowRow(
+                    if (showFilters) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            activePlatform.rankTabs.forEach { tab ->
-                                val selected = tab.id == activeTab.id && activeTab.isRank
-                                CatalogMatrixChip(
-                                    label = tab.title,
-                                    selected = selected,
-                                    onClick = {
-                                        expandCatalogMatrix = false
-                                        onSelectTab(tab.id, true)
-                                    }
+                            if (activePlatform.regions.isNotEmpty()) {
+                                val cur = activePlatform.regions.firstOrNull { it.id == selectedRegionId } ?: activePlatform.regions.first()
+                                CompactFilterDropdownPill(
+                                    label = cur.name,
+                                    options = activePlatform.regions.map { it.id to it.name },
+                                    selectedId = cur.id,
+                                    onSelect = onSelectRegion
+                                )
+                            }
+                            if (activePlatform.statuses.isNotEmpty()) {
+                                val cur = activePlatform.statuses.firstOrNull { it.id == selectedStatusId } ?: activePlatform.statuses.first()
+                                CompactFilterDropdownPill(
+                                    label = cur.name,
+                                    options = activePlatform.statuses.map { it.id to it.name },
+                                    selectedId = cur.id,
+                                    onSelect = onSelectStatus
+                                )
+                            }
+                            if (activePlatform.sorts.isNotEmpty()) {
+                                val cur = activePlatform.sorts.firstOrNull { it.id == selectedSortId } ?: activePlatform.sorts.first()
+                                CompactFilterDropdownPill(
+                                    label = cur.name,
+                                    options = activePlatform.sorts.map { it.id to it.name },
+                                    selectedId = cur.id,
+                                    onSelect = onSelectSort
                                 )
                             }
                         }
                     }
-                    if (activePlatform.categoryTabs.isNotEmpty()) {
-                        Text(
-                            text = "全部分类（下滑无限翻页）",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = palette.textSecondary
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            activePlatform.categoryTabs.forEach { tab ->
-                                val selected = tab.id == activeTab.id && !activeTab.isRank
-                                CatalogMatrixChip(
-                                    label = tab.title,
-                                    selected = selected,
-                                    onClick = {
-                                        expandCatalogMatrix = false
-                                        onSelectTab(tab.id, false)
-                                    }
-                                )
-                            }
+                    Text(
+                        text = if (activeTab.isRank) "🔥 ${activePlatform.name}全部热榜" else "${activePlatform.name}全部分类（下滑无限翻页）",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.textSecondary
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        visibleTabs.forEach { tab ->
+                            val selected = tab.id == activeTab.id && tab.isRank == activeTab.isRank
+                            CatalogMatrixChip(
+                                label = tab.title,
+                                selected = selected,
+                                onClick = {
+                                    expandCatalogMatrix = false
+                                    onSelectTab(tab.id, tab.isRank)
+                                }
+                            )
                         }
                     }
                 }
