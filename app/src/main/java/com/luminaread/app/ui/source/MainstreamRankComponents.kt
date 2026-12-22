@@ -35,7 +35,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
@@ -473,6 +473,7 @@ internal fun RankBookSourceMatcherSheet(
     val palette = LocalReaderPalette.current
     val context = LocalContext.current
     val isComic = book.mediaType == 2
+    @Suppress("DEPRECATION")
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showFailedList by remember { mutableStateOf(false) }
 
@@ -570,7 +571,7 @@ internal fun RankBookSourceMatcherSheet(
                             .weight(1f)
                             .height(44.dp)
                     ) {
-                        Icon(Icons.Outlined.MenuBook, null, modifier = Modifier.size(17.dp))
+                        Icon(Icons.AutoMirrored.Outlined.MenuBook, null, modifier = Modifier.size(17.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = if (firstVerifiedDetail != null) {

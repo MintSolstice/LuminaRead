@@ -6,6 +6,7 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -22,6 +23,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -89,6 +91,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
@@ -1058,6 +1061,14 @@ fun AiFloatingBubble(
             }
         }
 
+        val bubbleInteraction = remember { MutableInteractionSource() }
+        val isBubblePressed by bubbleInteraction.collectIsPressedAsState()
+        val bubbleScale by animateFloatAsState(
+            targetValue = if (isBubblePressed && !isDragging) 0.94f else 1f,
+            animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+            label = "ai_bubble_press_scale"
+        )
+
         GlassSurface(
             tier = GlassTier.CHROME,
             shape = bubbleShape,
@@ -1074,6 +1085,11 @@ fun AiFloatingBubble(
                         measuredWidthPx = size.width.toFloat()
                     }
                 }
+                .graphicsLayer {
+                    scaleX = bubbleScale
+                    scaleY = bubbleScale
+                }
+                .clip(bubbleShape)
                 .pointerInput(maxWidthPx, maxHeightPx, effectiveBubbleWidthPx) {
                     detectDragGestures(
                         onDragStart = {
@@ -1123,7 +1139,11 @@ fun AiFloatingBubble(
                         }
                     }
                 }
-                .clickable(onClick = onRestore)
+                .clickable(
+                    interactionSource = bubbleInteraction,
+                    indication = null,
+                    onClick = onRestore
+                )
         ) {
             Row(
                 modifier = Modifier.padding(

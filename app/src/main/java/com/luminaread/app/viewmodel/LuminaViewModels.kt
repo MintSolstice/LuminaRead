@@ -3686,7 +3686,7 @@ class SourceViewModel(
 
     fun openPrefetchedBookDetail(detail: OnlineBookDetail) {
         detailJob?.cancel()
-        dismissRankBookMatcher()
+        // 保留 matchingRankBook 与 rankMatchSnapshot，退出详情页时自动回到已验货书源列表，无需重新扫描
         _uiState.update { it.copy(isLoadingDetail = false, selectedBookDetail = detail) }
     }
 

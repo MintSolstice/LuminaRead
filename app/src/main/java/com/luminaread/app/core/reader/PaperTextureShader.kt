@@ -14,6 +14,7 @@ import android.util.LruCache
 import com.luminaread.app.data.prefs.PaperTextureType
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.random.Random
 
@@ -74,9 +75,10 @@ object PaperTextureHelper {
         }
         synchronized(texturePaint) {
             texturePaint.shader = shader
-            // 细腻克制映射：浅色最高 195，深色最高 140，保证满强度依然温润干净不脏字
-            val maxAlpha = if (isDark) 140f else 195f
-            texturePaint.alpha = (maxAlpha * clamped).toInt().coerceIn(0, 210)
+            // 感知非线性映射：默认 35%-45% 即清晰可辨四种纸感差异，高强度依然温润不脏字
+            val perceptual = clamped.toDouble().pow(0.82).toFloat()
+            val maxAlpha = if (isDark) 175f else 235f
+            texturePaint.alpha = (maxAlpha * perceptual).toInt().coerceIn(0, 240)
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), texturePaint)
             texturePaint.shader = null
         }
@@ -130,59 +132,59 @@ object PaperTextureHelper {
 
         when (type) {
             PaperTextureType.RICE_PAPER -> {
-                // 细腻手工宣纸：多层无缝柔和云雾纸浆 + 若隐若现的自然横帘韵律 + 极细微弯植物纤维丝
-                val gLow = SeamlessNoiseGrid(8, baseSeed + 1)
-                val gMid = SeamlessNoiseGrid(24, baseSeed + 2)
-                val gFine = SeamlessNoiseGrid(96, baseSeed + 3)
+                // 手工宣纸：温润云雾纸浆 + 清晰柔美竹帘横纹（12px 周期） + 自然长丝植物纤维
+                val gLow = SeamlessNoiseGrid(6, baseSeed + 1)
+                val gMid = SeamlessNoiseGrid(20, baseSeed + 2)
+                val gFine = SeamlessNoiseGrid(64, baseSeed + 3)
                 val twoPi = (2.0 * PI).toFloat()
 
                 for (y in 0 until TILE_SIZE) {
                     val yf = y.toFloat()
-                    // 极柔和自然横帘起伏（周期 16px，绝非硬黑线）
-                    val laidWave = sin(yf / 16f * twoPi) * 0.14f
+                    // 宣纸标志性竹帘横韵：周期 12px 柔和连续波纹 + 宽幅丝帘呼吸感
+                    val laidFine = sin(yf / 12f * twoPi) * 0.28f
+                    val laidBand = sin(yf / 64f * twoPi) * 0.10f
                     for (x in 0 until TILE_SIZE) {
                         val xf = x.toFloat()
-                        val fbm = gLow.sample(xf, yf) * 0.52f +
-                            gMid.sample(xf, yf) * 0.30f +
-                            gFine.sample(xf, yf) * 0.18f +
-                            laidWave
+                        val cloud = gLow.sample(xf, yf) * 0.44f +
+                            gMid.sample(xf, yf) * 0.26f +
+                            gFine.sample(xf, yf) * 0.14f
+                        val fbm = cloud + laidFine + laidBand
                         pixels[y * TILE_SIZE + x] = shadeSignedTone(
                             value = fbm,
-                            maxAlpha = if (isDark) 34 else 42,
+                            maxAlpha = if (isDark) 78 else 102,
                             isDark = isDark,
-                            lightR = 255, lightG = 251, lightB = 240,
-                            darkR = 148, darkG = 128, darkB = 98
+                            lightR = 255, lightG = 250, lightB = 236,
+                            darkR = 138, darkG = 114, darkB = 82
                         )
                     }
                 }
                 bmp.setPixels(pixels, 0, TILE_SIZE, 0, 0, TILE_SIZE, TILE_SIZE)
 
-                // 叠加稀疏柔和的微弯植物纤维丝（双向环绕平铺，绝不在边缘截断）
+                // 宣纸标志性柔和微弯植物纤维丝（双向无缝环绕，丝感清晰优雅）
                 val canvas = Canvas(bmp)
                 val fiberPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     style = Paint.Style.STROKE
                     strokeCap = Paint.Cap.ROUND
                 }
                 val path = Path()
-                for (i in 0 until 130) {
+                for (i in 0 until 240) {
                     val x0 = rng.nextFloat() * TILE_SIZE
                     val y0 = rng.nextFloat() * TILE_SIZE
-                    val len = 10f + rng.nextFloat() * 24f
+                    val len = 14f + rng.nextFloat() * 34f
                     val angle = rng.nextFloat() * twoPi
-                    val bend = (rng.nextFloat() - 0.5f) * 6f
+                    val bend = (rng.nextFloat() - 0.5f) * 9f
                     val x2 = x0 + cos(angle) * len
                     val y2 = y0 + sin(angle) * len
                     val cx = (x0 + x2) * 0.5f - sin(angle) * bend
                     val cy = (y0 + y2) * 0.5f + cos(angle) * bend
                     val isBright = i % 3 == 0
-                    val a = if (isDark) (14 + rng.nextInt(18)) else (18 + rng.nextInt(24))
-                    fiberPaint.strokeWidth = 0.55f + rng.nextFloat() * 0.45f
+                    val a = if (isDark) (26 + rng.nextInt(32)) else (36 + rng.nextInt(46))
+                    fiberPaint.strokeWidth = 0.65f + rng.nextFloat() * 0.65f
                     fiberPaint.color = if (isDark) {
-                        if (isBright) Color.argb(a, 236, 228, 212) else Color.argb(a, 152, 140, 120)
+                        if (isBright) Color.argb(a, 240, 232, 214) else Color.argb(a, 150, 134, 108)
                     } else {
-                        if (isBright) Color.argb(a, 255, 253, 246) else Color.argb(a, 134, 114, 86)
+                        if (isBright) Color.argb(a, 255, 253, 246) else Color.argb(a, 118, 94, 62)
                     }
-                    // 环绕绘制确保跨越 512 边界也完全无缝
                     for (ox in -1..1) {
                         for (oy in -1..1) {
                             val sx = x0 + ox * TILE_SIZE
@@ -202,26 +204,28 @@ object PaperTextureHelper {
             }
 
             PaperTextureType.COTTON -> {
-                // 进口柔棉纸（精装道林纯质纸感）：极细腻云绒渐变 + 丝滑微米级哑光颗粒，零硬圆斑
-                val gCloud = SeamlessNoiseGrid(6, baseSeed + 11)
-                val gVelvet = SeamlessNoiseGrid(32, baseSeed + 12)
-                val gGrain = SeamlessNoiseGrid(128, baseSeed + 13)
-                val gMicro = SeamlessNoiseGrid(256, baseSeed + 14)
+                // 进口柔棉纸（高克重水彩/道林棉浆纸）：各向同性厚实柔绒浅凹起伏，零线条、零斑点、温润哑光
+                val gCloud = SeamlessNoiseGrid(8, baseSeed + 11)
+                val gDimple = SeamlessNoiseGrid(44, baseSeed + 12)
+                val gTooth = SeamlessNoiseGrid(96, baseSeed + 13)
+                val gVelvet = SeamlessNoiseGrid(192, baseSeed + 14)
 
                 for (y in 0 until TILE_SIZE) {
                     val yf = y.toFloat()
                     for (x in 0 until TILE_SIZE) {
                         val xf = x.toFloat()
-                        val v = gCloud.sample(xf, yf) * 0.34f +
-                            gVelvet.sample(xf, yf) * 0.28f +
-                            gGrain.sample(xf, yf) * 0.24f +
-                            gMicro.sample(xf, yf) * 0.14f
+                        val raw = gCloud.sample(xf, yf) * 0.24f +
+                            gDimple.sample(xf, yf) * 0.36f +
+                            gTooth.sample(xf, yf) * 0.28f +
+                            gVelvet.sample(xf, yf) * 0.12f
+                        // 轻微柔化浮雕斜率，呈现棉纸细腻蓬松纸齿
+                        val v = (raw * 1.45f).coerceIn(-1f, 1f)
                         pixels[y * TILE_SIZE + x] = shadeSignedTone(
                             value = v,
-                            maxAlpha = if (isDark) 32 else 40,
+                            maxAlpha = if (isDark) 84 else 110,
                             isDark = isDark,
-                            lightR = 255, lightG = 254, lightB = 250,
-                            darkR = 136, darkG = 126, darkB = 112
+                            lightR = 255, lightG = 254, lightB = 249,
+                            darkR = 122, darkG = 112, darkB = 98
                         )
                     }
                 }
@@ -229,49 +233,59 @@ object PaperTextureHelper {
             }
 
             PaperTextureType.NEWSPRINT -> {
-                // 复古轻型书纸（实体平装印刷纸感）：柔化双频细腻纸浆颗粒 + 极微弱温润老化斑韵，告别刺眼雪花
-                val gTone = SeamlessNoiseGrid(12, baseSeed + 21)
-                val gPulp = SeamlessNoiseGrid(64, baseSeed + 22)
-                val gFine = SeamlessNoiseGrid(192, baseSeed + 23)
+                // 复古新闻纸 / 平装轻型书纸：干爽高频机械木浆细颗粒 + 温润怀旧浅斑 + 细碎再生木浆微点
+                val gAge = SeamlessNoiseGrid(10, baseSeed + 21)
+                val gPulp = SeamlessNoiseGrid(80, baseSeed + 22)
+                val gGrain = SeamlessNoiseGrid(224, baseSeed + 23)
 
                 for (y in 0 until TILE_SIZE) {
                     val yf = y.toFloat()
                     for (x in 0 until TILE_SIZE) {
                         val xf = x.toFloat()
-                        val microJitter = (rng.nextFloat() - 0.5f) * 0.22f
-                        val v = gTone.sample(xf, yf) * 0.28f +
-                            gPulp.sample(xf, yf) * 0.34f +
-                            gFine.sample(xf, yf) * 0.26f +
-                            microJitter
+                        val micro = (rng.nextFloat() - 0.5f) * 0.42f
+                        val v = gAge.sample(xf, yf) * 0.22f +
+                            gPulp.sample(xf, yf) * 0.26f +
+                            gGrain.sample(xf, yf) * 0.34f +
+                            micro
                         pixels[y * TILE_SIZE + x] = shadeSignedTone(
-                            value = v,
-                            maxAlpha = if (isDark) 36 else 48,
+                            value = (v * 1.35f).coerceIn(-1f, 1f),
+                            maxAlpha = if (isDark) 90 else 118,
                             isDark = isDark,
-                            lightR = 252, lightG = 247, lightB = 234,
-                            darkR = 112, darkG = 100, darkB = 82
+                            lightR = 248, lightG = 242, lightB = 226,
+                            darkR = 96, darkG = 86, darkB = 72
                         )
                     }
                 }
                 bmp.setPixels(pixels, 0, TILE_SIZE, 0, 0, TILE_SIZE, TILE_SIZE)
 
-                // 极克制的微米级柔和纸浆微点（绝非粗黑块）
+                // 复古再生木浆细微墨点与短木屑纤维（明显区分于棉纸的纯净）
                 val canvas = Canvas(bmp)
                 val speckPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-                for (i in 0 until 95) {
-                    val a = if (isDark) (14 + rng.nextInt(16)) else (18 + rng.nextInt(22))
-                    speckPaint.color = if (isDark) Color.argb(a, 198, 190, 174) else Color.argb(a, 108, 96, 78)
+                for (i in 0 until 320) {
+                    val a = if (isDark) (28 + rng.nextInt(36)) else (36 + rng.nextInt(48))
+                    speckPaint.color = if (isDark) Color.argb(a, 198, 190, 174) else Color.argb(a, 86, 76, 62)
                     val cx = rng.nextFloat() * TILE_SIZE
                     val cy = rng.nextFloat() * TILE_SIZE
-                    val r = 0.65f + rng.nextFloat() * 0.75f
-                    canvas.drawCircle(cx, cy, r, speckPaint)
+                    if (i % 3 == 0) {
+                        // 极短木浆微丝
+                        speckPaint.style = Paint.Style.STROKE
+                        speckPaint.strokeWidth = 0.7f + rng.nextFloat() * 0.5f
+                        val ang = rng.nextFloat() * (2f * PI.toFloat())
+                        val len = 2.5f + rng.nextFloat() * 4.5f
+                        canvas.drawLine(cx, cy, cx + cos(ang) * len, cy + sin(ang) * len, speckPaint)
+                    } else {
+                        speckPaint.style = Paint.Style.FILL
+                        val r = 0.65f + rng.nextFloat() * 0.85f
+                        canvas.drawCircle(cx, cy, r, speckPaint)
+                    }
                 }
             }
 
             PaperTextureType.LINEN -> {
-                // 精装细亚麻 / 冷压水彩纹：连续正弦波平滑经纬起伏 + 柔和纤维调制，彻底摒弃生硬网格线
-                val gDrift = SeamlessNoiseGrid(16, baseSeed + 31)
-                val gFine = SeamlessNoiseGrid(128, baseSeed + 32)
-                val freq = (2.0 * PI / 8.0).toFloat() // 8px 细腻周期，512 恰好整除 64 周期，完美无缝
+                // 精装细亚麻织纹：一眼可辨的立体经纬交错压纹（10px 编织周期 + 经纬高低错落 + 自然有机起伏）
+                val gDrift = SeamlessNoiseGrid(12, baseSeed + 31)
+                val gFine = SeamlessNoiseGrid(96, baseSeed + 32)
+                val freq = (2.0 * PI / 10.24).toFloat() // 512 / 10.24 = 50 完整周期，100% 首尾无缝
 
                 for (y in 0 until TILE_SIZE) {
                     val yf = y.toFloat()
@@ -281,16 +295,17 @@ object PaperTextureHelper {
                         val xf = x.toFloat()
                         val sinX = sin(xf * freq)
                         val cosX = cos(xf * freq * 0.5f)
-                        // 交错编织压纹函数：平滑立体起伏而非尖锐网格
-                        val weave = (sinX * 0.42f + sinY * 0.42f + (cosX * cosY) * 0.36f)
-                        val organic = gDrift.sample(xf, yf) * 0.25f + gFine.sample(xf, yf) * 0.18f
-                        val v = weave * 0.68f + organic * 0.32f
+                        // 经线与纬线立体交错（正交纹脊 + 编织错位浮雕）
+                        val warpWeft = sinX * 0.48f + sinY * 0.48f
+                        val basket = (cosX * cosY) * 0.46f
+                        val organic = gDrift.sample(xf, yf) * 0.16f + gFine.sample(xf, yf) * 0.10f
+                        val v = ((warpWeft * 0.58f + basket * 0.42f) * 1.15f + organic).coerceIn(-1f, 1f)
                         pixels[y * TILE_SIZE + x] = shadeSignedTone(
                             value = v,
-                            maxAlpha = if (isDark) 34 else 44,
+                            maxAlpha = if (isDark) 92 else 122,
                             isDark = isDark,
-                            lightR = 255, lightG = 252, lightB = 244,
-                            darkR = 132, darkG = 118, darkB = 98
+                            lightR = 255, lightG = 253, lightB = 246,
+                            darkR = 112, darkG = 98, darkB = 80
                         )
                     }
                 }

@@ -111,12 +111,25 @@ class MainstreamRankService(
         }
     }
 
-    private fun fetchGet(url: String, mobileUa: Boolean = false, referer: String? = null): String {
+    private fun fetchGet(
+        url: String,
+        mobileUa: Boolean = false,
+        referer: String? = null,
+        acceptJson: Boolean = false
+    ): String {
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", if (mobileUa) UA_MOBILE else UA_PC)
-            .header("Accept-Language", "zh-CN,zh;q=0.9")
-            .apply { if (!referer.isNullOrBlank()) header("Referer", referer) }
+            .header(
+                "Accept",
+                if (acceptJson) "application/json, text/plain, */*"
+                else "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+            )
+            .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+            .apply {
+                if (!referer.isNullOrBlank()) header("Referer", referer)
+                if (acceptJson) header("X-Requested-With", "XMLHttpRequest")
+            }
             .get()
             .build()
         rankClient.newCall(req).execute().use { resp ->
@@ -125,12 +138,21 @@ class MainstreamRankService(
         }
     }
 
-    private fun fetchPostJson(url: String, jsonBody: String, referer: String? = null): String {
+    private fun fetchPostJson(
+        url: String,
+        jsonBody: String,
+        referer: String? = null,
+        origin: String? = null
+    ): String {
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", UA_PC)
-            .header("Accept-Language", "zh-CN,zh;q=0.9")
-            .apply { if (!referer.isNullOrBlank()) header("Referer", referer) }
+            .header("Accept", "application/json, text/plain, */*")
+            .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+            .apply {
+                if (!referer.isNullOrBlank()) header("Referer", referer)
+                if (!origin.isNullOrBlank()) header("Origin", origin)
+            }
             .post(jsonBody.toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
         rankClient.newCall(req).execute().use { resp ->
@@ -149,22 +171,39 @@ class MainstreamRankService(
     }
 
     private fun fetchQimaoRank(boardId: String): List<MainstreamRankBook> {
-        val path = when (boardId) {
-            "boy_hot" -> "boy/hot/date"
-            "girl_hot" -> "girl/hot/date"
-            "boy_new" -> "boy/new/date"
-            "girl_new" -> "girl/new/date"
-            "boy_over" -> "boy/over/date"
-            "girl_over" -> "girl/over/date"
-            "boy_update" -> "boy/update/date"
-            else -> "boy/hot/date"
+        // 优先走七猫官方公开榜单 JSON 接口（抗 HTML 改版与移动/代理适配问题），异常时自动回退网页解析
+        val (isGirl, rankType, htmlPath) = when (boardId) {
+            "boy_hot" -> Triple(0, 1, "boy/hot/date")
+            "girl_hot" -> Triple(1, 1, "girl/hot/date")
+            "boy_new" -> Triple(0, 2, "boy/new/date")
+            "girl_new" -> Triple(1, 2, "girl/new/date")
+            "boy_over" -> Triple(0, 3, "boy/over/date")
+            "girl_over" -> Triple(1, 3, "girl/over/date")
+            "boy_update" -> Triple(0, 6, "boy/update/date")
+            else -> Triple(0, 1, "boy/hot/date")
         }
-        val html = fetchGet("https://www.qimao.com/paihang/$path/", mobileUa = false, referer = "https://www.qimao.com/")
+        val referer = "https://www.qimao.com/paihang/$htmlPath/"
+        val apiBooks = runCatching {
+            val jsonText = fetchGet(
+                url = "https://www.qimao.com/api/rank/book-list?is_girl=$isGirl&rank_type=$rankType&date_type=1&page=1",
+                mobileUa = false,
+                referer = referer,
+                acceptJson = true
+            )
+            parseQimaoApiJson(jsonText)
+        }.getOrDefault(emptyList())
+        if (apiBooks.isNotEmpty()) return apiBooks
+
+        val html = fetchGet(referer, mobileUa = false, referer = "https://www.qimao.com/")
         return parseQimaoHtml(html)
     }
 
     private fun fetchZonghengRank(boardId: String): List<MainstreamRankBook> {
-        val html = fetchGet("https://www.zongheng.com/rank/details.html?rt=1&d=1", mobileUa = false)
+        val html = fetchGet(
+            url = "https://www.zongheng.com/rank?nav=monthly-ticket&rankType=1",
+            mobileUa = false,
+            referer = "https://www.zongheng.com/"
+        )
         val listKey = when (boardId) {
             "month_ticket" -> "monthTicketRankList"
             "popular" -> "popularRankList"
@@ -183,9 +222,10 @@ class MainstreamRankService(
             else -> "all"
         }
         val jsonText = fetchGet(
-            "https://weread.qq.com/web/bookListInCategory/$cat?rank=1",
+            url = "https://weread.qq.com/web/bookListInCategory/$cat?rank=1",
             mobileUa = false,
-            referer = "https://weread.qq.com/"
+            referer = "https://weread.qq.com/",
+            acceptJson = true
         )
         return parseWeReadJson(jsonText)
     }
@@ -195,7 +235,8 @@ class MainstreamRankService(
         val jsonText = fetchPostJson(
             url = "https://manga.bilibili.com/twirp/comic.v1.Comic/GetRankInfo?device=pc&platform=web",
             jsonBody = "{\"id\":$rankId}",
-            referer = "https://manga.bilibili.com/ranking/nansheng"
+            referer = "https://manga.bilibili.com/ranking/nansheng",
+            origin = "https://manga.bilibili.com"
         )
         return parseBiliComicJson(jsonText)
     }
@@ -205,17 +246,24 @@ class MainstreamRankService(
         val jsonText = fetchGet(
             url = "https://www.kuaikanmanhua.com/v2/pweb/rank/topics?rank_id=$rankId",
             mobileUa = false,
-            referer = "https://www.kuaikanmanhua.com/ranking/"
+            referer = "https://www.kuaikanmanhua.com/ranking/",
+            acceptJson = true
         )
         return parseKuaikanJson(jsonText)
     }
 
     private fun fetchQqComicRank(boardId: String): List<MainstreamRankBook> {
-        val type = when (boardId) {
-            "pgv", "pay", "mt", "new" -> boardId
-            else -> "pgv"
+        val slug = when (boardId) {
+            "changxiao", "pay" -> "changxiao"
+            "zhenxiang", "mt" -> "zhenxiang"
+            "xinzuo", "new", "pgv" -> "xinzuo"
+            else -> "changxiao"
         }
-        val html = fetchGet("https://m.ac.qq.com/rank/index?type=$type", mobileUa = true, referer = "https://m.ac.qq.com/")
+        val html = fetchGet(
+            url = "https://m.ac.qq.com/rank/$slug",
+            mobileUa = true,
+            referer = "https://m.ac.qq.com/"
+        )
         return parseQqComicMobileHtml(html)
     }
 
@@ -326,10 +374,9 @@ class MainstreamRankService(
                 name = "腾讯动漫",
                 mediaType = 2,
                 subBoards = listOf(
-                    MainstreamRankSubBoard("pgv", "人气榜", PLATFORM_QQCOMIC, 2),
-                    MainstreamRankSubBoard("pay", "畅销榜", PLATFORM_QQCOMIC, 2),
-                    MainstreamRankSubBoard("mt", "月票榜", PLATFORM_QQCOMIC, 2),
-                    MainstreamRankSubBoard("new", "新作榜", PLATFORM_QQCOMIC, 2)
+                    MainstreamRankSubBoard("changxiao", "畅销榜", PLATFORM_QQCOMIC, 2),
+                    MainstreamRankSubBoard("zhenxiang", "人气热推", PLATFORM_QQCOMIC, 2),
+                    MainstreamRankSubBoard("xinzuo", "新作榜", PLATFORM_QQCOMIC, 2)
                 )
             )
         )
@@ -379,9 +426,55 @@ class MainstreamRankService(
             return out
         }
 
+        internal fun parseQimaoApiJson(jsonText: String): List<MainstreamRankBook> {
+            val root = runCatching { json.parseToJsonElement(jsonText) as? JsonObject }.getOrNull() ?: return emptyList()
+            val data = root["data"] as? JsonObject ?: return emptyList()
+            val list = (data["table_data"] as? JsonArray) ?: (data["list"] as? JsonArray) ?: return emptyList()
+            val out = ArrayList<MainstreamRankBook>(list.size)
+            val seen = HashSet<String>()
+            list.forEach { el ->
+                val obj = el as? JsonObject ?: return@forEach
+                val title = (obj["title"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                if (title.isBlank() || !seen.add(title)) return@forEach
+                val author = (obj["author"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                val rawCover = (obj["image_link"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                    ?: (obj["cover"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                val intro = (obj["intro"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                val cat1 = (obj["category1_name"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim()
+                val cat2 = (obj["category2_name"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim()
+                val category = listOfNotNull(cat1?.takeIf { it.isNotBlank() }, cat2?.takeIf { it.isNotBlank() })
+                    .distinct()
+                    .take(2)
+                    .joinToString(" · ")
+                    .takeIf { it.isNotBlank() }
+                val words = (obj["words_num"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                val isOver = (obj["is_over"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull == "1"
+                val badge = listOfNotNull(words, if (isOver) "完结" else null)
+                    .joinToString(" · ")
+                    .takeIf { it.isNotBlank() }
+                out.add(
+                    MainstreamRankBook(
+                        rank = out.size + 1,
+                        title = title,
+                        author = author,
+                        coverUrl = normalizeCoverUrl(rawCover),
+                        intro = intro,
+                        category = category,
+                        badge = badge,
+                        platformId = PLATFORM_QIMAO,
+                        platformName = "七猫",
+                        mediaType = 0
+                    )
+                )
+            }
+            return out
+        }
+
         internal fun parseQimaoHtml(html: String): List<MainstreamRankBook> {
             val doc = Jsoup.parse(html, "https://www.qimao.com/")
-            val titleLinks = doc.select("a.s-book-title")
+            val titleLinks = doc.select("a.s-book-title, .s-book-title a")
             val out = ArrayList<MainstreamRankBook>(titleLinks.size)
             val seen = HashSet<String>()
             titleLinks.forEach { link ->
@@ -417,24 +510,47 @@ class MainstreamRankService(
         }
 
         internal fun parseZonghengNuxtHtml(html: String, listKey: String): List<MainstreamRankBook> {
+            // 解析 Nuxt SSR 压缩的 IIFE 变量表 window.__NUXT__=(function(a,b,...){...})(val1,val2,...)
+            val env = extractNuxtParamMap(html)
             val marker = "$listKey:["
             val startIdx = html.indexOf(marker)
             val searchSlice = if (startIdx >= 0) {
-                val endIdx = html.indexOf("],", startIdx + marker.length).let { if (it > startIdx) it else (startIdx + 24_000).coerceAtMost(html.length) }
-                html.substring(startIdx, endIdx)
+                val endIdx = findMatchingBracketEnd(html, startIdx + marker.length - 1)
+                if (endIdx > startIdx) html.substring(startIdx, endIdx + 1)
+                else html.substring(startIdx, (startIdx + 24_000).coerceAtMost(html.length))
             } else {
                 html
             }
-            val objRegex = Regex(
-                """bookName:"([^"]{1,60})"[^}]*?authorName:"([^"]{0,40})"[^}]*?imageUrl:"([^"]{0,240})""""
-            )
+
+            fun resolveToken(token: String?): String {
+                val t = token?.trim().orEmpty()
+                if (t.isEmpty()) return ""
+                if (t.length >= 2 && t.startsWith("\"") && t.endsWith("\"")) {
+                    return unescapeJsString(t.substring(1, t.length - 1)).trim()
+                }
+                return env[t]?.trim().orEmpty()
+            }
+
+            val objRegex = Regex("""\{([^{}]{10,1600})\}""")
+            val bookNameRe = Regex("""bookName:("(?:[^"\\]|\\.)*"|[A-Za-z_${'$'}][\w${'$'}]*)""")
+            val authorNameRe = Regex("""authorName:("(?:[^"\\]|\\.)*"|[A-Za-z_${'$'}][\w${'$'}]*)""")
+            val imageUrlRe = Regex("""imageUrl:("(?:[^"\\]|\\.)*"|[A-Za-z_${'$'}][\w${'$'}]*)""")
+            val cateRe = Regex("""cateFineName:("(?:[^"\\]|\\.)*"|[A-Za-z_${'$'}][\w${'$'}]*)""")
+            val wordsRe = Regex("""totalWords:(\d+|[A-Za-z_${'$'}][\w${'$'}]*)""")
+
             val out = ArrayList<MainstreamRankBook>()
             val seen = HashSet<String>()
             for (m in objRegex.findAll(searchSlice)) {
-                val title = unescapeJsString(m.groupValues[1]).trim()
+                val obj = m.groupValues[1]
+                val title = resolveToken(bookNameRe.find(obj)?.groupValues?.get(1))
                 if (title.isBlank() || !seen.add(title)) continue
-                val author = unescapeJsString(m.groupValues[2]).trim()
-                val rawCover = unescapeJsString(m.groupValues[3]).trim()
+                val author = resolveToken(authorNameRe.find(obj)?.groupValues?.get(1))
+                val rawCover = resolveToken(imageUrlRe.find(obj)?.groupValues?.get(1))
+                val category = resolveToken(cateRe.find(obj)?.groupValues?.get(1)).takeIf { it.isNotBlank() }
+                val wordsRaw = wordsRe.find(obj)?.groupValues?.get(1)?.let { tok ->
+                    tok.toLongOrNull() ?: env[tok]?.toLongOrNull()
+                }
+                val badge = wordsRaw?.takeIf { it >= 10_000L }?.let { "${it / 10_000L}万字" }
                 out.add(
                     MainstreamRankBook(
                         rank = out.size + 1,
@@ -442,14 +558,120 @@ class MainstreamRankService(
                         author = author,
                         coverUrl = normalizeCoverUrl(rawCover),
                         intro = null,
-                        category = null,
-                        badge = null,
+                        category = category,
+                        badge = badge,
                         platformId = PLATFORM_ZONGHENG,
                         platformName = "纵横",
                         mediaType = 0
                     )
                 )
                 if (out.size >= 30) break
+            }
+            return out
+        }
+
+        private fun findMatchingBracketEnd(text: String, openBracketIdx: Int): Int {
+            if (openBracketIdx < 0 || openBracketIdx >= text.length || text[openBracketIdx] != '[') return -1
+            var depth = 0
+            var inStr = false
+            var escaped = false
+            for (i in openBracketIdx until text.length) {
+                val ch = text[i]
+                if (inStr) {
+                    if (escaped) escaped = false
+                    else if (ch == '\\') escaped = true
+                    else if (ch == '"') inStr = false
+                } else {
+                    when (ch) {
+                        '"' -> inStr = true
+                        '[' -> depth++
+                        ']' -> {
+                            depth--
+                            if (depth == 0) return i
+                        }
+                    }
+                }
+            }
+            return -1
+        }
+
+        private fun extractNuxtParamMap(html: String): Map<String, String> {
+            val startMarker = "window.__NUXT__=(function("
+            val start = html.indexOf(startMarker)
+            if (start < 0) return emptyMap()
+            val paramsStart = start + startMarker.length
+            val paramsEnd = html.indexOf("){", paramsStart)
+            if (paramsEnd < 0) return emptyMap()
+            val params = html.substring(paramsStart, paramsEnd)
+                .split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            if (params.isEmpty()) return emptyMap()
+
+            val scriptEnd = html.indexOf("</script>", paramsEnd).let { if (it > paramsEnd) it else html.length }
+            val invokeIdx = html.lastIndexOf("}(", scriptEnd)
+            val closeIdx = html.lastIndexOf("));", scriptEnd).let { if (it > invokeIdx) it else html.lastIndexOf("))", scriptEnd) }
+            if (invokeIdx <= paramsEnd || closeIdx <= invokeIdx + 2) return emptyMap()
+
+            val argsRaw = html.substring(invokeIdx + 2, closeIdx)
+            val values = tokenizeJsCallArgs(argsRaw)
+            val map = HashMap<String, String>(minOf(params.size, values.size))
+            val count = minOf(params.size, values.size)
+            for (i in 0 until count) {
+                map[params[i]] = values[i]
+            }
+            return map
+        }
+
+        private fun tokenizeJsCallArgs(raw: String): List<String> {
+            val out = ArrayList<String>()
+            var i = 0
+            val n = raw.length
+            while (i < n) {
+                while (i < n && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\r' || raw[i] == '\n' || raw[i] == ',')) i++
+                if (i >= n) break
+                if (raw[i] == '"') {
+                    val sb = StringBuilder()
+                    i++
+                    while (i < n) {
+                        val ch = raw[i]
+                        if (ch == '\\' && i + 1 < n) {
+                            val nxt = raw[i + 1]
+                            if (nxt == 'u' && i + 5 < n) {
+                                val code = raw.substring(i + 2, i + 6).toIntOrNull(16)
+                                if (code != null) {
+                                    sb.append(code.toChar())
+                                    i += 6
+                                    continue
+                                }
+                            }
+                            sb.append(
+                                when (nxt) {
+                                    'n' -> '\n'
+                                    'r' -> '\r'
+                                    't' -> '\t'
+                                    '"' -> '"'
+                                    '\\' -> '\\'
+                                    '/' -> '/'
+                                    else -> nxt
+                                }
+                            )
+                            i += 2
+                        } else if (ch == '"') {
+                            i++
+                            break
+                        } else {
+                            sb.append(ch)
+                            i++
+                        }
+                    }
+                    out.add(sb.toString())
+                } else {
+                    val start = i
+                    while (i < n && raw[i] != ',') i++
+                    out.add(raw.substring(start, i).trim())
+                    if (i < n && raw[i] == ',') i++
+                }
             }
             return out
         }
@@ -496,20 +718,25 @@ class MainstreamRankService(
             val out = ArrayList<MainstreamRankBook>(list.size)
             list.forEachIndexed { idx, el ->
                 val item = el as? JsonObject ?: return@forEachIndexed
-                val title = item["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val title = (item["title"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
                 if (title.isBlank()) return@forEachIndexed
-                val authors = (item["author"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim() }
+                val authors = (item["author"] as? JsonArray)
+                    ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim() }
+                    ?.map { it.replace(Regex("^(作者[:：\\s]*|编绘[:：\\s]*)"), "").trim() }
                     ?.filter { it.isNotEmpty() }
                     ?.joinToString(" / ")
                     .orEmpty()
-                val rawCover = item["vertical_cover"]?.jsonPrimitive?.contentOrNull
-                    ?: item["square_cover"]?.jsonPrimitive?.contentOrNull
+                val rawCover = (item["vertical_cover"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                    ?: (item["square_cover"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
                 val styles = (item["styles"] as? JsonArray)?.mapNotNull {
-                    (it as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull?.trim()
+                    ((it as? JsonObject)?.get("name") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim()
                 }?.take(2)?.joinToString(" · ")?.takeIf { it.isNotBlank() }
-                val lastShort = item["last_short_title"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
-                val intro = item["evaluate"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
-                    ?: item["classic_lines"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                val lastShort = (item["last_short_title"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                val intro = (item["comic_introduction"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: (item["evaluate"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                    ?: (item["classic_lines"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
                 out.add(
                     MainstreamRankBook(
                         rank = idx + 1,
@@ -518,7 +745,7 @@ class MainstreamRankService(
                         coverUrl = normalizeCoverUrl(rawCover),
                         intro = intro,
                         category = styles,
-                        badge = lastShort?.let { "更至 $it" },
+                        badge = lastShort?.let { if (it.startsWith("第")) "更至 $it" else "更至 $it 话" },
                         platformId = PLATFORM_BILICOMIC,
                         platformName = "B站漫画",
                         mediaType = 2
@@ -530,20 +757,31 @@ class MainstreamRankService(
 
         internal fun parseKuaikanJson(jsonText: String): List<MainstreamRankBook> {
             val root = runCatching { json.parseToJsonElement(jsonText) as? JsonObject }.getOrNull() ?: return emptyList()
-            val topics = root["data"]?.jsonObject?.get("rank_info")?.jsonObject?.get("topics")?.jsonArray
-                ?: return emptyList()
+            val data = root["data"] as? JsonObject ?: return emptyList()
+            val rankInfo = data["rank_info"] as? JsonObject ?: return emptyList()
+            val topics = rankInfo["topics"] as? JsonArray ?: return emptyList()
             val out = ArrayList<MainstreamRankBook>(topics.size)
             topics.forEachIndexed { idx, el ->
                 val item = el as? JsonObject ?: return@forEachIndexed
-                val title = item["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val title = (item["title"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
                 if (title.isBlank()) return@forEachIndexed
-                val author = item["user"]?.jsonObject?.get("nickname")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                val rawCover = item["vertical_image_url"]?.jsonPrimitive?.contentOrNull
-                    ?: item["cover_image_url"]?.jsonPrimitive?.contentOrNull
-                val intro = item["description"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
-                val tags = (item["tags"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim() }
-                    ?.take(2)?.joinToString(" · ")?.takeIf { it.isNotBlank() }
-                val latest = item["latest_comic_title"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                val userObj = item["user"] as? JsonObject
+                val author = (userObj?.get("nickname") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                val rawCover = (item["vertical_image_url"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                    ?: (item["cover_image_url"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                val intro = (item["description"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                val tags = ((item["tags"] as? JsonArray) ?: (item["category"] as? JsonArray))
+                    ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim() }
+                    ?.filter { it.isNotEmpty() }
+                    ?.take(2)
+                    ?.joinToString(" · ")
+                    ?.takeIf { it.isNotBlank() }
+                val latestComicObj = item["latest_comic"] as? JsonObject
+                val latest = (latestComicObj?.get("title") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: (item["latest_comic_title"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim()
+                        ?.takeIf { it.isNotBlank() }
                 out.add(
                     MainstreamRankBook(
                         rank = idx + 1,

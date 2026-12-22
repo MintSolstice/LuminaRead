@@ -769,139 +769,216 @@ private fun GlassRefractionPreviewCard(
         GlassMode.FROSTED_LITE -> "轻磨砂"
         GlassMode.PURE_PAPER -> "纯纸面"
     }
+    val cardRadius = glassCornerRadius(GlassTier.SHEET, config.cornerRadiusStyle)
+    val cardShape = RoundedCornerShape(cardRadius)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(142.dp)
-            .clip(RoundedCornerShape(glassCornerRadius(GlassTier.SHEET, config.cornerRadiusStyle)))
-            .border(0.75.dp, palette.divider, RoundedCornerShape(glassCornerRadius(GlassTier.SHEET, config.cornerRadiusStyle)))
+            .height(172.dp)
+            .clip(cardShape)
+            .border(0.75.dp, palette.divider.copy(alpha = 0.85f), cardShape)
     ) {
-        // 底层实景舞台：左侧清晰高对比中文小说正文 + 右侧鲜明几何对比色带（在霜白主题下也能一眼看出模糊/透明度/折射变化）
+        // 底层 Apple 级书韵实景舞台：柔和主题氛围光斑 + 右侧精致微缩典藏书封插画 + 左侧优雅留白排布，无刺眼杂乱斜条
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .layerBackdrop(previewBackdrop)
-                .background(palette.background)
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(
+                            palette.background,
+                            palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.92f else 0.72f),
+                            palette.background
+                        )
+                    )
+                )
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                if (glowS > 0.01f) {
-                    val a1 = (0.06f + 0.56f * glowS).coerceIn(0f, 0.72f)
-                    val a2 = (0.05f + 0.48f * glowS).coerceIn(0f, 0.64f)
-                    drawCircle(
-                        color = palette.accentGlowColor.copy(alpha = a1),
-                        radius = size.height * 0.78f,
-                        center = Offset(size.width * 0.18f, size.height * 0.25f)
-                    )
-                    drawCircle(
-                        color = palette.secondaryGlowColor.copy(alpha = a2),
-                        radius = size.height * 0.82f,
-                        center = Offset(size.width * 0.85f, size.height * 0.78f)
-                    )
-                }
-                // 右侧高对比彩格斜带（给透镜折射和模糊半径提供锐利光学参照物）
-                val stripePrimary = if (palette.isDark) Color(0xFF60A5FA).copy(alpha = 0.46f) else Color(0xFF2563EB).copy(alpha = 0.36f)
-                val stripeWarm = if (palette.isDark) Color(0xFFF59E0B).copy(alpha = 0.44f) else Color(0xFFEA580C).copy(alpha = 0.34f)
-                for (i in 0..5) {
-                    val x = size.width * (0.48f + i * 0.10f)
-                    drawLine(
-                        color = if (i % 2 == 0) stripePrimary else stripeWarm,
-                        start = Offset(x - 18f, 0f),
-                        end = Offset(x + 26f, size.height),
-                        strokeWidth = 9f
-                    )
-                }
+                // 1) 主题联动柔和极光光晕（随氛围光晕滑块实时明暗呼吸）
+                val orbBase1 = (0.10f + 0.52f * glowS).coerceIn(0f, 0.74f)
+                val orbBase2 = (0.08f + 0.44f * glowS).coerceIn(0f, 0.64f)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            palette.accentGlowColor.copy(alpha = orbBase1),
+                            palette.accentGlowColor.copy(alpha = orbBase1 * 0.35f),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.20f, size.height * 0.22f),
+                        radius = size.height * 0.95f
+                    ),
+                    radius = size.height * 0.95f,
+                    center = Offset(size.width * 0.20f, size.height * 0.22f)
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            palette.secondaryGlowColor.copy(alpha = orbBase2),
+                            palette.accent.copy(alpha = orbBase2 * 0.32f),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.82f, size.height * 0.76f),
+                        radius = size.height * 0.98f
+                    ),
+                    radius = size.height * 0.98f,
+                    center = Offset(size.width * 0.82f, size.height * 0.76f)
+                )
+
+                // 2) 右侧精致典藏书封微缩插画（为液态玻璃模糊与透镜折射提供克制优雅的高对比边界参照）
+                val coverW = size.width * 0.30f
+                val coverH = size.height * 0.76f
+                val coverLeft = size.width - coverW - 14.dp.toPx()
+                val coverTop = (size.height - coverH) * 0.5f
+                val coverCorner = androidx.compose.ui.geometry.CornerRadius(14.dp.toPx(), 14.dp.toPx())
+                drawRoundRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            palette.accent.copy(alpha = if (palette.isDark) 0.72f else 0.82f),
+                            palette.accent.copy(alpha = if (palette.isDark) 0.38f else 0.52f)
+                        ),
+                        start = Offset(coverLeft, coverTop),
+                        end = Offset(coverLeft + coverW, coverTop + coverH)
+                    ),
+                    topLeft = Offset(coverLeft, coverTop),
+                    size = Size(coverW, coverH),
+                    cornerRadius = coverCorner
+                )
+                // 书封上的典雅几何落日圆与细山脊线（折射时产生非常高级的流光形变）
+                drawCircle(
+                    color = Color(0xFFFFF3DC).copy(alpha = if (palette.isDark) 0.58f else 0.76f),
+                    radius = coverW * 0.22f,
+                    center = Offset(coverLeft + coverW * 0.62f, coverTop + coverH * 0.34f)
+                )
+                drawRoundRect(
+                    color = Color.White.copy(alpha = 0.24f),
+                    topLeft = Offset(coverLeft + 10.dp.toPx(), coverTop + coverH * 0.64f),
+                    size = Size(coverW * 0.58f, 3.dp.toPx()),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                )
+                drawRoundRect(
+                    color = Color.White.copy(alpha = 0.16f),
+                    topLeft = Offset(coverLeft + 10.dp.toPx(), coverTop + coverH * 0.74f),
+                    size = Size(coverW * 0.40f, 2.5.dp.toPx()),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                )
             }
-            // 模拟阅读页底层的清晰正文段落（直接验证低模糊/纯纸面防透字与模糊柔化效果）
+
+            // 底层干净排版书页文字（放在左侧上方与中段，与下方胶囊错位不打架，同时可清晰验证透字与模糊柔化）
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
+                    .fillMaxWidth(0.64f)
+                    .padding(start = 16.dp, top = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = "第七章  云海初霁",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = palette.textPrimary.copy(alpha = 0.90f),
+                    text = "卷一 · 云海初霁",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.6.sp
+                    ),
+                    color = palette.accent.copy(alpha = 0.85f),
                     maxLines = 1
                 )
                 Text(
-                    text = "长风卷过青石古阶，檐角铜铃清越微鸣。书页翻动间墨香四溢，透过液态玻璃可直观感受模糊柔化与防透字遮罩。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.textPrimary.copy(alpha = 0.82f),
-                    maxLines = 3
-                )
-                Text(
-                    text = "拖动下方滑块时，上方浮层与胶囊会实时响应变化。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.textSecondary.copy(alpha = 0.88f),
-                    maxLines = 1
+                    text = "长风卷过青石古阶，檐角铜铃清越微鸣。书页翻动间墨香四溢，云开雾散见青山。",
+                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
+                    color = palette.textPrimary.copy(alpha = 0.78f),
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
-        // 上层悬浮：真实液态玻璃顶栏条 + 最近阅读书名胶囊（足够高度，绝不触发透镜折射截断）
+        // 上层悬浮：真实液态玻璃顶栏卡片 + 底部双书名胶囊，留白充裕、层次通透
         Column(
             modifier = Modifier
-                .align(Alignment.Center)
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .fillMaxSize()
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
+            Spacer(modifier = Modifier.height(6.dp))
+
             GlassSurface(
                 tier = GlassTier.CHROME,
                 backdrop = previewBackdrop,
                 config = config,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(palette.accent.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.MenuBook,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
-                            text = "实时实景预览",
+                            text = "液态玻璃 · 实时效果",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = palette.textPrimary
+                            color = palette.textPrimary,
+                            maxLines = 1
                         )
                         Text(
                             text = when (config.glassMode) {
-                                GlassMode.PURE_PAPER -> "$modeShort · 实底防透字"
-                                GlassMode.FROSTED_LITE -> "$modeShort · 透 ${(config.glassOpacity * 100).roundToInt()}%"
-                                GlassMode.LIQUID_BLUR -> "$modeShort · ${config.glassBlurDp.roundToInt()}dp · 透 ${(config.glassOpacity * 100).roundToInt()}%"
+                                GlassMode.PURE_PAPER -> "纯纸面实底 · 防透字遮罩"
+                                GlassMode.FROSTED_LITE -> "轻磨砂 · 透 ${(config.glassOpacity * 100).roundToInt()}% · 光晕 ${(glowS * 100).roundToInt()}%"
+                                GlassMode.LIQUID_BLUR -> {
+                                    val lensPart = if (config.glassLensEnabled) " · 折射 ${(config.glassLensStrength * 100).roundToInt()}%" else ""
+                                    "真模糊 ${config.glassBlurDp.roundToInt()}dp · 透 ${(config.glassOpacity * 100).roundToInt()}%$lensPart"
+                                }
                             },
                             style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(palette.accent.copy(alpha = 0.13f))
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = modeShort,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = palette.accent
                         )
                     }
-                    Text(
-                        text = if (config.glassMode == GlassMode.LIQUID_BLUR && config.glassLensEnabled) {
-                            "透镜折射 ${(config.glassLensStrength * 100).roundToInt()}% · 光晕 ${(glowS * 100).roundToInt()}%"
-                        } else {
-                            "光晕 ${(glowS * 100).roundToInt()}% · 观察底层汉字与彩带变化"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.textSecondary
-                    )
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 com.luminaread.app.ui.glass.GlassPill(
                     selected = true,
                     config = config
                 ) {
                     Text(
-                        text = "剑来（当前书名）",
+                        text = "剑来",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = palette.accent,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                     )
                 }
                 com.luminaread.app.ui.glass.GlassPill(
@@ -912,7 +989,7 @@ private fun GlassRefractionPreviewCard(
                         text = "道诡异仙",
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.textPrimary,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                     )
                 }
             }
@@ -1179,14 +1256,21 @@ private fun LazyListScope.appearanceItems(
                 },
                 modifier = Modifier.fillMaxWidth()
             )
-            // 实时纸感细腻度预览条
+            // 实时实体纸感大画幅预览（96dp，清晰对比宣纸竹帘纤维 / 棉纸哑光绒面 / 新闻纸木浆微粒 / 亚麻经纬织纹）
+            val paperTraitDesc = when (previewConfig.paperTexture) {
+                PaperTextureType.NONE -> "纯净无纹 · 极致清爽"
+                PaperTextureType.RICE_PAPER -> "手工宣纸 · 竹帘横韵与长丝纤维"
+                PaperTextureType.COTTON -> "进口棉纸 · 厚实柔绒哑光纸齿"
+                PaperTextureType.NEWSPRINT -> "复古新闻纸 · 干爽木浆与细微再生点"
+                PaperTextureType.LINEN -> "精装亚麻 · 立体经纬交错织纹"
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .height(96.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(palette.background)
-                    .border(0.6.dp, palette.divider, RoundedCornerShape(10.dp))
+                    .border(0.75.dp, palette.divider, RoundedCornerShape(12.dp))
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     drawIntoCanvas { canvas ->
@@ -1200,27 +1284,39 @@ private fun LazyListScope.appearanceItems(
                         )
                     }
                 }
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
                 ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = paperTraitDesc,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (previewConfig.paperTexture == PaperTextureType.NONE) "0%"
+                            else "${(previewConfig.paperTextureIntensity * 100f).roundToInt()}%",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = palette.textSecondary
+                        )
+                    }
                     Text(
-                        text = "纸感实景：清风拂过书页，墨韵温润细腻",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (previewConfig.paperTexture == PaperTextureType.NONE) "纯净无纹"
-                        else "$paperLabel ${(previewConfig.paperTextureIntensity * 100f).roundToInt()}%",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.accent
+                        text = "清风拂过书页，纸面肌理清晰可辨；指尖轻翻一页，墨韵与光影恰到好处。",
+                        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
+                        color = palette.textPrimary.copy(alpha = 0.88f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

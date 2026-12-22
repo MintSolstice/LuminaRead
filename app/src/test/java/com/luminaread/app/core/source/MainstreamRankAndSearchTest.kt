@@ -154,14 +154,28 @@ class MainstreamRankAndSearchTest {
         assertEquals("狐颜乱语", qm[0].author)
         assertEquals("一代神医重出江湖。", qm[0].intro)
 
-        val zonghengHtml = """
-            monthTicketRankList:[{bookId:1,bookName:"吞噬九重天",authorId:2,authorName:"屠刀成佛",imageUrl:"https:\u002F\u002Fstatic.zongheng.com\u002Fa.jpg"}],popularRankList:[]
+        val qimaoJson = """
+            {"data":{"table_data":[{"title":"盖世神医","author":"狐颜乱语","image_link":"https://cdn.qimao.com/1.jpg","intro":"一代神医。","category1_name":"都市","category2_name":"都市高武","words_num":"954万字","is_over":"0"}]}}
         """.trimIndent()
-        val zh = MainstreamRankService.parseZonghengNuxtHtml(zonghengHtml, "monthTicketRankList")
-        assertEquals(1, zh.size)
-        assertEquals("吞噬九重天", zh[0].title)
-        assertEquals("屠刀成佛", zh[0].author)
-        assertEquals("https://static.zongheng.com/a.jpg", zh[0].coverUrl)
+        val qmApi = MainstreamRankService.parseQimaoApiJson(qimaoJson)
+        assertEquals(1, qmApi.size)
+        assertEquals("盖世神医", qmApi[0].title)
+        assertEquals("狐颜乱语", qmApi[0].author)
+        assertEquals("都市 · 都市高武", qmApi[0].category)
+        assertEquals("954万字", qmApi[0].badge)
+
+        val zonghengNuxtIife = """
+            <script>window.__NUXT__=(function(a,b,c,d,e,f){return {data:[{monthTicketRankList:[{bookId:1,bookName:a,authorName:b,imageUrl:c,cateFineName:d,totalWords:e},{bookId:2,bookName:"吞噬九重天",authorName:"屠刀成佛",imageUrl:"https:\u002F\u002Fstatic.zongheng.com\u002Fa.jpg",cateFineName:f,totalWords:1250000}],popularRankList:[]}]}}("无敌天命","青鸾峰上","https:\u002F\u002Fstatic.zongheng.com\u002Fb.jpg","玄幻奇幻",2800000,"武侠仙侠"));</script>
+        """.trimIndent()
+        val zh = MainstreamRankService.parseZonghengNuxtHtml(zonghengNuxtIife, "monthTicketRankList")
+        assertEquals(2, zh.size)
+        assertEquals("无敌天命", zh[0].title)
+        assertEquals("青鸾峰上", zh[0].author)
+        assertEquals("玄幻奇幻", zh[0].category)
+        assertEquals("280万字", zh[0].badge)
+        assertEquals("https://static.zongheng.com/b.jpg", zh[0].coverUrl)
+        assertEquals("吞噬九重天", zh[1].title)
+        assertEquals("屠刀成佛", zh[1].author)
 
         val wereadJson = """
             {"books":[{"bookInfo":{"title":"三体全集","author":"刘慈欣","cover":"https://wfqqreader.cn/s_123.jpg","intro":"科幻巨著","category":"科幻","newRating":950}}]}
@@ -172,21 +186,25 @@ class MainstreamRankAndSearchTest {
         assertEquals("https://wfqqreader.cn/t6_123.jpg", wr[0].coverUrl)
 
         val biliJson = """
-            {"data":{"list":[{"title":"魔男伊奇","author":["西修","宇佐崎代"],"vertical_cover":"https://i0.hdslb.com/1.jpg","styles":[{"name":"热血"}],"last_short_title":"第111狩"}]}}
+            {"data":{"list":[{"title":"魔男伊奇","author":["作者: 西修","宇佐崎代"],"vertical_cover":"https://i0.hdslb.com/1.jpg","styles":[{"name":"热血"}],"last_short_title":"111","comic_introduction":"奇幻大冒险"}]}}
         """.trimIndent()
         val bl = MainstreamRankService.parseBiliComicJson(biliJson)
         assertEquals(1, bl.size)
         assertEquals("魔男伊奇", bl[0].title)
         assertEquals("西修 / 宇佐崎代", bl[0].author)
+        assertEquals("奇幻大冒险", bl[0].intro)
         assertEquals(2, bl[0].mediaType)
 
         val kuaikanJson = """
-            {"data":{"rank_info":{"topics":[{"title":"无冕之鸮","user":{"nickname":"原点格子"},"description":"悬疑冒险","vertical_image_url":"https://hs1.v3mh.com/1.webp","tags":["悬疑"]}]}}}
+            {"data":{"rank_info":{"topics":[{"title":"无冕之鸮","user":{"nickname":"原点格子"},"description":"悬疑冒险","vertical_image_url":"https://hs1.v3mh.com/1.webp","tags":["悬疑"],"latest_comic":{"title":"第04话"}},{"title":"空作者测试","user":null,"vertical_image_url":"https://hs1.v3mh.com/2.webp","tags":null}]}}}
         """.trimIndent()
         val kk = MainstreamRankService.parseKuaikanJson(kuaikanJson)
-        assertEquals(1, kk.size)
+        assertEquals(2, kk.size)
         assertEquals("无冕之鸮", kk[0].title)
         assertEquals("原点格子", kk[0].author)
+        assertEquals("第04话", kk[0].badge)
+        assertEquals("空作者测试", kk[1].title)
+        assertEquals("", kk[1].author)
 
         val qqComicHtml = """
             <div class="top3-box-item top3-box-item2"><img class="comic-cover" src="https://img/2.jpg"/><strong class="comic-title">老二</strong></div>
@@ -195,5 +213,25 @@ class MainstreamRankAndSearchTest {
         """.trimIndent()
         val qqc = MainstreamRankService.parseQqComicMobileHtml(qqComicHtml)
         assertEquals(listOf("老大", "老二", "老四"), qqc.map { it.title })
+    }
+
+    @Test
+    fun `OnlineBookService sanitizeAuthor strips broken navbar scrapes`() {
+        val navJunk = """
+            QQ阅读小说网
+            首页
+            分类
+            排行榜
+            书架
+            轻泉流响 著
+            第334章 登月与联盟创立者
+            开始阅读
+        """.trimIndent()
+        assertEquals("轻泉流响", OnlineBookService.sanitizeAuthor(navJunk))
+
+        val pureNav = "QQ阅读小说网\n首页\n排行榜\n书架\n手机版"
+        assertEquals("", OnlineBookService.sanitizeAuthor(pureNav))
+
+        assertEquals("三九音域", OnlineBookService.sanitizeAuthor("作者：三九音域"))
     }
 }

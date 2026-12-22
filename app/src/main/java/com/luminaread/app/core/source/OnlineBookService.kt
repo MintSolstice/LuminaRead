@@ -1632,8 +1632,9 @@ class OnlineBookService(
                                         memoryChapterCache["$bookId:${firstCh.index}:${firstCh.url}"] = body
                                         sampleInfo = "首章实测 ${body.length} 字可正常阅读"
                                     }
-                                    // 沿用大厂榜单高清封面与干净简介（方案 A），保证卡片与阅读页体验统一
+                                    // 沿用大厂榜单干净作者、高清封面与简介（方案 A），避免野源错抓导航栏污染作者字段
                                     val enrichedItem = detail.item.copy(
+                                        author = target.author.takeIf { it.isNotBlank() } ?: detail.item.author,
                                         coverUrl = target.coverUrl?.takeIf { it.startsWith("http") } ?: detail.item.coverUrl,
                                         intro = target.intro?.takeIf { it.isNotBlank() } ?: detail.item.intro
                                     )
@@ -3159,8 +3160,7 @@ class OnlineBookService(
     private fun interleaveAndDedup(buckets: List<List<OnlineBookItem>>): List<OnlineBookItem> =
         interleaveAndRankByConsensus(buckets)
 
-    private fun cleanAuthor(raw: String): String =
-        raw.replace(Regex("^(作者[:：\\s]*|著[:：\\s]*)"), "").trim()
+    private fun cleanAuthor(raw: String): String = sanitizeAuthor(raw)
 
     private fun computeOnlineBookId(book: OnlineBookItem): String {
         val digest = MessageDigest.getInstance("SHA-1")
@@ -3175,6 +3175,39 @@ class OnlineBookService(
     )
 
     companion object {
+        /**
+         * 清洗野源错抓的作者字段：过滤整段网站导航栏/菜单多行垃圾，防止详情页头部被撑爆。
+         */
+        internal fun sanitizeAuthor(raw: String): String {
+            if (raw.isBlank()) return ""
+            val lines = raw.replace("\r", "\n")
+                .split('\n')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            if (lines.isEmpty()) return ""
+
+            val navNoiseTokens = listOf("首页", "排行榜", "书架", "手机版", "作家专区", "开始阅读", "加入书签", "目录(", "书籍信息")
+            val candidate = if (lines.size == 1) {
+                lines.first()
+            } else {
+                // 多行时说明规则可能误抓了整个页面容器，仅尝试精准提取「xxx 著」或「作者：xxx」行
+                val tagged = lines.firstNotNullOfOrNull { line ->
+                    Regex("""^(?:作者|著|编绘)[:：\s]+([^\s|·/]{1,24})$""").find(line)?.groupValues?.get(1)
+                        ?: Regex("""^([^\s|·/]{1,20})\s+著$""").find(line)?.groupValues?.get(1)
+                }
+                tagged ?: lines.first().takeIf { lines.size <= 2 } ?: ""
+            }
+            if (candidate.isBlank()) return ""
+            if (navNoiseTokens.any { candidate.contains(it) }) return ""
+            val stripped = candidate
+                .replace(Regex("^(作者[:：\\s]*|著[:：\\s]*|编绘[:：\\s]*)"), "")
+                .replace(Regex("\\s*(著|作品)$"), "")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (stripped.length > 32) return ""
+            return stripped
+        }
+
         /**
          * 跨源换源章节智能对齐算法（纯 JVM 可单测）：
          * 优先标准化章名精确匹配 → 章节数字号精确匹配 → 包含模糊匹配 → 兜底按原下标钳制。

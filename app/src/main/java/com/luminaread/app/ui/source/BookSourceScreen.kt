@@ -160,8 +160,12 @@ fun BookSourceScreen(
     val palette = LocalReaderPalette.current
     val context = LocalContext.current
 
-    BackHandler(enabled = state.selectedBookDetail != null) {
-        viewModel.dismissBookDetail()
+    BackHandler(enabled = state.selectedBookDetail != null || state.matchingRankBook != null) {
+        if (state.selectedBookDetail != null) {
+            viewModel.dismissBookDetail()
+        } else if (state.matchingRankBook != null) {
+            viewModel.dismissRankBookMatcher()
+        }
     }
 
     // 0=发现推荐, 1=聚合搜书, 2=书源管理
@@ -551,6 +555,7 @@ fun BookSourceScreen(
                         detail = state.selectedBookDetail!!,
                         isLoading = state.isLoadingDetail,
                         downloadState = state.downloadState,
+                        canReturnToMatcher = state.matchingRankBook != null,
                         onReadOnline = { viewModel.addOnlineBookToShelf(state.selectedBookDetail!!, openReader = onOpenBook) },
                         onAddToShelfOnly = { viewModel.addOnlineBookToShelf(state.selectedBookDetail!!, openReader = null) },
                         onOpenChapter = { idx -> viewModel.addOnlineBookToShelf(state.selectedBookDetail!!, openReader = onOpenBook, startChapterIndex = idx) },
@@ -569,16 +574,16 @@ fun BookSourceScreen(
         }
     }
 
-    // 主流风向榜作品流式三维对齐 & 真可看验货找源弹窗
+    // 主流风向榜作品流式三维对齐 & 真可看验货找源弹窗（打开某源详情时暂隐保留结果，返回详情后无缝恢复）
     val matchingBook = state.matchingRankBook
-    if (matchingBook != null) {
+    if (matchingBook != null && state.selectedBookDetail == null) {
         RankBookSourceMatcherSheet(
             book = matchingBook,
             snapshot = state.rankMatchSnapshot,
             isMatching = state.isMatchingRankBook,
             enabledSourceCount = enabledCount,
             onReadNow = { prefetched ->
-                viewModel.dismissRankBookMatcher()
+                // 保留已验货书源列表，阅读返回后若不满意可直接换下一个已验绿源，无需重新扫描
                 viewModel.addOnlineBookToShelf(prefetched, openReader = onOpenBook)
             },
             onOpenDetail = { prefetched ->
@@ -618,6 +623,7 @@ fun BookSourceScreen(
                         detail = state.selectedBookDetail!!,
                         isLoading = state.isLoadingDetail,
                         downloadState = state.downloadState,
+                        canReturnToMatcher = state.matchingRankBook != null,
                         onReadOnline = { viewModel.addOnlineBookToShelf(state.selectedBookDetail!!, openReader = onOpenBook) },
                         onAddToShelfOnly = { viewModel.addOnlineBookToShelf(state.selectedBookDetail!!, openReader = null) },
                         onOpenChapter = { idx -> viewModel.addOnlineBookToShelf(state.selectedBookDetail!!, openReader = onOpenBook, startChapterIndex = idx) },
@@ -2295,6 +2301,7 @@ private fun BookDetailPane(
     detail: OnlineBookDetail,
     isLoading: Boolean,
     downloadState: DownloadTaskState,
+    canReturnToMatcher: Boolean = false,
     onReadOnline: () -> Unit,
     onAddToShelfOnly: () -> Unit = {},
     onOpenChapter: (Int) -> Unit = { _ -> onReadOnline() },
@@ -2329,6 +2336,15 @@ private fun BookDetailPane(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (canReturnToMatcher) {
+                TextButton(
+                    onClick = onClose,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                ) {
+                    Text("‹ 返回选源", color = palette.accent, style = MaterialTheme.typography.labelLarge)
+                }
+                Spacer(modifier = Modifier.width(4.dp))
+            }
             Text(
                 text = "书籍详情与目录",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -2378,7 +2394,9 @@ private fun BookDetailPane(
                 Text(
                     text = "${item.author.ifBlank { "未知作者" }} · ${item.sourceName}",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = palette.textSecondary
+                    color = palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 if (!item.latestChapter.isNullOrBlank()) {
                     Text(
