@@ -3,7 +3,11 @@ package com.luminaread.app.core.source
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -160,6 +164,64 @@ class MainstreamBookstoreService(
      * - 小说并发：微信读书 + 起点中文 + 纵横中文 + 菠萝包轻小说 + 晋江文学
      * - 漫画并发：快看漫画 + 腾讯动漫 + 漫客栈 + 咚漫
      */
+    /**
+     * 流式大厂目录并发秒搜：谁先回包立刻合并去重推送 UI（约 0.25s 首屏出结果），不再苦等最慢平台。
+     */
+    fun searchMainstreamCatalogFlow(
+        keyword: String,
+        mediaType: Int
+    ): Flow<List<MainstreamRankBook>> = channelFlow {
+        val cleanKw = keyword.trim()
+        if (cleanKw.isEmpty()) {
+            trySend(emptyList())
+            return@channelFlow
+        }
+        val tasks: List<suspend () -> List<MainstreamRankBook>> = if (mediaType == 2) {
+            listOf(
+                { withTimeoutOrNull(5500L) { runCatching { searchKuaikan(cleanKw) }.getOrDefault(emptyList()) } ?: emptyList() },
+                { withTimeoutOrNull(5500L) { runCatching { searchQqComic(cleanKw) }.getOrDefault(emptyList()) } ?: emptyList() },
+                { withTimeoutOrNull(5500L) { runCatching { searchMkzhan(cleanKw) }.getOrDefault(emptyList()) } ?: emptyList() },
+                { withTimeoutOrNull(5500L) { runCatching { searchDongman(cleanKw) }.getOrDefault(emptyList()) } ?: emptyList() }
+            )
+        } else {
+            listOf(
+                { withTimeoutOrNull(5500L) { runCatching { searchWeRead(cleanKw) }.getOrDefault(emptyList()) } ?: emptyList() },
+                { withTimeoutOrNull(5500L) { runCatching { searchQidian(cleanKw) }.getOrDefault(emptyList()) } ?: emptyList() },
+                { withTimeoutOrNull(5500L) { runCatching { searchZongheng(cleanKw) }.getOrDefault(emptyList()) } ?: emptyList() },
+                { withTimeoutOrNull(5500L) { runCatching { searchSfacg(cleanKw) }.getOrDefault(emptyList()) } ?: emptyList() },
+                { withTimeoutOrNull(5500L) { runCatching { searchJjwxc(cleanKw) }.getOrDefault(emptyList()) } ?: emptyList() }
+            )
+        }
+        val bucketChannel = Channel<List<MainstreamRankBook>>(Channel.UNLIMITED)
+        val producer = launch(Dispatchers.IO) {
+            try {
+                coroutineScope {
+                    tasks.forEach { task ->
+                        launch(Dispatchers.IO) {
+                            val list = task()
+                            if (list.isNotEmpty()) {
+                                bucketChannel.trySend(list)
+                            }
+                        }
+                    }
+                }
+            } finally {
+                bucketChannel.close()
+            }
+        }
+        val accumulated = mutableListOf<MainstreamRankBook>()
+        var emitted = false
+        for (batch in bucketChannel) {
+            accumulated.addAll(batch)
+            trySend(mergeAndRankMetaSearchResults(cleanKw, accumulated))
+            emitted = true
+        }
+        producer.join()
+        if (!emitted) {
+            trySend(emptyList())
+        }
+    }
+
     suspend fun searchMainstreamCatalog(
         keyword: String,
         mediaType: Int

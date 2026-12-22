@@ -12,10 +12,45 @@ import com.luminaread.app.data.db.LuminaDatabase
 import com.luminaread.app.data.prefs.ReaderPreferences
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
 import java.io.File
+import java.net.InetAddress
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+
+/**
+ * 轻量 3 分钟 DNS 内存缓存（上限 512 域名）：
+ * - 并发搜书/验货复用同域名解析结果，消除重复系统 getaddrinfo 阻塞与无线电唤醒；
+ * - 失败绝不负缓存，过期自动重查，兼容 Wi-Fi/5G 与 VPN 切换。
+ */
+private class CachingDns(
+    private val ttlMs: Long = 3 * 60 * 1000L,
+    private val maxEntries: Int = 512
+) : Dns {
+    private data class Entry(val addresses: List<InetAddress>, val expiresAtMs: Long)
+    private val cache = ConcurrentHashMap<String, Entry>()
+
+    override fun lookup(hostname: String): List<InetAddress> {
+        val now = System.currentTimeMillis()
+        val cached = cache[hostname]
+        if (cached != null && now < cached.expiresAtMs && cached.addresses.isNotEmpty()) {
+            return cached.addresses
+        }
+        val resolved = Dns.SYSTEM.lookup(hostname)
+        if (resolved.isNotEmpty()) {
+            if (cache.size >= maxEntries) {
+                cache.entries.removeIf { it.value.expiresAtMs <= now }
+                if (cache.size >= maxEntries) cache.clear()
+            }
+            cache[hostname] = Entry(resolved, now + ttlMs)
+        } else {
+            cache.remove(hostname)
+        }
+        return resolved
+    }
+}
 
 /**
  * 懒加载依赖容器。
@@ -34,12 +69,13 @@ class AppContainer(context: Context) {
 
     val okHttpClient: OkHttpClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         val dispatcher = Dispatcher().apply {
-            maxRequests = 96
+            maxRequests = 128
             maxRequestsPerHost = 16
         }
         OkHttpClient.Builder()
             .dispatcher(dispatcher)
-            .connectionPool(ConnectionPool(32, 5, TimeUnit.MINUTES))
+            .dns(CachingDns())
+            .connectionPool(ConnectionPool(48, 3, TimeUnit.MINUTES))
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .writeTimeout(10, TimeUnit.SECONDS)

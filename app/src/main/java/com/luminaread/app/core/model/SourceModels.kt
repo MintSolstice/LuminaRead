@@ -163,7 +163,8 @@ data class OnlineBookDetail(
     val tocUrl: String? = null,
     val chapters: List<OnlineChapterItem> = emptyList(),
     val isHeuristicToc: Boolean = false,
-    val diagnosticReason: String? = null
+    val diagnosticReason: String? = null,
+    val tocIncomplete: Boolean = false
 )
 
 enum class SourceDiagStatus {

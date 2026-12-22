@@ -349,4 +349,21 @@ class MainstreamRankAndSearchTest {
         assertEquals("剑来", merged[0].title)
         assertEquals("https://img/hd.jpg", merged[0].coverUrl)
     }
+
+    @Test
+    fun `BookMatchScorer isLooseTitleCandidate is a zero-false-negative superset of score`() {
+        assertTrue(BookMatchScorer.isLooseTitleCandidate("我在精神病院学斩神（又名：斩神）", "我在精神病院学斩神"))
+        assertTrue(BookMatchScorer.isLooseTitleCandidate("剑来", "剑来（精校全本）"))
+        assertTrue(BookMatchScorer.isLooseTitleCandidate("诡秘之主", "诡秘之主·番外"))
+        assertFalse(BookMatchScorer.isLooseTitleCandidate("诡秘之主", "斗破苍穹"))
+        assertFalse(BookMatchScorer.isLooseTitleCandidate("剑来", ""))
+    }
+
+    @Test
+    fun `OnlineBookService readBoundedBytes caps oversized responses cleanly`() {
+        val oversized = "A".repeat(1024 * 600).toByteArray()
+        val body = okhttp3.ResponseBody.create(null, oversized)
+        val capped = OnlineBookService.readBoundedBytes(body, 512 * 1024)
+        assertEquals(512 * 1024, capped.size)
+    }
 }

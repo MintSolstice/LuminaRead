@@ -2952,6 +2952,9 @@ class SourceViewModel(
         }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
+                bootstrapPreloadedSourcesIfPresent()
+            }
+            runCatching {
                 services.onlineBookService.syncAllSubscriptions(onlyDueAutoSync = true)
             }
         }
@@ -3617,6 +3620,24 @@ class SourceViewModel(
         }
     }
 
+    /**
+     * 可选离线书源包首次静默引导：
+     * - 开源仓库默认不含 assets/preloaded_sources.json，此处零开销静默跳过；
+     * - 若打包为家庭/离线专属版时放入了该文件，首次启动自动导入并记录标志位，不重复执行。
+     */
+    private suspend fun bootstrapPreloadedSourcesIfPresent() {
+        val prefs = appContext.getSharedPreferences("lumina_bootstrap", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("preloaded_sources_v1_done", false)) return
+        val jsonText = runCatching {
+            appContext.assets.open("preloaded_sources.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        }.getOrNull() ?: return
+        if (jsonText.isBlank()) return
+        val res = services.onlineBookService.importSourcesFromJsonWithStats(jsonText)
+        if (res.isSuccess) {
+            prefs.edit().putBoolean("preloaded_sources_v1_done", true).apply()
+        }
+    }
+
     fun setMetaSearchMode(mode: Int) {
         if (_uiState.value.metaSearchMode == mode) return
         _uiState.update { it.copy(metaSearchMode = mode) }
@@ -3646,14 +3667,20 @@ class SourceViewModel(
             )
         }
         metaSearchJob = viewModelScope.launch {
-            val results = services.mainstreamBookstoreService.searchMainstreamCatalog(kw, mediaType)
-            _uiState.update { cur ->
-                if (cur.searchKeyword.trim() == kw && cur.sourceMediaType == mediaType) {
-                    cur.copy(
-                        isMetaSearching = false,
-                        metaSearchResults = results
-                    )
-                } else cur
+            try {
+                services.mainstreamBookstoreService.searchMainstreamCatalogFlow(kw, mediaType).collect { results ->
+                    _uiState.update { cur ->
+                        if (cur.searchKeyword.trim() == kw && cur.sourceMediaType == mediaType) {
+                            cur.copy(metaSearchResults = results)
+                        } else cur
+                    }
+                }
+            } finally {
+                _uiState.update { cur ->
+                    if (cur.searchKeyword.trim() == kw && cur.sourceMediaType == mediaType) {
+                        cur.copy(isMetaSearching = false)
+                    } else cur
+                }
             }
         }
     }
@@ -3993,8 +4020,41 @@ class SourceViewModel(
 
     fun openPrefetchedBookDetail(detail: OnlineBookDetail) {
         detailJob?.cancel()
+        // 顺手把同轮验货出的其他绿源挂入 alternateSources，加入书架时直接复用、免去重复后台搜源耗电
+        val verifiedSiblings = _uiState.value.rankMatchSnapshot?.candidates
+            .orEmpty()
+            .filter {
+                it.status == com.luminaread.app.core.source.VerifiedSourceStatus.VERIFIED &&
+                    !(it.item.sourceUrl == detail.item.sourceUrl && it.item.bookUrl == detail.item.bookUrl)
+            }
+            .map { it.item.copy(alternateSources = emptyList()) }
+        val mergedAlts = (detail.item.alternateSources + verifiedSiblings)
+            .distinctBy { it.sourceUrl to it.bookUrl }
+        val enrichedDetail = detail.copy(item = detail.item.copy(alternateSources = mergedAlts))
         // 保留 matchingRankBook 与 rankMatchSnapshot，退出详情页时自动回到已验货书源列表，无需重新扫描
-        _uiState.update { it.copy(isLoadingDetail = false, selectedBookDetail = detail) }
+        _uiState.update { it.copy(isLoadingDetail = false, selectedBookDetail = enrichedDetail) }
+
+        // 若该详情来自极速验货（仅抓取多页目录第 1 页），后台静默补全完整目录，丝滑无缝升级
+        if (enrichedDetail.tocIncomplete) {
+            detailJob = viewModelScope.launch {
+                val full = services.onlineBookService.getBookDetail(enrichedDetail.item).getOrNull() ?: return@launch
+                if (full.chapters.size > enrichedDetail.chapters.size) {
+                    val upgraded = full.copy(
+                        item = enrichedDetail.item.copy(tocUrl = full.item.tocUrl ?: enrichedDetail.item.tocUrl),
+                        tocIncomplete = false
+                    )
+                    _uiState.update { cur ->
+                        val active = cur.selectedBookDetail
+                        if (active != null &&
+                            active.item.sourceUrl == upgraded.item.sourceUrl &&
+                            active.item.bookUrl == upgraded.item.bookUrl
+                        ) {
+                            cur.copy(selectedBookDetail = upgraded)
+                        } else cur
+                    }
+                }
+            }
+        }
     }
 
     fun loadExploreFeed(forceRefresh: Boolean = false, page: Int = 1) {
@@ -4372,7 +4432,7 @@ class SourceViewModel(
                     )
                 }
             }
-            if (!isComic) {
+            if (!isComic && item.alternateSources.size < 3) {
                 viewModelScope.launch(Dispatchers.IO) {
                     runCatching {
                         services.onlineBookService.discoverAndSaveBackupSources(
@@ -4382,6 +4442,42 @@ class SourceViewModel(
                             primarySourceUrl = item.sourceUrl,
                             mediaType = 0
                         )
+                    }
+                }
+            }
+            if (detail.tocIncomplete) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    runCatching {
+                        val full = services.onlineBookService.getBookDetail(item).getOrNull() ?: return@runCatching
+                        if (full.chapters.size > detail.chapters.size) {
+                            if (isComic) {
+                                val comicChapters = full.chapters.mapIndexed { idx, ch ->
+                                    com.luminaread.app.core.comic.ComicLocalChapter(
+                                        index = idx,
+                                        title = ch.title,
+                                        onlineChapterUrl = ch.url
+                                    )
+                                }
+                                com.luminaread.app.core.comic.ComicArchiveParser.saveManifest(
+                                    appContext,
+                                    com.luminaread.app.core.comic.ComicManifest(
+                                        bookId = bookId,
+                                        title = item.name,
+                                        author = item.author,
+                                        coverPath = item.coverUrl,
+                                        sourceUrl = item.sourceUrl,
+                                        chapters = comicChapters
+                                    )
+                                )
+                            }
+                            bookDao.updateOnlineUpdateInfo(
+                                bookId = bookId,
+                                chapterCount = full.chapters.size,
+                                unreadNewChapters = 0,
+                                lastCheckedAt = System.currentTimeMillis(),
+                                updatedAt = System.currentTimeMillis()
+                            )
+                        }
                     }
                 }
             }

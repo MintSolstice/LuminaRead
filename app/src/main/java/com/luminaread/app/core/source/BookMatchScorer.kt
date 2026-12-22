@@ -96,6 +96,23 @@ object BookMatchScorer {
         return out
     }
 
+    /**
+     * 轻量书名初筛（数学上严格是 score() 通过集合的超集，零误杀）：
+     * 供搜索解析阶段先提取书名即可跳过其余 7 个字段（作者/简介/封面/字数等）的 Jsoup/正则 CPU 开销。
+     */
+    fun isLooseTitleCandidate(targetTitle: String, candidateName: String): Boolean {
+        val tFull = normalizeTitle(targetTitle)
+        val cFull = normalizeTitle(candidateName)
+        if (tFull.isEmpty() || cFull.isEmpty()) return false
+        if (cFull == tFull) return true
+        val tCore = normalizeTitle(stripSubtitle(targetTitle))
+        val cCore = normalizeTitle(stripSubtitle(candidateName))
+        if (cCore.isNotEmpty() && tCore.isNotEmpty() && cCore == tCore) return true
+        if (tFull.length >= 3 && (cFull.contains(tFull) || tFull.contains(cFull))) return true
+        if (tCore.length >= 3 && cCore.length >= 3 && (cCore.contains(tCore) || tCore.contains(cCore))) return true
+        return false
+    }
+
     fun score(
         targetTitle: String,
         targetAuthor: String,

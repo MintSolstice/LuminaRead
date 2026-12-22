@@ -18,11 +18,13 @@ import com.luminaread.app.data.db.BookBackupSourceDao
 import com.luminaread.app.data.db.BookBackupSourceEntity
 import com.luminaread.app.data.db.BookEntity
 import com.luminaread.app.data.db.BookSourceDao
+import com.luminaread.app.data.db.BookSourceSummaryRow
 import com.luminaread.app.data.db.ChapterCacheDao
 import com.luminaread.app.data.db.ChapterCacheEntity
 import com.luminaread.app.data.db.SourceSubscriptionDao
 import com.luminaread.app.data.db.SourceSubscriptionEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
@@ -49,7 +51,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.ResponseBody
 import org.jsoup.Jsoup
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.net.URI
@@ -159,21 +163,39 @@ class OnlineBookService(
             .followSslRedirects(true)
             .build()
     }
-    // 搜书专用短超时客户端：死源 3s 连接快速淘汰，绝不拖累 32 并发搜索吞吐
+    // 搜书专用极速短超时客户端：死源 2.5s 连接快速淘汰，绝不拖累 36 并发搜索吞吐与电量
     private val searchClient: OkHttpClient by lazy {
         sourceClient.newBuilder()
-            .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
-            .writeTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
-            .callTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+            .connectTimeout(2500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .readTimeout(3500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .writeTimeout(3500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .callTimeout(4500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
+    }
+    // 验货专用短超时客户端：详情+目录第1页+首章验货独立控制，避免慢源卡死协程
+    private val verifyClient: OkHttpClient by lazy {
+        sourceClient.newBuilder()
+            .connectTimeout(3000, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .readTimeout(5000, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .writeTimeout(5000, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .callTimeout(7000, java.util.concurrent.TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(false)
             .build()
     }
     private val sourceCacheStore = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
     private val dynamicExploreCache = ConcurrentHashMap<String, List<ExploreCategory>>()
     private val backupTocCache = ConcurrentHashMap<String, Pair<Long, List<OnlineChapterItem>>>()
+    // 会话级自学习表：本轮已实测出绿的“金牌书源”下次排在最前；仅针对连续网络/HTTP故障熔断（绝不误杀“无此书”健康源）
+    private val goldSourceUrls = ConcurrentHashMap<String, Long>()
+    private val sessionNetworkFailCounts = ConcurrentHashMap<String, Int>()
+    private val verifiedMatchCacheLock = Any()
+    private val verifiedMatchCache = object : LinkedHashMap<String, Pair<Long, VerifiedSourceMatchSnapshot>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, VerifiedSourceMatchSnapshot>>?): Boolean =
+            size > MAX_VERIFIED_MATCH_CACHE
+    }
     private val ruleCacheLock = Any()
-    private val sourceRuleCache = object : LinkedHashMap<String, Pair<Long, BookSourceRule>>(64, 0.75f, true) {
+    private val sourceRuleCache = object : LinkedHashMap<String, Pair<Long, BookSourceRule>>(128, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, BookSourceRule>>?): Boolean =
             size > MAX_RULE_CACHE_SIZE
     }
@@ -1369,16 +1391,15 @@ class OnlineBookService(
         val prefetchedRules = ConcurrentHashMap<String, BookSourceRule>()
         val resultChannel = Channel<Pair<BookSourceRule, List<OnlineBookItem>>>(Channel.UNLIMITED)
 
-        // 先预热首批 60 条书源规则到内存，显著减少开搜首秒 SQLite 串行查库开销
-        val firstBatchUrls = targets.take(60).map { it.bookSourceUrl }
-        resolveSourcesBatch(firstBatchUrls).forEach { prefetchedRules[it.bookSourceUrl] = it }
+        // 先缓存优先预热首批 80 条书源规则到内存，热命中直接 0ms 零 SQLite I/O
+        resolveSourcesBatchBySummaries(targets.take(80)).forEach { prefetchedRules[it.bookSourceUrl] = it }
 
         val producerJob = launch(Dispatchers.IO) {
             // 后台按批继续预热后续书源规则
-            val prefetchJob = if (targets.size > 60) {
+            val prefetchJob = if (targets.size > 80) {
                 launch(Dispatchers.IO) {
-                    targets.drop(60).chunked(40).forEach { chunk ->
-                        resolveSourcesBatch(chunk.map { it.bookSourceUrl }).forEach {
+                    targets.drop(80).chunked(60).forEach { chunk ->
+                        resolveSourcesBatchBySummaries(chunk).forEach {
                             prefetchedRules[it.bookSourceUrl] = it
                         }
                     }
@@ -1392,6 +1413,12 @@ class OnlineBookService(
                                 val idx = cursor.getAndIncrement()
                                 if (idx >= total) break
                                 val summary = targets[idx]
+                                if ((sessionNetworkFailCounts[summary.bookSourceUrl] ?: 0) >= SESSION_CIRCUIT_BREAKER_THRESHOLD) {
+                                    resultChannel.trySend(
+                                        BookSourceRule(summary.bookSourceUrl, summary.bookSourceName) to emptyList()
+                                    )
+                                    continue
+                                }
                                 val source = prefetchedRules.remove(summary.bookSourceUrl)
                                     ?: resolveSource(summary.bookSourceUrl)
                                 if (source == null) {
@@ -1402,10 +1429,19 @@ class OnlineBookService(
                                 }
                                 val t0 = System.currentTimeMillis()
                                 val hitResult = withTimeoutOrNull(SINGLE_SOURCE_TIMEOUT_MS) {
-                                    runCatching { searchSingleSource(source, requestKw, page, httpClient = searchClient) }
+                                    runCatching {
+                                        searchSingleSource(
+                                            source = source,
+                                            keyword = requestKw,
+                                            page = page,
+                                            httpClient = searchClient,
+                                            maxBodyBytes = SEARCH_MAX_BODY_BYTES
+                                        )
+                                    }
                                 }
                                 val hits = hitResult?.getOrNull()
                                 if (hits != null && hits.isNotEmpty()) {
+                                    sessionNetworkFailCounts.remove(source.bookSourceUrl)
                                     val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
                                     pendingTimes[source.bookSourceUrl] = elapsed
                                     matched.incrementAndGet()
@@ -1413,6 +1449,9 @@ class OnlineBookService(
                                 } else {
                                     if (hitResult == null || hitResult.isFailure) {
                                         pendingTimes[source.bookSourceUrl] = FAILED_RESPOND_TIME_MS
+                                        sessionNetworkFailCounts.merge(source.bookSourceUrl, 1, Int::plus)
+                                    } else {
+                                        sessionNetworkFailCounts.remove(source.bookSourceUrl)
                                     }
                                     resultChannel.trySend(source to emptyList())
                                 }
@@ -1507,7 +1546,8 @@ class OnlineBookService(
         target: MainstreamRankBook,
         targetGreenCount: Int = 6,
         resumeOffset: Int = 0,
-        existingCandidates: List<VerifiedSourceCandidate> = emptyList()
+        existingCandidates: List<VerifiedSourceCandidate> = emptyList(),
+        forceRefresh: Boolean = false
     ): Flow<VerifiedSourceMatchSnapshot> = channelFlow {
         val rawTitle = target.title.trim()
         val coreTitle = BookMatchScorer.stripSubtitle(rawTitle)
@@ -1517,10 +1557,27 @@ class OnlineBookService(
             return@channelFlow
         }
 
+        val matchCacheKey = "${target.mediaType}|${BookMatchScorer.normalizeTitle(searchKw)}|${BookMatchScorer.normalizeAuthors(target.author).joinToString(",")}"
+        if (resumeOffset == 0 && existingCandidates.isEmpty() && !forceRefresh) {
+            val cachedSnap = synchronized(verifiedMatchCacheLock) {
+                val entry = verifiedMatchCache[matchCacheKey]
+                if (entry != null && System.currentTimeMillis() - entry.first <= VERIFIED_MATCH_CACHE_TTL_MS && entry.second.verifiedCount > 0) {
+                    entry.second
+                } else {
+                    null
+                }
+            }
+            if (cachedSnap != null) {
+                trySend(cachedSnap)
+                return@channelFlow
+            }
+        }
+
         val allEnabled = bookSourceDao.getEnabledSummariesByType(target.mediaType)
             .sortedWith(
                 compareBy(
                     { if (it.requiresWebViewFlag != 0) 1 else 0 },
+                    { if (goldSourceUrls.containsKey(it.bookSourceUrl)) 0 else 1 },
                     { src ->
                         when {
                             src.respondTime in 1L..15_000L -> 0
@@ -1552,25 +1609,29 @@ class OnlineBookService(
         val prefetchedRules = ConcurrentHashMap<String, BookSourceRule>()
         val verifyChannel = Channel<Triple<BookSourceRule, OnlineBookItem, BookMatchScorer.MatchScore>>(Channel.UNLIMITED)
         val updateSignal = Channel<Unit>(Channel.CONFLATED)
+        val searchJobRef = java.util.concurrent.atomic.AtomicReference<Job?>(null)
+        val verifyJobRef = java.util.concurrent.atomic.AtomicReference<Job?>(null)
 
-        resolveSourcesBatch(remaining.take(60).map { it.bookSourceUrl }).forEach {
+        resolveSourcesBatchBySummaries(remaining.take(80)).forEach {
             prefetchedRules[it.bookSourceUrl] = it
         }
 
         fun buildSnapshot(isComplete: Boolean): VerifiedSourceMatchSnapshot {
-            val ordered = candidateMap.values.sortedWith(
-                compareBy<VerifiedSourceCandidate>(
-                    {
-                        when (it.status) {
-                            VerifiedSourceStatus.VERIFIED -> 0
-                            VerifiedSourceStatus.VERIFYING -> 1
-                            VerifiedSourceStatus.FAILED -> 2
-                        }
-                    },
-                    { -it.matchScore },
-                    { if (it.elapsedMs > 0L) it.elapsedMs else Long.MAX_VALUE }
+            val ordered = candidateMap.values
+                .filterNot { isComplete && it.status == VerifiedSourceStatus.VERIFYING }
+                .sortedWith(
+                    compareBy<VerifiedSourceCandidate>(
+                        {
+                            when (it.status) {
+                                VerifiedSourceStatus.VERIFIED -> 0
+                                VerifiedSourceStatus.VERIFYING -> 1
+                                VerifiedSourceStatus.FAILED -> 2
+                            }
+                        },
+                        { -it.matchScore },
+                        { if (it.elapsedMs > 0L) it.elapsedMs else Long.MAX_VALUE }
+                    )
                 )
-            )
             val scannedNow = scanned.get().coerceAtMost(total)
             val nextOff = (startOffset + cursor.get()).coerceAtMost(total)
             val paused = quotaReached.get() && nextOff < total
@@ -1602,16 +1663,23 @@ class OnlineBookService(
                 repeat(VERIFY_CONCURRENCY) {
                     launch(Dispatchers.IO) {
                         for ((source, item, score) in verifyChannel) {
-                            if (greenCount.get() >= targetGreenCount) {
+                            if (quotaReached.get() || greenCount.get() >= targetGreenCount) {
                                 quotaReached.set(true)
-                                continue
+                                break
                             }
                             val key = "${item.sourceUrl}::${item.bookUrl}"
                             val t0 = System.currentTimeMillis()
                             val verified = withTimeoutOrNull(VERIFY_SOURCE_TIMEOUT_MS) {
                                 runCatching {
                                     val jsBridge = buildJsBridge(source)
-                                    val detail = getBookDetailInternal(item, source, jsBridge)
+                                    // 极速验货：目录仅抓第 1 页（多页目录标记 tocIncomplete，点击进入详情后再静默补全，兼顾秒出与完整目录）
+                                    val detail = getBookDetailInternal(
+                                        book = item,
+                                        source = source,
+                                        sessionJsBridge = jsBridge,
+                                        maxTocPages = 1,
+                                        httpClient = verifyClient
+                                    )
                                     val realChapters = detail.chapters.filterNot { it.isVolume }
                                     if (realChapters.isEmpty()) {
                                         throw IllegalStateException(detail.diagnosticReason ?: "目录为空（0章）")
@@ -1619,17 +1687,33 @@ class OnlineBookService(
                                     val firstCh = realChapters.first()
                                     val sampleInfo: String
                                     if (target.mediaType == 2) {
-                                        val imgs = fetchComicChapterPagesInternal(source, firstCh, jsBridge)
+                                        val imgs = fetchComicChapterPagesInternal(
+                                            source = source,
+                                            chapter = firstCh,
+                                            jsBridge = jsBridge,
+                                            maxPages = 1,
+                                            httpClient = verifyClient
+                                        )
                                         if (imgs.isEmpty()) throw IllegalStateException("首话未提取到漫画图片")
                                         sampleInfo = "首话实测 ${imgs.size} 张图"
                                     } else {
-                                        val body = fetchChapterLive(source, firstCh, jsBridge)
+                                        val chRes = fetchChapterLiveResult(
+                                            source = source,
+                                            chapter = firstCh,
+                                            jsBridge = jsBridge,
+                                            maxPages = 1,
+                                            httpClient = verifyClient
+                                        )
+                                        val body = chRes.text
                                         val quality = ChapterQualityChecker.evaluate(firstCh.title, body)
                                         if (body.length < 80 || !quality.isHealthy) {
                                             throw IllegalStateException("首章正文异常或疑似防盗占位")
                                         }
-                                        val bookId = computeOnlineBookId(detail.item)
-                                        memoryChapterCache["$bookId:${firstCh.index}:${firstCh.url}"] = body
+                                        // 冲突防护：仅当首章无分页续页时才写入阅读正文缓存，避免半章缓存污染阅读页
+                                        if (!chRes.hasMorePages) {
+                                            val bookId = computeOnlineBookId(detail.item)
+                                            memoryChapterCache["$bookId:${firstCh.index}:${firstCh.url}"] = body
+                                        }
                                         sampleInfo = "首章实测 ${body.length} 字可正常阅读"
                                     }
                                     // 沿用大厂榜单干净作者、高清封面与简介（方案 A），避免野源错抓导航栏污染作者字段
@@ -1662,24 +1746,33 @@ class OnlineBookService(
                             )
                             candidateMap[key] = resultCandidate
                             if (resultCandidate.status == VerifiedSourceStatus.VERIFIED) {
+                                goldSourceUrls[source.bookSourceUrl] = System.currentTimeMillis()
+                                sessionNetworkFailCounts.remove(source.bookSourceUrl)
                                 val nowGreen = greenCount.incrementAndGet()
-                                if (nowGreen >= targetGreenCount) {
-                                    quotaReached.set(true)
+                                updateSignal.trySend(Unit)
+                                if (nowGreen >= targetGreenCount && quotaReached.compareAndSet(false, true)) {
+                                    // 凑够绿源即刻硬刹：立即取消剩余在途搜索与验货 HTTP 请求，零空转省电省流量
+                                    searchJobRef.get()?.cancel()
+                                    verifyChannel.close()
+                                    verifyJobRef.get()?.cancel()
+                                    break
                                 }
+                            } else {
+                                updateSignal.trySend(Unit)
                             }
-                            updateSignal.trySend(Unit)
                         }
                     }
                 }
             }
         }
+        verifyJobRef.set(verifyWorkersJob)
 
         val searchProducerJob = launch(Dispatchers.IO) {
-            val prefetchJob = if (remaining.size > 60) {
+            val prefetchJob = if (remaining.size > 80) {
                 launch(Dispatchers.IO) {
-                    remaining.drop(60).chunked(40).forEach { chunk ->
+                    remaining.drop(80).chunked(60).forEach { chunk ->
                         if (quotaReached.get()) return@forEach
-                        resolveSourcesBatch(chunk.map { it.bookSourceUrl }).forEach {
+                        resolveSourcesBatchBySummaries(chunk).forEach {
                             prefetchedRules[it.bookSourceUrl] = it
                         }
                     }
@@ -1693,15 +1786,30 @@ class OnlineBookService(
                                 val idx = cursor.getAndIncrement()
                                 if (idx >= remaining.size) break
                                 val summary = remaining[idx]
+                                if ((sessionNetworkFailCounts[summary.bookSourceUrl] ?: 0) >= SESSION_CIRCUIT_BREAKER_THRESHOLD) {
+                                    val done = scanned.incrementAndGet()
+                                    if (done % 8 == 0) updateSignal.trySend(Unit)
+                                    continue
+                                }
                                 val source = prefetchedRules.remove(summary.bookSourceUrl)
                                     ?: resolveSource(summary.bookSourceUrl)
                                 if (source != null) {
                                     val t0 = System.currentTimeMillis()
                                     val hitRes = withTimeoutOrNull(SINGLE_SOURCE_TIMEOUT_MS) {
-                                        runCatching { searchSingleSource(source, searchKw, page = 1, httpClient = searchClient) }
+                                        runCatching {
+                                            searchSingleSource(
+                                                source = source,
+                                                keyword = searchKw,
+                                                page = 1,
+                                                httpClient = searchClient,
+                                                maxBodyBytes = SEARCH_MAX_BODY_BYTES,
+                                                titleFilter = { name -> BookMatchScorer.isLooseTitleCandidate(target.title, name) }
+                                            )
+                                        }
                                     }
                                     val hits = hitRes?.getOrNull()
                                     if (!hits.isNullOrEmpty()) {
+                                        sessionNetworkFailCounts.remove(source.bookSourceUrl)
                                         pendingTimes[source.bookSourceUrl] = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
                                         val bestMatch = hits
                                             .map { it to BookMatchScorer.score(target.title, target.author, target.intro, it) }
@@ -1723,6 +1831,9 @@ class OnlineBookService(
                                         }
                                     } else if (hitRes == null || hitRes.isFailure) {
                                         pendingTimes[source.bookSourceUrl] = FAILED_RESPOND_TIME_MS
+                                        sessionNetworkFailCounts.merge(source.bookSourceUrl, 1, Int::plus)
+                                    } else {
+                                        sessionNetworkFailCounts.remove(source.bookSourceUrl)
                                     }
                                     flushRespondTimes(pendingTimes)
                                 }
@@ -1738,12 +1849,19 @@ class OnlineBookService(
                 verifyChannel.close()
             }
         }
+        searchJobRef.set(searchProducerJob)
 
         searchProducerJob.join()
         verifyWorkersJob.join()
         updateSignal.close()
         emitterJob.join()
-        trySend(buildSnapshot(isComplete = true))
+        val finalSnapshot = buildSnapshot(isComplete = true)
+        if (finalSnapshot.verifiedCount > 0) {
+            synchronized(verifiedMatchCacheLock) {
+                verifiedMatchCache[matchCacheKey] = System.currentTimeMillis() to finalSnapshot
+            }
+        }
+        trySend(finalSnapshot)
     }
 
     /**
@@ -2010,7 +2128,9 @@ class OnlineBookService(
     private suspend fun getBookDetailInternal(
         book: OnlineBookItem,
         source: BookSourceRule,
-        sessionJsBridge: RhinoJsBridge
+        sessionJsBridge: RhinoJsBridge,
+        maxTocPages: Int = MAX_TOC_PAGES,
+        httpClient: OkHttpClient = sourceClient
     ): OnlineBookDetail {
         val bookBridge = RhinoJsBridge.JsBookBridge(
             name = book.name,
@@ -2023,7 +2143,7 @@ class OnlineBookService(
             originName = source.bookSourceName,
             type = source.bookSourceType
         )
-        val infoHtml = fetchTextSuspend(book.bookUrl, source)
+        val infoHtml = fetchTextSuspend(book.bookUrl, source, httpClient = httpClient)
             ?: throw IllegalStateException("获取书籍详情页失败")
 
         val infoRule = source.ruleBookInfo
@@ -2108,7 +2228,9 @@ class OnlineBookService(
             cachedTocContent = tocCachedContent,
             infoUrl = book.bookUrl,
             jsBridge = sessionJsBridge,
-            bookBridge = bookBridge
+            bookBridge = bookBridge,
+            maxPages = maxTocPages,
+            httpClient = httpClient
         )
 
         val reqWebView = LegadoSourceParser.requiresWebView(source)
@@ -2141,7 +2263,8 @@ class OnlineBookService(
             tocUrl = tocDisplayUrl.ifBlank { rawTocUrl },
             chapters = finalChapters,
             isHeuristicToc = isHeuristic,
-            diagnosticReason = diagnosticReason
+            diagnosticReason = diagnosticReason,
+            tocIncomplete = tocFetchResult.hasMorePages
         )
     }
 
@@ -2262,7 +2385,9 @@ class OnlineBookService(
     private suspend fun fetchComicChapterPagesInternal(
         source: BookSourceRule,
         chapter: OnlineChapterItem,
-        jsBridge: RhinoJsBridge
+        jsBridge: RhinoJsBridge,
+        maxPages: Int = 50,
+        httpClient: OkHttpClient = sourceClient
     ): List<ComicPageImage> {
         val contentRule = source.ruleContent
             ?: throw IllegalStateException("漫画书源缺少正文图片规则")
@@ -2286,9 +2411,9 @@ class OnlineBookService(
         var nextUrl: String? = chapter.url
         var pageGuard = 0
 
-        while (!nextUrl.isNullOrBlank() && visited.add(nextUrl) && pageGuard < 50) {
+        while (!nextUrl.isNullOrBlank() && visited.add(nextUrl) && pageGuard < maxPages) {
             pageGuard++
-            val pageHtml = fetchTextSuspend(nextUrl, source) ?: break
+            val pageHtml = fetchTextSuspend(nextUrl, source, httpClient = httpClient) ?: break
             val (cleanPageBase, pageInlineHeaders) = extractInlineUrlHeaders(nextUrl, source.bookSourceUrl)
             val analyzer = RuleAnalyzer(
                 content = pageHtml,
@@ -2389,11 +2514,26 @@ class OnlineBookService(
         }.orEmpty()
     }
 
+    private data class ChapterLiveResult(
+        val text: String,
+        val hasMorePages: Boolean = false
+    )
+
     private suspend fun fetchChapterLive(
         source: BookSourceRule,
         chapter: OnlineChapterItem,
-        jsBridge: RhinoJsBridge = buildJsBridge(source)
-    ): String {
+        jsBridge: RhinoJsBridge = buildJsBridge(source),
+        maxPages: Int = MAX_CHAPTER_PAGES,
+        httpClient: OkHttpClient = sourceClient
+    ): String = fetchChapterLiveResult(source, chapter, jsBridge, maxPages, httpClient).text
+
+    private suspend fun fetchChapterLiveResult(
+        source: BookSourceRule,
+        chapter: OnlineChapterItem,
+        jsBridge: RhinoJsBridge = buildJsBridge(source),
+        maxPages: Int = MAX_CHAPTER_PAGES,
+        httpClient: OkHttpClient = sourceClient
+    ): ChapterLiveResult {
         val contentRule = source.ruleContent
             ?: throw IllegalStateException("书源缺少正文解析规则")
         val chapterBridge = RhinoJsBridge.JsChapterBridge(
@@ -2412,9 +2552,9 @@ class OnlineBookService(
         var nextUrl: String? = chapter.url
         var pageGuard = 0
 
-        while (!nextUrl.isNullOrBlank() && visitedUrls.add(nextUrl) && pageGuard < MAX_CHAPTER_PAGES) {
+        while (!nextUrl.isNullOrBlank() && visitedUrls.add(nextUrl) && pageGuard < maxPages) {
             pageGuard++
-            val pageHtml = fetchTextSuspend(nextUrl, source) ?: break
+            val pageHtml = fetchTextSuspend(nextUrl, source, httpClient = httpClient) ?: break
             val (cleanBase, _) = extractInlineUrlHeaders(nextUrl, source.bookSourceUrl)
             lastPageHtml = pageHtml
             lastPageBaseUrl = cleanBase.ifBlank { nextUrl }
@@ -2435,6 +2575,7 @@ class OnlineBookService(
             }?.takeIf { it.isNotBlank() && it != nextUrl && it !in visitedUrls }
             nextUrl = candidateNext
         }
+        val hasMorePages = !nextUrl.isNullOrBlank() && pageGuard >= maxPages
 
         var finalContent = combinedParts.joinToString("\n\n").trim()
         // 规则提取为空或未通过质量体检时，自动用通用文本密度提取兜底（零 WebView）
@@ -2458,7 +2599,7 @@ class OnlineBookService(
             }
             throw IllegalStateException(reason)
         }
-        return finalContent
+        return ChapterLiveResult(text = finalContent, hasMorePages = hasMorePages)
     }
 
     private suspend fun searchSingleSource(
@@ -2466,7 +2607,9 @@ class OnlineBookService(
         keyword: String,
         page: Int,
         jsBridge: RhinoJsBridge = buildJsBridge(source),
-        httpClient: OkHttpClient = sourceClient
+        httpClient: OkHttpClient = sourceClient,
+        maxBodyBytes: Int = 0,
+        titleFilter: ((String) -> Boolean)? = null
     ): List<OnlineBookItem> {
         val searchUrlTemplate = source.searchUrl?.trim().orEmpty()
         val searchRule = source.ruleSearch ?: return emptyList()
@@ -2474,8 +2617,14 @@ class OnlineBookService(
 
         val resolvedTemplate = resolveDynamicUrlTemplate(searchUrlTemplate, keyword, page, source, jsBridge)
             ?: return emptyList()
-        val response = executeTemplatedRequestSuspend(resolvedTemplate, keyword, page, source, httpClient = httpClient)
-            ?: return emptyList()
+        val response = executeTemplatedRequestSuspend(
+            template = resolvedTemplate,
+            keyword = keyword,
+            page = page,
+            source = source,
+            httpClient = httpClient,
+            maxBodyBytes = maxBodyBytes
+        ) ?: return emptyList()
 
         return parseBookListFromResponse(
             body = response.body,
@@ -2490,7 +2639,8 @@ class OnlineBookService(
             bookUrlRule = searchRule.bookUrl,
             coverUrlRule = searchRule.coverUrl,
             wordCountRule = searchRule.wordCount,
-            jsBridge = jsBridge
+            jsBridge = jsBridge,
+            titleFilter = titleFilter
         )
     }
 
@@ -2603,7 +2753,8 @@ class OnlineBookService(
         bookUrlRule: String?,
         coverUrlRule: String?,
         wordCountRule: String?,
-        jsBridge: RhinoJsBridge = buildJsBridge(source)
+        jsBridge: RhinoJsBridge = buildJsBridge(source),
+        titleFilter: ((String) -> Boolean)? = null
     ): List<OnlineBookItem> {
         val analyzer = RuleAnalyzer(
             content = body,
@@ -2623,8 +2774,11 @@ class OnlineBookService(
                 httpFetcher = { url -> fetchText(url, source).orEmpty() }
             )
             val name = itemAnalyzer.getString(nameRule)
+            if (name.isBlank()) continue
+            // 书名初筛短路：定向找书时跳过完全无关结果行，省去其余 7 字段 Jsoup/正则解析开销
+            if (titleFilter != null && !titleFilter(name)) continue
             val bookUrl = itemAnalyzer.getString(bookUrlRule, isUrl = true)
-            if (name.isBlank() || bookUrl.isBlank()) continue
+            if (bookUrl.isBlank()) continue
             val rawCover = itemAnalyzer.getString(coverUrlRule, isUrl = true)
             out.add(
                 OnlineBookItem(
@@ -2648,7 +2802,8 @@ class OnlineBookService(
     private data class TocFetchResult(
         val chapters: List<OnlineChapterItem>,
         val firstPageHtml: String,
-        val firstPageUrl: String
+        val firstPageUrl: String,
+        val hasMorePages: Boolean = false
     )
 
     private suspend fun fetchAllTocChapters(
@@ -2658,7 +2813,9 @@ class OnlineBookService(
         cachedTocContent: Any = cachedInfoHtml,
         infoUrl: String,
         jsBridge: RhinoJsBridge = buildJsBridge(source),
-        bookBridge: RhinoJsBridge.JsBookBridge? = null
+        bookBridge: RhinoJsBridge.JsBookBridge? = null,
+        maxPages: Int = MAX_TOC_PAGES,
+        httpClient: OkHttpClient = sourceClient
     ): TocFetchResult {
         val tocRule = source.ruleToc ?: return TocFetchResult(emptyList(), cachedInfoHtml, infoUrl)
         val listRule = tocRule.chapterList ?: return TocFetchResult(emptyList(), cachedInfoHtml, infoUrl)
@@ -2673,13 +2830,13 @@ class OnlineBookService(
 
         val normInfoUrl = infoUrl.substringBefore(",{").trim()
 
-        while (!currentUrl.isNullOrBlank() && visited.add(currentUrl) && pageGuard < MAX_TOC_PAGES) {
+        while (!currentUrl.isNullOrBlank() && visited.add(currentUrl) && pageGuard < maxPages) {
             pageGuard++
             val normCurrent = currentUrl.substringBefore(",{").trim()
             val pageContent: Any = if (pageGuard == 1 && normCurrent == normInfoUrl && !currentUrl.contains(",{")) {
                 cachedTocContent
             } else {
-                val fetched = fetchTextSuspend(currentUrl, source) ?: break
+                val fetched = fetchTextSuspend(currentUrl, source, httpClient = httpClient) ?: break
                 if (pageGuard == 1) {
                     firstPageHtml = fetched
                     firstPageUrl = normCurrent.ifBlank { currentUrl }
@@ -2783,7 +2940,8 @@ class OnlineBookService(
                 analyzer.getString(rule, isUrl = true)
             }?.takeIf { it.isNotBlank() && it !in visited }
         }
-        return TocFetchResult(chapters, firstPageHtml, firstPageUrl)
+        val hasMorePages = !currentUrl.isNullOrBlank() && pageGuard >= maxPages
+        return TocFetchResult(chapters, firstPageHtml, firstPageUrl, hasMorePages)
     }
 
     private suspend fun resolveSource(sourceUrl: String): BookSourceRule? {
@@ -2812,6 +2970,42 @@ class OnlineBookService(
             sourceRuleCache[sourceUrl] = entity.lastUpdateTime to decoded
         }
         return decoded
+    }
+
+    /**
+     * 缓存优先批量解析书源规则：先比对内存 LRU 缓存中的 lastUpdateTime（0ms 零 SQLite I/O），
+     * 仅对真正未命中缓存的书源查一次 SQLite，显著降低 600+ 源高频搜书时的磁盘与 JSON 解码耗电。
+     */
+    private suspend fun resolveSourcesBatchBySummaries(summaries: List<BookSourceSummaryRow>): List<BookSourceRule> {
+        if (summaries.isEmpty()) return emptyList()
+        val results = ArrayList<BookSourceRule>(summaries.size)
+        val missedUrls = ArrayList<String>()
+        synchronized(ruleCacheLock) {
+            for (s in summaries) {
+                val cached = sourceRuleCache[s.bookSourceUrl]
+                if (cached != null && cached.first == s.lastUpdateTime) {
+                    results.add(
+                        cached.second.copy(
+                            bookSourceName = s.bookSourceName,
+                            bookSourceGroup = s.bookSourceGroup,
+                            bookSourceType = s.bookSourceType,
+                            enabled = s.enabled,
+                            enabledExplore = s.enabledExplore,
+                            customOrder = s.customOrder,
+                            weight = s.weight,
+                            respondTime = s.respondTime,
+                            lastUpdateTime = s.lastUpdateTime
+                        )
+                    )
+                } else {
+                    missedUrls.add(s.bookSourceUrl)
+                }
+            }
+        }
+        if (missedUrls.isNotEmpty()) {
+            results.addAll(resolveSourcesBatch(missedUrls))
+        }
+        return results
     }
 
     private suspend fun resolveSourcesBatch(sourceUrls: List<String>): List<BookSourceRule> {
@@ -2957,23 +3151,29 @@ class OnlineBookService(
         keyword: String,
         page: Int,
         source: BookSourceRule,
-        httpClient: OkHttpClient = sourceClient
+        httpClient: OkHttpClient = sourceClient,
+        maxBodyBytes: Int = 0
     ): HttpTextResponse? {
         val (request, charsetName) = buildTemplatedRequest(template, keyword, page, source) ?: return null
-        return executeTextRequestAsync(request, charsetName, httpClient = httpClient)
+        return executeTextRequestAsync(request, charsetName, httpClient = httpClient, maxBodyBytes = maxBodyBytes)
     }
 
-    private suspend fun fetchTextSuspend(url: String, source: BookSourceRule?): String? {
+    private suspend fun fetchTextSuspend(
+        url: String,
+        source: BookSourceRule?,
+        httpClient: OkHttpClient = sourceClient,
+        maxBodyBytes: Int = 0
+    ): String? {
         if (url.contains(",{") || url.contains("@Header:", ignoreCase = true) || url.contains("@char=", ignoreCase = true)) {
             val (request, charsetName) = buildTemplatedRequest(url, keyword = "", page = 1, source = source) ?: return null
-            return executeTextRequestAsync(request, charsetName)?.body
+            return executeTextRequestAsync(request, charsetName, httpClient = httpClient, maxBodyBytes = maxBodyBytes)?.body
         }
         val cleanUrl = RuleAnalyzer.resolveUrl(url, source?.bookSourceUrl)
         if (cleanUrl.isBlank()) return null
         val builder = Request.Builder().url(cleanUrl).get()
         builder.header("User-Agent", DEFAULT_USER_AGENT)
         parseHeaderMap(source?.header).forEach { (k, v) -> builder.header(k, v) }
-        return executeTextRequestAsync(builder.build(), null)?.body
+        return executeTextRequestAsync(builder.build(), null, httpClient = httpClient, maxBodyBytes = maxBodyBytes)?.body
     }
 
     private suspend fun fetchBytesSuspend(url: String, source: BookSourceRule?): ByteArray? =
@@ -3010,7 +3210,8 @@ class OnlineBookService(
     private suspend fun executeTextRequestAsync(
         request: Request,
         explicitCharset: String?,
-        httpClient: OkHttpClient = sourceClient
+        httpClient: OkHttpClient = sourceClient,
+        maxBodyBytes: Int = 0
     ): HttpTextResponse? = suspendCancellableCoroutine { cont ->
         val call = httpClient.newCall(request)
         cont.invokeOnCancellation { call.cancel() }
@@ -3026,7 +3227,11 @@ class OnlineBookService(
                         return
                     }
                     val result = runCatching {
-                        val bytes = resp.body.bytes()
+                        val bytes = if (maxBodyBytes > 0) {
+                            readBoundedBytes(resp.body, maxBodyBytes)
+                        } else {
+                            resp.body.bytes()
+                        }
                         val text = decodeResponseBytes(bytes, resp.header("Content-Type"), explicitCharset)
                         HttpTextResponse(body = text, finalUrl = resp.request.url.toString())
                     }.getOrNull()
@@ -3312,10 +3517,14 @@ class OnlineBookService(
         private const val BACKUP_TOC_CACHE_TTL_MS = 15 * 60 * 1000L
         private const val SUBSCRIPTION_AUTO_SYNC_COOLDOWN_MS = 24 * 60 * 60 * 1000L
         private const val DB_PAGE_SIZE = 200
-        private const val MAX_RULE_CACHE_SIZE = 300
+        private const val MAX_RULE_CACHE_SIZE = 800
         private const val RESPOND_TIME_FLUSH_BATCH = 25
         private const val STREAM_EMIT_INTERVAL_MS = 150L
-        private const val SEARCH_CONCURRENCY = 32
+        private const val SEARCH_CONCURRENCY = 36
+        private const val SEARCH_MAX_BODY_BYTES = 512 * 1024
+        private const val SESSION_CIRCUIT_BREAKER_THRESHOLD = 2
+        private const val MAX_VERIFIED_MATCH_CACHE = 24
+        private const val VERIFIED_MATCH_CACHE_TTL_MS = 10 * 60 * 1000L
         private const val DOWNLOAD_CONCURRENCY = 10
         private const val BATCH_TEST_CONCURRENCY = 18
         private const val EXPLORE_PROBE_CONCURRENCY = 12
@@ -3719,8 +3928,23 @@ class OnlineBookService(
                 }
         }
 
-        private const val VERIFY_CONCURRENCY = 6
-        private const val VERIFY_SOURCE_TIMEOUT_MS = 6_500L
+        private const val VERIFY_CONCURRENCY = 12
+        private const val VERIFY_SOURCE_TIMEOUT_MS = 6_000L
+
+        internal fun readBoundedBytes(body: ResponseBody, maxBytes: Int): ByteArray {
+            val out = ByteArrayOutputStream(minOf(maxBytes, 32 * 1024))
+            val buf = ByteArray(8192)
+            var remaining = maxBytes
+            body.byteStream().use { input ->
+                while (remaining > 0) {
+                    val read = input.read(buf, 0, minOf(buf.size, remaining))
+                    if (read <= 0) break
+                    out.write(buf, 0, read)
+                    remaining -= read
+                }
+            }
+            return out.toByteArray()
+        }
 
         internal fun parseCompositeSearchQuery(rawKeyword: String): Pair<String, List<String>> {
             val tokens = rawKeyword.trim()
