@@ -110,6 +110,7 @@ import com.luminaread.app.core.model.OnlineBookItem
 import com.luminaread.app.core.model.SourceDiagStatus
 import com.luminaread.app.core.model.SourceDiagnosticReport
 import com.luminaread.app.core.source.ExploreCategory
+import com.luminaread.app.core.source.MainstreamRankBook
 import com.luminaread.app.core.source.SniffedSourceLink
 import com.luminaread.app.core.source.StandardExploreChannel
 import com.luminaread.app.core.source.StandardPrimaryGroup
@@ -424,6 +425,12 @@ fun BookSourceScreen(
                     when (tab) {
                         0 -> ExploreBooksTab(
                         isComicMode = isComicMode,
+                        exploreFeedMode = state.exploreFeedMode,
+                        selectedRankPlatformId = state.selectedRankPlatformId,
+                        selectedRankBoardId = state.selectedRankBoardId,
+                        mainstreamRankBooks = state.mainstreamRankBooks,
+                        isLoadingMainstreamRank = state.isLoadingMainstreamRank,
+                        mainstreamRankError = state.mainstreamRankError,
                         keyword = state.searchKeyword,
                         books = state.exploreBooks,
                         primaryGroups = state.explorePrimaryGroups,
@@ -437,6 +444,11 @@ fun BookSourceScreen(
                         isExpanded = layout.isExpanded,
                         startPadding = startPadding,
                         endPadding = endPadding,
+                        onSetExploreFeedMode = viewModel::setExploreFeedMode,
+                        onSelectRankPlatform = viewModel::selectRankPlatform,
+                        onSelectRankSubBoard = viewModel::selectRankSubBoard,
+                        onRefreshMainstreamRank = viewModel::refreshMainstreamRank,
+                        onSelectRankBook = viewModel::openRankBookMatcher,
                         onKeywordChange = viewModel::setSearchKeyword,
                         onQuickSearch = {
                             if (state.searchKeyword.isNotBlank()) {
@@ -555,6 +567,37 @@ fun BookSourceScreen(
                 }
             }
         }
+    }
+
+    // 主流风向榜作品流式三维对齐 & 真可看验货找源弹窗
+    val matchingBook = state.matchingRankBook
+    if (matchingBook != null) {
+        RankBookSourceMatcherSheet(
+            book = matchingBook,
+            snapshot = state.rankMatchSnapshot,
+            isMatching = state.isMatchingRankBook,
+            enabledSourceCount = enabledCount,
+            onReadNow = { prefetched ->
+                viewModel.dismissRankBookMatcher()
+                viewModel.addOnlineBookToShelf(prefetched, openReader = onOpenBook)
+            },
+            onOpenDetail = { prefetched ->
+                viewModel.openPrefetchedBookDetail(prefetched)
+            },
+            onResumeMore = viewModel::resumeRankBookMatcher,
+            onGoManualSearch = { title ->
+                viewModel.dismissRankBookMatcher()
+                viewModel.setSearchKeyword(title)
+                selectedTab = 1
+                viewModel.searchBooks()
+            },
+            onGoImportSources = {
+                viewModel.dismissRankBookMatcher()
+                selectedTab = 2
+            },
+            onShowMessage = onShowMessage,
+            onDismiss = viewModel::dismissRankBookMatcher
+        )
     }
 
     // 非宽屏模式下书籍详情走 BottomSheet（隔离主窗 Backdrop/HazeState）
@@ -785,6 +828,12 @@ fun BookSourceScreen(
 @Composable
 private fun ExploreBooksTab(
     isComicMode: Boolean,
+    exploreFeedMode: Int,
+    selectedRankPlatformId: String,
+    selectedRankBoardId: String,
+    mainstreamRankBooks: List<MainstreamRankBook>,
+    isLoadingMainstreamRank: Boolean,
+    mainstreamRankError: String?,
     keyword: String,
     books: List<OnlineBookItem>,
     primaryGroups: List<StandardPrimaryGroup>,
@@ -798,6 +847,11 @@ private fun ExploreBooksTab(
     isExpanded: Boolean,
     startPadding: Dp,
     endPadding: Dp,
+    onSetExploreFeedMode: (Int) -> Unit,
+    onSelectRankPlatform: (String) -> Unit,
+    onSelectRankSubBoard: (String) -> Unit,
+    onRefreshMainstreamRank: () -> Unit,
+    onSelectRankBook: (MainstreamRankBook) -> Unit,
     onKeywordChange: (String) -> Unit,
     onQuickSearch: () -> Unit,
     onSelectPrimaryGroup: (String) -> Unit,
@@ -850,7 +904,7 @@ private fun ExploreBooksTab(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // 顶部快捷搜索框（回车即跳「聚合搜书/搜漫」流式秒出）
+        // 顶部单行快捷搜索栏（回车即跳「聚合搜书/搜漫」流式秒出）
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -858,46 +912,57 @@ private fun ExploreBooksTab(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            OutlinedTextField(
+            LuminaSingleLineSearchBar(
                 value = keyword,
                 onValueChange = onKeywordChange,
-                placeholder = {
-                    Text(
-                        if (isComicMode) "搜漫画名或作者，流式秒出结果..." else "搜书名或作者，流式秒出结果...",
-                        color = palette.textSecondary
-                    )
-                },
-                leadingIcon = { Icon(Icons.Outlined.Search, null, tint = palette.textSecondary) },
-                trailingIcon = {
-                    if (keyword.isNotEmpty()) {
-                        IconButton(onClick = { onKeywordChange("") }) {
-                            Icon(Icons.Outlined.Close, null, tint = palette.textSecondary)
-                        }
-                    }
-                },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onQuickSearch() }),
-                shape = RoundedCornerShape(14.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = palette.accent,
-                    unfocusedBorderColor = palette.divider,
-                    focusedContainerColor = palette.surface,
-                    unfocusedContainerColor = palette.surface,
-                    focusedTextColor = palette.textPrimary,
-                    unfocusedTextColor = palette.textPrimary
-                ),
+                placeholder = if (isComicMode) "搜漫画名或「漫名 作者」..." else "搜书名或「书名 作者」...",
+                onSearchAction = onQuickSearch,
                 modifier = Modifier.weight(1f)
             )
             Button(
                 onClick = onQuickSearch,
                 enabled = keyword.isNotBlank(),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(13.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                modifier = Modifier.height(52.dp)
+                contentPadding = PaddingValues(horizontal = 14.dp),
+                modifier = Modifier.height(44.dp)
             ) {
                 Text(if (isComicMode) "搜漫" else "搜书", color = ReaderThemes.contrastTextOn(palette.accent))
             }
+        }
+
+        // 发现源模式切换：主流大厂风向榜 vs 我的书源发现
+        GlassSegmentedControl(
+            options = listOf(
+                0 to if (isComicMode) "主流漫画榜" else "主流风向榜",
+                1 to "我的书源发现"
+            ),
+            selected = exploreFeedMode,
+            onSelect = onSetExploreFeedMode,
+            height = 36.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = startPadding, end = endPadding, bottom = 6.dp)
+        )
+
+        if (exploreFeedMode == 0) {
+            MainstreamRankPane(
+                isComicMode = isComicMode,
+                selectedPlatformId = selectedRankPlatformId,
+                selectedBoardId = selectedRankBoardId,
+                books = mainstreamRankBooks,
+                isLoading = isLoadingMainstreamRank,
+                errorMessage = mainstreamRankError,
+                isExpanded = isExpanded,
+                startPadding = startPadding,
+                endPadding = endPadding,
+                onSelectPlatform = onSelectRankPlatform,
+                onSelectSubBoard = onSelectRankSubBoard,
+                onRefresh = onRefreshMainstreamRank,
+                onSelectRankBook = onSelectRankBook,
+                onSwitchToMySources = { onSetExploreFeedMode(1) }
+            )
+            return
         }
 
         // 第一排：一级大类条（小说：榜单/男频/女频/轻小说/专题；漫画：榜单/地区/题材/专题）+ 按源 + 换一批
@@ -1230,45 +1295,22 @@ private fun SearchBooksTab(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            OutlinedTextField(
+            LuminaSingleLineSearchBar(
                 value = keyword,
                 onValueChange = onKeywordChange,
-                placeholder = {
-                    Text(
-                        if (isComicMode) "输入漫画名或作者多源并发搜索..." else "输入书名或作者多源并发搜索...",
-                        color = palette.textSecondary
-                    )
-                },
-                leadingIcon = { Icon(Icons.Outlined.Search, null, tint = palette.textSecondary) },
-                trailingIcon = {
-                    if (keyword.isNotEmpty()) {
-                        IconButton(onClick = { onKeywordChange("") }) {
-                            Icon(Icons.Outlined.Close, null, tint = palette.textSecondary)
-                        }
-                    }
-                },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-                shape = RoundedCornerShape(14.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = palette.accent,
-                    unfocusedBorderColor = palette.divider,
-                    focusedContainerColor = palette.surface,
-                    unfocusedContainerColor = palette.surface,
-                    focusedTextColor = palette.textPrimary,
-                    unfocusedTextColor = palette.textPrimary
-                ),
+                placeholder = if (isComicMode) "漫名或「漫名 作者」全源高速搜..." else "书名或「书名 作者」全源高速搜...",
+                onSearchAction = onSearch,
                 modifier = Modifier.weight(1f)
             )
             if (isSearching) {
                 Button(
                     onClick = onStopSearch,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(13.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB84C4C)),
-                    modifier = Modifier.height(52.dp)
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    modifier = Modifier.height(44.dp)
                 ) {
-                    Icon(Icons.Outlined.Stop, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Outlined.Stop, null, tint = Color.White, modifier = Modifier.size(17.dp))
                     Spacer(modifier = Modifier.width(3.dp))
                     Text("停止", color = Color.White)
                 }
@@ -1276,9 +1318,10 @@ private fun SearchBooksTab(
                 Button(
                     onClick = onSearch,
                     enabled = keyword.isNotBlank(),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(13.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                    modifier = Modifier.height(52.dp)
+                    contentPadding = PaddingValues(horizontal = 14.dp),
+                    modifier = Modifier.height(44.dp)
                 ) {
                     Text("搜索", color = ReaderThemes.contrastTextOn(palette.accent))
                 }
@@ -1461,7 +1504,7 @@ private fun OnlineBookCard(
                 title = book.name,
                 author = book.author,
                 coverPathOrUrl = book.coverUrl,
-                referer = book.sourceUrl.trimEnd('/') + "/",
+                referer = (book.coverReferer ?: book.sourceUrl).trimEnd('/') + "/",
                 modifier = Modifier.width(58.dp),
                 cornerRadius = 7.dp
             )
@@ -1645,35 +1688,14 @@ private fun ManageSourcesTab(
     val disabledKeys = remember(disabledList) { buildUniqueLazyKeys(disabledList) { it.bookSourceUrl } }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // 顶部实时筛选输入框（仅筛选当前舱位：小说源或漫画源）
+        // 顶部单行实时筛选输入框（仅筛选当前舱位：小说源或漫画源）
         if (sources.isNotEmpty()) {
-            OutlinedTextField(
+            LuminaSingleLineSearchBar(
                 value = searchQuery,
                 onValueChange = onSearchQueryChange,
-                placeholder = {
-                    Text(
-                        if (isComicMode) "筛选漫画源名称 / 网址 / 分组..." else "筛选小说源名称 / 网址 / 分组...",
-                        color = palette.textSecondary
-                    )
-                },
-                leadingIcon = { Icon(Icons.Outlined.Search, null, tint = palette.textSecondary, modifier = Modifier.size(18.dp)) },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { onSearchQueryChange("") }) {
-                            Icon(Icons.Outlined.Close, null, tint = palette.textSecondary, modifier = Modifier.size(18.dp))
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = palette.accent,
-                    unfocusedBorderColor = palette.divider,
-                    focusedContainerColor = palette.surface,
-                    unfocusedContainerColor = palette.surface,
-                    focusedTextColor = palette.textPrimary,
-                    unfocusedTextColor = palette.textPrimary
-                ),
+                placeholder = if (isComicMode) "筛选漫画源名称 / 网址 / 分组..." else "筛选小说源名称 / 网址 / 分组...",
+                height = 42.dp,
+                cornerRadius = 12.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = startPadding, end = endPadding, top = 4.dp, bottom = 6.dp)
@@ -2339,7 +2361,7 @@ private fun BookDetailPane(
                 title = item.name,
                 author = item.author,
                 coverPathOrUrl = item.coverUrl,
-                referer = item.sourceUrl.trimEnd('/') + "/",
+                referer = (item.coverReferer ?: item.sourceUrl).trimEnd('/') + "/",
                 modifier = Modifier.width(74.dp),
                 cornerRadius = 8.dp
             )

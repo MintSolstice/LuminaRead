@@ -103,7 +103,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -124,6 +126,7 @@ import com.luminaread.app.core.ai.AiProviderProfile
 import com.luminaread.app.core.epub.ImportDiagnostics
 import com.luminaread.app.core.epub.ImportLogEntry
 import com.luminaread.app.core.model.DictLookupResult
+import com.luminaread.app.core.reader.PaperTextureHelper
 import com.luminaread.app.core.tts.ExternalTtsPresetTemplate
 import com.luminaread.app.core.tts.SystemTtsEngineInfo
 import com.luminaread.app.core.tts.SystemTtsVoiceInfo
@@ -506,11 +509,13 @@ private fun SettingsCategoryPane(
         }
     }
 
+    var glassPreviewConfig by remember(config) { mutableStateOf(config) }
+
     Column(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
             contentPadding = contentPadding,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
@@ -520,18 +525,21 @@ private fun SettingsCategoryPane(
                     settingsGroupHeader("视觉主题", first = true)
                     appearanceItems(
                         config = config,
+                        previewConfig = glassPreviewConfig,
                         isCompact = isCompact,
                         canInteract = canInteract,
+                        onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
                         onUpdateGlobal = onUpdateGlobal,
                         onPickWallpaper = { wallpaperPicker.launch(arrayOf("image/*")) }
                     )
                     settingsGroupHeader("液态玻璃")
                     item(key = "glass_preview_inline", contentType = "glass_preview") {
-                        GlassRefractionPreviewCard(config = config)
+                        GlassRefractionPreviewCard(config = glassPreviewConfig)
                     }
                     liquidGlassItems(
                         config = config,
                         canInteract = canInteract,
+                        onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
                         onUpdateGlobal = onUpdateGlobal
                     )
                     settingsGroupHeader("动效与书架")
@@ -746,7 +754,7 @@ private fun SettingsCategoryPane(
     }
 }
 
-// ==================== 固定 AGSL 折射预览头 ====================
+// ==================== 固定 AGSL 阅读实景实时预览台 ====================
 
 @Composable
 private fun GlassRefractionPreviewCard(
@@ -755,87 +763,158 @@ private fun GlassRefractionPreviewCard(
 ) {
     val palette = LocalReaderPalette.current
     val previewBackdrop = rememberLayerBackdrop()
+    val glowS = if (config.ambientGlowEnabled) config.ambientGlowStrength.coerceIn(0f, 1f) else 0f
+    val modeShort = when (config.glassMode) {
+        GlassMode.LIQUID_BLUR -> "真模糊"
+        GlassMode.FROSTED_LITE -> "轻磨砂"
+        GlassMode.PURE_PAPER -> "纯纸面"
+    }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(86.dp)
+            .height(142.dp)
             .clip(RoundedCornerShape(glassCornerRadius(GlassTier.SHEET, config.cornerRadiusStyle)))
+            .border(0.75.dp, palette.divider, RoundedCornerShape(glassCornerRadius(GlassTier.SHEET, config.cornerRadiusStyle)))
     ) {
+        // 底层实景舞台：左侧清晰高对比中文小说正文 + 右侧鲜明几何对比色带（在霜白主题下也能一眼看出模糊/透明度/折射变化）
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .layerBackdrop(previewBackdrop)
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            palette.accentGlowColor.copy(alpha = 0.78f),
-                            palette.background,
-                            palette.secondaryGlowColor.copy(alpha = 0.72f)
-                        )
-                    )
-                )
+                .background(palette.background)
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                // 高对比双色柔光几何色带，一眼看出模糊与光学折射差异
-                drawCircle(
-                    color = palette.accentGlowColor.copy(alpha = 0.72f),
-                    radius = size.height * 0.78f,
-                    center = Offset(size.width * 0.14f, size.height * 0.22f)
-                )
-                drawCircle(
-                    color = palette.secondaryGlowColor.copy(alpha = 0.70f),
-                    radius = size.height * 0.84f,
-                    center = Offset(size.width * 0.86f, size.height * 0.82f)
-                )
-                val stripeColor = Color.White.copy(alpha = if (palette.isDark) 0.16f else 0.42f)
-                for (i in 0..4) {
-                    val x = size.width * (0.18f + i * 0.16f)
-                    drawLine(
-                        color = stripeColor,
-                        start = Offset(x - 24f, 0f),
-                        end = Offset(x + 24f, size.height),
-                        strokeWidth = 6f
+                if (glowS > 0.01f) {
+                    val a1 = (0.06f + 0.56f * glowS).coerceIn(0f, 0.72f)
+                    val a2 = (0.05f + 0.48f * glowS).coerceIn(0f, 0.64f)
+                    drawCircle(
+                        color = palette.accentGlowColor.copy(alpha = a1),
+                        radius = size.height * 0.78f,
+                        center = Offset(size.width * 0.18f, size.height * 0.25f)
+                    )
+                    drawCircle(
+                        color = palette.secondaryGlowColor.copy(alpha = a2),
+                        radius = size.height * 0.82f,
+                        center = Offset(size.width * 0.85f, size.height * 0.78f)
                     )
                 }
-                drawRect(
-                    color = Color.White.copy(alpha = if (palette.isDark) 0.12f else 0.30f),
-                    topLeft = Offset(0f, 0f),
-                    size = Size(size.width, 8f)
+                // 右侧高对比彩格斜带（给透镜折射和模糊半径提供锐利光学参照物）
+                val stripePrimary = if (palette.isDark) Color(0xFF60A5FA).copy(alpha = 0.46f) else Color(0xFF2563EB).copy(alpha = 0.36f)
+                val stripeWarm = if (palette.isDark) Color(0xFFF59E0B).copy(alpha = 0.44f) else Color(0xFFEA580C).copy(alpha = 0.34f)
+                for (i in 0..5) {
+                    val x = size.width * (0.48f + i * 0.10f)
+                    drawLine(
+                        color = if (i % 2 == 0) stripePrimary else stripeWarm,
+                        start = Offset(x - 18f, 0f),
+                        end = Offset(x + 26f, size.height),
+                        strokeWidth = 9f
+                    )
+                }
+            }
+            // 模拟阅读页底层的清晰正文段落（直接验证低模糊/纯纸面防透字与模糊柔化效果）
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    text = "第七章  云海初霁",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = palette.textPrimary.copy(alpha = 0.90f),
+                    maxLines = 1
                 )
-                drawRect(
-                    color = Color.White.copy(alpha = if (palette.isDark) 0.10f else 0.24f),
-                    topLeft = Offset(0f, size.height - 8f),
-                    size = Size(size.width, 8f)
+                Text(
+                    text = "长风卷过青石古阶，檐角铜铃清越微鸣。书页翻动间墨香四溢，透过液态玻璃可直观感受模糊柔化与防透字遮罩。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textPrimary.copy(alpha = 0.82f),
+                    maxLines = 3
+                )
+                Text(
+                    text = "拖动下方滑块时，上方浮层与胶囊会实时响应变化。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textSecondary.copy(alpha = 0.88f),
+                    maxLines = 1
                 )
             }
         }
-        GlassSurface(
-            tier = GlassTier.CHROME,
-            backdrop = previewBackdrop,
-            config = config,
+
+        // 上层悬浮：真实液态玻璃顶栏条 + 最近阅读书名胶囊（足够高度，绝不触发透镜折射截断）
+        Column(
             modifier = Modifier
                 .align(Alignment.Center)
-                .padding(horizontal = 20.dp)
                 .fillMaxWidth()
+                .padding(horizontal = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+            GlassSurface(
+                tier = GlassTier.CHROME,
+                backdrop = previewBackdrop,
+                config = config,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                val modeShort = when (config.glassMode) {
-                    GlassMode.LIQUID_BLUR -> "真模糊"
-                    GlassMode.FROSTED_LITE -> "轻磨砂"
-                    GlassMode.PURE_PAPER -> "纯纸面"
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "实时实景预览",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.textPrimary
+                        )
+                        Text(
+                            text = when (config.glassMode) {
+                                GlassMode.PURE_PAPER -> "$modeShort · 实底防透字"
+                                GlassMode.FROSTED_LITE -> "$modeShort · 透 ${(config.glassOpacity * 100).roundToInt()}%"
+                                GlassMode.LIQUID_BLUR -> "$modeShort · ${config.glassBlurDp.roundToInt()}dp · 透 ${(config.glassOpacity * 100).roundToInt()}%"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accent
+                        )
+                    }
+                    Text(
+                        text = if (config.glassMode == GlassMode.LIQUID_BLUR && config.glassLensEnabled) {
+                            "透镜折射 ${(config.glassLensStrength * 100).roundToInt()}% · 光晕 ${(glowS * 100).roundToInt()}%"
+                        } else {
+                            "光晕 ${(glowS * 100).roundToInt()}% · 观察底层汉字与彩带变化"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary
+                    )
                 }
-                Text("实时折射预览", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                Text(
-                    text = "$modeShort · ${config.glassBlurDp.roundToInt()}dp · 折射 ${(config.glassLensStrength * 100).roundToInt()}%",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = palette.accent
-                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.luminaread.app.ui.glass.GlassPill(
+                    selected = true,
+                    config = config
+                ) {
+                    Text(
+                        text = "剑来（当前书名）",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.accent,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+                com.luminaread.app.ui.glass.GlassPill(
+                    selected = false,
+                    config = config
+                ) {
+                    Text(
+                        text = "道诡异仙",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textPrimary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
             }
         }
     }
@@ -845,8 +924,10 @@ private fun GlassRefractionPreviewCard(
 
 private fun LazyListScope.appearanceItems(
     config: ReaderConfig,
+    previewConfig: ReaderConfig,
     isCompact: Boolean,
     canInteract: () -> Boolean,
+    onPreviewChange: ((ReaderConfig) -> ReaderConfig) -> Unit,
     onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit,
     onPickWallpaper: () -> Unit
 ) {
@@ -858,107 +939,209 @@ private fun LazyListScope.appearanceItems(
             else -> ReaderThemes.AccentPresets.firstOrNull { it.id == config.accentPresetId }?.name ?: "默认"
         }
         val themeCols = if (isCompact) 2 else 4
+        var expandMoreThemes by rememberSaveable { mutableStateOf(false) }
+        var expandMoreAccents by rememberSaveable { mutableStateOf(false) }
+
+        // 前排精选 4 款高频主题（若当前选中了更多区主题，自动提前至第 4 位展示），其余优雅收起
+        val featuredThemeIds = remember { listOf("frost_white", "warm_paper", "bamboo_green", "deep_charcoal") }
+        val (primaryThemes, extraThemes) = remember(config.themeId) {
+            val all = ReaderThemes.Presets
+            val base = featuredThemeIds.mapNotNull { id -> all.firstOrNull { it.id == id } }.toMutableList()
+            val active = all.firstOrNull { it.id == config.themeId }
+            if (active != null && base.none { it.id == active.id }) {
+                if (base.size >= 4) base[3] = active else base.add(active)
+            }
+            val baseIds = base.map { it.id }.toSet()
+            base.toList() to all.filterNot { it.id in baseIds }
+        }
+
+        // 前排精选 8 款高频强调色（含跟随主题 + 黑白灰 + 东方低饱和主力色），其余收起
+        val (primaryAccents, extraAccents) = remember(config.accentPresetId) {
+            val all = ReaderThemes.AccentPresets
+            val base = all.take(8).toMutableList()
+            val active = all.firstOrNull { it.id == config.accentPresetId }
+            if (active != null && base.none { it.id == active.id }) {
+                base[base.lastIndex] = active
+            }
+            val baseIds = base.map { it.id }.toSet()
+            base.toList() to all.filterNot { it.id in baseIds }
+        }
 
         SettingsSectionCard(
             title = "主题与强调色",
             summary = "$themeName · $accentName"
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ReaderThemes.Presets.chunked(themeCols).forEach { row ->
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        row.forEach { theme ->
-                            val selected = config.themeId == theme.id
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(theme.background)
-                                    .border(
-                                        if (selected) 2.dp else 0.5.dp,
-                                        if (selected) palette.accent else palette.divider,
-                                        RoundedCornerShape(12.dp)
-                                    )
-                                    .luminaPressable {
-                                        if (!canInteract()) return@luminaPressable
-                                        onUpdateGlobal {
-                                            if (theme.isDark) {
-                                                it.copy(
-                                                    themeId = theme.id,
-                                                    customBgColorHex = null,
-                                                    customTextColorHex = null,
-                                                    lastDarkThemeId = theme.id,
-                                                    lastDarkCustomBgHex = null,
-                                                    lastDarkCustomTextHex = null
-                                                )
-                                            } else {
-                                                it.copy(
-                                                    themeId = theme.id,
-                                                    customBgColorHex = null,
-                                                    customTextColorHex = null,
-                                                    lastLightThemeId = theme.id,
-                                                    lastLightCustomBgHex = null,
-                                                    lastLightCustomTextHex = null
-                                                )
+                @Composable
+                fun ThemeGridRows(list: List<com.luminaread.app.ui.theme.ReaderThemePalette>) {
+                    list.chunked(themeCols).forEach { row ->
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            row.forEach { theme ->
+                                val selected = config.themeId == theme.id
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(theme.background)
+                                        .border(
+                                            if (selected) 2.dp else 0.5.dp,
+                                            if (selected) palette.accent else palette.divider,
+                                            RoundedCornerShape(12.dp)
+                                        )
+                                        .luminaPressable {
+                                            if (!canInteract()) return@luminaPressable
+                                            onUpdateGlobal {
+                                                if (theme.isDark) {
+                                                    it.copy(
+                                                        themeId = theme.id,
+                                                        customBgColorHex = null,
+                                                        customTextColorHex = null,
+                                                        lastDarkThemeId = theme.id,
+                                                        lastDarkCustomBgHex = null,
+                                                        lastDarkCustomTextHex = null
+                                                    )
+                                                } else {
+                                                    it.copy(
+                                                        themeId = theme.id,
+                                                        customBgColorHex = null,
+                                                        customTextColorHex = null,
+                                                        lastLightThemeId = theme.id,
+                                                        lastLightCustomBgHex = null,
+                                                        lastLightCustomTextHex = null
+                                                    )
+                                                }
                                             }
                                         }
+                                        .padding(horizontal = 10.dp, vertical = 9.dp)
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clip(CircleShape)
+                                                .background(theme.accent)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = theme.name,
+                                            color = theme.textPrimary,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 9.dp)
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(16.dp)
-                                            .clip(CircleShape)
-                                            .background(theme.accent)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = theme.name,
-                                        color = theme.textPrimary,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
                                 }
                             }
+                            repeat((themeCols - row.size).coerceAtLeast(0)) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
                         }
-                        repeat((themeCols - row.size).coerceAtLeast(0)) {
-                            Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+
+                ThemeGridRows(primaryThemes)
+
+                if (extraThemes.isNotEmpty()) {
+                    LuminaAnimatedExpand(visible = expandMoreThemes) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(top = 2.dp)
+                        ) {
+                            ThemeGridRows(extraThemes)
                         }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(palette.surfaceVariant.copy(alpha = 0.42f))
+                            .clickable { if (canInteract()) expandMoreThemes = !expandMoreThemes }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            text = if (expandMoreThemes) "收起更多主题" else "展开更多主题 (+${extraThemes.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.accent
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.Outlined.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .graphicsLayer { rotationZ = if (expandMoreThemes) 180f else 0f }
+                        )
                     }
                 }
             }
 
-            HorizontalDivider(color = palette.divider.copy(alpha = 0.55f))
-
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("强调色", style = MaterialTheme.typography.labelLarge, color = palette.textSecondary)
-                ReaderThemes.AccentPresets.chunked(8).forEach { row ->
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        row.forEach { preset ->
-                            val selected = config.customAccentColorHex == null && config.accentPresetId == preset.id
-                            val dotColor = preset.color ?: ReaderThemes.byId(config.themeId).accent
-                            Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(CircleShape)
-                                    .background(dotColor)
-                                    .border(
-                                        if (selected) 2.5.dp else 1.dp,
-                                        if (selected) palette.textPrimary else palette.divider,
-                                        CircleShape
-                                    )
-                                    .luminaPressable {
-                                        if (!canInteract()) return@luminaPressable
-                                        onUpdateGlobal { it.copy(accentPresetId = preset.id, customAccentColorHex = null) }
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (selected) Icon(Icons.Outlined.Check, null, tint = ReaderThemes.contrastTextOn(dotColor), modifier = Modifier.size(14.dp))
+            // 明确子模块内嵌分组：强调色与主题清晰区分
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.surfaceVariant.copy(alpha = 0.28f))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("强调色", style = MaterialTheme.typography.labelLarge, color = palette.textPrimary)
+                    if (extraAccents.isNotEmpty()) {
+                        Text(
+                            text = if (expandMoreAccents) "收起" else "更多 +${extraAccents.size}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { if (canInteract()) expandMoreAccents = !expandMoreAccents }
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                @Composable
+                fun AccentRow(list: List<com.luminaread.app.ui.theme.AccentPreset>) {
+                    list.chunked(8).forEach { row ->
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            row.forEach { preset ->
+                                val selected = config.customAccentColorHex == null && config.accentPresetId == preset.id
+                                val dotColor = preset.color ?: ReaderThemes.byId(config.themeId).accent
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(dotColor)
+                                        .border(
+                                            if (selected) 2.5.dp else 1.dp,
+                                            if (selected) palette.textPrimary else palette.divider,
+                                            CircleShape
+                                        )
+                                        .luminaPressable {
+                                            if (!canInteract()) return@luminaPressable
+                                            onUpdateGlobal { it.copy(accentPresetId = preset.id, customAccentColorHex = null) }
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (selected) Icon(Icons.Outlined.Check, null, tint = ReaderThemes.contrastTextOn(dotColor), modifier = Modifier.size(14.dp))
+                                }
                             }
+                            repeat((8 - row.size).coerceAtLeast(0)) { Spacer(modifier = Modifier.size(30.dp)) }
                         }
-                        repeat((8 - row.size).coerceAtLeast(0)) { Spacer(modifier = Modifier.size(30.dp)) }
+                    }
+                }
+                AccentRow(primaryAccents)
+                if (extraAccents.isNotEmpty()) {
+                    LuminaAnimatedExpand(visible = expandMoreAccents) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            AccentRow(extraAccents)
+                        }
                     }
                 }
             }
@@ -988,9 +1171,59 @@ private fun LazyListScope.appearanceItems(
                     PaperTextureType.LINEN to "亚麻"
                 ),
                 selected = config.paperTexture,
-                onSelect = { type -> if (canInteract()) onUpdateGlobal { it.copy(paperTexture = type) } },
+                onSelect = { type ->
+                    if (canInteract()) {
+                        onPreviewChange { it.copy(paperTexture = type) }
+                        onUpdateGlobal { it.copy(paperTexture = type) }
+                    }
+                },
                 modifier = Modifier.fillMaxWidth()
             )
+            // 实时纸感细腻度预览条
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.background)
+                    .border(0.6.dp, palette.divider, RoundedCornerShape(10.dp))
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawIntoCanvas { canvas ->
+                        PaperTextureHelper.drawPaperTexture(
+                            canvas = canvas.nativeCanvas,
+                            width = size.width.toInt(),
+                            height = size.height.toInt(),
+                            textureType = previewConfig.paperTexture,
+                            strength = previewConfig.paperTextureIntensity,
+                            isDark = palette.isDark
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "纸感实景：清风拂过书页，墨韵温润细腻",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (previewConfig.paperTexture == PaperTextureType.NONE) "纯净无纹"
+                        else "$paperLabel ${(previewConfig.paperTextureIntensity * 100f).roundToInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.accent
+                    )
+                }
+            }
             LuminaAnimatedExpand(visible = config.paperTexture != PaperTextureType.NONE) {
                 SafeSettingsSlider(
                     label = "纹理强度",
@@ -999,6 +1232,7 @@ private fun LazyListScope.appearanceItems(
                     step = 0.05f,
                     formatValue = { "${(it * 100f).roundToInt()}%" },
                     canInteract = canInteract,
+                    onValuePreview = { v -> onPreviewChange { it.copy(paperTextureIntensity = v) } },
                     onValueCommit = { v -> onUpdateGlobal { it.copy(paperTextureIntensity = v) } }
                 )
             }
@@ -1132,6 +1366,7 @@ private fun LazyListScope.appearanceItems(
 private fun LazyListScope.liquidGlassItems(
     config: ReaderConfig,
     canInteract: () -> Boolean,
+    onPreviewChange: ((ReaderConfig) -> ReaderConfig) -> Unit,
     onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit
 ) {
     item(key = "glass_material", contentType = "section_card") {
@@ -1142,10 +1377,48 @@ private fun LazyListScope.liquidGlassItems(
             GlassMode.PURE_PAPER -> "纯纸面"
         }
         val glowLabel = if (config.ambientGlowEnabled) "光晕 ${(config.ambientGlowStrength * 100).roundToInt()}%" else "无光晕"
+        val currentStylePreset = remember(config.glassMode, config.glassBlurDp, config.glassOpacity) {
+            when {
+                config.glassMode == GlassMode.PURE_PAPER -> "paper"
+                config.glassMode == GlassMode.LIQUID_BLUR && config.glassOpacity <= 0.42f -> "crystal"
+                config.glassMode == GlassMode.LIQUID_BLUR && config.glassOpacity >= 0.68f -> "mist"
+                config.glassMode == GlassMode.LIQUID_BLUR -> "balanced"
+                else -> ""
+            }
+        }
         SettingsSectionCard(
             title = "玻璃材质与光晕",
-            summary = "$modeLabel · 模糊 ${config.glassBlurDp.roundToInt()}dp · $glowLabel"
+            summary = "$modeLabel · 透 ${(config.glassOpacity * 100).roundToInt()}% · $glowLabel"
         ) {
+            Text(
+                text = "作用于底栏、阅读顶底菜单、弹窗与悬浮书名胶囊（拖动下方滑块时上方预览台实时同步）",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary
+            )
+
+            // 一键风格预设：一眼切出鲜明质感差异
+            GlassSlidingPillRow(
+                options = listOf(
+                    "crystal" to "清透水晶",
+                    "balanced" to "均衡磨砂",
+                    "mist" to "柔和雾面",
+                    "paper" to "纯净纸面"
+                ),
+                selected = currentStylePreset,
+                onSelect = { preset ->
+                    if (!canInteract()) return@GlassSlidingPillRow
+                    val updater: (ReaderConfig) -> ReaderConfig = when (preset) {
+                        "crystal" -> { it -> it.copy(glassMode = GlassMode.LIQUID_BLUR, glassBlurDp = 24f, glassOpacity = 0.30f, glassLensEnabled = true, glassLensStrength = 1.2f) }
+                        "balanced" -> { it -> it.copy(glassMode = GlassMode.LIQUID_BLUR, glassBlurDp = 20f, glassOpacity = 0.52f, glassLensEnabled = true, glassLensStrength = 1.0f) }
+                        "mist" -> { it -> it.copy(glassMode = GlassMode.LIQUID_BLUR, glassBlurDp = 16f, glassOpacity = 0.78f, glassLensEnabled = false) }
+                        else -> { it -> it.copy(glassMode = GlassMode.PURE_PAPER) }
+                    }
+                    onPreviewChange(updater)
+                    onUpdateGlobal(updater)
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+
             GlassSegmentedControl(
                 options = listOf(
                     GlassMode.LIQUID_BLUR to "真模糊",
@@ -1153,19 +1426,17 @@ private fun LazyListScope.liquidGlassItems(
                     GlassMode.PURE_PAPER to "纯纸面"
                 ),
                 selected = config.glassMode,
-                onSelect = { m -> if (canInteract()) onUpdateGlobal { it.copy(glassMode = m) } }
+                onSelect = { m ->
+                    if (canInteract()) {
+                        onPreviewChange { it.copy(glassMode = m) }
+                        onUpdateGlobal { it.copy(glassMode = m) }
+                    }
+                }
             )
+
+            // 仅在非纯纸面时展示不透明度；模糊与折射仅在真正生效的「真模糊」模式下展示（彻底消灭空转假滑块）
             LuminaAnimatedExpand(visible = config.glassMode != GlassMode.PURE_PAPER) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    SafeSettingsSlider(
-                        label = "模糊半径",
-                        value = config.glassBlurDp,
-                        range = 6f..30f,
-                        step = 1f,
-                        formatValue = { "${it.roundToInt()} dp" },
-                        canInteract = canInteract,
-                        onValueCommit = { v -> onUpdateGlobal { it.copy(glassBlurDp = v) } }
-                    )
                     SafeSettingsSlider(
                         label = "不透明度",
                         value = config.glassOpacity,
@@ -1173,21 +1444,38 @@ private fun LazyListScope.liquidGlassItems(
                         step = 0.05f,
                         formatValue = { "${(it * 100f).roundToInt()}%" },
                         canInteract = canInteract,
+                        onValuePreview = { v -> onPreviewChange { it.copy(glassOpacity = v) } },
                         onValueCommit = { v -> onUpdateGlobal { it.copy(glassOpacity = v) } }
                     )
-                    MiniSwitch("折射透镜", config.glassLensEnabled, canInteract) { v ->
-                        onUpdateGlobal { it.copy(glassLensEnabled = v) }
-                    }
-                    LuminaAnimatedExpand(visible = config.glassLensEnabled) {
-                        SafeSettingsSlider(
-                            label = "折射强度",
-                            value = config.glassLensStrength,
-                            range = 0.4f..1.6f,
-                            step = 0.1f,
-                            formatValue = { "${(it * 100f).roundToInt()}%" },
-                            canInteract = canInteract,
-                            onValueCommit = { v -> onUpdateGlobal { it.copy(glassLensStrength = v) } }
-                        )
+                    LuminaAnimatedExpand(visible = config.glassMode == GlassMode.LIQUID_BLUR) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            SafeSettingsSlider(
+                                label = "模糊半径（低值自动补遮罩防透字）",
+                                value = config.glassBlurDp,
+                                range = 6f..30f,
+                                step = 1f,
+                                formatValue = { "${it.roundToInt()} dp" },
+                                canInteract = canInteract,
+                                onValuePreview = { v -> onPreviewChange { it.copy(glassBlurDp = v) } },
+                                onValueCommit = { v -> onUpdateGlobal { it.copy(glassBlurDp = v) } }
+                            )
+                            MiniSwitch("折射透镜", config.glassLensEnabled, canInteract) { v ->
+                                onPreviewChange { it.copy(glassLensEnabled = v) }
+                                onUpdateGlobal { it.copy(glassLensEnabled = v) }
+                            }
+                            LuminaAnimatedExpand(visible = config.glassLensEnabled) {
+                                SafeSettingsSlider(
+                                    label = "折射强度",
+                                    value = config.glassLensStrength,
+                                    range = 0.4f..1.6f,
+                                    step = 0.1f,
+                                    formatValue = { "${(it * 100f).roundToInt()}%" },
+                                    canInteract = canInteract,
+                                    onValuePreview = { v -> onPreviewChange { it.copy(glassLensStrength = v) } },
+                                    onValueCommit = { v -> onUpdateGlobal { it.copy(glassLensStrength = v) } }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1198,10 +1486,16 @@ private fun LazyListScope.liquidGlassItems(
                     CornerRadiusStyle.SHARP to "利落微圆"
                 ),
                 selected = config.cornerRadiusStyle,
-                onSelect = { s -> if (canInteract()) onUpdateGlobal { it.copy(cornerRadiusStyle = s) } }
+                onSelect = { s ->
+                    if (canInteract()) {
+                        onPreviewChange { it.copy(cornerRadiusStyle = s) }
+                        onUpdateGlobal { it.copy(cornerRadiusStyle = s) }
+                    }
+                }
             )
             HorizontalDivider(color = palette.divider.copy(alpha = 0.55f))
             MiniSwitch("环境光晕", config.ambientGlowEnabled, canInteract) { v ->
+                onPreviewChange { it.copy(ambientGlowEnabled = v) }
                 onUpdateGlobal { it.copy(ambientGlowEnabled = v) }
             }
             LuminaAnimatedExpand(visible = config.ambientGlowEnabled) {
@@ -1212,6 +1506,7 @@ private fun LazyListScope.liquidGlassItems(
                     step = 0.05f,
                     formatValue = { "${(it * 100f).roundToInt()}%" },
                     canInteract = canInteract,
+                    onValuePreview = { v -> onPreviewChange { it.copy(ambientGlowStrength = v) } },
                     onValueCommit = { v -> onUpdateGlobal { it.copy(ambientGlowStrength = v) } }
                 )
             }
@@ -2081,20 +2376,34 @@ private fun LazyListScope.settingsGroupHeader(
 ) {
     item(key = "grp_hdr_$title", contentType = "group_header") {
         val palette = LocalReaderPalette.current
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.4.sp
-            ),
-            color = palette.textSecondary.copy(alpha = 0.85f),
-            modifier = Modifier.padding(
-                start = 6.dp,
-                end = 6.dp,
-                top = if (first) 2.dp else 10.dp,
-                bottom = 0.dp
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = 4.dp,
+                    end = 4.dp,
+                    top = if (first) 4.dp else 22.dp,
+                    bottom = 2.dp
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(3.5.dp)
+                    .height(14.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(palette.accent)
             )
-        )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.5.sp
+                ),
+                color = palette.textPrimary.copy(alpha = 0.88f)
+            )
+        }
     }
 }
 
@@ -2110,7 +2419,7 @@ private fun SettingsSectionCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = 16.dp, vertical = 15.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
@@ -2139,6 +2448,7 @@ private fun SettingsSectionCard(
                     trailing()
                 }
             }
+            HorizontalDivider(color = palette.divider.copy(alpha = 0.42f))
             content()
         }
     }

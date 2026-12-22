@@ -224,7 +224,8 @@ object LegadoSourceParser {
             ruleBookInfo = bookInfoRule,
             ruleToc = tocRule,
             ruleContent = contentRule,
-            respondTime = obj.long("respondTime", 180000L),
+            // 忽略外部 JSON 自带的历史测速值（防止陈年失效源凭假 respondTime 抢占前排），统一由本机实测刷新
+            respondTime = 180000L,
             lastUpdateTime = obj.long("lastUpdateTime", 0L),
             enabledCookieJar = obj.bool("enabledCookieJar", false),
             jsLib = obj.str("jsLib")?.takeIf { it.isNotBlank() },

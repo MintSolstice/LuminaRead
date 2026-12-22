@@ -36,7 +36,11 @@ import com.luminaread.app.core.source.CachedExploreCategory
 import com.luminaread.app.core.source.CachedExplorePayload
 import com.luminaread.app.core.source.ExploreCategory
 import com.luminaread.app.core.source.ExploreCategoryNormalizer
+import com.luminaread.app.core.source.MainstreamRankBook
+import com.luminaread.app.core.source.MainstreamRankService
 import com.luminaread.app.core.source.OnlineBookService
+import com.luminaread.app.core.source.VerifiedSourceCandidate
+import com.luminaread.app.core.source.VerifiedSourceMatchSnapshot
 import com.luminaread.app.core.source.PurifiedWebArticle
 import com.luminaread.app.core.source.SniffedSourceLink
 import com.luminaread.app.core.source.SourceImportOutcome
@@ -2839,6 +2843,18 @@ data class SourceUiState(
     val discoveredLinks: List<SniffedSourceLink> = emptyList(),
     val isImportingUrl: Boolean = false,
 
+    // 发现模式：0 = 主流大厂风向榜（一级平台 + 二级精准子榜），1 = 我的书源发现
+    val exploreFeedMode: Int = 0,
+    val selectedRankPlatformId: String = MainstreamRankService.PLATFORM_QIDIAN,
+    val selectedRankBoardId: String = "hotsales",
+    val mainstreamRankBooks: List<MainstreamRankBook> = emptyList(),
+    val isLoadingMainstreamRank: Boolean = false,
+    val mainstreamRankError: String? = null,
+    // 主流榜单作品点击后的流式三维对齐 & 真可看验货状态
+    val matchingRankBook: MainstreamRankBook? = null,
+    val rankMatchSnapshot: VerifiedSourceMatchSnapshot? = null,
+    val isMatchingRankBook: Boolean = false,
+
     val selectedBookDetail: OnlineBookDetail? = null,
     val isLoadingDetail: Boolean = false,
     val downloadState: DownloadTaskState = DownloadTaskState(),
@@ -2867,12 +2883,20 @@ class SourceViewModel(
 
     private var searchJob: Job? = null
     private var exploreJob: Job? = null
+    private var rankJob: Job? = null
+    private var rankMatchJob: Job? = null
+    private var detailJob: Job? = null
     private var batchTestJob: Job? = null
     private var downloadJob: Job? = null
     private var diagnosticJob: Job? = null
     private var didAutoLoadExplore = false
 
     init {
+        loadMainstreamRank(
+            platformId = MainstreamRankService.PLATFORM_QIDIAN,
+            boardId = "hotsales",
+            forceRefresh = false
+        )
         viewModelScope.launch {
             var isFirstEmission = true
             bookSourceDao.observeAllSummaries()
@@ -3481,6 +3505,11 @@ class SourceViewModel(
         if (_uiState.value.sourceMediaType == mediaType) return
         exploreJob?.cancel()
         searchJob?.cancel()
+        rankJob?.cancel()
+        rankMatchJob?.cancel()
+        detailJob?.cancel()
+        val defaultPlatform = services.mainstreamRankService.platformsForMedia(mediaType).first()
+        val defaultBoard = defaultPlatform.subBoards.first()
         _uiState.update {
             it.copy(
                 sourceMediaType = mediaType,
@@ -3488,6 +3517,13 @@ class SourceViewModel(
                 manageSearchQuery = "",
                 searchSourceGroup = null,
                 failedSourceUrls = emptySet(),
+                selectedRankPlatformId = defaultPlatform.id,
+                selectedRankBoardId = defaultBoard.id,
+                mainstreamRankBooks = emptyList(),
+                mainstreamRankError = null,
+                matchingRankBook = null,
+                rankMatchSnapshot = null,
+                isMatchingRankBook = false,
                 exploreBooks = emptyList(),
                 exploreCategories = emptyList(),
                 standardChannels = emptyList(),
@@ -3501,7 +3537,157 @@ class SourceViewModel(
                 selectedBookDetail = null
             )
         }
+        loadMainstreamRank(defaultPlatform.id, defaultBoard.id, forceRefresh = false)
         loadExploreFeed(forceRefresh = true, page = 1)
+    }
+
+    fun setExploreFeedMode(mode: Int) {
+        if (_uiState.value.exploreFeedMode == mode) return
+        _uiState.update { it.copy(exploreFeedMode = mode) }
+        if (mode == 0 && _uiState.value.mainstreamRankBooks.isEmpty()) {
+            loadMainstreamRank(_uiState.value.selectedRankPlatformId, _uiState.value.selectedRankBoardId, forceRefresh = false)
+        } else if (mode == 1 && _uiState.value.exploreBooks.isEmpty()) {
+            loadExploreFeed(forceRefresh = false, page = 1)
+        }
+    }
+
+    fun selectRankPlatform(platformId: String) {
+        val platforms = services.mainstreamRankService.platformsForMedia(_uiState.value.sourceMediaType)
+        val platform = platforms.firstOrNull { it.id == platformId } ?: return
+        val firstBoard = platform.subBoards.firstOrNull() ?: return
+        if (_uiState.value.selectedRankPlatformId == platform.id &&
+            _uiState.value.selectedRankBoardId == firstBoard.id &&
+            _uiState.value.mainstreamRankBooks.isNotEmpty()
+        ) return
+        loadMainstreamRank(platform.id, firstBoard.id, forceRefresh = false)
+    }
+
+    fun selectRankSubBoard(boardId: String) {
+        val platformId = _uiState.value.selectedRankPlatformId
+        if (_uiState.value.selectedRankBoardId == boardId && _uiState.value.mainstreamRankBooks.isNotEmpty()) return
+        loadMainstreamRank(platformId, boardId, forceRefresh = false)
+    }
+
+    fun refreshMainstreamRank() {
+        loadMainstreamRank(_uiState.value.selectedRankPlatformId, _uiState.value.selectedRankBoardId, forceRefresh = true)
+    }
+
+    private fun loadMainstreamRank(platformId: String, boardId: String, forceRefresh: Boolean) {
+        rankJob?.cancel()
+        val cached = if (!forceRefresh) services.mainstreamRankService.peekCached(platformId, boardId) else null
+        _uiState.update {
+            it.copy(
+                selectedRankPlatformId = platformId,
+                selectedRankBoardId = boardId,
+                mainstreamRankBooks = cached ?: emptyList(),
+                isLoadingMainstreamRank = cached == null,
+                mainstreamRankError = null
+            )
+        }
+        rankJob = viewModelScope.launch {
+            val result = services.mainstreamRankService.fetchRankBooks(platformId, boardId, forceRefresh)
+            result.onSuccess { books ->
+                _uiState.update { st ->
+                    if (st.selectedRankPlatformId == platformId && st.selectedRankBoardId == boardId) {
+                        st.copy(
+                            mainstreamRankBooks = books,
+                            isLoadingMainstreamRank = false,
+                            mainstreamRankError = null
+                        )
+                    } else st
+                }
+            }.onFailure { err ->
+                _uiState.update { st ->
+                    if (st.selectedRankPlatformId == platformId && st.selectedRankBoardId == boardId) {
+                        st.copy(
+                            isLoadingMainstreamRank = false,
+                            mainstreamRankError = err.message ?: "榜单加载失败，请稍后重试或切回我的书源发现"
+                        )
+                    } else st
+                }
+            }
+        }
+    }
+
+    fun openRankBookMatcher(book: MainstreamRankBook) {
+        rankMatchJob?.cancel()
+        _uiState.update {
+            it.copy(
+                matchingRankBook = book,
+                rankMatchSnapshot = null,
+                isMatchingRankBook = true
+            )
+        }
+        runRankBookMatcher(book = book, targetGreenCount = 6, resumeOffset = 0, existing = emptyList())
+    }
+
+    fun resumeRankBookMatcher() {
+        val book = _uiState.value.matchingRankBook ?: return
+        val snap = _uiState.value.rankMatchSnapshot ?: return
+        if (!snap.hasMoreSources || _uiState.value.isMatchingRankBook) return
+        val nextQuota = snap.verifiedCount + 6
+        _uiState.update { it.copy(isMatchingRankBook = true) }
+        runRankBookMatcher(
+            book = book,
+            targetGreenCount = nextQuota,
+            resumeOffset = snap.nextResumeOffset,
+            existing = snap.candidates
+        )
+    }
+
+    private fun runRankBookMatcher(
+        book: MainstreamRankBook,
+        targetGreenCount: Int,
+        resumeOffset: Int,
+        existing: List<VerifiedSourceCandidate>
+    ) {
+        rankMatchJob?.cancel()
+        rankMatchJob = viewModelScope.launch {
+            try {
+                services.onlineBookService.findVerifiedSourcesForRankBook(
+                    target = book,
+                    targetGreenCount = targetGreenCount,
+                    resumeOffset = resumeOffset,
+                    existingCandidates = existing
+                ).collect { snap ->
+                    _uiState.update { st ->
+                        if (st.matchingRankBook == book) {
+                            st.copy(
+                                rankMatchSnapshot = snap,
+                                isMatchingRankBook = !snap.isComplete
+                            )
+                        } else st
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isMatchingRankBook = false,
+                        toastMessage = "验货找源失败：${e.message ?: "请检查网络"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissRankBookMatcher() {
+        rankMatchJob?.cancel()
+        rankMatchJob = null
+        _uiState.update {
+            it.copy(
+                matchingRankBook = null,
+                rankMatchSnapshot = null,
+                isMatchingRankBook = false
+            )
+        }
+    }
+
+    fun openPrefetchedBookDetail(detail: OnlineBookDetail) {
+        detailJob?.cancel()
+        dismissRankBookMatcher()
+        _uiState.update { it.copy(isLoadingDetail = false, selectedBookDetail = detail) }
     }
 
     fun loadExploreFeed(forceRefresh: Boolean = false, page: Int = 1) {
@@ -3744,11 +3930,7 @@ class SourceViewModel(
             it.enabled && it.bookSourceType == mediaType &&
                 (group.isNullOrBlank() || it.bookSourceGroup?.contains(group, ignoreCase = true) == true)
         }
-        val enabledTotal = if (group.isNullOrBlank()) {
-            matchingCount.coerceAtMost(OnlineBookService.MAX_SEARCH_SOURCES)
-        } else {
-            matchingCount
-        }
+        val enabledTotal = matchingCount
         _uiState.update {
             it.copy(
                 searchSessionId = it.searchSessionId + 1L,
@@ -3796,8 +3978,9 @@ class SourceViewModel(
     }
 
     fun openBookDetail(item: OnlineBookItem) {
+        detailJob?.cancel()
         _uiState.update { it.copy(isLoadingDetail = true, selectedBookDetail = OnlineBookDetail(item)) }
-        viewModelScope.launch {
+        detailJob = viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 services.onlineBookService.getBookDetail(item)
             }
@@ -3815,6 +3998,8 @@ class SourceViewModel(
     }
 
     fun dismissBookDetail() {
+        detailJob?.cancel()
+        detailJob = null
         _uiState.update { it.copy(selectedBookDetail = null, isLoadingDetail = false) }
     }
 

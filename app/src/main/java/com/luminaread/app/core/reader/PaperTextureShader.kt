@@ -8,20 +8,24 @@ import android.graphics.ColorFilter
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Shader
 import android.util.LruCache
 import com.luminaread.app.data.prefs.PaperTextureType
+import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * 纸感肌理纹理与暗黑模式插图柔化滤镜辅助器。
- * 纹理通过轻量可平铺 256×256 Bitmap + BitmapShader 缓存，确保 120Hz 翻页零每帧分配。
+ * 高级实体纸感肌理引擎（512×512 周期无缝平铺 BitmapShader）：
+ * - 全程采用周期无缝多频 Value fBm 连续纸浆起伏 + 微米级柔弧纤维 + 连续正弦细织纹；
+ * - 零硬圆斑、零电视雪花噪点、零平铺接缝；
+ * - 一次性生成并缓存至 LruCache，确保 120Hz 翻页与滚动零每帧内存分配。
  */
 object PaperTextureHelper {
 
-    private const val TILE_SIZE = 256
+    private const val TILE_SIZE = 512
 
     private data class TextureKey(val type: PaperTextureType, val isDark: Boolean)
 
@@ -70,9 +74,9 @@ object PaperTextureHelper {
         }
         synchronized(texturePaint) {
             texturePaint.shader = shader
-            // 线性映射至浅色 0..225 / 深色 0..175，低非零强度清晰可辨、高强度克制高级
-            val maxAlpha = if (isDark) 175f else 225f
-            texturePaint.alpha = (maxAlpha * clamped).toInt().coerceIn(0, 225)
+            // 细腻克制映射：浅色最高 195，深色最高 140，保证满强度依然温润干净不脏字
+            val maxAlpha = if (isDark) 140f else 195f
+            texturePaint.alpha = (maxAlpha * clamped).toInt().coerceIn(0, 210)
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), texturePaint)
             texturePaint.shader = null
         }
@@ -82,173 +86,244 @@ object PaperTextureHelper {
         return if (isDarkTheme && softenInDark) darkSoftenColorFilter else null
     }
 
+    /**
+     * 周期无缝平滑噪声表（确保 512×512 边缘 100% 首尾相连无接缝）。
+     */
+    private class SeamlessNoiseGrid(private val period: Int, seed: Int) {
+        private val table = FloatArray(period * period)
+
+        init {
+            val rng = Random(seed)
+            for (i in table.indices) {
+                table[i] = rng.nextFloat() * 2f - 1f
+            }
+        }
+
+        fun sample(x: Float, y: Float): Float {
+            val fx = x * period / TILE_SIZE.toFloat()
+            val fy = y * period / TILE_SIZE.toFloat()
+            val x0 = fx.toInt().mod(period)
+            val y0 = fy.toInt().mod(period)
+            val x1 = (x0 + 1) % period
+            val y1 = (y0 + 1) % period
+            val tx = smoothstep(fx - fx.toInt())
+            val ty = smoothstep(fy - fy.toInt())
+
+            val v00 = table[y0 * period + x0]
+            val v10 = table[y0 * period + x1]
+            val v01 = table[y1 * period + x0]
+            val v11 = table[y1 * period + x1]
+
+            val nx0 = v00 + (v10 - v00) * tx
+            val nx1 = v01 + (v11 - v01) * tx
+            return nx0 + (nx1 - nx0) * ty
+        }
+
+        private fun smoothstep(t: Float): Float = t * t * (3f - 2f * t)
+    }
+
     private fun generateTileBitmap(type: PaperTextureType, isDark: Boolean): Bitmap {
         val bmp = Bitmap.createBitmap(TILE_SIZE, TILE_SIZE, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        canvas.drawColor(Color.TRANSPARENT)
-        val rng = Random(type.ordinal * 9973 + if (isDark) 31 else 7)
+        val pixels = IntArray(TILE_SIZE * TILE_SIZE)
+        val baseSeed = type.ordinal * 104729 + if (isDark) 97 else 13
+        val rng = Random(baseSeed)
 
         when (type) {
             PaperTextureType.RICE_PAPER -> {
-                // 宣纸纤维：温润纸浆微斑 + 多尺度半透明长短纤维丝 + 微妙横帘纹（tile alpha 48..135）
-                val laidPaint = Paint().apply {
-                    strokeWidth = 1f
-                }
-                for (y in 0 until TILE_SIZE step 6) {
-                    val alpha = 48 + rng.nextInt(18)
-                    laidPaint.color = if (isDark) {
-                        Color.argb(alpha / 2, 232, 224, 205)
-                    } else {
-                        Color.argb(alpha, 168, 146, 114)
-                    }
-                    canvas.drawLine(0f, y.toFloat(), TILE_SIZE.toFloat(), y.toFloat(), laidPaint)
-                }
+                // 细腻手工宣纸：多层无缝柔和云雾纸浆 + 若隐若现的自然横帘韵律 + 极细微弯植物纤维丝
+                val gLow = SeamlessNoiseGrid(8, baseSeed + 1)
+                val gMid = SeamlessNoiseGrid(24, baseSeed + 2)
+                val gFine = SeamlessNoiseGrid(96, baseSeed + 3)
+                val twoPi = (2.0 * PI).toFloat()
 
-                val pulpPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-                for (i in 0 until 140) {
-                    val cx = rng.nextFloat() * TILE_SIZE
-                    val cy = rng.nextFloat() * TILE_SIZE
-                    val r = 4f + rng.nextFloat() * 14f
-                    val alpha = 48 + rng.nextInt(32)
-                    pulpPaint.color = if (isDark) {
-                        if (i % 2 == 0) Color.argb(alpha / 2, 235, 226, 206) else Color.argb(alpha / 2, 12, 10, 8)
-                    } else {
-                        if (i % 2 == 0) Color.argb(alpha, 255, 250, 236) else Color.argb(alpha, 158, 134, 98)
-                    }
-                    canvas.drawCircle(cx, cy, r, pulpPaint)
-                }
-
-                val fiberPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeCap = Paint.Cap.ROUND
-                }
-                for (i in 0 until 260) {
-                    val x = rng.nextFloat() * TILE_SIZE
-                    val y = rng.nextFloat() * TILE_SIZE
-                    val isLong = i % 5 == 0
-                    val len = if (isLong) 16f + rng.nextFloat() * 28f else 5f + rng.nextFloat() * 14f
-                    val angle = rng.nextFloat() * Math.PI.toFloat() * 2f
-                    val dx = cos(angle) * len
-                    val dy = sin(angle) * len
-                    val alpha = 64 + rng.nextInt(72) // 64..135
-                    fiberPaint.strokeWidth = if (isLong) 1.35f else 0.85f
-                    fiberPaint.color = if (isDark) {
-                        if (i % 3 == 0) Color.argb(alpha, 236, 228, 208) else Color.argb(alpha, 180, 168, 146)
-                    } else {
-                        if (i % 3 == 0) Color.argb(alpha, 255, 252, 244) else Color.argb(alpha, 136, 112, 78)
-                    }
-                    canvas.drawLine(x, y, x + dx, y + dy, fiberPaint)
-                }
-            }
-
-            PaperTextureType.COTTON -> {
-                // 柔棉纸：柔和云雾凹凸纸浆斑块 + 细腻棉绒点阵（tile alpha 36..105）
-                val cloudPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-                for (i in 0 until 180) {
-                    val cx = rng.nextFloat() * TILE_SIZE
-                    val cy = rng.nextFloat() * TILE_SIZE
-                    val r = 10f + rng.nextFloat() * 32f
-                    val alpha = 36 + rng.nextInt(38) // 36..73
-                    cloudPaint.color = if (isDark) {
-                        if (i % 2 == 0) Color.argb(alpha, 236, 232, 224) else Color.argb(alpha, 8, 8, 10)
-                    } else {
-                        if (i % 2 == 0) Color.argb(alpha, 255, 254, 250) else Color.argb(alpha, 142, 126, 106)
-                    }
-                    canvas.drawCircle(cx, cy, r, cloudPaint)
-                }
-                val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-                for (i in 0 until 3200) {
-                    val alpha = 42 + rng.nextInt(64) // 42..105
-                    val bright = i % 2 == 0
-                    dotPaint.color = if (isDark) {
-                        if (bright) Color.argb(alpha, 228, 222, 212) else Color.argb(alpha, 10, 10, 12)
-                    } else {
-                        if (bright) Color.argb(alpha, 255, 253, 248) else Color.argb(alpha, 132, 114, 92)
-                    }
-                    canvas.drawPoint(rng.nextFloat() * TILE_SIZE, rng.nextFloat() * TILE_SIZE, dotPaint)
-                }
-            }
-
-            PaperTextureType.NEWSPRINT -> {
-                // 新闻纸：清晰均匀高频印刷颗粒与纸浆点（tile alpha 45..125）
-                val pixels = IntArray(TILE_SIZE * TILE_SIZE)
-                for (i in pixels.indices) {
-                    val n = rng.nextFloat()
-                    pixels[i] = when {
-                        n < 0.30f -> {
-                            val a = 45 + rng.nextInt(81) // 45..125
-                            if (isDark) Color.argb(a, 0, 0, 0)
-                            else Color.argb(a, 92, 82, 68)
-                        }
-                        n > 0.72f -> {
-                            val a = 45 + rng.nextInt(65) // 45..109
-                            if (isDark) Color.argb(a, 225, 220, 208)
-                            else Color.argb(a, 255, 250, 236)
-                        }
-                        else -> Color.TRANSPARENT
+                for (y in 0 until TILE_SIZE) {
+                    val yf = y.toFloat()
+                    // 极柔和自然横帘起伏（周期 16px，绝非硬黑线）
+                    val laidWave = sin(yf / 16f * twoPi) * 0.14f
+                    for (x in 0 until TILE_SIZE) {
+                        val xf = x.toFloat()
+                        val fbm = gLow.sample(xf, yf) * 0.52f +
+                            gMid.sample(xf, yf) * 0.30f +
+                            gFine.sample(xf, yf) * 0.18f +
+                            laidWave
+                        pixels[y * TILE_SIZE + x] = shadeSignedTone(
+                            value = fbm,
+                            maxAlpha = if (isDark) 34 else 42,
+                            isDark = isDark,
+                            lightR = 255, lightG = 251, lightB = 240,
+                            darkR = 148, darkG = 128, darkB = 98
+                        )
                     }
                 }
                 bmp.setPixels(pixels, 0, TILE_SIZE, 0, 0, TILE_SIZE, TILE_SIZE)
 
-                // 少量微小深色纸浆杂点提升印刷纸真实度
-                val speckPaint = Paint()
-                for (i in 0 until 260) {
-                    val a = 70 + rng.nextInt(56)
-                    speckPaint.color = if (isDark) Color.argb(a, 210, 204, 192) else Color.argb(a, 82, 72, 58)
-                    val x = rng.nextFloat() * TILE_SIZE
-                    val y = rng.nextFloat() * TILE_SIZE
-                    canvas.drawRect(x, y, x + 1.5f, y + 1.5f, speckPaint)
+                // 叠加稀疏柔和的微弯植物纤维丝（双向环绕平铺，绝不在边缘截断）
+                val canvas = Canvas(bmp)
+                val fiberPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeCap = Paint.Cap.ROUND
+                }
+                val path = Path()
+                for (i in 0 until 130) {
+                    val x0 = rng.nextFloat() * TILE_SIZE
+                    val y0 = rng.nextFloat() * TILE_SIZE
+                    val len = 10f + rng.nextFloat() * 24f
+                    val angle = rng.nextFloat() * twoPi
+                    val bend = (rng.nextFloat() - 0.5f) * 6f
+                    val x2 = x0 + cos(angle) * len
+                    val y2 = y0 + sin(angle) * len
+                    val cx = (x0 + x2) * 0.5f - sin(angle) * bend
+                    val cy = (y0 + y2) * 0.5f + cos(angle) * bend
+                    val isBright = i % 3 == 0
+                    val a = if (isDark) (14 + rng.nextInt(18)) else (18 + rng.nextInt(24))
+                    fiberPaint.strokeWidth = 0.55f + rng.nextFloat() * 0.45f
+                    fiberPaint.color = if (isDark) {
+                        if (isBright) Color.argb(a, 236, 228, 212) else Color.argb(a, 152, 140, 120)
+                    } else {
+                        if (isBright) Color.argb(a, 255, 253, 246) else Color.argb(a, 134, 114, 86)
+                    }
+                    // 环绕绘制确保跨越 512 边界也完全无缝
+                    for (ox in -1..1) {
+                        for (oy in -1..1) {
+                            val sx = x0 + ox * TILE_SIZE
+                            val sy = y0 + oy * TILE_SIZE
+                            val ex = x2 + ox * TILE_SIZE
+                            val ey = y2 + oy * TILE_SIZE
+                            if (maxOf(sx, ex) < -2f || minOf(sx, ex) > TILE_SIZE + 2f ||
+                                maxOf(sy, ey) < -2f || minOf(sy, ey) > TILE_SIZE + 2f
+                            ) continue
+                            path.reset()
+                            path.moveTo(sx, sy)
+                            path.quadTo(cx + ox * TILE_SIZE, cy + oy * TILE_SIZE, ex, ey)
+                            canvas.drawPath(path, fiberPaint)
+                        }
+                    }
+                }
+            }
+
+            PaperTextureType.COTTON -> {
+                // 进口柔棉纸（精装道林纯质纸感）：极细腻云绒渐变 + 丝滑微米级哑光颗粒，零硬圆斑
+                val gCloud = SeamlessNoiseGrid(6, baseSeed + 11)
+                val gVelvet = SeamlessNoiseGrid(32, baseSeed + 12)
+                val gGrain = SeamlessNoiseGrid(128, baseSeed + 13)
+                val gMicro = SeamlessNoiseGrid(256, baseSeed + 14)
+
+                for (y in 0 until TILE_SIZE) {
+                    val yf = y.toFloat()
+                    for (x in 0 until TILE_SIZE) {
+                        val xf = x.toFloat()
+                        val v = gCloud.sample(xf, yf) * 0.34f +
+                            gVelvet.sample(xf, yf) * 0.28f +
+                            gGrain.sample(xf, yf) * 0.24f +
+                            gMicro.sample(xf, yf) * 0.14f
+                        pixels[y * TILE_SIZE + x] = shadeSignedTone(
+                            value = v,
+                            maxAlpha = if (isDark) 32 else 40,
+                            isDark = isDark,
+                            lightR = 255, lightG = 254, lightB = 250,
+                            darkR = 136, darkG = 126, darkB = 112
+                        )
+                    }
+                }
+                bmp.setPixels(pixels, 0, TILE_SIZE, 0, 0, TILE_SIZE, TILE_SIZE)
+            }
+
+            PaperTextureType.NEWSPRINT -> {
+                // 复古轻型书纸（实体平装印刷纸感）：柔化双频细腻纸浆颗粒 + 极微弱温润老化斑韵，告别刺眼雪花
+                val gTone = SeamlessNoiseGrid(12, baseSeed + 21)
+                val gPulp = SeamlessNoiseGrid(64, baseSeed + 22)
+                val gFine = SeamlessNoiseGrid(192, baseSeed + 23)
+
+                for (y in 0 until TILE_SIZE) {
+                    val yf = y.toFloat()
+                    for (x in 0 until TILE_SIZE) {
+                        val xf = x.toFloat()
+                        val microJitter = (rng.nextFloat() - 0.5f) * 0.22f
+                        val v = gTone.sample(xf, yf) * 0.28f +
+                            gPulp.sample(xf, yf) * 0.34f +
+                            gFine.sample(xf, yf) * 0.26f +
+                            microJitter
+                        pixels[y * TILE_SIZE + x] = shadeSignedTone(
+                            value = v,
+                            maxAlpha = if (isDark) 36 else 48,
+                            isDark = isDark,
+                            lightR = 252, lightG = 247, lightB = 234,
+                            darkR = 112, darkG = 100, darkB = 82
+                        )
+                    }
+                }
+                bmp.setPixels(pixels, 0, TILE_SIZE, 0, 0, TILE_SIZE, TILE_SIZE)
+
+                // 极克制的微米级柔和纸浆微点（绝非粗黑块）
+                val canvas = Canvas(bmp)
+                val speckPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+                for (i in 0 until 95) {
+                    val a = if (isDark) (14 + rng.nextInt(16)) else (18 + rng.nextInt(22))
+                    speckPaint.color = if (isDark) Color.argb(a, 198, 190, 174) else Color.argb(a, 108, 96, 78)
+                    val cx = rng.nextFloat() * TILE_SIZE
+                    val cy = rng.nextFloat() * TILE_SIZE
+                    val r = 0.65f + rng.nextFloat() * 0.75f
+                    canvas.drawCircle(cx, cy, r, speckPaint)
                 }
             }
 
             PaperTextureType.LINEN -> {
-                // 亚麻布纹：精致立体经纬交叉织纹（tile alpha 45..130）
-                val weftPaint = Paint().apply { strokeWidth = 1.4f }
-                val warpPaint = Paint().apply { strokeWidth = 1.2f }
-                val step = 4
-                for (y in 0 until TILE_SIZE step step) {
-                    val a = 45 + rng.nextInt(56) // 45..100
-                    weftPaint.color = if (isDark) {
-                        Color.argb(a, 230, 224, 210)
-                    } else {
-                        Color.argb(a, 126, 108, 84)
-                    }
-                    canvas.drawLine(0f, y.toFloat(), TILE_SIZE.toFloat(), y.toFloat(), weftPaint)
-                }
-                for (x in 0 until TILE_SIZE step step) {
-                    val a = 48 + rng.nextInt(56) // 48..103
-                    warpPaint.color = if (isDark) {
-                        Color.argb(a, 0, 0, 0)
-                    } else {
-                        Color.argb(a, 148, 128, 102)
-                    }
-                    canvas.drawLine(x.toFloat(), 0f, x.toFloat(), TILE_SIZE.toFloat(), warpPaint)
-                }
-                // 交叉高光点营造立体布纹肌理
-                val nodePaint = Paint()
-                for (y in 0 until TILE_SIZE step step * 2) {
-                    for (x in 0 until TILE_SIZE step step * 2) {
-                        val shift = if ((y / (step * 2)) % 2 == 0) 0 else step
-                        val a = 55 + rng.nextInt(76) // 55..130
-                        nodePaint.color = if (isDark) {
-                            Color.argb(a, 240, 234, 220)
-                        } else {
-                            Color.argb(a, 255, 250, 238)
-                        }
-                        canvas.drawRect(
-                            (x + shift).toFloat(),
-                            y.toFloat(),
-                            (x + shift + 2).toFloat(),
-                            (y + 2).toFloat(),
-                            nodePaint
+                // 精装细亚麻 / 冷压水彩纹：连续正弦波平滑经纬起伏 + 柔和纤维调制，彻底摒弃生硬网格线
+                val gDrift = SeamlessNoiseGrid(16, baseSeed + 31)
+                val gFine = SeamlessNoiseGrid(128, baseSeed + 32)
+                val freq = (2.0 * PI / 8.0).toFloat() // 8px 细腻周期，512 恰好整除 64 周期，完美无缝
+
+                for (y in 0 until TILE_SIZE) {
+                    val yf = y.toFloat()
+                    val sinY = sin(yf * freq)
+                    val cosY = cos(yf * freq * 0.5f)
+                    for (x in 0 until TILE_SIZE) {
+                        val xf = x.toFloat()
+                        val sinX = sin(xf * freq)
+                        val cosX = cos(xf * freq * 0.5f)
+                        // 交错编织压纹函数：平滑立体起伏而非尖锐网格
+                        val weave = (sinX * 0.42f + sinY * 0.42f + (cosX * cosY) * 0.36f)
+                        val organic = gDrift.sample(xf, yf) * 0.25f + gFine.sample(xf, yf) * 0.18f
+                        val v = weave * 0.68f + organic * 0.32f
+                        pixels[y * TILE_SIZE + x] = shadeSignedTone(
+                            value = v,
+                            maxAlpha = if (isDark) 34 else 44,
+                            isDark = isDark,
+                            lightR = 255, lightG = 252, lightB = 244,
+                            darkR = 132, darkG = 118, darkB = 98
                         )
                     }
                 }
+                bmp.setPixels(pixels, 0, TILE_SIZE, 0, 0, TILE_SIZE, TILE_SIZE)
             }
 
             PaperTextureType.NONE -> Unit
         }
         return bmp
+    }
+
+    private fun shadeSignedTone(
+        value: Float,
+        maxAlpha: Int,
+        isDark: Boolean,
+        lightR: Int,
+        lightG: Int,
+        lightB: Int,
+        darkR: Int,
+        darkG: Int,
+        darkB: Int
+    ): Int {
+        val clamped = value.coerceIn(-1f, 1f)
+        val mag = kotlin.math.abs(clamped)
+        if (mag < 0.03f) return Color.TRANSPARENT
+        val a = (mag * maxAlpha).toInt().coerceIn(0, 255)
+        return if (clamped >= 0f) {
+            if (isDark) Color.argb(a, lightR, lightG, lightB)
+            else Color.argb((a * 0.85f).toInt(), lightR, lightG, lightB)
+        } else {
+            if (isDark) Color.argb(a, 8, 8, 10)
+            else Color.argb(a, darkR, darkG, darkB)
+        }
     }
 
     fun clearCache() {

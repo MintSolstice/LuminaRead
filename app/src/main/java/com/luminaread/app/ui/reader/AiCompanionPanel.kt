@@ -92,6 +92,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import kotlinx.coroutines.launch
 import androidx.compose.ui.text.AnnotatedString
@@ -978,10 +979,12 @@ fun AiFloatingBubble(
     val palette = LocalReaderPalette.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    val bubbleWidthPx = with(density) { 104.dp.toPx() }
+    val fallbackWidthPx = with(density) { 88.dp.toPx() }
+    var measuredWidthPx by remember { mutableFloatStateOf(0f) }
+    val effectiveBubbleWidthPx = if (measuredWidthPx > 0f) measuredWidthPx else fallbackWidthPx
     val minOffsetY = with(density) { 76.dp.toPx() }
     val maxOffsetY = (maxHeightPx - with(density) { 128.dp.toPx() }).coerceAtLeast(minOffsetY)
-    val maxOffsetX = (maxWidthPx - bubbleWidthPx).coerceAtLeast(0f)
+    val maxOffsetX = (maxWidthPx - effectiveBubbleWidthPx).coerceAtLeast(0f)
 
     val offsetXAnim = remember { Animatable(maxOffsetX) }
     val offsetYAnim = remember { Animatable((maxHeightPx * 0.62f).coerceIn(minOffsetY, maxOffsetY)) }
@@ -989,7 +992,8 @@ fun AiFloatingBubble(
     var isDockedLeft by remember { mutableStateOf(false) }
     var isInCloseZone by remember { mutableStateOf(false) }
 
-    LaunchedEffect(maxWidthPx, maxHeightPx) {
+    // 真实宽度首次测量完成或屏幕旋转时，0px 严丝合缝紧贴最左/最右边沿
+    LaunchedEffect(maxWidthPx, maxHeightPx, measuredWidthPx) {
         if (!isDragging) {
             offsetXAnim.snapTo(if (isDockedLeft) 0f else maxOffsetX)
             offsetYAnim.snapTo(offsetYAnim.value.coerceIn(minOffsetY, maxOffsetY))
@@ -1065,7 +1069,12 @@ fun AiFloatingBubble(
                         offsetYAnim.value.coerceIn(minOffsetY, maxOffsetY).roundToInt()
                     )
                 }
-                .pointerInput(maxWidthPx, maxHeightPx) {
+                .onSizeChanged { size ->
+                    if (size.width > 0) {
+                        measuredWidthPx = size.width.toFloat()
+                    }
+                }
+                .pointerInput(maxWidthPx, maxHeightPx, effectiveBubbleWidthPx) {
                     detectDragGestures(
                         onDragStart = {
                             isDragging = true
@@ -1088,7 +1097,7 @@ fun AiFloatingBubble(
                             if (shouldClose) {
                                 onDismissAll()
                             } else {
-                                val dockLeft = (offsetXAnim.value + bubbleWidthPx * 0.5f) < maxWidthPx * 0.5f
+                                val dockLeft = (offsetXAnim.value + effectiveBubbleWidthPx * 0.5f) < maxWidthPx * 0.5f
                                 isDockedLeft = dockLeft
                                 scope.launch {
                                     offsetXAnim.animateTo(
@@ -1118,8 +1127,8 @@ fun AiFloatingBubble(
         ) {
             Row(
                 modifier = Modifier.padding(
-                    start = if (isDockedLeft && !isDragging) 12.dp else 8.dp,
-                    end = if (isDockedLeft && !isDragging) 8.dp else 12.dp,
+                    start = if (isDockedLeft && !isDragging) 8.dp else 9.dp,
+                    end = if (isDockedLeft && !isDragging) 9.dp else 8.dp,
                     top = 7.dp,
                     bottom = 7.dp
                 ),

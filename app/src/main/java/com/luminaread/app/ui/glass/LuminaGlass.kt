@@ -72,6 +72,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -201,8 +202,9 @@ fun LuminaBackdrop(
 
         if (config.ambientGlowEnabled && config.ambientGlowStrength > 0.01f) {
             val s = config.ambientGlowStrength.coerceIn(0f, 1f)
-            val mainAlpha = if (palette.isDark) 0.28f + 0.16f * s else 0.24f + 0.14f * s
-            val subAlpha = if (palette.isDark) 0.22f + 0.10f * s else 0.18f + 0.10f * s
+            // 拉开真实可见跨度：0% 接近无光晕，100% 氛围光晕层次清晰
+            val mainAlpha = if (palette.isDark) 0.06f + 0.52f * s else 0.04f + 0.48f * s
+            val subAlpha = if (palette.isDark) 0.05f + 0.44f * s else 0.03f + 0.40f * s
             val accentGlow = palette.accentGlowColor
             val secondaryGlow = palette.secondaryGlowColor
             Spacer(
@@ -281,6 +283,7 @@ fun GlassSurface(
     hazeState: HazeState? = LocalLuminaHazeState.current,
     config: ReaderConfig = LocalLuminaConfig.current,
     tintOverride: Color? = null,
+    baseColorOverride: Color? = null,
     borderColorOverride: Color? = null,
     elevation: Dp? = null,
     content: @Composable BoxScope.() -> Unit
@@ -290,30 +293,43 @@ fun GlassSurface(
     val effectiveShape = shape ?: remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
     val baseOpacity = config.glassOpacity.coerceIn(0.25f, 0.90f)
 
-    // 计算极淡通透着色透明度（浅色 0.34..0.50 / 深色 0.36..0.54）
+    // 真实宽动态范围映射（25%..90% -> 清透水晶到厚实磨砂）+ 低模糊度防透字保护
     val t = ((baseOpacity - 0.25f) / 0.65f).coerceIn(0f, 1f)
-    val computedAlpha = when (config.glassMode) {
+    val rawAlpha = when (config.glassMode) {
         GlassMode.PURE_PAPER -> 1f
         GlassMode.FROSTED_LITE -> when (tier) {
-            GlassTier.CHROME -> (baseOpacity + 0.14f).coerceIn(0.62f, 0.92f)
-            GlassTier.SHEET -> (baseOpacity + 0.18f).coerceIn(0.70f, 0.95f)
-            GlassTier.CARD -> (baseOpacity + 0.12f).coerceIn(0.66f, 0.94f)
-            GlassTier.PILL -> (baseOpacity + 0.08f).coerceIn(0.56f, 0.90f)
+            GlassTier.CHROME -> 0.52f + 0.42f * t
+            GlassTier.SHEET -> 0.60f + 0.36f * t
+            GlassTier.CARD -> 0.54f + 0.40f * t
+            GlassTier.PILL -> 0.58f + 0.36f * t
         }
         GlassMode.LIQUID_BLUR -> when (tier) {
-            GlassTier.CHROME -> if (palette.isDark) 0.36f + 0.18f * t else 0.34f + 0.16f * t
-            GlassTier.SHEET -> if (palette.isDark) 0.42f + 0.20f * t else 0.40f + 0.18f * t
-            GlassTier.CARD -> if (palette.isDark) 0.46f + 0.22f * t else 0.44f + 0.22f * t
-            GlassTier.PILL -> if (palette.isDark) 0.34f + 0.18f * t else 0.30f + 0.18f * t
+            GlassTier.CHROME -> (if (palette.isDark) 0.26f else 0.24f) + 0.62f * t
+            GlassTier.SHEET -> (if (palette.isDark) 0.32f else 0.30f) + 0.58f * t
+            GlassTier.CARD -> (if (palette.isDark) 0.38f else 0.36f) + 0.54f * t
+            GlassTier.PILL -> (if (palette.isDark) 0.28f else 0.26f) + 0.60f * t
         }
+    }
+    // 低模糊度自适应防透字补偿：模糊半径 < 16dp 时平滑抬高浮层最低遮罩下限，避免阅读页书名与底层正文重影
+    val computedAlpha = if (config.glassMode == GlassMode.LIQUID_BLUR && tier != GlassTier.CARD) {
+        val lowBlurGuard = ((16f - config.glassBlurDp) / 10f).coerceIn(0f, 1f)
+        val minReadableAlpha = if (tier == GlassTier.PILL) {
+            0.34f + 0.50f * lowBlurGuard
+        } else {
+            0.28f + 0.52f * lowBlurGuard
+        }
+        maxOf(rawAlpha, minReadableAlpha).coerceIn(0.22f, 0.96f)
+    } else {
+        rawAlpha.coerceIn(0.22f, 1f)
     }
 
     val hasExplicitTranslucentTint = tintOverride != null && tintOverride.alpha < 0.99f
     val isSolidTint = tintOverride != null && tintOverride.alpha >= 0.99f
+    val baseFillColor = baseColorOverride ?: palette.surface
     val surfaceColor = when {
         hasExplicitTranslucentTint -> tintOverride
         isSolidTint -> tintOverride
-        else -> palette.surface.copy(alpha = computedAlpha)
+        else -> baseFillColor.copy(alpha = computedAlpha)
     }
 
     val useAgslLens = !isSolidTint &&
@@ -482,7 +498,9 @@ fun GlassSurface(
 
 /**
  * 极简高对比玻璃胶囊：
- * 选中态采用 `palette.accent.copy(alpha = 0.14f)` 清透淡底 + 亮边，保留原透明度绝不遮字！
+ * 选中态先将强调色与主题纸面融合为淡雅基准色（baseColorOverride），再严格遵守当前玻璃模式与低模糊防透字遮罩：
+ * - 纯纸面下为 100% 不透明淡染纸底，彻底消除透出底层正文的叠字现象；
+ * - 液态玻璃 / 轻磨砂下保持优雅通透与文字清晰可读。
  */
 @Composable
 fun GlassPill(
@@ -493,12 +511,15 @@ fun GlassPill(
 ) {
     val palette = LocalReaderPalette.current
     val shape = RoundedCornerShape(glassCornerRadius(GlassTier.PILL, config.cornerRadiusStyle))
+    val selectedBase = remember(palette.surface, palette.accent, palette.isDark) {
+        lerp(palette.surface, palette.accent, if (palette.isDark) 0.24f else 0.15f)
+    }
     GlassSurface(
         modifier = modifier,
         tier = GlassTier.PILL,
         shape = shape,
         config = config,
-        tintOverride = if (selected) palette.accent.copy(alpha = 0.14f) else null,
+        baseColorOverride = if (selected) selectedBase else null,
         borderColorOverride = if (selected) palette.accent.copy(alpha = 0.58f) else null,
         elevation = 0.dp,
         content = content

@@ -82,6 +82,7 @@ fun SafeSettingsSlider(
     step: Float,
     formatValue: (Float) -> String,
     canInteract: () -> Boolean = { true },
+    onValuePreview: ((Float) -> Unit)? = null,
     onValueCommit: (Float) -> Unit
 ) {
     val palette = LocalReaderPalette.current
@@ -89,6 +90,7 @@ fun SafeSettingsSlider(
     var draftValue by remember(value) { mutableFloatStateOf(value.coerceIn(range.start, range.endInclusive)) }
     var isDragging by remember { mutableStateOf(false) }
     var trackWidthPx by remember { mutableIntStateOf(1) }
+    val currentPreview by rememberUpdatedState(onValuePreview)
     val currentCommit by rememberUpdatedState(onValueCommit)
 
     val span = (range.endInclusive - range.start).coerceAtLeast(0.0001f)
@@ -126,6 +128,7 @@ fun SafeSettingsSlider(
                         if (!canInteract()) return@luminaPressable
                         val next = snapToStep(draftValue - step)
                         draftValue = next
+                        currentPreview?.invoke(next)
                         currentCommit(next)
                     },
                 contentAlignment = Alignment.Center
@@ -155,6 +158,7 @@ fun SafeSettingsSlider(
                                         isDragging = false
                                         val finalVal = snapToStep(draftValue)
                                         draftValue = finalVal
+                                        currentPreview?.invoke(finalVal)
                                         currentCommit(finalVal)
                                     }
                                     break
@@ -178,7 +182,9 @@ fun SafeSettingsSlider(
                                 if (lockedHorizontal) {
                                     change.consume()
                                     val deltaRatio = totalDx / trackWidthPx.toFloat()
-                                    draftValue = (startValue + deltaRatio * span).coerceIn(range.start, range.endInclusive)
+                                    val previewVal = (startValue + deltaRatio * span).coerceIn(range.start, range.endInclusive)
+                                    draftValue = previewVal
+                                    currentPreview?.invoke(previewVal)
                                 }
                             }
                             if (isDragging) isDragging = false
@@ -243,6 +249,7 @@ fun SafeSettingsSlider(
                         if (!canInteract()) return@luminaPressable
                         val next = snapToStep(draftValue + step)
                         draftValue = next
+                        currentPreview?.invoke(next)
                         currentCommit(next)
                     },
                 contentAlignment = Alignment.Center

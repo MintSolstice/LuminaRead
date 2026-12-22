@@ -128,6 +128,7 @@ data class OnlineBookItem(
     val latestChapter: String? = null,
     val intro: String? = null,
     val coverUrl: String? = null,
+    val coverReferer: String? = null,
     val wordCount: String? = null,
     val tocUrl: String? = null,
     val bookSourceType: Int = 0,

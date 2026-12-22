@@ -8,6 +8,7 @@ import com.luminaread.app.core.epub.EpubPackager
 import com.luminaread.app.core.epub.EpubParser
 import com.luminaread.app.core.reader.PageLayoutEngine
 import com.luminaread.app.core.source.ExploreFeedCacheStore
+import com.luminaread.app.core.source.MainstreamRankService
 import com.luminaread.app.core.source.OnlineBookService
 import java.io.File
 import com.luminaread.app.core.stats.ReadingTimerController
@@ -80,6 +81,10 @@ class AppServices(
 
     val appUpdateManager: AppUpdateManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         AppUpdateManager(appContext, container.okHttpClient)
+    }
+
+    val mainstreamRankService: MainstreamRankService by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        MainstreamRankService(container.okHttpClient)
     }
 
     // 严格懒加载：仅书源/在线书页面访问此属性
