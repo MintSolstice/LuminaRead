@@ -186,6 +186,17 @@ class MainActivity : ComponentActivity() {
             val factory = remember { LuminaViewModelFactory(this) }
 
             var activeTab by rememberSaveable { mutableStateOf(LuminaTab.SHELF) }
+            val tabBackStack = remember { androidx.compose.runtime.mutableStateListOf<LuminaTab>() }
+            var savedSettingsCategoryName by rememberSaveable { mutableStateOf("APPEARANCE") }
+            val settingsScrollMap = remember { mutableMapOf<String, Pair<Int, Int>>() }
+            val navigateToTab: (LuminaTab) -> Unit = { target ->
+                if (target != activeTab) {
+                    tabBackStack.remove(target)
+                    tabBackStack.add(activeTab)
+                    while (tabBackStack.size > 8) tabBackStack.removeAt(0)
+                    activeTab = target
+                }
+            }
             var openingBookId by rememberSaveable { mutableStateOf<String?>(null) }
             var readerOverlayVisible by remember { mutableStateOf(false) }
             val incomingUri by pendingOpenUri
@@ -215,8 +226,12 @@ class MainActivity : ComponentActivity() {
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
 
-            BackHandler(enabled = openingBookId == null && activeTab != LuminaTab.SHELF) {
-                activeTab = LuminaTab.SHELF
+            BackHandler(enabled = openingBookId == null && (tabBackStack.isNotEmpty() || activeTab != LuminaTab.SHELF)) {
+                activeTab = if (tabBackStack.isNotEmpty()) {
+                    tabBackStack.removeAt(tabBackStack.lastIndex)
+                } else {
+                    LuminaTab.SHELF
+                }
             }
 
             val effectiveConfig = remember(prefState, openingBookId) {
@@ -293,8 +308,15 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        // 启动静默检查 GitHub Releases 新版（12 小时冷却）与自动同步拉取
+                        // 启动静默清理超 7 天且无书签/高亮/AI记录的临时试读书，检查新版与自动同步
                         LaunchedEffect(Unit) {
+                            withContext(Dispatchers.IO) {
+                                runCatching {
+                                    app.container.database.bookDao().deleteStalePreviewBooks(
+                                        System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000L
+                                    )
+                                }
+                            }
                             val cfg = app.container.readerPreferences.getSnapshot().globalConfig
                             if (cfg.syncAutoEnabled && SyncProviderType.parse(cfg.syncProvider) != SyncProviderType.NONE) {
                                 scope.launch {
@@ -434,7 +456,7 @@ class MainActivity : ComponentActivity() {
                                     MainAdaptiveGlassShell(
                                         isCompact = layout.isCompact,
                                         activeTab = activeTab,
-                                        onSelectTab = { activeTab = it },
+                                        onSelectTab = navigateToTab,
                                         hasAppUpdate = availableRelease != null
                                     ) {
                                         // 方向性空间滑动（保持底层 LuminaBackdrop 静止）
@@ -470,8 +492,8 @@ class MainActivity : ComponentActivity() {
                                                     viewModel = shelfVm,
                                                     onOpenBook = { openingBookId = it },
                                                     onShowMessage = showMessage,
-                                                    onGoToSource = { activeTab = LuminaTab.SOURCE },
-                                                    onGoToSettings = { activeTab = LuminaTab.SETTINGS }
+                                                    onGoToSource = { navigateToTab(LuminaTab.SOURCE) },
+                                                    onGoToSettings = { navigateToTab(LuminaTab.SETTINGS) }
                                                 )
 
                                                 LuminaTab.STATS -> {
@@ -499,7 +521,11 @@ class MainActivity : ComponentActivity() {
 
                                                 LuminaTab.SETTINGS -> SettingsScreen(
                                                     prefState = prefState,
-                                                    onShowMessage = showMessage
+                                                    onShowMessage = showMessage,
+                                                    initialCategoryName = savedSettingsCategoryName,
+                                                    onCategoryChanged = { savedSettingsCategoryName = it },
+                                                    getCategoryScroll = { cat -> settingsScrollMap[cat] ?: (0 to 0) },
+                                                    saveCategoryScroll = { cat, i, o -> settingsScrollMap[cat] = i to o }
                                                 )
                                             }
                                         }

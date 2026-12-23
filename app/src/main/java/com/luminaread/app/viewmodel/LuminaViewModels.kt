@@ -802,6 +802,10 @@ class ReaderViewModel(
     private val chapterCache = linkedMapOf<Int, ChapterContent>()
     private val imageAspectCache = mutableMapOf<String, Float>()
     private var currentViewport = ReaderViewport()
+    private var lastPageEnteredAtMs: Long = 0L
+    private var lastScrollCountedChapter: Int = -1
+    private var lastScrollCountedOffset: Int = 0
+    private var lastScrollCountedAtMs: Long = 0L
 
     private val imageAspectResolver: (String) -> Float = { path ->
         imageAspectCache.getOrPut(path) {
@@ -880,6 +884,10 @@ class ReaderViewModel(
         chapterCache.clear()
         imageAspectCache.clear()
         readingAnchorCharOffset = 0
+        lastPageEnteredAtMs = System.currentTimeMillis()
+        lastScrollCountedChapter = -1
+        lastScrollCountedOffset = 0
+        lastScrollCountedAtMs = System.currentTimeMillis()
         services.readingTimerController.onBookOpened(bookId)
         startTimerLoop()
 
@@ -1686,10 +1694,20 @@ class ReaderViewModel(
         )
     }
 
-    fun goToNextPage() {
+    fun goToNextPage(isTtsPlaying: Boolean = false) {
         onUserInteraction()
         clearSelection()
         val state = _uiState.value
+        val nowMs = System.currentTimeMillis()
+        // 纯文字平均读速统计：仅正向翻页、上一页停留 ≥2s 且非听书态计入读字数
+        if (!isTtsPlaying && lastPageEnteredAtMs > 0L && nowMs - lastPageEnteredAtMs >= 2000L) {
+            val prevPage = state.pages.getOrNull(state.currentPageIndex)
+            val chars = prevPage?.let { (it.endCharOffset - it.startCharOffset).coerceIn(0, 1500) } ?: 0
+            if (chars >= 80) {
+                services.readingTimerController.recordPageTurn(chars, nowMs)
+            }
+        }
+        lastPageEnteredAtMs = nowMs
         if (state.currentPageIndex < state.pages.lastIndex) {
             val newIdx = state.currentPageIndex + 1
             val page = state.pages[newIdx]
@@ -1780,9 +1798,24 @@ class ReaderViewModel(
         }
     }
 
-    fun onScrollPositionChanged(chapterIndex: Int, charOffset: Int) {
+    fun onScrollPositionChanged(chapterIndex: Int, charOffset: Int, isTtsPlaying: Boolean = false) {
         val state = _uiState.value
         val chChanged = chapterIndex != state.currentChapterIndex
+        val nowMs = System.currentTimeMillis()
+        if (!isTtsPlaying && !chChanged && lastScrollCountedChapter == chapterIndex) {
+            val delta = charOffset - lastScrollCountedOffset
+            if (delta in 80..1500 && nowMs - lastScrollCountedAtMs >= 2000L) {
+                services.readingTimerController.recordPageTurn(delta, nowMs)
+                lastScrollCountedOffset = charOffset
+                lastScrollCountedAtMs = nowMs
+            } else if (delta < 0) {
+                lastScrollCountedOffset = charOffset
+            }
+        } else {
+            lastScrollCountedChapter = chapterIndex
+            lastScrollCountedOffset = charOffset
+            lastScrollCountedAtMs = nowMs
+        }
         readingAnchorCharOffset = charOffset.coerceAtLeast(0)
         val chLen = state.loadedScrollChapters.firstOrNull { it.chapterIndex == chapterIndex }?.charCount ?: 1
         val progress = computeOverallProgress(chapterIndex, charOffset, chLen)
@@ -1800,6 +1833,21 @@ class ReaderViewModel(
         val totalChapters = _uiState.value.parsedBook?.spine?.size?.coerceAtLeast(1) ?: 1
         val chFrac = if (chapterCharCount > 0) (charOffset.toFloat() / chapterCharCount).coerceIn(0f, 1f) else 0f
         return ((chapterIdx + chFrac) / totalChapters).coerceIn(0f, 1f)
+    }
+
+    fun promoteCurrentBookToShelf() {
+        val id = _uiState.value.bookId
+        val cur = _uiState.value.bookEntity ?: return
+        if (cur.isInShelf) return
+        viewModelScope.launch(Dispatchers.IO) {
+            bookDao.setInShelf(id, true)
+            _uiState.update { st ->
+                st.copy(
+                    bookEntity = st.bookEntity?.copy(isInShelf = true),
+                    toastMessage = "已将《${cur.title}》加入书架"
+                )
+            }
+        }
     }
 
     fun saveProgressNow(force: Boolean) {
@@ -2810,6 +2858,14 @@ data class SourceUiState(
     val batchTestTotal: Int = 0,
     val failedSourceUrls: Set<String> = emptySet(),
 
+    // 界面子页与滚动位置持久化（切去阅读页或其它 Tab 后原位恢复）
+    val selectedSourceTab: Int = 0, // 0=精选书城, 1=搜书结果页, 2=书源管理页
+    val mallScrolledDown: Boolean = false,
+    val directSearchScrollIndex: Int = 0,
+    val directSearchScrollOffset: Int = 0,
+    val mallScrollIndex: Int = 0,
+    val mallScrollOffset: Int = 0,
+
     // 流式搜索
     val searchKeyword: String = "",
     val searchSessionId: Long = 0L,
@@ -2948,6 +3004,24 @@ class SourceViewModel(
         viewModelScope.launch {
             subscriptionDao.observeAll().collect { subs ->
                 _uiState.update { it.copy(subscriptions = subs) }
+            }
+        }
+        viewModelScope.launch {
+            services.globalDownloadManager.state.collect { g ->
+                _uiState.update {
+                    it.copy(
+                        downloadState = DownloadTaskState(
+                            isDownloading = g.isDownloading,
+                            bookKey = g.bookKey,
+                            bookTitle = g.bookTitle,
+                            current = g.current,
+                            total = g.total,
+                            chapterTitle = g.chapterTitle,
+                            completedBookId = g.completedBookId,
+                            completedBookTitle = g.completedBookTitle
+                        )
+                    )
+                }
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -4285,7 +4359,34 @@ class SourceViewModel(
         _uiState.update { it.copy(isSearching = false) }
     }
 
-    fun searchBooks() {
+    fun setSelectedSourceTab(tab: Int) {
+        val safe = tab.coerceIn(0, 2)
+        if (_uiState.value.selectedSourceTab != safe) {
+            _uiState.update { it.copy(selectedSourceTab = safe) }
+        }
+    }
+
+    fun setMallScrolledDown(scrolled: Boolean) {
+        if (_uiState.value.mallScrolledDown != scrolled) {
+            _uiState.update { it.copy(mallScrolledDown = scrolled) }
+        }
+    }
+
+    fun saveDirectSearchScroll(index: Int, offset: Int) {
+        _uiState.update {
+            if (it.directSearchScrollIndex == index && it.directSearchScrollOffset == offset) it
+            else it.copy(directSearchScrollIndex = index, directSearchScrollOffset = offset)
+        }
+    }
+
+    fun saveMallScroll(index: Int, offset: Int) {
+        _uiState.update {
+            if (it.mallScrollIndex == index && it.mallScrollOffset == offset) it
+            else it.copy(mallScrollIndex = index, mallScrollOffset = offset)
+        }
+    }
+
+    fun searchBooks(forceRefresh: Boolean = true) {
         val keyword = _uiState.value.searchKeyword.trim()
         if (keyword.isEmpty()) return
         recordSearchHistory(keyword)
@@ -4314,7 +4415,8 @@ class SourceViewModel(
                     keyword = keyword,
                     bookSourceType = mediaType,
                     exactMatchOnly = exactOnly,
-                    sourceGroup = group
+                    sourceGroup = group,
+                    forceRefresh = forceRefresh
                 ).collect { snapshot ->
                     _uiState.update {
                         it.copy(
@@ -4384,6 +4486,9 @@ class SourceViewModel(
             0
         }
         viewModelScope.launch {
+            val existingBook = withContext(Dispatchers.IO) { bookDao.getById(bookId) }
+            val autoAdd = services.container.readerPreferences.getSnapshot().globalConfig.autoAddOnlineBookToShelf
+            val shouldBeInShelf = openReader == null || existingBook?.isInShelf == true || autoAdd
             val bookDir = File(appContext.filesDir, "books/$bookId").apply { mkdirs() }
             val entity = BookEntity(
                 bookId = bookId,
@@ -4395,12 +4500,19 @@ class SourceViewModel(
                 originType = if (isComic) BookOriginType.ONLINE_COMIC.name else BookOriginType.ONLINE.name,
                 sourceUrl = item.sourceUrl,
                 onlineBookUrl = item.bookUrl,
-                groupName = "默认书架",
+                groupName = existingBook?.groupName ?: "默认书架",
                 chapterCount = detail.chapters.size,
-                currentChapterIndex = safeChapterIdx,
-                addedAt = System.currentTimeMillis(),
+                currentChapterIndex = if (startChapterIndex > 0) safeChapterIdx else (existingBook?.currentChapterIndex ?: safeChapterIdx),
+                currentCharOffset = if (startChapterIndex > 0) 0 else (existingBook?.currentCharOffset ?: 0),
+                overallProgress = existingBook?.overallProgress ?: 0f,
+                totalReadSeconds = existingBook?.totalReadSeconds ?: 0L,
+                isFinished = existingBook?.isFinished ?: false,
+                isPinned = existingBook?.isPinned ?: false,
+                addedAt = existingBook?.addedAt ?: System.currentTimeMillis(),
                 lastReadAt = System.currentTimeMillis(),
-                updatedAt = System.currentTimeMillis()
+                updatedAt = System.currentTimeMillis(),
+                syncKey = existingBook?.syncKey.orEmpty(),
+                isInShelf = shouldBeInShelf
             )
             withContext(Dispatchers.IO) {
                 if (isComic) {
@@ -4483,6 +4595,7 @@ class SourceViewModel(
             }
             val msg = when {
                 openReader == null -> "已加入书架《${item.name}》"
+                !shouldBeInShelf -> "已进入试读模式（暂不加入书架）"
                 isComic -> "已加入书架，正在打开漫画"
                 else -> "已加入书架，正在打开在线阅读"
             }
@@ -4492,100 +4605,18 @@ class SourceViewModel(
     }
 
     fun cancelDownload() {
-        downloadJob?.cancel()
-        downloadJob = null
-        _uiState.update {
-            it.copy(
-                downloadState = DownloadTaskState(),
-                toastMessage = "已取消下载打包"
-            )
-        }
+        services.globalDownloadManager.cancel()
+        _uiState.update { it.copy(toastMessage = "已取消下载任务") }
     }
 
     fun downloadAsEpub(detail: OnlineBookDetail) {
-        val item = detail.item
-        if (_uiState.value.downloadState.isDownloading) return
-        val bookKey = "${item.sourceUrl}::${item.bookUrl}"
-        downloadJob = viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    downloadState = DownloadTaskState(
-                        isDownloading = true,
-                        bookKey = bookKey,
-                        bookTitle = item.name,
-                        current = 0,
-                        total = detail.chapters.size,
-                        chapterTitle = "正在连接书源准备抓取..."
-                    ),
-                    toastMessage = "已开始打包《${item.name}》（共 ${detail.chapters.size} 章）"
-                )
-            }
-            val result = try {
-                withContext(Dispatchers.IO) {
-                    services.onlineBookService.downloadBookAsEpub(
-                        book = item,
-                        selectedChapters = detail.chapters.ifEmpty { null },
-                        onProgress = { cur, total, title ->
-                            _uiState.update {
-                                it.copy(
-                                    downloadState = it.downloadState.copy(
-                                        current = cur,
-                                        total = total,
-                                        chapterTitle = title
-                                    )
-                                )
-                            }
-                        }
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            }
-            result.onSuccess { parsed ->
-                withContext(Dispatchers.IO) {
-                    bookDao.upsert(
-                        BookEntity(
-                            bookId = parsed.bookId,
-                            title = parsed.title.ifBlank { item.name },
-                            author = parsed.author.ifBlank { item.author },
-                            description = parsed.description.ifBlank { item.intro.orEmpty() },
-                            coverPath = parsed.coverPath,
-                            rootDir = parsed.rootDir,
-                            originType = BookOriginType.LOCAL_EPUB.name,
-                            sourceUrl = item.sourceUrl,
-                            onlineBookUrl = item.bookUrl,
-                            chapterCount = parsed.spine.size,
-                            totalCharCount = parsed.totalCharCount,
-                            addedAt = System.currentTimeMillis(),
-                            updatedAt = System.currentTimeMillis()
-                        )
-                    )
-                }
-                _uiState.update {
-                    it.copy(
-                        downloadState = DownloadTaskState(
-                            isDownloading = false,
-                            bookKey = bookKey,
-                            bookTitle = parsed.title,
-                            completedBookId = parsed.bookId,
-                            completedBookTitle = parsed.title
-                        ),
-                        toastMessage = "EPUB 3.0 打包完成：《${parsed.title}》"
-                    )
-                }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        downloadState = DownloadTaskState(),
-                        toastMessage = "下载打包失败：${err.message ?: "请检查书源或网络"}"
-                    )
-                }
-            }
+        services.globalDownloadManager.startEpubDownload(detail) { msg ->
+            _uiState.update { it.copy(toastMessage = msg) }
         }
     }
 
     fun clearCompletedDownload() {
-        _uiState.update { it.copy(downloadState = DownloadTaskState()) }
+        services.globalDownloadManager.clearCompleted()
     }
 
     fun consumeToast() {

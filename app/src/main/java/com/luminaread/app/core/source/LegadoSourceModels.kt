@@ -544,5 +544,6 @@ fun BookSourceSummaryRow.toSummary(): BookSourceSummary = BookSourceSummary(
     weight = weight,
     respondTime = respondTime,
     lastUpdateTime = lastUpdateTime,
-    requiresWebView = requiresWebViewFlag != 0
+    requiresWebView = requiresWebViewFlag != 0,
+    healthScore = healthScore
 )

@@ -45,7 +45,8 @@ data class BookSourceSummary(
     val weight: Int = 0,
     val respondTime: Long = 180000L,
     val lastUpdateTime: Long = 0L,
-    val requiresWebView: Boolean = false
+    val requiresWebView: Boolean = false,
+    val healthScore: Int = 0
 )
 
 @Serializable

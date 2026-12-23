@@ -174,6 +174,7 @@ fun ComicReaderScreen(
     var showChapterDrawer by remember { mutableStateOf(false) }
     var showNightDimBar by remember { mutableStateOf(false) }
     var showSwitchSourceDialog by remember(bookId) { mutableStateOf(false) }
+    var showPreviewExitDialog by remember(bookId) { mutableStateOf(false) }
     var isCachingChapter by remember { mutableStateOf(false) }
     var reloadNonce by remember(bookId) { mutableIntStateOf(0) }
     // 滑条拖动目标页通道（确保条漫与翻页模式下拖动底栏滑条都能精准跳页）
@@ -326,11 +327,20 @@ fun ComicReaderScreen(
         }
     }
 
+    val requestExitComic: () -> Unit = {
+        if (isOnlineComic && bookEntity?.isInShelf == false) {
+            showPreviewExitDialog = true
+        } else {
+            onBack()
+        }
+    }
+
     BackHandler {
         when {
+            showPreviewExitDialog -> showPreviewExitDialog = false
             showChapterDrawer -> showChapterDrawer = false
             showControls -> showControls = false
-            else -> onBack()
+            else -> requestExitComic()
         }
     }
 
@@ -525,7 +535,7 @@ fun ComicReaderScreen(
                             .padding(horizontal = 8.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(onClick = onBack) {
+                        IconButton(onClick = requestExitComic) {
                             Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回", tint = palette.textPrimary)
                         }
                         Column(modifier = Modifier.weight(1f)) {
@@ -543,6 +553,24 @@ fun ComicReaderScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+                        if (isOnlineComic && bookEntity?.isInShelf == false) {
+                            androidx.compose.material3.TextButton(
+                                onClick = {
+                                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                        bookDao.setInShelf(bookId, true)
+                                        bookEntity = bookEntity?.copy(isInShelf = true)
+                                    }
+                                    onShowMessage("已加入书架")
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(palette.accent.copy(alpha = 0.14f))
+                                    .height(30.dp)
+                            ) {
+                                Text("+ 书架", style = MaterialTheme.typography.labelSmall, color = palette.accent)
+                            }
                         }
                         if (isOnlineComic) {
                             IconButton(onClick = {
@@ -829,6 +857,29 @@ fun ComicReaderScreen(
                         }
                     }
                 }
+            }
+
+            if (showPreviewExitDialog) {
+                com.luminaread.app.ui.glass.LuminaAlertDialog(
+                    onDismissRequest = { showPreviewExitDialog = false },
+                    title = { Text("加入书架吗？") },
+                    text = { Text("当前《${bookEntity?.title.orEmpty()}》处于试读模式，尚未加入书架。") },
+                    confirmButton = {
+                        androidx.compose.material3.Button(onClick = {
+                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                bookDao.setInShelf(bookId, true)
+                            }
+                            showPreviewExitDialog = false
+                            onBack()
+                        }) { Text("加入书架并退出") }
+                    },
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(onClick = {
+                            showPreviewExitDialog = false
+                            onBack()
+                        }) { Text("不加入直接退出") }
+                    }
+                )
             }
 
             if (showSwitchSourceDialog && bookEntity != null) {

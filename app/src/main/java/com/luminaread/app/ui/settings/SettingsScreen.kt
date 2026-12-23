@@ -205,6 +205,10 @@ private enum class SettingsCategory(
 fun SettingsScreen(
     prefState: ReaderPreferencesState,
     onShowMessage: (String) -> Unit,
+    initialCategoryName: String? = null,
+    onCategoryChanged: (String) -> Unit = {},
+    getCategoryScroll: (String) -> Pair<Int, Int> = { 0 to 0 },
+    saveCategoryScroll: (String, Int, Int) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -215,7 +219,15 @@ fun SettingsScreen(
     val prefs = app.container.readerPreferences
     val config = prefState.globalConfig
 
-    var selectedCategory by remember { mutableStateOf(SettingsCategory.APPEARANCE) }
+    var selectedCategory by remember {
+        mutableStateOf(
+            SettingsCategory.entries.firstOrNull { it.name == initialCategoryName }
+                ?: SettingsCategory.APPEARANCE
+        )
+    }
+    LaunchedEffect(selectedCategory) {
+        onCategoryChanged(selectedCategory.name)
+    }
     val updateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit = remember {
         { transform -> scope.launch { prefs.updateGlobalConfig(transform) } }
     }
@@ -363,6 +375,8 @@ fun SettingsScreen(
                         config = config,
                         customFonts = prefState.customFonts,
                         contentPadding = PaddingValues(bottom = 36.dp),
+                        initialScroll = getCategoryScroll(cat.name),
+                        onSaveScroll = { i, o -> saveCategoryScroll(cat.name, i, o) },
                         onUpdateGlobal = updateGlobal,
                         onImportFont = onImportFont,
                         onRemoveFont = onRemoveFont,
@@ -402,6 +416,8 @@ fun SettingsScreen(
                         customFonts = prefState.customFonts,
                         contentPadding = PaddingValues(start = startPad, end = endPad, bottom = 96.dp),
                         headerHorizontalPadding = startPad to endPad,
+                        initialScroll = getCategoryScroll(cat.name),
+                        onSaveScroll = { i, o -> saveCategoryScroll(cat.name, i, o) },
                         onUpdateGlobal = updateGlobal,
                         onImportFont = onImportFont,
                         onRemoveFont = onRemoveFont,
@@ -420,6 +436,8 @@ private fun SettingsCategoryPane(
     customFonts: List<CustomFontEntry>,
     contentPadding: PaddingValues,
     headerHorizontalPadding: Pair<androidx.compose.ui.unit.Dp, androidx.compose.ui.unit.Dp> = 0.dp to 0.dp,
+    initialScroll: Pair<Int, Int> = 0 to 0,
+    onSaveScroll: (Int, Int) -> Unit = { _, _ -> },
     onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit,
     onImportFont: (Uri) -> Unit,
     onRemoveFont: (CustomFontEntry) -> Unit,
@@ -428,7 +446,15 @@ private fun SettingsCategoryPane(
     val context = LocalContext.current
     val services = remember(context) { AppServices.get(context) }
     val ttsManager = services.ttsManager
-    val listState = rememberLazyListState()
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = initialScroll.first,
+        initialFirstVisibleItemScrollOffset = initialScroll.second
+    )
+    androidx.compose.runtime.DisposableEffect(category, listState) {
+        onDispose {
+            onSaveScroll(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+        }
+    }
     val canInteract = rememberScrollSettledGuard(listState)
     val scope = rememberCoroutineScope()
     val isCompact = LocalWindowLayoutState.current.isCompact
@@ -2059,6 +2085,9 @@ private fun LazyListScope.readingInteractionItems(
             }
             MiniSwitch("屏幕常亮", config.keepScreenOn, canInteract) { v ->
                 onUpdateGlobal { it.copy(keepScreenOn = v) }
+            }
+            MiniSwitch("在线阅读自动加入书架", config.autoAddOnlineBookToShelf, canInteract) { v ->
+                onUpdateGlobal { it.copy(autoAddOnlineBookToShelf = v) }
             }
             HorizontalDivider(color = palette.divider.copy(alpha = 0.55f))
             GlassSegmentedControl(

@@ -139,7 +139,10 @@ class MainstreamBookstoreService(
 
         runCatching {
             val result = when (platformId) {
+                MALL_FANQIE -> fetchFanqieCategoryPage(tabId, safePage)
                 MALL_WEREAD -> fetchWeReadCategoryPage(tabId, safePage)
+                MALL_QIMAO -> fetchQimaoCategoryPage(tabId, sortId, safePage)
+                MALL_JJWXC -> fetchJjwxcCategoryPage(tabId, statusId, sortId, safePage)
                 MALL_ZONGHENG -> fetchZonghengCategoryPage(tabId, statusId, sortId, safePage)
                 MALL_SFACG -> fetchSfacgCategoryPage(tabId, statusId, sortId, safePage)
                 MALL_17K -> fetch17kCategoryPage(tabId, safePage)
@@ -185,6 +188,7 @@ class MainstreamBookstoreService(
             )
         } else {
             listOf(
+                { withTimeoutOrNull(5500L) { runCatching { searchFanqie(cleanKw) }.getOrDefault(emptyList()) } ?: emptyList() },
                 { withTimeoutOrNull(5500L) { runCatching { searchWeRead(cleanKw) }.getOrDefault(emptyList()) } ?: emptyList() },
                 { withTimeoutOrNull(5500L) { runCatching { searchQidian(cleanKw) }.getOrDefault(emptyList()) } ?: emptyList() },
                 { withTimeoutOrNull(5500L) { runCatching { searchZongheng(cleanKw) }.getOrDefault(emptyList()) } ?: emptyList() },
@@ -479,7 +483,46 @@ class MainstreamBookstoreService(
         return parseDongmanSearchHtml(html).take(12)
     }
 
+    private fun fetchFanqieCategoryPage(tabId: String, page: Int): BookstorePageResult {
+        val parts = tabId.split(":")
+        val gender = parts.getOrNull(0)?.toIntOrNull() ?: 1
+        val cid = parts.getOrNull(1)?.toIntOrNull() ?: 258
+        val offset = (page - 1) * 20
+        val url = "https://novel.snssdk.com/api/novel/channel/homepage/new_category/book_list/v1/?aid=1967&category_id=$cid&gender=$gender&limit=20&offset=$offset"
+        val jsonText = fetchGet(url, mobileUa = true, acceptJson = true)
+        return parseFanqieCategoryJson(jsonText, page, startRank = offset + 1)
+    }
+
+    private fun fetchQimaoCategoryPage(tabId: String, sortId: String, page: Int): BookstorePageResult {
+        val slug = tabId.ifBlank { "a-a-a" }
+        val sort = sortId.ifBlank { "click" }
+        val url = "https://www.qimao.com/shuku/$slug-a-a-a-a-$sort-$page/"
+        val html = fetchGet(url, referer = "https://www.qimao.com/shuku/")
+        return parseQimaoShukuHtml(html, page, startRank = (page - 1) * 20 + 1)
+    }
+
+    private fun fetchJjwxcCategoryPage(tabId: String, statusId: String, sortId: String, page: Int): BookstorePageResult {
+        val xx = tabId.ifBlank { "0" }
+        val finish = statusId.ifBlank { "0" }
+        val sort = sortId.ifBlank { "0" }
+        val url = "https://www.jjwxc.net/bookbase.php?fw=0&fbsj=0&ycx=0&xx=$xx&mainview=0&sd=0&lx=0&fg=0&sortType=$sort&page=$page&isfinish=$finish"
+        val html = fetchGet(url, referer = "https://www.jjwxc.net/", charsetName = "GB18030")
+        return parseJjwxcBookbaseHtml(html, page, startRank = (page - 1) * 50 + 1)
+    }
+
+    private fun searchFanqie(keyword: String): List<MainstreamRankBook> {
+        val q = URLEncoder.encode(keyword, "UTF-8")
+        val jsonText = fetchGet(
+            url = "https://novel.snssdk.com/api/novel/channel/homepage/search/search/v1/?aid=1967&q=$q&offset=0&limit=15",
+            client = metaSearchClient,
+            mobileUa = true,
+            acceptJson = true
+        )
+        return parseFanqieSearchJson(jsonText)
+    }
+
     companion object {
+        const val MALL_FANQIE = "fanqie"
         const val MALL_WEREAD = "weread"
         const val MALL_QIDIAN = "qidian"
         const val MALL_ZONGHENG = "zongheng"
@@ -505,6 +548,39 @@ class MainstreamBookstoreService(
         private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
         val NOVEL_MALL_PLATFORMS: List<UnifiedMallPlatform> = listOf(
+            UnifiedMallPlatform(
+                id = MALL_FANQIE,
+                name = "番茄小说",
+                mediaType = 0,
+                rankPlatformId = MainstreamRankService.PLATFORM_FANQIE,
+                rankTabs = listOf(
+                    UnifiedCatalogTab("top", "巅峰总榜", isRank = true),
+                    UnifiedCatalogTab("male_hot", "男频热榜", isRank = true),
+                    UnifiedCatalogTab("female_hot", "女频热榜", isRank = true)
+                ),
+                categoryTabs = listOf(
+                    UnifiedCatalogTab("1:258", "传统玄幻", isRank = false),
+                    UnifiedCatalogTab("1:257", "玄幻脑洞", isRank = false),
+                    UnifiedCatalogTab("1:1014", "都市高武", isRank = false),
+                    UnifiedCatalogTab("1:262", "都市脑洞", isRank = false),
+                    UnifiedCatalogTab("1:261", "都市日常", isRank = false),
+                    UnifiedCatalogTab("1:263", "都市种田", isRank = false),
+                    UnifiedCatalogTab("1:1140", "东方仙侠", isRank = false),
+                    UnifiedCatalogTab("1:272", "历史脑洞", isRank = false),
+                    UnifiedCatalogTab("1:273", "历史古代", isRank = false),
+                    UnifiedCatalogTab("1:539", "悬疑脑洞", isRank = false),
+                    UnifiedCatalogTab("1:751", "悬疑灵异", isRank = false),
+                    UnifiedCatalogTab("1:8", "科幻末世", isRank = false),
+                    UnifiedCatalogTab("1:746", "游戏体育", isRank = false),
+                    UnifiedCatalogTab("0:267", "现言脑洞", isRank = false),
+                    UnifiedCatalogTab("0:248", "玄幻言情", isRank = false),
+                    UnifiedCatalogTab("0:246", "宫斗宅斗", isRank = false),
+                    UnifiedCatalogTab("0:749", "青春甜宠", isRank = false),
+                    UnifiedCatalogTab("0:24", "快穿", isRank = false),
+                    UnifiedCatalogTab("0:23", "年代", isRank = false),
+                    UnifiedCatalogTab("0:747", "女频悬疑", isRank = false)
+                )
+            ),
             UnifiedMallPlatform(
                 id = MALL_WEREAD,
                 name = "微信读书",
@@ -619,6 +695,24 @@ class MainstreamBookstoreService(
                     UnifiedCatalogTab("yq:4", "言情馆藏", isRank = true),
                     UnifiedCatalogTab("nocp:1", "无CP佳作", isRank = true),
                     UnifiedCatalogTab("bh:1", "百合佳作", isRank = true)
+                ),
+                categoryTabs = listOf(
+                    UnifiedCatalogTab("0", "全部作品", isRank = false),
+                    UnifiedCatalogTab("1", "言情", isRank = false),
+                    UnifiedCatalogTab("2", "纯爱", isRank = false),
+                    UnifiedCatalogTab("3", "百合", isRank = false),
+                    UnifiedCatalogTab("4", "女尊", isRank = false),
+                    UnifiedCatalogTab("5", "无CP", isRank = false)
+                ),
+                statuses = listOf(
+                    BookstoreFilterOption("0", "全部进度"),
+                    BookstoreFilterOption("1", "连载中"),
+                    BookstoreFilterOption("2", "已完结")
+                ),
+                sorts = listOf(
+                    BookstoreFilterOption("0", "综合积分"),
+                    BookstoreFilterOption("2", "最新更新"),
+                    BookstoreFilterOption("4", "收藏数")
                 )
             ),
             UnifiedMallPlatform(
@@ -665,12 +759,40 @@ class MainstreamBookstoreService(
                     UnifiedCatalogTab("boy_over", "男频完结", isRank = true),
                     UnifiedCatalogTab("girl_over", "女频完结", isRank = true),
                     UnifiedCatalogTab("boy_update", "热门连载", isRank = true)
+                ),
+                categoryTabs = listOf(
+                    UnifiedCatalogTab("a-a-a", "全部分类", isRank = false),
+                    UnifiedCatalogTab("a-202-37", "东方玄幻", isRank = false),
+                    UnifiedCatalogTab("a-205-225", "幻想修真", isRank = false),
+                    UnifiedCatalogTab("a-203-219", "都市高武", isRank = false),
+                    UnifiedCatalogTab("a-203-220", "都市高手", isRank = false),
+                    UnifiedCatalogTab("a-203-223", "都市生活", isRank = false),
+                    UnifiedCatalogTab("a-56-58", "架空历史", isRank = false),
+                    UnifiedCatalogTab("a-2-209", "宫闱宅斗", isRank = false),
+                    UnifiedCatalogTab("a-2-216", "古代情缘", isRank = false),
+                    UnifiedCatalogTab("a-2-280", "权谋天下", isRank = false),
+                    UnifiedCatalogTab("a-1-278", "年代重生", isRank = false),
+                    UnifiedCatalogTab("a-1-8", "总裁豪门", isRank = false)
+                ),
+                sorts = listOf(
+                    BookstoreFilterOption("click", "热门点击"),
+                    BookstoreFilterOption("update", "最新更新"),
+                    BookstoreFilterOption("words", "字数最多")
                 )
             ),
             UnifiedMallPlatform(
                 id = MALL_17K,
                 name = "17K小说",
                 mediaType = 0,
+                rankPlatformId = MainstreamRankService.PLATFORM_17K,
+                rankTabs = listOf(
+                    UnifiedCatalogTab("subscribe", "畅销榜", isRank = true),
+                    UnifiedCatalogTab("man", "男频点击", isRank = true),
+                    UnifiedCatalogTab("mm", "女频点击", isRank = true),
+                    UnifiedCatalogTab("finished", "完本榜", isRank = true),
+                    UnifiedCatalogTab("new", "新书榜", isRank = true),
+                    UnifiedCatalogTab("free", "免费热榜", isRank = true)
+                ),
                 categoryTabs = listOf(
                     UnifiedCatalogTab("0", "全部分类", isRank = false),
                     UnifiedCatalogTab("21", "玄幻奇幻", isRank = false),
@@ -808,6 +930,15 @@ class MainstreamBookstoreService(
                 id = MALL_MKZHAN,
                 name = "漫客栈",
                 mediaType = 2,
+                rankPlatformId = MainstreamRankService.PLATFORM_MKZHAN,
+                rankTabs = listOf(
+                    UnifiedCatalogTab("popularity", "人气榜", isRank = true),
+                    UnifiedCatalogTab("ascension", "飙升榜", isRank = true),
+                    UnifiedCatalogTab("collection", "收藏榜", isRank = true),
+                    UnifiedCatalogTab("ticket", "月票榜", isRank = true),
+                    UnifiedCatalogTab("score", "评分榜", isRank = true),
+                    UnifiedCatalogTab("latest", "新作榜", isRank = true)
+                ),
                 categoryTabs = listOf(
                     UnifiedCatalogTab("0", "全部题材", isRank = false),
                     UnifiedCatalogTab("8", "热血", isRank = false),
@@ -864,6 +995,89 @@ class MainstreamBookstoreService(
                 )
             )
         )
+
+        internal fun parseFanqieCategoryJson(jsonText: String, page: Int, startRank: Int): BookstorePageResult {
+            val root = runCatching { json.parseToJsonElement(jsonText) as? JsonObject }.getOrNull()
+                ?: return BookstorePageResult(emptyList(), page, false)
+            val data = root["data"] as? JsonObject ?: return BookstorePageResult(emptyList(), page, false)
+            val hasMore = (data["has_more"] as? JsonPrimitive)?.contentOrNull?.let { it == "true" || it == "1" } ?: false
+            val arr = data["data"] as? JsonArray ?: return BookstorePageResult(emptyList(), page, false)
+            val out = ArrayList<MainstreamRankBook>(arr.size)
+            arr.forEachIndexed { idx, el ->
+                val obj = el as? JsonObject ?: return@forEachIndexed
+                val title = (obj["book_name"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                if (title.isBlank()) return@forEachIndexed
+                val author = (obj["author"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                val intro = (obj["abstract"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                val cat = (obj["category"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                val cover = normalizeUrl((obj["thumb_url"] as? JsonPrimitive)?.contentOrNull)
+                val score = (obj["score"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() && it != "0" }
+                val wordsRaw = (obj["word_number"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+                val words = wordsRaw?.takeIf { it > 0L }?.let { "${it / 10000}万字" }
+                val badge = listOfNotNull(score?.let { "${it}分" }, words).joinToString(" · ").takeIf { it.isNotBlank() }
+                out.add(MainstreamRankBook(startRank + idx, title, author, cover, intro, cat, badge, MALL_FANQIE, "番茄小说", 0))
+            }
+            return BookstorePageResult(out, page, hasMore && out.isNotEmpty())
+        }
+
+        internal fun parseFanqieSearchJson(jsonText: String): List<MainstreamRankBook> {
+            val root = runCatching { json.parseToJsonElement(jsonText) as? JsonObject }.getOrNull() ?: return emptyList()
+            val data = root["data"] as? JsonObject ?: return emptyList()
+            val arr = data["ret_data"] as? JsonArray ?: return emptyList()
+            val out = ArrayList<MainstreamRankBook>(arr.size)
+            val seen = HashSet<String>()
+            arr.forEach { el ->
+                val obj = el as? JsonObject ?: return@forEach
+                val title = ((obj["title"] ?: obj["book_name"]) as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                if (title.isBlank() || !seen.add(title)) return@forEach
+                val author = (obj["author"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                val intro = (obj["abstract"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                val cat = (obj["category"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                val cover = normalizeUrl((obj["thumb_url"] as? JsonPrimitive)?.contentOrNull)
+                out.add(MainstreamRankBook(out.size + 1, title, author, cover, intro, cat, null, MALL_FANQIE, "番茄小说", 0))
+            }
+            return out
+        }
+
+        internal fun parseQimaoShukuHtml(html: String, page: Int, startRank: Int): BookstorePageResult {
+            val doc = Jsoup.parse(html, "https://www.qimao.com/")
+            val out = ArrayList<MainstreamRankBook>()
+            val seen = HashSet<String>()
+            for (el in doc.select("div.text-content.right-col")) {
+                val parent = el.parent() ?: el
+                val title = el.selectFirst(".s-tit a")?.text()?.trim().orEmpty()
+                if (title.isBlank() || !seen.add(title)) continue
+                val author = el.selectFirst(".text-bottom-row a")?.text()?.trim().orEmpty()
+                val cat = el.selectFirst(".s-category")?.text()?.trim()?.takeIf { it.isNotBlank() }
+                val status = el.selectFirst(".s-status")?.text()?.trim()?.takeIf { it.isNotBlank() }
+                val words = el.selectFirst(".s-words-num")?.text()?.trim()?.takeIf { it.isNotBlank() }
+                val intro = el.selectFirst(".s-desc")?.text()?.trim()?.takeIf { it.isNotBlank() }
+                val cover = normalizeUrl(parent.selectFirst("img.book-cover-src")?.attr("src"))
+                val badge = listOfNotNull(status, words).joinToString(" · ").takeIf { it.isNotBlank() }
+                out.add(MainstreamRankBook(startRank + out.size, title, author, cover, intro, cat, badge, MALL_QIMAO, "七猫小说", 0))
+            }
+            return BookstorePageResult(out, page, hasMore = out.size >= 15)
+        }
+
+        internal fun parseJjwxcBookbaseHtml(html: String, page: Int, startRank: Int): BookstorePageResult {
+            val doc = Jsoup.parse(html, "https://www.jjwxc.net/")
+            val out = ArrayList<MainstreamRankBook>()
+            val seen = HashSet<String>()
+            for (tr in doc.select("table.cytable tr")) {
+                val tds = tr.select("td")
+                if (tds.size < 5) continue
+                val titleLink = tds[1].selectFirst("a") ?: continue
+                val title = titleLink.text().trim()
+                if (title.isBlank() || title == "作品" || !seen.add(title)) continue
+                val author = tds[0].text().trim()
+                val cat = tds[2].text().trim().takeIf { it.isNotBlank() }
+                val status = tds[3].text().trim().takeIf { it.isNotBlank() }
+                val words = tds[4].text().trim().takeIf { it.isNotBlank() }?.let { if (it.endsWith("字")) it else "${it}字" }
+                val badge = listOfNotNull(status, words).joinToString(" · ").takeIf { it.isNotBlank() }
+                out.add(MainstreamRankBook(startRank + out.size, title, author, null, null, cat, badge, MALL_JJWXC, "晋江文学", 0))
+            }
+            return BookstorePageResult(out, page, hasMore = out.size >= 25)
+        }
 
         private fun normalizeUrl(raw: String?, basePrefix: String? = null): String? {
             val s = raw?.trim().orEmpty()

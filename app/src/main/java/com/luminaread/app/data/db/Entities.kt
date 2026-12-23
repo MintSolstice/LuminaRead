@@ -44,7 +44,8 @@ data class BookEntity(
     val updatedAt: Long = System.currentTimeMillis(),
     val syncKey: String = "",
     val unreadNewChapters: Int = 0,
-    val lastCheckedAt: Long = 0L
+    val lastCheckedAt: Long = 0L,
+    val isInShelf: Boolean = true
 )
 
 @Entity(
@@ -174,7 +175,8 @@ data class BookSourceEntity(
     val weight: Int = 0,
     val respondTime: Long = 180000L,
     val ruleJson: String,
-    val lastUpdateTime: Long = System.currentTimeMillis()
+    val lastUpdateTime: Long = System.currentTimeMillis(),
+    val healthScore: Int = 0
 )
 
 @Entity(

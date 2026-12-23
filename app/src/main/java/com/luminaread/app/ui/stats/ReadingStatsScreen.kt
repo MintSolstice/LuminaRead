@@ -132,7 +132,12 @@ fun ReadingStatsScreen(
             MetricData("今日阅读", formatMinutes(summary.todayMinutes), "分钟/小时", Icons.Outlined.Schedule),
             MetricData("本周累计", formatMinutes(weekMinutes), "近 7 日活跃", Icons.AutoMirrored.Outlined.TrendingUp),
             MetricData("总计阅读", formatMinutes(summary.totalMinutes), "已读完 ${summary.totalBooksFinished} 本", Icons.Outlined.AutoStories),
-            MetricData("平均读速", "${summary.avgCharsPerMinute} 字/分", "累计 ${(summary.totalCharsRead / 1000).coerceAtLeast(0)}k 字", Icons.Outlined.Speed)
+            MetricData(
+                "平均读速",
+                if (summary.avgCharsPerMinute > 0) "${summary.avgCharsPerMinute} 字/分" else "--",
+                if (summary.avgCharsPerMinute > 0) "累计 ${(summary.totalCharsRead / 1000).coerceAtLeast(0)}k 字" else "手动翻页后自动统计",
+                Icons.Outlined.Speed
+            )
         )
     }
 

@@ -73,6 +73,7 @@ import androidx.compose.material.icons.outlined.BookmarkAdded
 import androidx.compose.material.icons.outlined.Brightness6
 import androidx.compose.material.icons.outlined.CenterFocusStrong
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
@@ -256,6 +257,8 @@ fun ReaderScreen(
     var showControls by remember { mutableStateOf(false) }
     var showSettingsPanel by remember { mutableStateOf(false) }
     var showDrawer by remember { mutableStateOf(false) }
+    var showPreviewExitDialog by remember { mutableStateOf(false) }
+    var showDownloadScopeDialog by remember { mutableStateOf(false) }
     var drawerInitialTab by remember { mutableIntStateOf(0) } // 0=目录, 1=书签, 2=批注, 3=搜索
     var showNoteDialog by remember { mutableStateOf(false) }
     var showBrightnessBar by remember { mutableStateOf(false) }
@@ -375,7 +378,7 @@ fun ReaderScreen(
         volumeKeyEvents.collect { dir ->
             if (!currentInterceptState.value) return@collect
             when (dir) {
-                VolumeKeyDirection.NEXT -> viewModel.goToNextPage()
+                VolumeKeyDirection.NEXT -> viewModel.goToNextPage(isTtsPlaying = ttsState.isPlaying)
                 VolumeKeyDirection.PREV -> viewModel.goToPrevPage()
             }
         }
@@ -534,7 +537,7 @@ fun ReaderScreen(
         }
         if (isAutoReading) {
             autoReadProgress = 0f
-            viewModel.goToNextPage()
+            viewModel.goToNextPage(isTtsPlaying = ttsState.isPlaying)
         }
     }
 
@@ -549,8 +552,19 @@ fun ReaderScreen(
         }
     }
 
+    val requestExitReader: () -> Unit = {
+        val cur = state.bookEntity
+        if (cur != null && !cur.isInShelf && cur.originType == com.luminaread.app.core.model.BookOriginType.ONLINE.name) {
+            showPreviewExitDialog = true
+        } else {
+            onBack()
+        }
+    }
+
     BackHandler {
         when {
+            showPreviewExitDialog -> showPreviewExitDialog = false
+            showDownloadScopeDialog -> showDownloadScopeDialog = false
             quoteCardText != null -> quoteCardText = null
             aiPanelMode == AiPanelMode.EXPANDED_CHAT -> aiPanelMode = AiPanelMode.DOCKED_SPLIT
             aiPanelMode == AiPanelMode.DOCKED_SPLIT -> {
@@ -563,7 +577,7 @@ fun ReaderScreen(
             showSettingsPanel -> showSettingsPanel = false
             showDrawer -> showDrawer = false
             showControls -> showControls = false
-            else -> onBack()
+            else -> requestExitReader()
         }
     }
 
@@ -723,7 +737,7 @@ fun ReaderScreen(
                     },
                     onReachEnd = { viewModel.appendNextScrollChapter() },
                     onScrollChapterChanged = { chIdx, offset ->
-                        viewModel.onScrollPositionChanged(chIdx, offset)
+                        viewModel.onScrollPositionChanged(chIdx, offset, isTtsPlaying = ttsState.isPlaying)
                     }
                 )
             }
@@ -788,7 +802,7 @@ fun ReaderScreen(
                         },
                         onNextPage = {
                             if (isAutoReading) autoReadProgress = 0f
-                            viewModel.goToNextPage()
+                            viewModel.goToNextPage(isTtsPlaying = ttsState.isPlaying)
                         },
                         onPrevPage = {
                             if (isAutoReading) autoReadProgress = 0f
@@ -954,7 +968,7 @@ fun ReaderScreen(
                             .height(54.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(onClick = onBack) {
+                        IconButton(onClick = requestExitReader) {
                             Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回", tint = palette.textPrimary)
                         }
                         Column(modifier = Modifier.weight(1f)) {
@@ -982,7 +996,26 @@ fun ReaderScreen(
                         }) {
                             Icon(Icons.Outlined.AutoAwesome, "AI 伴读", tint = palette.accent)
                         }
+                        if (state.bookEntity?.isInShelf == false) {
+                            TextButton(
+                                onClick = viewModel::promoteCurrentBookToShelf,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier
+                                    .padding(end = 2.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(palette.accent.copy(alpha = 0.14f))
+                                    .height(30.dp)
+                            ) {
+                                Text("+ 书架", style = MaterialTheme.typography.labelSmall, color = palette.accent)
+                            }
+                        }
                         if (state.bookEntity?.originType == com.luminaread.app.core.model.BookOriginType.ONLINE.name) {
+                            IconButton(onClick = {
+                                showDownloadScopeDialog = true
+                                showControls = false
+                            }) {
+                                Icon(androidx.compose.material.icons.Icons.Outlined.Download, "离线下载", tint = palette.textPrimary)
+                            }
                             IconButton(onClick = {
                                 showSwitchSourceDialog = true
                                 showControls = false
@@ -1396,6 +1429,70 @@ fun ReaderScreen(
             },
             onDismiss = { showDrawer = false }
         )
+
+        if (showPreviewExitDialog) {
+            val bookTitle = state.bookEntity?.title.orEmpty()
+            LuminaAlertDialog(
+                onDismissRequest = { showPreviewExitDialog = false },
+                title = { Text("加入书架吗？") },
+                text = { Text("当前《$bookTitle》处于试读模式，尚未加入书架。下次还想接着看的话可以一键放入书架。") },
+                confirmButton = {
+                    Button(onClick = {
+                        viewModel.promoteCurrentBookToShelf()
+                        showPreviewExitDialog = false
+                        onBack()
+                    }) {
+                        Text("加入书架并退出")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        showPreviewExitDialog = false
+                        onBack()
+                    }) {
+                        Text("不加入直接退出")
+                    }
+                }
+            )
+        }
+
+        if (showDownloadScopeDialog && state.bookEntity != null) {
+            val curOnlineBook = state.bookEntity!!
+            LuminaAlertDialog(
+                onDismissRequest = { showDownloadScopeDialog = false },
+                title = { Text("离线下载《${curOnlineBook.title}》") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("离线缓存保存在原书中，不生成重复书，断网秒读且保留进度与笔记。", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                        com.luminaread.app.core.source.OfflineCacheScope.entries.forEach { sc ->
+                            Button(
+                                onClick = {
+                                    showDownloadScopeDialog = false
+                                    com.luminaread.app.viewmodel.AppServices.get(context).globalDownloadManager.startOfflineCacheForBook(curOnlineBook, sc, onShowMessage)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("离线缓存 · ${sc.label}")
+                            }
+                        }
+                        TextButton(
+                            onClick = {
+                                showDownloadScopeDialog = false
+                                com.luminaread.app.viewmodel.AppServices.get(context).globalDownloadManager.startEpubDownloadForShelfBook(curOnlineBook, onShowMessage)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("打包导出为本地 EPUB（继承进度）", color = palette.accent)
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { showDownloadScopeDialog = false }) { Text("取消") }
+                }
+            )
+        }
 
         // 双指捏合实时字号气泡 HUD
         pinchHudFontSizeSp?.let { fs ->

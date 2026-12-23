@@ -8,6 +8,7 @@ import com.luminaread.app.core.epub.EpubPackager
 import com.luminaread.app.core.epub.EpubParser
 import com.luminaread.app.core.reader.PageLayoutEngine
 import com.luminaread.app.core.source.ExploreFeedCacheStore
+import com.luminaread.app.core.source.GlobalDownloadManager
 import com.luminaread.app.core.source.MainstreamBookstoreService
 import com.luminaread.app.core.source.MainstreamRankService
 import com.luminaread.app.core.source.OnlineBookService
@@ -43,7 +44,16 @@ class AppServices(
     val readingTimerController: ReadingTimerController by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         ReadingTimerController(
             sessionDao = container.database.readingSessionDao(),
-            clockMs = System::currentTimeMillis
+            clockMs = System::currentTimeMillis,
+            bookExists = { id -> container.database.bookDao().exists(id) }
+        )
+    }
+
+    val globalDownloadManager: GlobalDownloadManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        GlobalDownloadManager(
+            appContext = appContext,
+            bookDao = container.database.bookDao(),
+            onlineBookServiceProvider = { onlineBookService }
         )
     }
 

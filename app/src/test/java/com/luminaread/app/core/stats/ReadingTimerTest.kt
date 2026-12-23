@@ -48,6 +48,10 @@ class ReadingTimerTest {
             inserted.sumOf { it.charsRead.toLong() }
         }
 
+        override suspend fun getTotalTextReadSecondsAll(): Long = synchronized(inserted) {
+            inserted.filter { it.charsRead > 0 }.sumOf { it.durationSeconds.toLong() }
+        }
+
         override suspend fun getActiveDaysDesc(minSeconds: Int): List<Long> = synchronized(inserted) {
             inserted.groupBy { it.dateEpochDay }
                 .filterValues { list -> list.sumOf { it.durationSeconds } >= minSeconds }
@@ -138,5 +142,36 @@ class ReadingTimerTest {
         assertEquals("夜读", summary.topBooks.first().title)
         assertEquals(112, summary.bookHeatmap.size)
         assertEquals(1, summary.totalBooksFinished)
+    }
+
+    @Test
+    fun fkSafeDropMissingBookAndPureTextAvgSpeed() = runTest {
+        val dao = FakeReadingSessionDao()
+        var now = LocalDate.of(2026, 12, 23).atTime(10, 0, 0).toInstant(ZoneOffset.UTC).toEpochMilli()
+        val controller = ReadingTimerController(
+            sessionDao = dao,
+            clockMs = { now },
+            zoneId = ZoneOffset.UTC,
+            bookExists = { id -> id != "deleted_book" }
+        )
+
+        // 1. 已删除书籍刷新不写入，杜绝 FOREIGN KEY constraint failed 闪退
+        controller.onBookOpened("deleted_book", now)
+        now += 30_000L
+        controller.flush(now)
+        assertEquals(0, dao.inserted.size)
+
+        // 2. 漫画/听书会话（charsRead == 0）不稀释文字平均读速
+        controller.onBookOpened("comic_1", now)
+        now += 600_000L
+        controller.flush(now)
+
+        controller.onBookOpened("novel_1", now)
+        controller.recordPageTurn(charsOnPage = 400, nowMs = now)
+        now += 60_000L
+        controller.flush(now)
+
+        val summary = controller.getStatsSummary()
+        assertEquals(400, summary.avgCharsPerMinute)
     }
 }

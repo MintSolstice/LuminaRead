@@ -366,4 +366,44 @@ class MainstreamRankAndSearchTest {
         val capped = OnlineBookService.readBoundedBytes(body, 512 * 1024)
         assertEquals(512 * 1024, capped.size)
     }
+
+    @Test
+    fun `Fanqie, Qimao, JJWXC, 17K and MKZhan parsers work cleanly`() {
+        val fqTop = """{"book_list":[{"book_name":"十日终焉","author":"杀虫队队员","category":"悬疑脑洞","creation_status":1,"thumb_url":"https://p3.fq.cn/1.jpg"}]}"""
+        val topRes = MainstreamRankService.parseFanqieTopBookListJson(fqTop)
+        assertEquals(1, topRes.size)
+        assertEquals("十日终焉", topRes[0].title)
+        assertEquals("连载", topRes[0].badge)
+
+        val fqCat = """{"data":{"has_more":true,"data":[{"book_name":"神通者","author":"天蚕土豆","abstract":"玄幻大作","category":"传统玄幻","score":"9.3","word_number":"748728","thumb_url":"https://p6.fq.cn/2.jpg"}]}}"""
+        val catRes = MainstreamBookstoreService.parseFanqieCategoryJson(fqCat, page = 1, startRank = 1)
+        assertTrue(catRes.hasMore)
+        assertEquals("神通者", catRes.books[0].title)
+        assertEquals("9.3分 · 74万字", catRes.books[0].badge)
+
+        val fqSearch = """{"data":{"ret_data":[{"title":"我在精神病院学斩神","author":"三九音域","category":"都市高武","abstract":"守夜人","thumb_url":"https://p6.fq.cn/3.jpg"}]}}"""
+        val searchRes = MainstreamBookstoreService.parseFanqieSearchJson(fqSearch)
+        assertEquals(1, searchRes.size)
+        assertEquals("三九音域", searchRes[0].author)
+
+        val top17k = """<table><tr><th>排名</th></tr><tr><td>1</td><td><a>[奇幻]</a></td><td><a class="red" title="星痕之门">星痕之门</a></td><td>c</td><td>t</td><td><a>伪戒</a></td><td>连载</td></tr></table>"""
+        val r17 = MainstreamRankService.parse17kTop100Html(top17k)
+        assertEquals(1, r17.size)
+        assertEquals("伪戒", r17[0].author)
+
+        val mkzTop = """<div class="top-list__box-item"><img data-src="https://oss.mkzcdn.com/1.jpg"/><p class="comic__title"><a>妖神记</a></p><p class="comic-author"><a>踏雪动漫</a></p><p class="comic-feature">妖灵</p><p class="comic-update"><a>第542话</a></p></div>"""
+        val rMkz = MainstreamRankService.parseMkzhanTopHtml(mkzTop)
+        assertEquals(1, rMkz.size)
+        assertEquals("妖神记", rMkz[0].title)
+
+        val qmShuku = """<div><img class="book-cover-src" src="https://cdn.wtzw.com/1.jpg"/><div class="text-content right-col"><span class="s-tit"><a>聚宝仙炉</a></span><a class="s-category">幻想修真</a><em class="s-status">连载中</em><em class="s-words-num">300万字</em><span class="s-desc">修仙</span><div class="text-bottom-row"><a>作者A</a></div></div></div>"""
+        val qmRes = MainstreamBookstoreService.parseQimaoShukuHtml(qmShuku, page = 1, startRank = 1)
+        assertEquals(1, qmRes.books.size)
+        assertEquals("聚宝仙炉", qmRes.books[0].title)
+
+        val jjHtml = """<table class="cytable"><tr><td>墨香铜臭</td><td><a>天官赐福</a></td><td>原创-纯爱</td><td>完结</td><td>1180000</td></tr></table>"""
+        val jjRes = MainstreamBookstoreService.parseJjwxcBookbaseHtml(jjHtml, page = 1, startRank = 1)
+        assertEquals(1, jjRes.books.size)
+        assertEquals("天官赐福", jjRes.books[0].title)
+    }
 }

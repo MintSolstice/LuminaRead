@@ -24,19 +24,42 @@ data class BookSourceSummaryRow(
     val weight: Int,
     val respondTime: Long,
     val lastUpdateTime: Long,
-    val requiresWebViewFlag: Int
+    val requiresWebViewFlag: Int,
+    val healthScore: Int = 0,
+    val usesJsFlag: Int = 0
 )
 
 @Dao
 interface BookDao {
-    @Query("SELECT * FROM books ORDER BY isPinned DESC, lastReadAt DESC, addedAt DESC")
+    @Query("SELECT * FROM books WHERE isInShelf = 1 ORDER BY isPinned DESC, lastReadAt DESC, addedAt DESC")
     fun observeAll(): Flow<List<BookEntity>>
 
-    @Query("SELECT * FROM books ORDER BY isPinned DESC, lastReadAt DESC, addedAt DESC")
+    @Query("SELECT * FROM books WHERE isInShelf = 1 ORDER BY isPinned DESC, lastReadAt DESC, addedAt DESC")
     suspend fun getAll(): List<BookEntity>
 
-    @Query("SELECT * FROM books WHERE originType IN ('ONLINE', 'ONLINE_COMIC') ORDER BY lastReadAt DESC, addedAt DESC")
+    @Query("SELECT * FROM books WHERE isInShelf = 1 AND originType IN ('ONLINE', 'ONLINE_COMIC') ORDER BY lastReadAt DESC, addedAt DESC")
     suspend fun getOnlineBooks(): List<BookEntity>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM books WHERE bookId = :bookId)")
+    suspend fun exists(bookId: String): Boolean
+
+    @Query("UPDATE books SET isInShelf = :inShelf, updatedAt = :updatedAt WHERE bookId = :bookId")
+    suspend fun setInShelf(bookId: String, inShelf: Boolean, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("SELECT * FROM books WHERE onlineBookUrl = :onlineBookUrl AND originType = :originType LIMIT 1")
+    suspend fun findByOnlineUrl(onlineBookUrl: String, originType: String): BookEntity?
+
+    @Query(
+        """
+        DELETE FROM books
+        WHERE isInShelf = 0
+          AND updatedAt < :cutoffMs
+          AND NOT EXISTS (SELECT 1 FROM bookmarks WHERE bookmarks.bookId = books.bookId)
+          AND NOT EXISTS (SELECT 1 FROM highlights WHERE highlights.bookId = books.bookId)
+          AND NOT EXISTS (SELECT 1 FROM ai_chat_messages WHERE ai_chat_messages.bookId = books.bookId)
+        """
+    )
+    suspend fun deleteStalePreviewBooks(cutoffMs: Long)
 
     @Query(
         "UPDATE books SET chapterCount = :chapterCount, unreadNewChapters = :unreadNewChapters, " +
@@ -71,10 +94,10 @@ interface BookDao {
     @Query("SELECT * FROM books WHERE bookId = :bookId LIMIT 1")
     suspend fun getById(bookId: String): BookEntity?
 
-    @Query("SELECT * FROM books WHERE lastReadAt > 0 ORDER BY lastReadAt DESC LIMIT :limit")
+    @Query("SELECT * FROM books WHERE isInShelf = 1 AND lastReadAt > 0 ORDER BY lastReadAt DESC LIMIT :limit")
     fun observeRecent(limit: Int = 10): Flow<List<BookEntity>>
 
-    @Query("SELECT * FROM books WHERE title LIKE '%' || :query || '%' OR author LIKE '%' || :query || '%' ORDER BY lastReadAt DESC")
+    @Query("SELECT * FROM books WHERE isInShelf = 1 AND (title LIKE '%' || :query || '%' OR author LIKE '%' || :query || '%') ORDER BY lastReadAt DESC")
     fun search(query: String): Flow<List<BookEntity>>
 
     @Upsert
@@ -125,10 +148,10 @@ interface BookDao {
     @Query("DELETE FROM books WHERE bookId = :bookId")
     suspend fun deleteById(bookId: String)
 
-    @Query("SELECT COUNT(*) FROM books WHERE isFinished = 1")
+    @Query("SELECT COUNT(*) FROM books WHERE isInShelf = 1 AND isFinished = 1")
     suspend fun countFinished(): Int
 
-    @Query("SELECT * FROM books ORDER BY totalReadSeconds DESC LIMIT :limit")
+    @Query("SELECT * FROM books WHERE isInShelf = 1 ORDER BY totalReadSeconds DESC LIMIT :limit")
     suspend fun getTopReadBooks(limit: Int = 10): List<BookEntity>
 }
 
@@ -254,6 +277,9 @@ interface ReadingSessionDao {
     @Query("SELECT COALESCE(SUM(charsRead), 0) FROM reading_sessions")
     suspend fun getTotalCharsAll(): Long
 
+    @Query("SELECT COALESCE(SUM(durationSeconds), 0) FROM reading_sessions WHERE charsRead > 0")
+    suspend fun getTotalTextReadSecondsAll(): Long
+
     @Query("SELECT DISTINCT dateEpochDay FROM reading_sessions WHERE durationSeconds >= :minSeconds ORDER BY dateEpochDay DESC")
     suspend fun getActiveDaysDesc(minSeconds: Int = 60): List<Long>
 
@@ -269,7 +295,9 @@ interface BookSourceDao {
     @Query(
         "SELECT bookSourceUrl, bookSourceName, bookSourceGroup, bookSourceType, enabled, " +
             "enabledExplore, customOrder, weight, respondTime, lastUpdateTime, " +
-            "CASE WHEN (ruleJson LIKE '%webView%true%' OR ruleJson LIKE '%java.webView(%') THEN 1 ELSE 0 END AS requiresWebViewFlag " +
+            "CASE WHEN (ruleJson LIKE '%webView%true%' OR ruleJson LIKE '%java.webView(%') THEN 1 ELSE 0 END AS requiresWebViewFlag, " +
+            "healthScore, " +
+            "CASE WHEN (ruleJson LIKE '%@js:%' OR ruleJson LIKE '%<js>%') THEN 1 ELSE 0 END AS usesJsFlag " +
             "FROM book_sources ORDER BY enabled DESC, customOrder ASC, weight DESC, bookSourceName ASC"
     )
     fun observeAllSummaries(): Flow<List<BookSourceSummaryRow>>
@@ -277,7 +305,9 @@ interface BookSourceDao {
     @Query(
         "SELECT bookSourceUrl, bookSourceName, bookSourceGroup, bookSourceType, enabled, " +
             "enabledExplore, customOrder, weight, respondTime, lastUpdateTime, " +
-            "CASE WHEN (ruleJson LIKE '%webView%true%' OR ruleJson LIKE '%java.webView(%') THEN 1 ELSE 0 END AS requiresWebViewFlag " +
+            "CASE WHEN (ruleJson LIKE '%webView%true%' OR ruleJson LIKE '%java.webView(%') THEN 1 ELSE 0 END AS requiresWebViewFlag, " +
+            "healthScore, " +
+            "CASE WHEN (ruleJson LIKE '%@js:%' OR ruleJson LIKE '%<js>%') THEN 1 ELSE 0 END AS usesJsFlag " +
             "FROM book_sources ORDER BY enabled DESC, customOrder ASC, weight DESC, bookSourceName ASC"
     )
     suspend fun getAllSummaries(): List<BookSourceSummaryRow>
@@ -285,11 +315,26 @@ interface BookSourceDao {
     @Query(
         "SELECT bookSourceUrl, bookSourceName, bookSourceGroup, bookSourceType, enabled, " +
             "enabledExplore, customOrder, weight, respondTime, lastUpdateTime, " +
-            "CASE WHEN (ruleJson LIKE '%webView%true%' OR ruleJson LIKE '%java.webView(%') THEN 1 ELSE 0 END AS requiresWebViewFlag " +
+            "CASE WHEN (ruleJson LIKE '%webView%true%' OR ruleJson LIKE '%java.webView(%') THEN 1 ELSE 0 END AS requiresWebViewFlag, " +
+            "healthScore, " +
+            "CASE WHEN (ruleJson LIKE '%@js:%' OR ruleJson LIKE '%<js>%') THEN 1 ELSE 0 END AS usesJsFlag " +
             "FROM book_sources WHERE enabled = 1 AND bookSourceType = :type " +
-            "ORDER BY respondTime ASC, weight DESC, customOrder ASC, bookSourceName ASC"
+            "ORDER BY healthScore DESC, respondTime ASC, weight DESC, customOrder ASC, bookSourceName ASC"
     )
     suspend fun getEnabledSummariesByType(type: Int): List<BookSourceSummaryRow>
+
+    @Query(
+        "UPDATE book_sources SET healthScore = MAX(-10, MIN(50, healthScore + :delta)) " +
+            "WHERE bookSourceUrl = :url"
+    )
+    suspend fun adjustHealthScore(url: String, delta: Int)
+
+    @Transaction
+    suspend fun adjustHealthScoresBatch(deltas: Map<String, Int>) {
+        for ((url, delta) in deltas) {
+            if (delta != 0) adjustHealthScore(url, delta)
+        }
+    }
 
     @Query("SELECT * FROM book_sources WHERE bookSourceUrl IN (:urls)")
     suspend fun getByUrls(urls: List<String>): List<BookSourceEntity>

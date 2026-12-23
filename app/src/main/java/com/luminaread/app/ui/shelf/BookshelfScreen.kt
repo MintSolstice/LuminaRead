@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Image
@@ -137,7 +138,10 @@ fun BookshelfScreen(
     val config = LocalLuminaConfig.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val syncEngine = remember(context) { AppServices.get(context).syncEngine }
+    val services = remember(context) { AppServices.get(context) }
+    val syncEngine = services.syncEngine
+    val globalDlState by services.globalDownloadManager.state.collectAsStateWithLifecycle()
+    var offlineCacheTargetBook by remember { mutableStateOf<BookEntity?>(null) }
 
     val handleOpenBook: (BookEntity) -> Unit = remember(onOpenBook, onShowMessage, syncEngine) {
         { book ->
@@ -512,6 +516,76 @@ fun BookshelfScreen(
             )
         }
 
+        AnimatedVisibility(visible = globalDlState.isDownloading || globalDlState.completedBookId != null) {
+            GlassSurface(
+                tier = GlassTier.CARD,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = startPadding, end = endPadding, top = 4.dp, bottom = 6.dp)
+            ) {
+                if (globalDlState.isDownloading) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${globalDlState.modeLabel}《${globalDlState.bookTitle}》· ${globalDlState.chapterTitle}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "${globalDlState.current}/${globalDlState.total}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.accent
+                            )
+                            TextButton(
+                                onClick = { services.globalDownloadManager.cancel() },
+                                contentPadding = PaddingValues(horizontal = 6.dp),
+                                modifier = Modifier.height(26.dp)
+                            ) {
+                                Text("取消", style = MaterialTheme.typography.labelSmall, color = Color(0xFFB84C4C))
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        val prog = if (globalDlState.total > 0) globalDlState.current.toFloat() / globalDlState.total else 0f
+                        LinearProgressIndicator(
+                            progress = { prog.coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                            color = palette.accent,
+                            trackColor = palette.divider
+                        )
+                    }
+                } else if (globalDlState.completedBookId != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "已完成：${globalDlState.completedSummary ?: globalDlState.completedBookTitle.orEmpty()}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textPrimary,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        TextButton(onClick = { services.globalDownloadManager.clearCompleted() }) {
+                            Text("知道了", style = MaterialTheme.typography.labelSmall, color = palette.accent)
+                        }
+                    }
+                }
+            }
+        }
+
         AnimatedVisibility(visible = state.isImporting) {
             GlassSurface(
                 tier = GlassTier.CARD,
@@ -693,6 +767,16 @@ fun BookshelfScreen(
                         }
                     )
                 }
+                if (book.originType == BookOriginType.ONLINE.name || book.originType == BookOriginType.ONLINE_COMIC.name) {
+                    SheetActionRow(
+                        icon = androidx.compose.material.icons.Icons.Outlined.Download,
+                        label = if (book.originType == BookOriginType.ONLINE_COMIC.name) "离线缓存漫画" else "离线下载 / 打包 EPUB",
+                        onClick = {
+                            activeMenuBook = null
+                            offlineCacheTargetBook = book
+                        }
+                    )
+                }
                 SheetActionRow(
                     icon = Icons.Outlined.PushPin,
                     label = if (book.isPinned) "取消置顶" else "置顶到书架",
@@ -737,6 +821,53 @@ fun BookshelfScreen(
             }
             }
         }
+    }
+
+    offlineCacheTargetBook?.let { book ->
+        val isComic = book.originType == BookOriginType.ONLINE_COMIC.name
+        LuminaAlertDialog(
+            onDismissRequest = { offlineCacheTargetBook = null },
+            title = { Text(if (isComic) "离线缓存漫画《${book.title}》" else "离线下载《${book.title}》") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (isComic) "图片缓存在原书中，断网可看。" else "离线缓存保存在原书中，不生成重复书，保留阅读进度与笔记。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary
+                    )
+                    com.luminaread.app.core.source.OfflineCacheScope.entries.forEach { sc ->
+                        val label = if (isComic && sc == com.luminaread.app.core.source.OfflineCacheScope.NEXT_50) {
+                            "后 10 话"
+                        } else sc.label
+                        Button(
+                            onClick = {
+                                offlineCacheTargetBook = null
+                                services.globalDownloadManager.startOfflineCacheForBook(book, sc, onShowMessage)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("离线缓存 · $label")
+                        }
+                    }
+                    if (!isComic) {
+                        TextButton(
+                            onClick = {
+                                offlineCacheTargetBook = null
+                                services.globalDownloadManager.startEpubDownloadForShelfBook(book, onShowMessage)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("打包导出为本地 EPUB（继承进度）", color = palette.accent)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { offlineCacheTargetBook = null }) { Text("取消") }
+            }
+        )
     }
 
     groupEditBook?.let { book ->

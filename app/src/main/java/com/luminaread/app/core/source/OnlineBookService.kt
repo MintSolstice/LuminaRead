@@ -186,10 +186,53 @@ class OnlineBookService(
     private val sourceCacheStore = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
     private val dynamicExploreCache = ConcurrentHashMap<String, List<ExploreCategory>>()
     private val backupTocCache = ConcurrentHashMap<String, Pair<Long, List<OnlineChapterItem>>>()
-    // 会话级自学习表：本轮已实测出绿的“金牌书源”下次排在最前；仅针对连续网络/HTTP故障熔断（绝不误杀“无此书”健康源）
+    // 会话级自学习表：本轮实测故障带 3 分钟冷却自动解封（绝不因 VPN 抖动永久误关好源）
     private val goldSourceUrls = ConcurrentHashMap<String, Long>()
-    private val sessionNetworkFailCounts = ConcurrentHashMap<String, Int>()
+    private val sessionNetworkFails = ConcurrentHashMap<String, Pair<Int, Long>>()
+    private val directSearchCacheLock = Any()
+    private val directSearchCache = object : LinkedHashMap<String, Pair<Long, SearchProgressSnapshot>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, SearchProgressSnapshot>>?): Boolean =
+            size > MAX_DIRECT_SEARCH_CACHE
+    }
     private val verifiedMatchCacheLock = Any()
+
+    internal fun isSessionCircuitOpen(url: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val entry = sessionNetworkFails[url] ?: return false
+        if (entry.first < SESSION_CIRCUIT_BREAKER_THRESHOLD) return false
+        if (nowMs - entry.second > SESSION_CIRCUIT_COOLDOWN_MS) {
+            sessionNetworkFails.remove(url)
+            return false
+        }
+        return true
+    }
+
+    internal fun recordSessionNetworkFail(url: String, nowMs: Long = System.currentTimeMillis()) {
+        sessionNetworkFails.compute(url) { _, prev ->
+            val count = if (prev != null && nowMs - prev.second <= SESSION_CIRCUIT_COOLDOWN_MS) prev.first + 1 else 1
+            count to nowMs
+        }
+    }
+
+    internal fun clearSessionCircuitBreaker() {
+        sessionNetworkFails.clear()
+    }
+
+    private suspend fun flushHealthScores(pending: ConcurrentHashMap<String, Int>, force: Boolean = false) {
+        if (pending.isEmpty()) return
+        if (!force && pending.size < RESPOND_TIME_FLUSH_BATCH) return
+        val snapshot = HashMap<String, Int>(pending.size)
+        val it = pending.entries.iterator()
+        while (it.hasNext()) {
+            val e = it.next()
+            snapshot[e.key] = e.value
+            it.remove()
+        }
+        if (snapshot.isNotEmpty()) {
+            runCatching { bookSourceDao.adjustHealthScoresBatch(snapshot) }
+        }
+    }
+
+    fun getSharedHttpClient(): OkHttpClient = sourceClient
     private val verifiedMatchCache = object : LinkedHashMap<String, Pair<Long, VerifiedSourceMatchSnapshot>>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, VerifiedSourceMatchSnapshot>>?): Boolean =
             size > MAX_VERIFIED_MATCH_CACHE
@@ -1342,13 +1385,26 @@ class OnlineBookService(
         page: Int = 1,
         bookSourceType: Int = 0,
         exactMatchOnly: Boolean = false,
-        sourceGroup: String? = null
+        sourceGroup: String? = null,
+        forceRefresh: Boolean = false
     ): Flow<SearchProgressSnapshot> = channelFlow {
         val kw = keyword.trim()
         if (kw.isEmpty()) {
             trySend(SearchProgressSnapshot(emptyList(), 0, 0, 0))
             return@channelFlow
         }
+
+        val cacheKey = "$bookSourceType|${sourceGroup.orEmpty()}|$exactMatchOnly|$page|${kw.lowercase()}"
+        if (sourceUrls.isNullOrEmpty() && !forceRefresh) {
+            val cached = synchronized(directSearchCacheLock) {
+                directSearchCache[cacheKey]?.takeIf { System.currentTimeMillis() - it.first <= DIRECT_SEARCH_CACHE_TTL_MS }?.second
+            }
+            if (cached != null) {
+                trySend(cached)
+                return@channelFlow
+            }
+        }
+        if (forceRefresh) clearSessionCircuitBreaker()
 
         // 解析「书名 作者」空格组合查询：主词发给书源接口，副词用于本地精准过滤与置顶加权
         val (requestKw, filterTokens) = parseCompositeSearchQuery(kw)
@@ -1360,10 +1416,18 @@ class OnlineBookService(
             val allowed = sourceUrls.toSet()
             bookSourceDao.getAllSummaries().filter { it.enabled && it.bookSourceUrl in allowed }
         }
-        // 高速源优先调度：非 WebView 优先 → 本机实测快源 → 未测速源 → 历史失败慢源；取消全部分组 200 硬截断
+        // 持久健康分统一排序（全量不漏源）：非WebView -> 健康分(金牌≥5/正常/异常<0) -> 纯规则优先于重JS -> 实测速度 -> 权重 -> 顺序
         val targets = summaries.sortedWith(
             compareBy(
                 { if (it.requiresWebViewFlag != 0) 1 else 0 },
+                { src ->
+                    when {
+                        goldSourceUrls.containsKey(src.bookSourceUrl) || src.healthScore >= 5 -> 0
+                        src.healthScore >= 0 -> 1
+                        else -> 2
+                    }
+                },
+                { if (it.usesJsFlag != 0) 1 else 0 },
                 { src ->
                     when {
                         src.respondTime in 1L..15_000L -> 0
@@ -1372,6 +1436,7 @@ class OnlineBookService(
                     }
                 },
                 { src -> if (src.respondTime in 1L..15_000L) src.respondTime else 0L },
+                { -it.healthScore },
                 { -it.weight },
                 { it.customOrder }
             )
@@ -1388,6 +1453,7 @@ class OnlineBookService(
         val matched = AtomicInteger(0)
         val lowerKw = kw.lowercase()
         val pendingTimes = ConcurrentHashMap<String, Long>()
+        val pendingHealth = ConcurrentHashMap<String, Int>()
         val prefetchedRules = ConcurrentHashMap<String, BookSourceRule>()
         val resultChannel = Channel<Pair<BookSourceRule, List<OnlineBookItem>>>(Channel.UNLIMITED)
 
@@ -1413,7 +1479,7 @@ class OnlineBookService(
                                 val idx = cursor.getAndIncrement()
                                 if (idx >= total) break
                                 val summary = targets[idx]
-                                if ((sessionNetworkFailCounts[summary.bookSourceUrl] ?: 0) >= SESSION_CIRCUIT_BREAKER_THRESHOLD) {
+                                if (isSessionCircuitOpen(summary.bookSourceUrl)) {
                                     resultChannel.trySend(
                                         BookSourceRule(summary.bookSourceUrl, summary.bookSourceName) to emptyList()
                                     )
@@ -1441,21 +1507,24 @@ class OnlineBookService(
                                 }
                                 val hits = hitResult?.getOrNull()
                                 if (hits != null && hits.isNotEmpty()) {
-                                    sessionNetworkFailCounts.remove(source.bookSourceUrl)
+                                    sessionNetworkFails.remove(source.bookSourceUrl)
                                     val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
                                     pendingTimes[source.bookSourceUrl] = elapsed
+                                    pendingHealth[source.bookSourceUrl] = (pendingHealth[source.bookSourceUrl] ?: 0) + 1
                                     matched.incrementAndGet()
                                     resultChannel.trySend(source to hits)
                                 } else {
                                     if (hitResult == null || hitResult.isFailure) {
                                         pendingTimes[source.bookSourceUrl] = FAILED_RESPOND_TIME_MS
-                                        sessionNetworkFailCounts.merge(source.bookSourceUrl, 1, Int::plus)
+                                        pendingHealth[source.bookSourceUrl] = (pendingHealth[source.bookSourceUrl] ?: 0) - 2
+                                        recordSessionNetworkFail(source.bookSourceUrl)
                                     } else {
-                                        sessionNetworkFailCounts.remove(source.bookSourceUrl)
+                                        sessionNetworkFails.remove(source.bookSourceUrl)
                                     }
                                     resultChannel.trySend(source to emptyList())
                                 }
                                 flushRespondTimes(pendingTimes)
+                                flushHealthScores(pendingHealth)
                             }
                         }
                     }
@@ -1463,6 +1532,7 @@ class OnlineBookService(
             } finally {
                 prefetchJob?.cancel()
                 flushRespondTimes(pendingTimes, force = true)
+                flushHealthScores(pendingHealth, force = true)
                 resultChannel.close()
             }
         }
@@ -1533,6 +1603,17 @@ class OnlineBookService(
             }
         }
         producerJob.join()
+        if (sourceUrls.isNullOrEmpty() && deduped.isNotEmpty()) {
+            val finalSnap = SearchProgressSnapshot(
+                books = sortSearchResults(deduped.values, requestKw, lowerKw, filterTokens),
+                finishedSources = finished.get(),
+                totalSources = total,
+                matchedSources = matched.get()
+            )
+            synchronized(directSearchCacheLock) {
+                directSearchCache[cacheKey] = System.currentTimeMillis() to finalSnap
+            }
+        }
     }
 
     /**
@@ -1577,7 +1658,14 @@ class OnlineBookService(
             .sortedWith(
                 compareBy(
                     { if (it.requiresWebViewFlag != 0) 1 else 0 },
-                    { if (goldSourceUrls.containsKey(it.bookSourceUrl)) 0 else 1 },
+                    { src ->
+                        when {
+                            goldSourceUrls.containsKey(src.bookSourceUrl) || src.healthScore >= 5 -> 0
+                            src.healthScore >= 0 -> 1
+                            else -> 2
+                        }
+                    },
+                    { if (it.usesJsFlag != 0) 1 else 0 },
                     { src ->
                         when {
                             src.respondTime in 1L..15_000L -> 0
@@ -1586,6 +1674,7 @@ class OnlineBookService(
                         }
                     },
                     { src -> if (src.respondTime in 1L..15_000L) src.respondTime else 0L },
+                    { -it.healthScore },
                     { -it.weight },
                     { it.customOrder }
                 )
@@ -1606,6 +1695,7 @@ class OnlineBookService(
         val quotaReached = java.util.concurrent.atomic.AtomicBoolean(false)
         val cursor = AtomicInteger(0)
         val pendingTimes = ConcurrentHashMap<String, Long>()
+        val pendingHealth = ConcurrentHashMap<String, Int>()
         val prefetchedRules = ConcurrentHashMap<String, BookSourceRule>()
         val verifyChannel = Channel<Triple<BookSourceRule, OnlineBookItem, BookMatchScorer.MatchScore>>(Channel.UNLIMITED)
         val updateSignal = Channel<Unit>(Channel.CONFLATED)
@@ -1747,7 +1837,8 @@ class OnlineBookService(
                             candidateMap[key] = resultCandidate
                             if (resultCandidate.status == VerifiedSourceStatus.VERIFIED) {
                                 goldSourceUrls[source.bookSourceUrl] = System.currentTimeMillis()
-                                sessionNetworkFailCounts.remove(source.bookSourceUrl)
+                                sessionNetworkFails.remove(source.bookSourceUrl)
+                                pendingHealth[source.bookSourceUrl] = (pendingHealth[source.bookSourceUrl] ?: 0) + 5
                                 val nowGreen = greenCount.incrementAndGet()
                                 updateSignal.trySend(Unit)
                                 if (nowGreen >= targetGreenCount && quotaReached.compareAndSet(false, true)) {
@@ -1758,6 +1849,7 @@ class OnlineBookService(
                                     break
                                 }
                             } else {
+                                pendingHealth[source.bookSourceUrl] = (pendingHealth[source.bookSourceUrl] ?: 0) - 2
                                 updateSignal.trySend(Unit)
                             }
                         }
@@ -1786,7 +1878,7 @@ class OnlineBookService(
                                 val idx = cursor.getAndIncrement()
                                 if (idx >= remaining.size) break
                                 val summary = remaining[idx]
-                                if ((sessionNetworkFailCounts[summary.bookSourceUrl] ?: 0) >= SESSION_CIRCUIT_BREAKER_THRESHOLD) {
+                                if (isSessionCircuitOpen(summary.bookSourceUrl)) {
                                     val done = scanned.incrementAndGet()
                                     if (done % 8 == 0) updateSignal.trySend(Unit)
                                     continue
@@ -1809,8 +1901,9 @@ class OnlineBookService(
                                     }
                                     val hits = hitRes?.getOrNull()
                                     if (!hits.isNullOrEmpty()) {
-                                        sessionNetworkFailCounts.remove(source.bookSourceUrl)
+                                        sessionNetworkFails.remove(source.bookSourceUrl)
                                         pendingTimes[source.bookSourceUrl] = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                                        pendingHealth[source.bookSourceUrl] = (pendingHealth[source.bookSourceUrl] ?: 0) + 1
                                         val bestMatch = hits
                                             .map { it to BookMatchScorer.score(target.title, target.author, target.intro, it) }
                                             .filter { it.second.accepted }
@@ -1831,11 +1924,13 @@ class OnlineBookService(
                                         }
                                     } else if (hitRes == null || hitRes.isFailure) {
                                         pendingTimes[source.bookSourceUrl] = FAILED_RESPOND_TIME_MS
-                                        sessionNetworkFailCounts.merge(source.bookSourceUrl, 1, Int::plus)
+                                        pendingHealth[source.bookSourceUrl] = (pendingHealth[source.bookSourceUrl] ?: 0) - 2
+                                        recordSessionNetworkFail(source.bookSourceUrl)
                                     } else {
-                                        sessionNetworkFailCounts.remove(source.bookSourceUrl)
+                                        sessionNetworkFails.remove(source.bookSourceUrl)
                                     }
                                     flushRespondTimes(pendingTimes)
+                                    flushHealthScores(pendingHealth)
                                 }
                                 val done = scanned.incrementAndGet()
                                 if (done % 4 == 0) updateSignal.trySend(Unit)
@@ -1846,6 +1941,7 @@ class OnlineBookService(
             } finally {
                 prefetchJob?.cancel()
                 flushRespondTimes(pendingTimes, force = true)
+                flushHealthScores(pendingHealth, force = true)
                 verifyChannel.close()
             }
         }
@@ -2301,6 +2397,49 @@ class OnlineBookService(
      * - Runs 10 cancellable concurrent async HTTP calls with 1 transient retry.
      * - Skips per-chapter Room ChapterCache JSON writes (final artifact is local EPUB).
      */
+    /**
+     * 原地离线缓存指定章节至 Room `chapter_cache`（零重书，保留阅读进度/书签/高亮/AI对话）。
+     */
+    suspend fun cacheOnlineChaptersToDb(
+        bookId: String,
+        book: OnlineBookItem,
+        chapters: List<OnlineChapterItem>,
+        onProgress: (current: Int, total: Int, title: String) -> Unit
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val source = resolveSource(book.sourceUrl)
+                ?: throw IllegalStateException("未找到对应书源：${book.sourceName}")
+            val realChapters = chapters.filterNot { it.isVolume }
+            val total = realChapters.size
+            val semaphore = Semaphore(DOWNLOAD_CONCURRENCY)
+            val completed = AtomicInteger(0)
+            val saved = AtomicInteger(0)
+
+            coroutineScope {
+                realChapters.map { ch ->
+                    async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            val existing = chapterCacheDao.getChapter(bookId, ch.index)
+                            if (existing != null && existing.plainText.length >= 60) {
+                                saved.incrementAndGet()
+                            } else {
+                                val text = fetchChapterWithRetry(source, ch)
+                                if (text.isNotBlank()) {
+                                    memoryChapterCache["$bookId:${ch.index}:${ch.url}"] = text
+                                    persistChapterCacheIfBookExists(bookId, ch, text)
+                                    saved.incrementAndGet()
+                                }
+                            }
+                            val done = completed.incrementAndGet()
+                            onProgress(done, total, ch.title)
+                        }
+                    }
+                }.awaitAll()
+            }
+            saved.get()
+        }
+    }
+
     override suspend fun downloadBookAsEpub(
         book: OnlineBookItem,
         selectedChapters: List<OnlineChapterItem>?,
@@ -3521,8 +3660,11 @@ class OnlineBookService(
         private const val RESPOND_TIME_FLUSH_BATCH = 25
         private const val STREAM_EMIT_INTERVAL_MS = 150L
         private const val SEARCH_CONCURRENCY = 36
-        private const val SEARCH_MAX_BODY_BYTES = 512 * 1024
+        private const val SEARCH_MAX_BODY_BYTES = 1024 * 1024
         private const val SESSION_CIRCUIT_BREAKER_THRESHOLD = 2
+        private const val SESSION_CIRCUIT_COOLDOWN_MS = 3 * 60 * 1000L
+        private const val MAX_DIRECT_SEARCH_CACHE = 12
+        private const val DIRECT_SEARCH_CACHE_TTL_MS = 5 * 60 * 1000L
         private const val MAX_VERIFIED_MATCH_CACHE = 24
         private const val VERIFIED_MATCH_CACHE_TTL_MS = 10 * 60 * 1000L
         private const val DOWNLOAD_CONCURRENCY = 10

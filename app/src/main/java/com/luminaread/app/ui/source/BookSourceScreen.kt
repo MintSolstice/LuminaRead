@@ -163,15 +163,17 @@ fun BookSourceScreen(
     val palette = LocalReaderPalette.current
     val context = LocalContext.current
 
-    // 0=精选书城主屏, 1=搜书结果页, 2=书源管理页
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var mallScrolledDown by remember { mutableStateOf(false) }
+    // 0=精选书城主屏, 1=搜书结果页, 2=书源管理页（提升到 ViewModel，从阅读页退出后 0ms 原位恢复）
+    val selectedTab = state.selectedSourceTab
+    val setSelectedTab: (Int) -> Unit = viewModel::setSelectedSourceTab
+    val mallScrolledDown = state.mallScrolledDown
+    val setMallScrolledDown: (Boolean) -> Unit = viewModel::setMallScrolledDown
 
     BackHandler(enabled = state.selectedBookDetail != null || state.matchingRankBook != null || selectedTab != 0) {
         when {
             state.selectedBookDetail != null -> viewModel.dismissBookDetail()
             state.matchingRankBook != null -> viewModel.dismissRankBookMatcher()
-            selectedTab != 0 -> selectedTab = 0
+            selectedTab != 0 -> setSelectedTab(0)
         }
     }
     var showImportMenu by remember { mutableStateOf(false) }
@@ -231,7 +233,7 @@ fun BookSourceScreen(
                             selected = state.sourceMediaType,
                             height = 34.dp,
                             onSelect = {
-                                mallScrolledDown = false
+                                setMallScrolledDown(false)
                                 viewModel.setSourceMediaType(it)
                             },
                             modifier = Modifier.width(126.dp)
@@ -242,7 +244,7 @@ fun BookSourceScreen(
                                 .clip(RoundedCornerShape(50))
                                 .background(palette.surface.copy(alpha = if (palette.isDark) 0.55f else 0.78f))
                                 .border(0.65.dp, palette.divider, RoundedCornerShape(50))
-                                .clickable { selectedTab = 2 }
+                                .clickable { setSelectedTab(2) }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -261,7 +263,7 @@ fun BookSourceScreen(
                         }
                     } else {
                         IconButton(
-                            onClick = { selectedTab = 0 },
+                            onClick = { setSelectedTab(0) },
                             modifier = Modifier.size(34.dp)
                         ) {
                             Icon(
@@ -493,16 +495,16 @@ fun BookSourceScreen(
                         startPadding = startPadding,
                         endPadding = endPadding,
                         onSetExploreFeedMode = {
-                            mallScrolledDown = false
+                            setMallScrolledDown(false)
                             viewModel.setExploreFeedMode(it)
                         },
-                        onMallScrolledDownChanged = { mallScrolledDown = it },
+                        onMallScrolledDownChanged = setMallScrolledDown,
                         onSelectBookstorePlatform = {
-                            mallScrolledDown = false
+                            setMallScrolledDown(false)
                             viewModel.selectBookstorePlatform(it)
                         },
                         onSelectUnifiedMallTab = { tabId, isRank ->
-                            mallScrolledDown = false
+                            setMallScrolledDown(false)
                             viewModel.selectUnifiedMallTab(tabId, isRank)
                         },
                         onSelectBookstoreRegion = viewModel::selectBookstoreRegion,
@@ -513,8 +515,8 @@ fun BookSourceScreen(
                         onSelectRankBook = viewModel::openRankBookMatcher,
                         onKeywordChange = viewModel::setSearchKeyword,
                         onQuickSearch = {
-                            selectedTab = 1
-                            if (state.searchKeyword.isNotBlank()) {
+                            setSelectedTab(1)
+                            if (state.searchKeyword.isNotBlank() && state.metaSearchMode == 0 && state.metaSearchResults.isEmpty()) {
                                 viewModel.searchMainstreamCatalog()
                             }
                         },
@@ -522,7 +524,7 @@ fun BookSourceScreen(
                         onSelectCategory = { viewModel.selectExploreCategory(it) },
                         onRefresh = viewModel::refreshExploreNextBatch,
                         onSelectBook = viewModel::openBookDetail,
-                        onGoManageSources = { selectedTab = 2 }
+                        onGoManageSources = { setSelectedTab(2) }
                     )
 
                     1 -> Column(modifier = Modifier.fillMaxSize()) {
@@ -626,7 +628,10 @@ fun BookSourceScreen(
                                 onSelectSourceGroup = viewModel::setSearchSourceGroup,
                                 onClearHistory = viewModel::clearSearchHistory,
                                 onSelectBook = viewModel::openBookDetail,
-                                onGoManageSources = { selectedTab = 2 }
+                                onGoManageSources = { setSelectedTab(2) },
+                                initialScrollIndex = state.directSearchScrollIndex,
+                                initialScrollOffset = state.directSearchScrollOffset,
+                                onSaveScroll = viewModel::saveDirectSearchScroll
                             )
                         }
                     }
@@ -717,13 +722,13 @@ fun BookSourceScreen(
             onGoManualSearch = { title ->
                 viewModel.dismissRankBookMatcher()
                 viewModel.setSearchKeyword(title)
-                selectedTab = 1
+                setSelectedTab(1)
                 viewModel.setMetaSearchMode(1)
                 viewModel.searchBooks()
             },
             onGoImportSources = {
                 viewModel.dismissRankBookMatcher()
-                selectedTab = 2
+                setSelectedTab(2)
             },
             onShowMessage = onShowMessage,
             onDismiss = viewModel::dismissRankBookMatcher
@@ -1421,11 +1426,22 @@ private fun SearchBooksTab(
     onSelectSourceGroup: (String?) -> Unit,
     onClearHistory: () -> Unit,
     onSelectBook: (OnlineBookItem) -> Unit,
-    onGoManageSources: () -> Unit
+    onGoManageSources: () -> Unit,
+    initialScrollIndex: Int = 0,
+    initialScrollOffset: Int = 0,
+    onSaveScroll: (Int, Int) -> Unit = { _, _ -> }
 ) {
     val palette = LocalReaderPalette.current
-    val listState = rememberLazyListState()
-    var userScrolledAway by remember(searchSessionId) { mutableStateOf(false) }
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = initialScrollIndex,
+        initialFirstVisibleItemScrollOffset = initialScrollOffset
+    )
+    androidx.compose.runtime.DisposableEffect(listState) {
+        onDispose {
+            onSaveScroll(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+        }
+    }
+    var userScrolledAway by remember(searchSessionId) { mutableStateOf(initialScrollIndex > 0 || initialScrollOffset > 40) }
 
     LaunchedEffect(listState, searchSessionId) {
         snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->

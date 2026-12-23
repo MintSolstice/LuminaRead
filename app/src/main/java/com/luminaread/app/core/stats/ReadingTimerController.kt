@@ -31,7 +31,8 @@ class ReadingTimerController(
     private val sessionDao: ReadingSessionDao,
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val zoneId: ZoneId = ZoneId.systemDefault(),
-    private val flushScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val flushScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val bookExists: suspend (String) -> Boolean = { true }
 ) {
     private val stateLock = Any()
     private val flushMutex = Mutex()
@@ -217,6 +218,9 @@ class ReadingTimerController(
                 if (queuedSnapshots.isEmpty()) null else queuedSnapshots.removeFirst()
             } ?: break
 
+            // 根治外键约束闪退 (SQLITE_CONSTRAINT_FOREIGNKEY 787)：书籍已被删除时丢弃无效统计段
+            val exists = runCatching { bookExists(snap.bookId) }.getOrDefault(false)
+            if (!exists) continue
             val segments = splitByLocalMidnight(
                 startMs = snap.startMs,
                 endMs = snap.endMs,
@@ -225,17 +229,19 @@ class ReadingTimerController(
                 totalPages = snap.pagesTurned
             )
             for (seg in segments) {
-                sessionDao.insert(
-                    ReadingSessionEntity(
-                        bookId = snap.bookId,
-                        dateEpochDay = seg.dateEpochDay,
-                        startedAt = seg.startedAt,
-                        endedAt = seg.endedAt,
-                        durationSeconds = seg.durationSeconds,
-                        charsRead = seg.charsRead,
-                        pagesTurned = seg.pagesTurned
+                runCatching {
+                    sessionDao.insert(
+                        ReadingSessionEntity(
+                            bookId = snap.bookId,
+                            dateEpochDay = seg.dateEpochDay,
+                            startedAt = seg.startedAt,
+                            endedAt = seg.endedAt,
+                            durationSeconds = seg.durationSeconds,
+                            charsRead = seg.charsRead,
+                            pagesTurned = seg.pagesTurned
+                        )
                     )
-                )
+                }
             }
         }
     }
@@ -392,7 +398,12 @@ class ReadingTimerController(
             }
 
         val totalMinutes = (totalSeconds / 60L).toInt()
-        val avgCpm = if (totalMinutes > 0 && totalChars > 0) (totalChars / totalMinutes).toInt() else 0
+        // 纯文字平均读速：仅按 charsRead > 0 的文字阅读会话计算分母，避免漫画/听书时长稀释真实读速
+        val textReadSeconds = runCatching { sessionDao.getTotalTextReadSecondsAll() }.getOrDefault(0L)
+        val effectiveSecs = if (textReadSeconds > 0L) textReadSeconds else 0L
+        val avgCpm = if (effectiveSecs >= 30L && totalChars > 0) {
+            ((totalChars * 60L) / effectiveSecs).toInt().coerceIn(1, 3000)
+        } else 0
         val estimatedRemain = if (remainingCharsForCurrentBook != null && avgCpm > 0) {
             (remainingCharsForCurrentBook / avgCpm).toInt().coerceAtLeast(1)
         } else null

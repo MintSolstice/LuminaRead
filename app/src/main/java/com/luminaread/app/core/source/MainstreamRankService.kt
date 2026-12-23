@@ -94,15 +94,18 @@ class MainstreamRankService(
         }
         runCatching {
             val books = when (platformId) {
+                PLATFORM_FANQIE -> fetchFanqieRank(boardId)
                 PLATFORM_QIDIAN -> fetchQidianRank(boardId)
                 PLATFORM_QIMAO -> fetchQimaoRank(boardId)
                 PLATFORM_ZONGHENG -> fetchZonghengRank(boardId)
                 PLATFORM_WEREAD -> fetchWeReadRank(boardId)
                 PLATFORM_JJWXC -> fetchJjwxcRank(boardId)
                 PLATFORM_SFACG -> fetchSfacgRank(boardId)
+                PLATFORM_17K -> fetch17kRank(boardId)
                 PLATFORM_BILICOMIC -> fetchBiliComicRank(boardId)
                 PLATFORM_KUAIKAN -> fetchKuaikanRank(boardId)
                 PLATFORM_QQCOMIC -> fetchQqComicRank(boardId)
+                PLATFORM_MKZHAN -> fetchMkzhanRank(boardId)
                 PLATFORM_DONGMAN -> fetchDongmanRank(boardId)
                 else -> emptyList()
             }
@@ -289,22 +292,78 @@ class MainstreamRankService(
         return parseSfacgRankHtml(html, boardIdx)
     }
 
+    private fun fetchFanqieRank(boardId: String): List<MainstreamRankBook> {
+        return when (boardId) {
+            "top" -> {
+                val jsonText = fetchGet(
+                    url = "https://fanqienovel.com/api/author/misc/top_book_list/v1/?limit=30&offset=0",
+                    mobileUa = false,
+                    referer = "https://fanqienovel.com/",
+                    acceptJson = true
+                )
+                parseFanqieTopBookListJson(jsonText)
+            }
+            "male_hot" -> {
+                val jsonText = fetchGet(
+                    url = "https://novel.snssdk.com/api/novel/channel/homepage/rank/rank_list/v2/?aid=1967&limit=30&offset=0&side_type=1&type=1",
+                    mobileUa = true,
+                    acceptJson = true
+                )
+                parseFanqieRankListV2Json(jsonText)
+            }
+            else -> {
+                val jsonText = fetchGet(
+                    url = "https://novel.snssdk.com/api/novel/channel/homepage/rank/rank_list/v2/?aid=1967&limit=30&offset=0&side_type=2&type=1",
+                    mobileUa = true,
+                    acceptJson = true
+                )
+                parseFanqieRankListV2Json(jsonText)
+            }
+        }
+    }
+
+    private fun fetch17kRank(boardId: String): List<MainstreamRankBook> {
+        val path = when (boardId) {
+            "subscribe" -> "01_subscribe/01_subscribe__top_100_pc.html"
+            "finished" -> "01_subscribe/01_subscribe_finished_top_100_pc.html"
+            "man" -> "06_vipclick/06_vipclick_cnl_man_top_100_pc.html"
+            "mm" -> "06_vipclick/06_vipclick_cnl_mm_top_100_pc.html"
+            "new" -> "06_vipclick/06_vipclick_new_top_100_pc.html"
+            "free" -> "06_vipclick/06_click_freeBook_top_100_pc.html"
+            else -> "01_subscribe/01_subscribe__top_100_pc.html"
+        }
+        val html = fetchGet("https://www.17k.com/top/refactor/top100/$path", mobileUa = false, referer = "https://www.17k.com/top/")
+        return parse17kTop100Html(html)
+    }
+
+    private fun fetchMkzhanRank(boardId: String): List<MainstreamRankBook> {
+        val slug = when (boardId) {
+            "popularity", "ascension", "collection", "ticket", "score", "latest" -> boardId
+            else -> "popularity"
+        }
+        val html = fetchGet("https://www.mkzhan.com/top/$slug/", mobileUa = false, referer = "https://www.mkzhan.com/top/")
+        return parseMkzhanTopHtml(html)
+    }
+
     private fun fetchDongmanRank(boardId: String): List<MainstreamRankBook> {
         val html = fetchGet("https://www.dongmanmanhua.cn/top", mobileUa = false, referer = "https://www.dongmanmanhua.cn/")
         return parseDongmanTopHtml(html)
     }
 
     companion object {
+        const val PLATFORM_FANQIE = "fanqie"
         const val PLATFORM_QIDIAN = "qidian"
         const val PLATFORM_QIMAO = "qimao"
         const val PLATFORM_ZONGHENG = "zongheng"
         const val PLATFORM_WEREAD = "weread"
         const val PLATFORM_JJWXC = "jjwxc"
         const val PLATFORM_SFACG = "sfacg"
+        const val PLATFORM_17K = "17k"
 
         const val PLATFORM_BILICOMIC = "bilicomic"
         const val PLATFORM_KUAIKAN = "kuaikan"
         const val PLATFORM_QQCOMIC = "qqcomic"
+        const val PLATFORM_MKZHAN = "mkzhan"
         const val PLATFORM_DONGMAN = "dongman"
 
         private const val CACHE_TTL_MS = 30 * 60 * 1000L
@@ -1023,6 +1082,82 @@ class MainstreamRankService(
                         mediaType = 2
                     )
                 )
+                if (out.size >= 40) break
+            }
+            return out
+        }
+
+        internal fun parseFanqieTopBookListJson(jsonText: String): List<MainstreamRankBook> {
+            val root = runCatching { json.parseToJsonElement(jsonText) as? JsonObject }.getOrNull() ?: return emptyList()
+            val arr = root["book_list"] as? JsonArray ?: return emptyList()
+            val out = ArrayList<MainstreamRankBook>(arr.size)
+            val seen = HashSet<String>()
+            arr.forEach { el ->
+                val obj = el as? JsonObject ?: return@forEach
+                val title = (obj["book_name"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                if (title.isBlank() || !seen.add(title)) return@forEach
+                val author = (obj["author"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                val category = (obj["category"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                val cover = normalizeCoverUrl((obj["thumb_url"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull)
+                val status = (obj["creation_status"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                val badge = when (status) { "0" -> "完结"; "1" -> "连载"; else -> null }
+                out.add(MainstreamRankBook(out.size + 1, title, author, cover, null, category, badge, PLATFORM_FANQIE, "番茄", 0))
+            }
+            return out
+        }
+
+        internal fun parseFanqieRankListV2Json(jsonText: String): List<MainstreamRankBook> {
+            val root = runCatching { json.parseToJsonElement(jsonText) as? JsonObject }.getOrNull() ?: return emptyList()
+            val data = root["data"] as? JsonObject ?: return emptyList()
+            val arr = data["result"] as? JsonArray ?: return emptyList()
+            val out = ArrayList<MainstreamRankBook>(arr.size)
+            val seen = HashSet<String>()
+            arr.forEach { el ->
+                val obj = el as? JsonObject ?: return@forEach
+                val title = (obj["book_name"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                if (title.isBlank() || !seen.add(title)) return@forEach
+                val author = (obj["author"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                val intro = (obj["abstract"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                val category = (obj["category"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                val cover = normalizeCoverUrl((obj["thumb_url"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull)
+                val score = (obj["score"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() && it != "0" }
+                out.add(MainstreamRankBook(out.size + 1, title, author, cover, intro, category, score?.let { "${it}分" }, PLATFORM_FANQIE, "番茄", 0))
+            }
+            return out
+        }
+
+        internal fun parse17kTop100Html(html: String): List<MainstreamRankBook> {
+            val doc = Jsoup.parse(html, "https://www.17k.com/")
+            val out = ArrayList<MainstreamRankBook>()
+            val seen = HashSet<String>()
+            for (tr in doc.select("tr")) {
+                val tds = tr.select("td")
+                if (tds.size < 7) continue
+                val link = tds[2].selectFirst("a.red") ?: tds[2].selectFirst("a") ?: continue
+                val title = link.attr("title").ifBlank { link.text() }.trim()
+                if (title.isBlank() || !seen.add(title)) continue
+                val cat = tds[1].text().trim().removePrefix("[").removeSuffix("]").takeIf { it.isNotBlank() }
+                val author = tds[5].selectFirst("a")?.text()?.trim() ?: tds[5].text().trim()
+                val status = tds[6].text().trim().takeIf { it.isNotBlank() }
+                out.add(MainstreamRankBook(out.size + 1, title, author, null, null, cat, status, PLATFORM_17K, "17K", 0))
+                if (out.size >= 50) break
+            }
+            return out
+        }
+
+        internal fun parseMkzhanTopHtml(html: String): List<MainstreamRankBook> {
+            val doc = Jsoup.parse(html, "https://www.mkzhan.com/")
+            val out = ArrayList<MainstreamRankBook>()
+            val seen = HashSet<String>()
+            for (el in doc.select("div.top-list__box-item")) {
+                val title = el.selectFirst(".comic__title a")?.text()?.trim().orEmpty()
+                if (title.isBlank() || !seen.add(title)) continue
+                val author = el.selectFirst(".comic-author a")?.text()?.trim().orEmpty()
+                val intro = el.selectFirst(".comic-feature")?.text()?.trim()?.takeIf { it.isNotBlank() }
+                val img = el.selectFirst("img")
+                val rawCover = img?.attr("data-src")?.takeIf { it.isNotBlank() } ?: img?.attr("src")
+                val badge = el.selectFirst(".comic-update a")?.text()?.trim()?.takeIf { it.isNotBlank() }
+                out.add(MainstreamRankBook(out.size + 1, title, author, normalizeCoverUrl(rawCover), intro, null, badge, PLATFORM_MKZHAN, "漫客栈", 2))
                 if (out.size >= 40) break
             }
             return out

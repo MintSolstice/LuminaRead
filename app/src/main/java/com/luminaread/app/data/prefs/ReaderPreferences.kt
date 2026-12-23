@@ -253,6 +253,9 @@ data class ReaderConfig(
     val updateIgnoredVersion: String = "",
     val updateUseMirrorFallback: Boolean = true,
 
+    // v1.19.0 试读模式：默认在线阅读不自动污染书架，可随时切换回自动入架
+    val autoAddOnlineBookToShelf: Boolean = false,
+
     // v1.8.0 原生漫画阅读偏好（向后兼容旧 DataStore JSON）
     val comicReadingMode: String = "WEBTOON",
     val comicDoublePageOnTablet: Boolean = true,
