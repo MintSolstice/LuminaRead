@@ -176,6 +176,10 @@ class MainActivity : ComponentActivity() {
     private var lastIsDarkPalette: Boolean = false
     private var lastExtendIntoCutout: Boolean = true
     private var lastHighRefreshEnabled: Boolean = true
+    private var appliedSystemBarsInitialized: Boolean = false
+    private var appliedExtendIntoCutout: Boolean? = null
+    private var appliedIsDarkPalette: Boolean? = null
+    private var appliedShouldHideStatusBar: Boolean? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -711,7 +715,8 @@ class MainActivity : ComponentActivity() {
                 isInReader = lastIsInReader,
                 showReaderOverlay = lastShowReaderOverlay,
                 isDarkPalette = lastIsDarkPalette,
-                extendIntoCutout = lastExtendIntoCutout
+                extendIntoCutout = lastExtendIntoCutout,
+                forceSyncVisibility = true
             )
         }
     }
@@ -767,7 +772,8 @@ class MainActivity : ComponentActivity() {
         isInReader: Boolean,
         showReaderOverlay: Boolean,
         isDarkPalette: Boolean,
-        extendIntoCutout: Boolean
+        extendIntoCutout: Boolean,
+        forceSyncVisibility: Boolean = false
     ) {
         lastStatusBarMode = statusBarMode
         lastIsInReader = isInReader
@@ -775,37 +781,54 @@ class MainActivity : ComponentActivity() {
         lastIsDarkPalette = isDarkPalette
         lastExtendIntoCutout = extendIntoCutout
 
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val lp = window.attributes
-            lp.layoutInDisplayCutoutMode = if (extendIntoCutout) {
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            } else {
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
-            }
-            window.attributes = lp
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            window.isNavigationBarContrastEnforced = false
-        }
-        val controller = WindowCompat.getInsetsController(window, window.decorView)
-        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller.isAppearanceLightStatusBars = !isDarkPalette
-        controller.isAppearanceLightNavigationBars = !isDarkPalette
-
         val shouldHide = when (statusBarMode) {
             StatusBarMode.ALWAYS_HIDE -> !(isInReader && showReaderOverlay)
             StatusBarMode.HIDE_IN_READER -> isInReader && !showReaderOverlay
             StatusBarMode.ALWAYS_SHOW -> false
         }
 
-        if (shouldHide) {
-            // 仅隐藏状态栏，保留透明导航手势条，避免 Android/HyperOS 进入游戏式二次上滑回桌面锁定
-            controller.hide(WindowInsetsCompat.Type.statusBars())
-            controller.show(WindowInsetsCompat.Type.navigationBars())
-        } else {
-            controller.show(WindowInsetsCompat.Type.systemBars())
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        if (!appliedSystemBarsInitialized) {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.isNavigationBarContrastEnforced = false
+            }
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            appliedSystemBarsInitialized = true
+        }
+
+        // 仅刘海屏策略真正变化时才重写 WindowManager.LayoutParams，避免焦点切换或菜单开合触发多余全局布局重排
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && appliedExtendIntoCutout != extendIntoCutout) {
+            val targetCutout = if (extendIntoCutout) {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            } else {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+            }
+            val lp = window.attributes
+            if (lp.layoutInDisplayCutoutMode != targetCutout) {
+                lp.layoutInDisplayCutoutMode = targetCutout
+                window.attributes = lp
+            }
+            appliedExtendIntoCutout = extendIntoCutout
+        }
+
+        if (appliedIsDarkPalette != isDarkPalette) {
+            controller.isAppearanceLightStatusBars = !isDarkPalette
+            controller.isAppearanceLightNavigationBars = !isDarkPalette
+            appliedIsDarkPalette = isDarkPalette
+        }
+
+        // 状态栏显隐严格去重：未翻转时不重复发起 InsetsController 动画，减少 HyperOS 3.0 QueueBuffer 掉帧
+        if (appliedShouldHideStatusBar != shouldHide || (forceSyncVisibility && shouldHide)) {
+            if (shouldHide) {
+                controller.hide(WindowInsetsCompat.Type.statusBars())
+                if (appliedShouldHideStatusBar == null) {
+                    controller.show(WindowInsetsCompat.Type.navigationBars())
+                }
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+            appliedShouldHideStatusBar = shouldHide
         }
     }
 

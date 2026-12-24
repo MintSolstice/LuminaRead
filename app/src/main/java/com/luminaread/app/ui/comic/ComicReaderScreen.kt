@@ -680,7 +680,7 @@ fun ComicReaderScreen(
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        if (showNightDimBar) {
+                        com.luminaread.app.ui.glass.LuminaAnimatedExpand(visible = showNightDimBar) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,

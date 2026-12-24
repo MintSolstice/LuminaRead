@@ -938,6 +938,23 @@ private fun SettingsCategoryPane(
                                     onShowMessage("缓存、漫画离线图片与旧语音残留已清理")
                                 }
                             },
+                            onVacuumDatabase = {
+                                scope.launch {
+                                    onShowMessage("正在压缩整理数据库，请稍候…")
+                                    val result = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            (context.applicationContext as LuminaApp).container.database.vacuumAndOptimize(context)
+                                        }
+                                    }
+                                    storageRefreshKey++
+                                    result.onSuccess { (before, after) ->
+                                        val saved = (before - after).coerceAtLeast(0L)
+                                        onShowMessage("数据库已整理：${formatBytes(before)} → ${formatBytes(after)}（释放 ${formatBytes(saved)}）")
+                                    }.onFailure { err ->
+                                        onShowMessage("数据库整理失败：${err.message}")
+                                    }
+                                }
+                            },
                             config = config,
                             onUpdateGlobal = onUpdateGlobal,
                             onShowMessage = onShowMessage
@@ -2674,6 +2691,7 @@ private fun SystemStorageAndAboutSectionContent(
     cacheBytes: Long,
     canInteract: () -> Boolean,
     onClearCache: () -> Unit,
+    onVacuumDatabase: () -> Unit,
     config: ReaderConfig,
     onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit,
     onShowMessage: (String) -> Unit
@@ -2739,14 +2757,24 @@ private fun SystemStorageAndAboutSectionContent(
                         Text(formatBytes(legacyVoiceBytes), style = MaterialTheme.typography.titleMedium, color = Color(0xFFB84C4C))
                     }
                 }
-                Button(
-                    onClick = { if (canInteract()) onClearCache() },
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceVariant)
-                ) {
-                    Icon(Icons.Outlined.CleaningServices, null, tint = palette.textPrimary, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("清理", color = palette.textPrimary)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { if (canInteract()) onVacuumDatabase() },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("整理库", color = palette.textPrimary, style = MaterialTheme.typography.labelMedium)
+                    }
+                    Button(
+                        onClick = { if (canInteract()) onClearCache() },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceVariant)
+                    ) {
+                        Icon(Icons.Outlined.CleaningServices, null, tint = palette.textPrimary, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("清理", color = palette.textPrimary)
+                    }
                 }
             }
         }

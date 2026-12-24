@@ -1293,10 +1293,13 @@ class ReaderViewModel(
                 }
             }
             launch {
-                chapterCacheDao.observeCachedIndices(bookId).collect { indices ->
-                    val set = indices.toSet()
-                    _uiState.update { it.copy(cachedChapterIndices = set) }
-                }
+                chapterCacheDao.observeCachedIndices(bookId)
+                    .flowOn(Dispatchers.IO)
+                    .conflate()
+                    .collect { indices ->
+                        val set = indices.toSet()
+                        _uiState.update { it.copy(cachedChapterIndices = set) }
+                    }
             }
         }
         aiObserveJob?.cancel()
@@ -1331,7 +1334,12 @@ class ReaderViewModel(
     fun onForegroundChanged(isForeground: Boolean) {
         services.readingTimerController.onForegroundChanged(isForeground)
         if (!isForeground) {
+            // 切后台或退出阅读页立即停掉 5s 轮询协程，彻底根治后台 cached 态空转唤醒耗电
+            timerTickerJob?.cancel()
+            timerTickerJob = null
             saveProgressNow(force = true)
+        } else if (activeBookId != null && (timerTickerJob == null || timerTickerJob?.isActive != true)) {
+            startTimerLoop()
         }
     }
 
@@ -1843,22 +1851,26 @@ class ReaderViewModel(
             val prevIdx = chapterIndex - 1
             val nextIdx = chapterIndex + 1
 
-            val prevLast = if (prevIdx >= 0) {
-                fetchChapterContent(prevIdx)?.let { ch ->
-                    withContext(Dispatchers.Default) {
-                        val disp = ChineseConverter.convertChapter(ch, spec.config.chineseConvertMode)
-                        services.pageLayoutEngine.layoutChapter(disp, spec, imageAspectResolver, bookId = currentBookId).lastOrNull()
-                    }
-                }
-            } else null
-
-            if (expectedGeneration != chapterLoadGeneration || _uiState.value.currentChapterIndex != chapterIndex) return@launch
-
+            // 99% 阅读方向为向后翻章：优先预取并预排下一章，立即供跨章零卡顿上屏
             val nextFirst = if (nextIdx <= parsed.spine.lastIndex) {
                 fetchChapterContent(nextIdx)?.let { ch ->
                     withContext(Dispatchers.Default) {
                         val disp = ChineseConverter.convertChapter(ch, spec.config.chineseConvertMode)
                         services.pageLayoutEngine.layoutChapter(disp, spec, imageAspectResolver, bookId = currentBookId).firstOrNull()
+                    }
+                }
+            } else null
+
+            if (expectedGeneration != chapterLoadGeneration || _uiState.value.currentChapterIndex != chapterIndex) return@launch
+            if (nextFirst != null) {
+                _uiState.update { it.copy(nextChapterFirstPage = nextFirst) }
+            }
+
+            val prevLast = if (prevIdx >= 0) {
+                fetchChapterContent(prevIdx)?.let { ch ->
+                    withContext(Dispatchers.Default) {
+                        val disp = ChineseConverter.convertChapter(ch, spec.config.chineseConvertMode)
+                        services.pageLayoutEngine.layoutChapter(disp, spec, imageAspectResolver, bookId = currentBookId).lastOrNull()
                     }
                 }
             } else null

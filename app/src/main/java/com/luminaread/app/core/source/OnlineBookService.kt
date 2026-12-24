@@ -1344,11 +1344,17 @@ class OnlineBookService(
         var tocFailedMsg: String? = null
 
         if (verifyToc && !hits.isNullOrEmpty()) {
+            var tocErrorReason: String? = null
             val detail = withTimeoutOrNull(TOC_VERIFY_TIMEOUT_MS) {
-                getBookDetailInternal(hits.first(), source, jsBridge)
+                runCatching {
+                    getBookDetailInternal(hits.first(), source, jsBridge)
+                }.onFailure { err ->
+                    if (err is kotlinx.coroutines.CancellationException) throw err
+                    tocErrorReason = err.message?.take(28) ?: "详情页请求失败"
+                }.getOrNull()
             }
             if (detail == null) {
-                tocFailedMsg = "目录超时"
+                tocFailedMsg = tocErrorReason ?: "目录超时"
             } else if (detail.chapters.isEmpty()) {
                 tocFailedMsg = when {
                     reqWebView -> "需WebView"

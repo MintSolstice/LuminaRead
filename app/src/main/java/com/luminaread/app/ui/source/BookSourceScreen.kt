@@ -671,33 +671,48 @@ fun BookSourceScreen(
                 }
             }
 
-            // EXPANDED 宽屏下右侧双栏实时玻璃预览书籍详情与目录
-            if (layout.isExpanded && state.selectedBookDetail != null) {
-                GlassSurface(
-                    tier = GlassTier.SHEET,
-                    shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp),
-                    modifier = Modifier
-                        .width(390.dp)
-                        .fillMaxHeight()
-                ) {
-                    BookDetailPane(
-                        detail = state.selectedBookDetail!!,
-                        isLoading = state.isLoadingDetail,
-                        downloadState = state.downloadState,
-                        canReturnToMatcher = state.matchingRankBook != null,
-                        onReadOnline = { viewModel.addOnlineBookToShelf(state.selectedBookDetail!!, openReader = onOpenBook) },
-                        onAddToShelfOnly = { viewModel.addOnlineBookToShelf(state.selectedBookDetail!!, openReader = null) },
-                        onOpenChapter = { idx -> viewModel.addOnlineBookToShelf(state.selectedBookDetail!!, openReader = onOpenBook, startChapterIndex = idx) },
-                        onDownloadEpub = { viewModel.downloadAsEpub(state.selectedBookDetail!!) },
-                        onCancelDownload = viewModel::cancelDownload,
-                        onOpenDownloadedBook = { id ->
-                            viewModel.clearCompletedDownload()
-                            viewModel.dismissBookDetail()
-                            onOpenBook(id)
-                        },
-                        onClose = viewModel::dismissBookDetail,
-                        onSwitchSource = { alt -> viewModel.openBookDetail(alt) }
-                    )
+            // EXPANDED 宽屏下右侧双栏实时玻璃预览书籍详情与目录（完整滑入/返回滑出动效）
+            val detailMotionConfig = com.luminaread.app.ui.glass.LocalLuminaConfig.current
+            var cachedDetailForExit by remember { mutableStateOf(state.selectedBookDetail) }
+            if (state.selectedBookDetail != null) {
+                cachedDetailForExit = state.selectedBookDetail
+            }
+            val detailAnimMs = LuminaMotion.durationMs(LuminaMotion.QUICK_MS, detailMotionConfig)
+            AnimatedVisibility(
+                visible = layout.isExpanded && state.selectedBookDetail != null,
+                enter = slideInHorizontally(LuminaMotion.intOffsetSpring(detailMotionConfig)) { it } +
+                    fadeIn(if (detailAnimMs <= 0) androidx.compose.animation.core.snap() else tween(detailAnimMs, easing = LuminaMotion.StandardEasing)),
+                exit = slideOutHorizontally(if (detailAnimMs <= 0) androidx.compose.animation.core.snap() else tween(detailAnimMs, easing = LuminaMotion.StandardEasing)) { it } +
+                    fadeOut(if (detailAnimMs <= 0) androidx.compose.animation.core.snap() else tween((detailAnimMs * 0.75f).toInt().coerceAtLeast(1), easing = LuminaMotion.StandardEasing))
+            ) {
+                val activeDetail = state.selectedBookDetail ?: cachedDetailForExit
+                if (activeDetail != null) {
+                    GlassSurface(
+                        tier = GlassTier.SHEET,
+                        shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp),
+                        modifier = Modifier
+                            .width(390.dp)
+                            .fillMaxHeight()
+                    ) {
+                        BookDetailPane(
+                            detail = activeDetail,
+                            isLoading = state.isLoadingDetail,
+                            downloadState = state.downloadState,
+                            canReturnToMatcher = state.matchingRankBook != null,
+                            onReadOnline = { viewModel.addOnlineBookToShelf(activeDetail, openReader = onOpenBook) },
+                            onAddToShelfOnly = { viewModel.addOnlineBookToShelf(activeDetail, openReader = null) },
+                            onOpenChapter = { idx -> viewModel.addOnlineBookToShelf(activeDetail, openReader = onOpenBook, startChapterIndex = idx) },
+                            onDownloadEpub = { viewModel.downloadAsEpub(activeDetail) },
+                            onCancelDownload = viewModel::cancelDownload,
+                            onOpenDownloadedBook = { id ->
+                                viewModel.clearCompletedDownload()
+                                viewModel.dismissBookDetail()
+                                onOpenBook(id)
+                            },
+                            onClose = viewModel::dismissBookDetail,
+                            onSwitchSource = { alt -> viewModel.openBookDetail(alt) }
+                        )
+                    }
                 }
             }
         }

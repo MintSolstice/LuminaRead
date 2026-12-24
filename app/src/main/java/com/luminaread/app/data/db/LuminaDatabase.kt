@@ -184,6 +184,31 @@ abstract class LuminaDatabase : RoomDatabase() {
                 DATABASE_NAME
             )
                 .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addCallback(object : Callback() {
+                    override fun onOpen(db: SupportSQLiteDatabase) {
+                        super.onOpen(db)
+                        // 针对 50MB+ 囤书大库的 SQLite 底层性能调优：8MB 页缓存 + 32MB 内存映射 + WAL 安全快速刷盘
+                        runCatching { db.query("PRAGMA cache_size = -8000").close() }
+                        runCatching { db.query("PRAGMA temp_store = MEMORY").close() }
+                        runCatching { db.query("PRAGMA synchronous = NORMAL").close() }
+                        runCatching { db.query("PRAGMA mmap_size = 33554432").close() }
+                    }
+                })
                 .build()
+    }
+
+    /**
+     * 执行 WAL 截断检查点 + VACUUM 碎片整理 + PRAGMA optimize，返回整理前后数据库文件体积（字节）。
+     */
+    fun vacuumAndOptimize(context: Context): Pair<Long, Long> {
+        val dbFile = context.getDatabasePath(DATABASE_NAME)
+        val walFile = java.io.File("${dbFile.absolutePath}-wal")
+        val beforeBytes = dbFile.length() + walFile.length()
+        val db = openHelper.writableDatabase
+        runCatching { db.query("PRAGMA wal_checkpoint(TRUNCATE)").close() }
+        runCatching { db.execSQL("VACUUM") }
+        runCatching { db.query("PRAGMA optimize").close() }
+        val afterBytes = dbFile.length() + walFile.length()
+        return beforeBytes to afterBytes
     }
 }

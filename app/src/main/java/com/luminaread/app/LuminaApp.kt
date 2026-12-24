@@ -1,6 +1,7 @@
 package com.luminaread.app
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.content.Context
 import coil3.ImageLoader
 import coil3.PlatformContext
@@ -150,7 +151,8 @@ class LuminaApp : Application(), SingletonImageLoader.Factory {
         return ImageLoader.Builder(context)
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(context, 0.15)
+                    // 固定安全天花板 48MB（避免大内存设备按百分比缓存上百张封面撑高 Native Heap）
+                    .maxSizeBytes(48L * 1024 * 1024)
                     .build()
             }
             .diskCache {
@@ -163,5 +165,23 @@ class LuminaApp : Application(), SingletonImageLoader.Factory {
                 add(OkHttpNetworkFetcherFactory(callFactory = { imageHttpClient }))
             }
             .build()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            runCatching {
+                com.luminaread.app.core.reader.PaperTextureHelper.clearCache()
+            }
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+            ) {
+                runCatching {
+                    SingletonImageLoader.get(this).memoryCache?.clear()
+                }
+            }
+        }
     }
 }

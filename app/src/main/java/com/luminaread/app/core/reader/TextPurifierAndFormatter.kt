@@ -12,6 +12,7 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
+import java.util.concurrent.ConcurrentHashMap
 
 data class PurifyResult(
     val title: String,
@@ -70,6 +71,24 @@ object TextPurifierAndFormatter {
     private val SCRIPT_LINE_REGEX = Regex("^[\\u4e00-\\u9fa5A-Za-z0-9]{1,8}[：:]\\s*.+$")
     private val CHAPTER_HEADING_PREFIX_REGEX = Regex("^第[0-9零一二三四五六七八九十百千万两〇]+[章节回卷部篇话集].*")
     private val DECORATIVE_DIVIDER_REGEX = Regex("^[\\s*\\-=~·•—_★☆◆◇■□●○]{3,}$")
+    private val LOOKS_LIKE_HTML_REGEX = Regex("(?i)</?(p|br|div|span|h[1-6]|li|blockquote|article|section|script|style|html|body)\\b")
+    private val ADJACENT_QUOTE_SPLIT_REGEX = Regex("([”’」』])\\s*([“‘「『])")
+    private val LONG_DIALOGUE_SPLIT_REGEX = Regex("([。！？!?…])\\s*(?=([“「『][^”」』]{8,}[”」』]))")
+    private val ELLIPSIS_NORMALIZE_REGEX = Regex("\\.{3,}|。{3,}")
+    private val TITLE_COMPARE_CLEAN_REGEX = Regex("[\\s\\u3000:：、.·\\-—_()（）【】\\[\\]]+")
+
+    // 预编译用户/内置净化规则正则缓存（上限 256，消除每章重复编译 24+ Regex 的 CPU 热点）
+    private val compiledRuleRegexCache = ConcurrentHashMap<String, Regex>()
+
+    private fun getOrCompileRuleRegex(pattern: String): Regex {
+        compiledRuleRegexCache[pattern]?.let { return it }
+        if (compiledRuleRegexCache.size >= 256) {
+            compiledRuleRegexCache.clear()
+        }
+        return Regex(pattern, setOf(RegexOption.MULTILINE)).also { compiled ->
+            compiledRuleRegexCache[pattern] = compiled
+        }
+    }
 
     private val ANTI_THEFT_PATTERNS: List<Pair<Regex, String>> = listOf(
         Regex("正在手打中[，,、\\s]*请稍等片刻") to "防盗占位（正在手打中）",
@@ -87,7 +106,7 @@ object TextPurifierAndFormatter {
         val normalizedNewlines = raw.replace("\r\n", "\n").replace("\r", "\n")
         val looksLikeHtml = normalizedNewlines.contains('<') &&
             normalizedNewlines.contains('>') &&
-            Regex("(?i)</?(p|br|div|span|h[1-6]|li|blockquote|article|section|script|style|html|body)\\b").containsMatchIn(normalizedNewlines)
+            LOOKS_LIKE_HTML_REGEX.containsMatchIn(normalizedNewlines)
 
         if (!looksLikeHtml) {
             return decodeResidualHtmlEntities(normalizedNewlines)
@@ -455,10 +474,10 @@ object TextPurifierAndFormatter {
         if (paragraph.length < 12) return listOf(paragraph)
         // 情况 1：闭引号紧跟开引号（如 ”“ 或 」「）
         var work = paragraph
-            .replace(Regex("([”’」』])\\s*([“‘「『])"), "$1\n$2")
+            .replace(ADJACENT_QUOTE_SPLIT_REGEX, "$1\n$2")
         // 情况 2：较长段落内，句子结束标点后直接开启全新双引号对话（且对话长度 >= 8）
         if (work.length >= 70) {
-            work = work.replace(Regex("([。！？!?…])\\s*(?=([“「『][^”」』]{8,}[”」』]))"), "$1\n")
+            work = work.replace(LONG_DIALOGUE_SPLIT_REGEX, "$1\n")
         }
         return work.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
     }
@@ -504,7 +523,7 @@ object TextPurifierAndFormatter {
 
     private fun normalizePunctuationMild(line: String): String {
         return line
-            .replace(Regex("\\.{3,}|。{3,}"), "……")
+            .replace(ELLIPSIS_NORMALIZE_REGEX, "……")
             .trim()
     }
 
@@ -534,7 +553,7 @@ object TextPurifierAndFormatter {
         ch in '\u4e00'..'\u9fff' || ch.isLetterOrDigit()
 
     private fun normalizeForTitleCompare(s: String): String =
-        s.replace(Regex("[\\s\\u3000:：、.·\\-—_()（）【】\\[\\]]+"), "").lowercase()
+        s.replace(TITLE_COMPARE_CLEAN_REGEX, "").lowercase()
 
     fun ruleMatchesBook(rule: ReplaceRuleEntity, bookId: String, bookTitle: String): Boolean {
         val exclude = rule.excludeScope.trim()
@@ -554,7 +573,7 @@ object TextPurifierAndFormatter {
         if (input.isEmpty() || rule.pattern.isEmpty()) return input
         return if (rule.isRegex) {
             runCatching {
-                val regex = Regex(rule.pattern, setOf(RegexOption.MULTILINE))
+                val regex = getOrCompileRuleRegex(rule.pattern)
                 regex.replace(input, rule.replacement)
             }.getOrDefault(input)
         } else {

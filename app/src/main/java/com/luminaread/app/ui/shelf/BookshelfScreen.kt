@@ -4,11 +4,21 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -192,12 +202,17 @@ fun BookshelfScreen(
     var showWebArticleDialog by remember { mutableStateOf(false) }
     var exportTargetBook by remember { mutableStateOf<BookEntity?>(null) }
 
-    // v2.0.0 独立「整理书架」模式：丝滑拖拽自定义排位 + 多选批量分组/离线/置顶/删除
+    // v2.3.0 零闪烁「整理书架」模式：同步偏移补偿 + 禁用拖拽项 placement 冲突 + 松手弹簧柔和落位
     var isOrganizing by remember { mutableStateOf(false) }
     var selectedBookIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var organizeOrderList by remember { mutableStateOf<List<BookEntity>>(emptyList()) }
     var draggingBookId by remember { mutableStateOf<String?>(null) }
+    var settlingBookId by remember { mutableStateOf<String?>(null) }
     var dragTranslation by remember { mutableStateOf(Offset.Zero) }
+    var lastSwapAtMs by remember { mutableStateOf(0L) }
+    val settlingOffsetAnim = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
+    val settlingScaleAnim = remember { Animatable(1f) }
+    val dragScope = rememberCoroutineScope()
     var showBatchGroupDialog by remember { mutableStateOf(false) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
@@ -208,6 +223,7 @@ fun BookshelfScreen(
         organizeOrderList = state.filteredBooks
         selectedBookIds = if (preselectId != null) setOf(preselectId) else emptySet()
         draggingBookId = null
+        settlingBookId = null
         dragTranslation = Offset.Zero
         isOrganizing = true
     }
@@ -219,7 +235,44 @@ fun BookshelfScreen(
         isOrganizing = false
         selectedBookIds = emptySet()
         draggingBookId = null
+        settlingBookId = null
         dragTranslation = Offset.Zero
+    }
+
+    val finishDragWithSpring: (bookId: String, fromScale: Float, shouldPersist: Boolean) -> Unit = { bookId, fromScale, shouldPersist ->
+        val startOffset = dragTranslation
+        draggingBookId = null
+        dragTranslation = Offset.Zero
+        if (shouldPersist) {
+            viewModel.saveCustomBookOrder(organizeOrderList.map { it.bookId })
+        }
+        val animateDrop = !config.eInkFastMode &&
+            config.motionStyle != com.luminaread.app.data.prefs.MotionStyle.OFF &&
+            (kotlin.math.abs(startOffset.x) > 1f || kotlin.math.abs(startOffset.y) > 1f)
+        if (animateDrop) {
+            settlingBookId = bookId
+            dragScope.launch {
+                settlingOffsetAnim.snapTo(startOffset)
+                settlingScaleAnim.snapTo(fromScale)
+                val moveJob = launch {
+                    settlingOffsetAnim.animateTo(
+                        Offset.Zero,
+                        com.luminaread.app.ui.glass.LuminaMotion.spatialSpring(config, dampingFluid = 0.82f, stiffnessBase = 520f)
+                    )
+                }
+                val scaleJob = launch {
+                    settlingScaleAnim.animateTo(
+                        1f,
+                        com.luminaread.app.ui.glass.LuminaMotion.transformSpring(config, dampingFluid = 0.82f, stiffness = 520f)
+                    )
+                }
+                moveJob.join()
+                scaleJob.join()
+                if (settlingBookId == bookId) settlingBookId = null
+            }
+        } else {
+            settlingBookId = null
+        }
     }
 
     LaunchedEffect(state.filteredBooks, isOrganizing) {
@@ -291,7 +344,23 @@ fun BookshelfScreen(
             .fillMaxSize()
             .background(Color.Transparent)
     ) {
-        if (isOrganizing) {
+        val headerMotionMs = com.luminaread.app.ui.glass.LuminaMotion.durationMs(180, config)
+        AnimatedContent(
+            targetState = isOrganizing,
+            transitionSpec = {
+                if (headerMotionMs <= 0) {
+                    fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                } else {
+                    (fadeIn(tween(headerMotionMs, easing = com.luminaread.app.ui.glass.LuminaMotion.StandardEasing)) +
+                        slideInVertically(tween(headerMotionMs, easing = com.luminaread.app.ui.glass.LuminaMotion.StandardEasing)) { if (targetState) -it / 4 else it / 4 })
+                        .togetherWith(
+                            fadeOut(tween((headerMotionMs * 0.75f).toInt().coerceAtLeast(1), easing = com.luminaread.app.ui.glass.LuminaMotion.StandardEasing))
+                        ).using(SizeTransform(clip = false))
+                }
+            },
+            label = "shelf_header_mode_transition"
+        ) { organizingHeader ->
+        if (organizingHeader) {
             // 整理态专属顶栏：全选 / 拖拽提示 / 完成
             Row(
                 modifier = Modifier
@@ -577,7 +646,8 @@ fun BookshelfScreen(
                 }
             }
         }
-        } // end if (isOrganizing) else
+        } // end if (organizingHeader) else
+        } // end AnimatedContent(isOrganizing)
 
         if (showWebArticleDialog) {
             var webUrlText by remember {
@@ -622,7 +692,7 @@ fun BookshelfScreen(
             )
         }
 
-        AnimatedVisibility(visible = showSearchBar) {
+        com.luminaread.app.ui.glass.LuminaAnimatedExpand(visible = showSearchBar) {
             OutlinedTextField(
                 value = state.searchQuery,
                 onValueChange = viewModel::setSearchQuery,
@@ -651,7 +721,7 @@ fun BookshelfScreen(
             )
         }
 
-        AnimatedVisibility(visible = globalDlState.isDownloading || globalDlState.completedBookId != null) {
+        com.luminaread.app.ui.glass.LuminaAnimatedExpand(visible = globalDlState.isDownloading || globalDlState.completedBookId != null) {
             GlassSurface(
                 tier = GlassTier.CARD,
                 modifier = Modifier
@@ -731,7 +801,7 @@ fun BookshelfScreen(
             }
         }
 
-        AnimatedVisibility(visible = state.isImporting) {
+        com.luminaread.app.ui.glass.LuminaAnimatedExpand(visible = state.isImporting) {
             GlassSurface(
                 tier = GlassTier.CARD,
                 modifier = Modifier
@@ -766,7 +836,25 @@ fun BookshelfScreen(
 
         val displayedBooks = if (isOrganizing) organizeOrderList else state.filteredBooks
 
-        if (state.allBooks.isEmpty()) {
+        val viewSwitchMs = com.luminaread.app.ui.glass.LuminaMotion.durationMs(200, config)
+        AnimatedContent(
+            targetState = if (state.allBooks.isEmpty()) 0 else if (state.isGridView) 1 else 2,
+            transitionSpec = {
+                if (viewSwitchMs <= 0) {
+                    fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                } else {
+                    (fadeIn(tween(viewSwitchMs, easing = com.luminaread.app.ui.glass.LuminaMotion.StandardEasing)) +
+                        scaleIn(tween(viewSwitchMs, easing = com.luminaread.app.ui.glass.LuminaMotion.StandardEasing), initialScale = 0.985f))
+                        .togetherWith(
+                            fadeOut(tween((viewSwitchMs * 0.75f).toInt().coerceAtLeast(1), easing = com.luminaread.app.ui.glass.LuminaMotion.StandardEasing)) +
+                                scaleOut(tween((viewSwitchMs * 0.75f).toInt().coerceAtLeast(1), easing = com.luminaread.app.ui.glass.LuminaMotion.StandardEasing), targetScale = 0.99f)
+                        )
+                }
+            },
+            modifier = Modifier.weight(1f),
+            label = "shelf_view_mode_transition"
+        ) { viewMode ->
+        if (viewMode == 0) {
             EmptyShelfView(
                 onImportFile = { openDocLauncher.launch(arrayOf("*/*")) },
                 onImportFolder = { openFolderLauncher.launch(null) },
@@ -775,7 +863,7 @@ fun BookshelfScreen(
                     .fillMaxSize()
                     .padding(start = startPadding, end = endPadding)
             )
-        } else if (state.isGridView) {
+        } else if (viewMode == 1) {
             val minCover = layout.shelfMinCoverDp(config.shelfDensity)
             val gap = layout.shelfHorizontalGapDp(config.shelfDensity)
             LazyVerticalGrid(
@@ -815,18 +903,33 @@ fun BookshelfScreen(
                 } else {
                     items(displayedBooks, key = { it.bookId }, contentType = { "book_grid_item" }) { book ->
                         val isDraggingThis = isOrganizing && draggingBookId == book.bookId
+                        val isSettlingThis = isOrganizing && settlingBookId == book.bookId
                         val isSelected = isOrganizing && book.bookId in selectedBookIds
+                        val placementSpec = if (isDraggingThis || isSettlingThis) {
+                            null
+                        } else {
+                            com.luminaread.app.ui.glass.LuminaMotion.intOffsetSpring(config)
+                        }
                         Box(
                             modifier = Modifier
-                                .animateItem()
-                                .zIndex(if (isDraggingThis) 10f else 0f)
+                                .animateItem(placementSpec = placementSpec)
+                                .zIndex(if (isDraggingThis || isSettlingThis) 10f else 0f)
                                 .graphicsLayer {
-                                    if (isDraggingThis) {
-                                        translationX = dragTranslation.x
-                                        translationY = dragTranslation.y
-                                        scaleX = 1.05f
-                                        scaleY = 1.05f
-                                        alpha = 0.92f
+                                    when {
+                                        isDraggingThis -> {
+                                            translationX = dragTranslation.x
+                                            translationY = dragTranslation.y
+                                            scaleX = 1.05f
+                                            scaleY = 1.05f
+                                            alpha = 0.94f
+                                        }
+                                        isSettlingThis -> {
+                                            translationX = settlingOffsetAnim.value.x
+                                            translationY = settlingOffsetAnim.value.y
+                                            val s = settlingScaleAnim.value
+                                            scaleX = s
+                                            scaleY = s
+                                        }
                                     }
                                 }
                                 .let { mod ->
@@ -834,30 +937,35 @@ fun BookshelfScreen(
                                     else mod.pointerInput(book.bookId, isOrganizing) {
                                         detectDragGestures(
                                             onDragStart = {
+                                                settlingBookId = null
                                                 draggingBookId = book.bookId
                                                 dragTranslation = Offset.Zero
+                                                lastSwapAtMs = 0L
                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             },
                                             onDragEnd = {
-                                                draggingBookId = null
-                                                dragTranslation = Offset.Zero
-                                                viewModel.saveCustomBookOrder(organizeOrderList.map { it.bookId })
+                                                finishDragWithSpring(book.bookId, 1.05f, true)
                                             },
                                             onDragCancel = {
-                                                draggingBookId = null
-                                                dragTranslation = Offset.Zero
+                                                finishDragWithSpring(book.bookId, 1.05f, false)
                                             },
                                             onDrag = { change, dragAmount ->
                                                 change.consume()
                                                 dragTranslation += dragAmount
+                                                val nowMs = System.currentTimeMillis()
+                                                if (nowMs - lastSwapAtMs < 48L) return@detectDragGestures
                                                 val currentInfo = gridState.layoutInfo.visibleItemsInfo
                                                     .firstOrNull { it.key == book.bookId } ?: return@detectDragGestures
                                                 val centerX = currentInfo.offset.x + currentInfo.size.width / 2f + dragTranslation.x
                                                 val centerY = currentInfo.offset.y + currentInfo.size.height / 2f + dragTranslation.y
                                                 val targetInfo = gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
-                                                    info.key is String && info.key != book.bookId &&
-                                                        centerX >= info.offset.x && centerX <= info.offset.x + info.size.width &&
-                                                        centerY >= info.offset.y && centerY <= info.offset.y + info.size.height
+                                                    if (info.key !is String || info.key == book.bookId) return@firstOrNull false
+                                                    val padX = info.size.width * 0.14f
+                                                    val padY = info.size.height * 0.14f
+                                                    centerX >= info.offset.x + padX &&
+                                                        centerX <= info.offset.x + info.size.width - padX &&
+                                                        centerY >= info.offset.y + padY &&
+                                                        centerY <= info.offset.y + info.size.height - padY
                                                 }
                                                 if (targetInfo != null) {
                                                     val fromIdx = organizeOrderList.indexOfFirst { it.bookId == book.bookId }
@@ -871,6 +979,7 @@ fun BookshelfScreen(
                                                             dragTranslation.x - (targetInfo.offset.x - currentInfo.offset.x),
                                                             dragTranslation.y - (targetInfo.offset.y - currentInfo.offset.y)
                                                         )
+                                                        lastSwapAtMs = nowMs
                                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     }
                                                 }
@@ -921,16 +1030,31 @@ fun BookshelfScreen(
                 }
                 items(displayedBooks, key = { it.bookId }, contentType = { "book_list_item" }) { book ->
                     val isDraggingThis = isOrganizing && draggingBookId == book.bookId
+                    val isSettlingThis = isOrganizing && settlingBookId == book.bookId
                     val isSelected = isOrganizing && book.bookId in selectedBookIds
+                    val placementSpec = if (isDraggingThis || isSettlingThis) {
+                        null
+                    } else {
+                        com.luminaread.app.ui.glass.LuminaMotion.intOffsetSpring(config)
+                    }
                     Box(
                         modifier = Modifier
-                            .animateItem()
-                            .zIndex(if (isDraggingThis) 10f else 0f)
+                            .animateItem(placementSpec = placementSpec)
+                            .zIndex(if (isDraggingThis || isSettlingThis) 10f else 0f)
                             .graphicsLayer {
-                                if (isDraggingThis) {
-                                    translationY = dragTranslation.y
-                                    scaleX = 1.02f
-                                    scaleY = 1.02f
+                                when {
+                                    isDraggingThis -> {
+                                        translationY = dragTranslation.y
+                                        scaleX = 1.02f
+                                        scaleY = 1.02f
+                                        alpha = 0.95f
+                                    }
+                                    isSettlingThis -> {
+                                        translationY = settlingOffsetAnim.value.y
+                                        val s = settlingScaleAnim.value
+                                        scaleX = s
+                                        scaleY = s
+                                    }
                                 }
                             }
                             .let { mod ->
@@ -938,28 +1062,30 @@ fun BookshelfScreen(
                                 else mod.pointerInput(book.bookId, isOrganizing) {
                                     detectDragGestures(
                                         onDragStart = {
+                                            settlingBookId = null
                                             draggingBookId = book.bookId
                                             dragTranslation = Offset.Zero
+                                            lastSwapAtMs = 0L
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         },
                                         onDragEnd = {
-                                            draggingBookId = null
-                                            dragTranslation = Offset.Zero
-                                            viewModel.saveCustomBookOrder(organizeOrderList.map { it.bookId })
+                                            finishDragWithSpring(book.bookId, 1.02f, true)
                                         },
                                         onDragCancel = {
-                                            draggingBookId = null
-                                            dragTranslation = Offset.Zero
+                                            finishDragWithSpring(book.bookId, 1.02f, false)
                                         },
                                         onDrag = { change, dragAmount ->
                                             change.consume()
                                             dragTranslation += dragAmount
+                                            val nowMs = System.currentTimeMillis()
+                                            if (nowMs - lastSwapAtMs < 48L) return@detectDragGestures
                                             val currentInfo = listState.layoutInfo.visibleItemsInfo
                                                 .firstOrNull { it.key == book.bookId } ?: return@detectDragGestures
                                             val centerY = currentInfo.offset + currentInfo.size / 2f + dragTranslation.y
                                             val targetInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
-                                                info.key is String && info.key != book.bookId &&
-                                                    centerY >= info.offset && centerY <= info.offset + info.size
+                                                if (info.key !is String || info.key == book.bookId) return@firstOrNull false
+                                                val padY = info.size * 0.14f
+                                                centerY >= info.offset + padY && centerY <= info.offset + info.size - padY
                                             }
                                             if (targetInfo != null) {
                                                 val fromIdx = organizeOrderList.indexOfFirst { it.bookId == book.bookId }
@@ -970,6 +1096,7 @@ fun BookshelfScreen(
                                                     mutable.add(toIdx, moved)
                                                     organizeOrderList = mutable
                                                     dragTranslation = Offset(0f, dragTranslation.y - (targetInfo.offset - currentInfo.offset))
+                                                    lastSwapAtMs = nowMs
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 }
                                             }
@@ -997,13 +1124,17 @@ fun BookshelfScreen(
                 }
             }
         }
+        } // end AnimatedContent(viewMode)
     }
 
     // 整理态底部液态玻璃批量操作栏
+    val organizeBarMs = com.luminaread.app.ui.glass.LuminaMotion.durationMs(200, config)
     AnimatedVisibility(
         visible = isOrganizing,
-        enter = slideInVertically { it } + fadeIn(),
-        exit = slideOutVertically { it } + fadeOut(),
+        enter = slideInVertically(com.luminaread.app.ui.glass.LuminaMotion.intOffsetSpring(config)) { it } +
+            fadeIn(if (organizeBarMs <= 0) androidx.compose.animation.core.snap() else tween(organizeBarMs, easing = com.luminaread.app.ui.glass.LuminaMotion.StandardEasing)),
+        exit = slideOutVertically(if (organizeBarMs <= 0) androidx.compose.animation.core.snap() else tween(organizeBarMs, easing = com.luminaread.app.ui.glass.LuminaMotion.StandardEasing)) { it } +
+            fadeOut(if (organizeBarMs <= 0) androidx.compose.animation.core.snap() else tween((organizeBarMs * 0.75f).toInt().coerceAtLeast(1), easing = com.luminaread.app.ui.glass.LuminaMotion.StandardEasing)),
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .padding(

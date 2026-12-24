@@ -17,6 +17,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -147,6 +148,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -901,12 +903,18 @@ fun ReaderScreen(
                 .width(readerWidthDp)
                 .height(readerHeightDp)
         ) {
-        // 重排微提示（分屏拖拽时轻量指示）
-        if (state.isPaginating && !state.isLoading) {
+        // 重排微提示（分屏拖拽时轻量指示，带柔和淡入淡出）
+        val overlayAnimMs = LuminaMotion.durationMs(150, config)
+        AnimatedVisibility(
+            visible = state.isPaginating && !state.isLoading,
+            enter = fadeIn(if (overlayAnimMs <= 0) snap() else tween(overlayAnimMs, easing = LuminaMotion.StandardEasing)),
+            exit = fadeOut(if (overlayAnimMs <= 0) snap() else tween(overlayAnimMs, easing = LuminaMotion.StandardEasing)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 18.dp)
+        ) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 18.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(palette.surface.copy(alpha = 0.88f))
                     .padding(horizontal = 10.dp, vertical = 4.dp)
@@ -915,69 +923,89 @@ fun ReaderScreen(
             }
         }
 
-        // 划词浮动操作条（拖动手柄期间自动隐藏，松手即现，绝不挡手）
+        // 划词浮动操作条（拖动手柄期间自动隐藏，松手即现，完整缩放淡入淡出动效）
         val selection = state.selectionRange
-        if (selection != null && !state.showDictPopup && !isDraggingSelection) {
-            TextSelectionActionBar(
-                anchorXPx = state.selectionAnchorX,
-                anchorYPx = state.selectionAnchorY,
-                selectedText = selection.selectedText,
-                onCopy = {
-                    copyPlainText(context, "LuminaRead", selection.selectedText)
-                    onShowMessage("已复制选中文本")
-                    viewModel.clearSelection()
-                },
-                onHighlight = { hex ->
-                    viewModel.addHighlight(selection, hex)
-                    viewModel.clearSelection()
-                },
-                onWriteNote = { showNoteDialog = true },
-                onLookupDict = { viewModel.lookupSelectionInDict() },
-                onCreateQuoteCard = {
-                    quoteCardText = selection.selectedText
-                    viewModel.clearSelection()
-                },
-                onExpandSentence = { viewModel.expandSelectionToSentence() },
-                onExpandParagraph = { viewModel.expandSelectionToParagraph() },
-                onAskAi = {
-                    viewModel.setAiPendingQuote(selection)
-                    viewModel.clearSelection()
-                    viewModel.refreshAiContextEstimate()
-                    aiHasUnreadWhileMinimized = false
-                    if (aiPanelMode == AiPanelMode.CLOSED || aiPanelMode == AiPanelMode.MINIMIZED) {
-                        aiPanelMode = AiPanelMode.DOCKED_SPLIT
-                        aiLastOpenMode = AiPanelMode.DOCKED_SPLIT
-                    }
-                    showControls = false
-                },
-                onStartTtsFromHere = {
-                    startTtsFrom(selection.startOffset, null)
-                    viewModel.clearSelection()
-                    onShowMessage("已从选中位置开始听书")
-                },
-                onDismiss = { viewModel.clearSelection() }
-            )
+        var cachedSelectionForExit by remember { mutableStateOf(selection) }
+        if (selection != null) cachedSelectionForExit = selection
+        AnimatedVisibility(
+            visible = selection != null && !state.showDictPopup && !isDraggingSelection,
+            enter = scaleIn(LuminaMotion.transformSpring(config, dampingFluid = 0.78f, stiffness = 480f), initialScale = 0.92f) +
+                fadeIn(if (overlayAnimMs <= 0) snap() else tween(overlayAnimMs, easing = LuminaMotion.StandardEasing)),
+            exit = scaleOut(if (overlayAnimMs <= 0) snap() else tween(overlayAnimMs, easing = LuminaMotion.StandardEasing), targetScale = 0.94f) +
+                fadeOut(if (overlayAnimMs <= 0) snap() else tween(overlayAnimMs, easing = LuminaMotion.StandardEasing))
+        ) {
+            val activeSelection = selection ?: cachedSelectionForExit
+            if (activeSelection != null) {
+                TextSelectionActionBar(
+                    anchorXPx = state.selectionAnchorX,
+                    anchorYPx = state.selectionAnchorY,
+                    selectedText = activeSelection.selectedText,
+                    onCopy = {
+                        copyPlainText(context, "LuminaRead", activeSelection.selectedText)
+                        onShowMessage("已复制选中文本")
+                        viewModel.clearSelection()
+                    },
+                    onHighlight = { hex ->
+                        viewModel.addHighlight(activeSelection, hex)
+                        viewModel.clearSelection()
+                    },
+                    onWriteNote = { showNoteDialog = true },
+                    onLookupDict = { viewModel.lookupSelectionInDict() },
+                    onCreateQuoteCard = {
+                        quoteCardText = activeSelection.selectedText
+                        viewModel.clearSelection()
+                    },
+                    onExpandSentence = { viewModel.expandSelectionToSentence() },
+                    onExpandParagraph = { viewModel.expandSelectionToParagraph() },
+                    onAskAi = {
+                        viewModel.setAiPendingQuote(activeSelection)
+                        viewModel.clearSelection()
+                        viewModel.refreshAiContextEstimate()
+                        aiHasUnreadWhileMinimized = false
+                        if (aiPanelMode == AiPanelMode.CLOSED || aiPanelMode == AiPanelMode.MINIMIZED) {
+                            aiPanelMode = AiPanelMode.DOCKED_SPLIT
+                            aiLastOpenMode = AiPanelMode.DOCKED_SPLIT
+                        }
+                        showControls = false
+                    },
+                    onStartTtsFromHere = {
+                        startTtsFrom(activeSelection.startOffset, null)
+                        viewModel.clearSelection()
+                        onShowMessage("已从选中位置开始听书")
+                    },
+                    onDismiss = { viewModel.clearSelection() }
+                )
+            }
         }
 
-        // 离线中英双词典气泡卡片
-        if (state.showDictPopup && selection != null) {
-            DictPopupCard(
-                word = selection.selectedText,
-                anchorXPx = state.selectionAnchorX,
-                anchorYPx = state.selectionAnchorY,
-                isLoading = state.isLookingUpDict,
-                result = state.dictResult,
-                errorMessage = state.dictError,
-                onSaveAsNote = {
-                    viewModel.saveDictResultAsNote()
-                    viewModel.clearSelection()
-                },
-                onCopy = { text ->
-                    copyPlainText(context, "LuminaRead Dict", text)
-                    onShowMessage("已复制词典释义")
-                },
-                onDismiss = { viewModel.clearSelection() }
-            )
+        // 离线中英双词典气泡卡片（完整缩放淡入淡出动效）
+        AnimatedVisibility(
+            visible = state.showDictPopup && selection != null,
+            enter = scaleIn(LuminaMotion.transformSpring(config, dampingFluid = 0.78f, stiffness = 460f), initialScale = 0.92f) +
+                fadeIn(if (overlayAnimMs <= 0) snap() else tween(overlayAnimMs, easing = LuminaMotion.StandardEasing)),
+            exit = scaleOut(if (overlayAnimMs <= 0) snap() else tween(overlayAnimMs, easing = LuminaMotion.StandardEasing), targetScale = 0.94f) +
+                fadeOut(if (overlayAnimMs <= 0) snap() else tween(overlayAnimMs, easing = LuminaMotion.StandardEasing))
+        ) {
+            val activeSelection = selection ?: cachedSelectionForExit
+            if (activeSelection != null) {
+                DictPopupCard(
+                    word = activeSelection.selectedText,
+                    anchorXPx = state.selectionAnchorX,
+                    anchorYPx = state.selectionAnchorY,
+                    isLoading = state.isLookingUpDict,
+                    result = state.dictResult,
+                    errorMessage = state.dictError,
+                    onSaveAsNote = {
+                        viewModel.saveDictResultAsNote()
+                        viewModel.clearSelection()
+                    },
+                    onCopy = { text ->
+                        copyPlainText(context, "LuminaRead Dict", text)
+                        onShowMessage("已复制词典释义")
+                    },
+                    onDismiss = { viewModel.clearSelection() }
+                )
+            }
         }
         } // end reader overlays box
 
@@ -1570,18 +1598,27 @@ fun ReaderScreen(
             )
         }
 
-        // 双指捏合实时字号气泡 HUD
+        // 双指捏合实时字号气泡 HUD（平滑缩放淡入淡出）
+        var lastPinchHudSp by remember { mutableFloatStateOf(config.fontSizeSp) }
         pinchHudFontSizeSp?.let { fs ->
+            lastPinchHudSp = fs
             LaunchedEffect(fs) {
                 delay(900L)
                 if (pinchHudFontSizeSp == fs) pinchHudFontSizeSp = null
             }
-            GlassSurface(
-                tier = GlassTier.CHROME,
-                modifier = Modifier.align(Alignment.Center)
-            ) {
+        }
+        val hudAnimMs = LuminaMotion.durationMs(140, config)
+        AnimatedVisibility(
+            visible = pinchHudFontSizeSp != null,
+            enter = scaleIn(LuminaMotion.transformSpring(config, dampingFluid = 0.76f, stiffness = 480f), initialScale = 0.86f) +
+                fadeIn(if (hudAnimMs <= 0) snap() else tween(hudAnimMs, easing = LuminaMotion.StandardEasing)),
+            exit = scaleOut(if (hudAnimMs <= 0) snap() else tween(hudAnimMs, easing = LuminaMotion.StandardEasing), targetScale = 0.88f) +
+                fadeOut(if (hudAnimMs <= 0) snap() else tween(hudAnimMs, easing = LuminaMotion.StandardEasing)),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            GlassSurface(tier = GlassTier.CHROME) {
                 Text(
-                    text = "${String.format(Locale.US, "%.1f", fs)} sp",
+                    text = "${String.format(Locale.US, "%.1f", lastPinchHudSp)} sp",
                     style = MaterialTheme.typography.titleLarge,
                     color = palette.accent,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 14.dp)
@@ -1621,11 +1658,13 @@ fun ReaderScreen(
             }
         }
 
-        // 听书迷你控制胶囊（面板收起且正在播音时浮于角落）
+        // 听书迷你控制胶囊（面板收起且正在播音时浮于角落，缩放+淡入淡出）
         AnimatedVisibility(
             visible = (ttsState.isPlaying || ttsState.isSynthesizing) && !showTtsSheet && !showControls && !showSettingsPanel && !showDrawer && !isAiPanelVisible && !ttsPickSentenceMode,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = scaleIn(LuminaMotion.transformSpring(config, dampingFluid = 0.78f, stiffness = 460f), initialScale = 0.86f) +
+                fadeIn(if (hudAnimMs <= 0) snap() else tween(hudAnimMs, easing = LuminaMotion.StandardEasing)),
+            exit = scaleOut(if (hudAnimMs <= 0) snap() else tween(hudAnimMs, easing = LuminaMotion.StandardEasing), targetScale = 0.88f) +
+                fadeOut(if (hudAnimMs <= 0) snap() else tween(hudAnimMs, easing = LuminaMotion.StandardEasing)),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(end = 18.dp, bottom = safePadding.calculateBottomPadding() + 74.dp)
@@ -1691,26 +1730,25 @@ fun ReaderScreen(
             }
         }
 
-        // 三轨有声听书控制面板
-        if (showTtsSheet) {
-            TtsControlSheet(
-                config = config,
-                onUpdateGlobalConfig = { transform -> viewModel.updateGlobalConfig(transform) },
-                onStartOrTogglePlayback = startTtsPlayback,
-                onShowMessage = onShowMessage,
-                onDismiss = { showTtsSheet = false },
-                chapterTitle = state.currentChapterContent?.title.orEmpty(),
-                chapterPlainText = state.currentChapterContent?.plainText.orEmpty(),
-                currentPageCharOffset = state.currentCharOffset,
-                onStartFromOffset = { offset -> startTtsFrom(offset, null) },
-                onStartFromSentenceIndex = { idx -> startTtsFrom(0, idx) },
-                onEnterTapPickMode = {
-                    showTtsSheet = false
-                    showControls = false
-                    ttsPickSentenceMode = true
-                }
-            )
-        }
+        // 三轨有声听书控制面板（常驻双层动画容器，保证关闭/返回完整滑出退场）
+        TtsControlSheet(
+            visible = showTtsSheet,
+            config = config,
+            onUpdateGlobalConfig = { transform -> viewModel.updateGlobalConfig(transform) },
+            onStartOrTogglePlayback = startTtsPlayback,
+            onShowMessage = onShowMessage,
+            onDismiss = { showTtsSheet = false },
+            chapterTitle = state.currentChapterContent?.title.orEmpty(),
+            chapterPlainText = state.currentChapterContent?.plainText.orEmpty(),
+            currentPageCharOffset = state.currentCharOffset,
+            onStartFromOffset = { offset -> startTtsFrom(offset, null) },
+            onStartFromSentenceIndex = { idx -> startTtsFrom(0, idx) },
+            onEnterTapPickMode = {
+                showTtsSheet = false
+                showControls = false
+                ttsPickSentenceMode = true
+            }
+        )
 
         // 自适应无打断液态玻璃 AI 伴读分栏（丝滑滑入/滑出 + 悬浮气泡缩放动效）
         val safePanelMode = remember(aiPanelMode) {

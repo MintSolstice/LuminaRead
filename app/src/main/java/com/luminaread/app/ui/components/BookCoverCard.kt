@@ -46,6 +46,7 @@ import coil3.compose.AsyncImage
 import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
 import coil3.request.ImageRequest
+import coil3.request.allowRgb565
 import coil3.size.Precision
 import com.luminaread.app.ui.glass.LocalLuminaConfig
 import java.io.File
@@ -100,7 +101,9 @@ fun BookCoverView(
     elevation: Dp = 3.dp,
     badge: String? = null,
     progress: Float = 0f,
-    referer: String? = null
+    referer: String? = null,
+    decodeWidthPx: Int = 320,
+    decodeHeightPx: Int = 448
 ) {
     val context = LocalContext.current
     val config = LocalLuminaConfig.current
@@ -108,7 +111,7 @@ fun BookCoverView(
     val resolvedRemote = remember(coverPathOrUrl, referer) {
         com.luminaread.app.core.source.CoverUrlResolver.resolve(coverPathOrUrl, referer)
     }
-    val initialRemoteModel = remember(context, resolvedRemote) {
+    val initialRemoteModel = remember(context, resolvedRemote, decodeWidthPx, decodeHeightPx) {
         if (resolvedRemote != null) {
             val headersBuilder = NetworkHeaders.Builder()
                 .set("User-Agent", resolvedRemote.userAgent)
@@ -119,8 +122,9 @@ fun BookCoverView(
             resolvedRemote.extraHeaders.forEach { (k, v) -> headersBuilder.set(k, v) }
             ImageRequest.Builder(context)
                 .data(resolvedRemote.url)
-                .size(480, 686)
+                .size(decodeWidthPx, decodeHeightPx)
                 .precision(Precision.INEXACT)
+                .allowRgb565(true)
                 .httpHeaders(headersBuilder.build())
                 .build()
         } else {
@@ -160,8 +164,9 @@ fun BookCoverView(
                     }
                     val req = ImageRequest.Builder(context)
                         .data(file)
-                        .size(480, 686)
+                        .size(decodeWidthPx, decodeHeightPx)
                         .precision(Precision.INEXACT)
+                        .allowRgb565(true)
                         .memoryCacheKey(cacheKey)
                         .diskCacheKey(cacheKey)
                         .build()

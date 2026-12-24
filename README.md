@@ -119,6 +119,17 @@
 - **全链路封面自愈（番茄热榜 + 大书城 + 民间书源）**：
   - 新增 `CoverUrlResolver` 与 Coil 全局智能防盗链拦截器：自动将番茄易 403 的 `bytecdn.cn/novel-pic/` 与易过期签名的 `fqnovelpic.com/novel-pic/` 重写为永久免签名直出图床 `p6-novel.byteimg.com/origin/novel-pic/`；按大厂 CDN 宿主自动路由官方 Referer（防书架野源 Referer 跨站污染 403）；支持 Legado `,{headers}` 与 `//` 协议相对链接解析、403 自动剥离 Referer 重试、HTTPS 握手失败自动回退 HTTP，并补全晋江搜索/分类库与菠萝包热榜封面。
 
+### 15. 零闪烁书架拖拽、全软件二级动效补全与底层性能大瘦身（v2.3.0）
+- **书架拖拽换位零闪烁 & 全应用二级动效补齐**：
+  - 重构整理书架（宫格 + 列表）拖拽重排引擎：拖拽与松手落位期间动态禁用拖拽卡片自身的 `animateItem` placement 冲突，同一帧同步补偿位移彻底消灭换位闪跳；新增 72% 中心滞回区 + 48ms 防抖防边缘横跳，松手升级 120Hz 阻尼弹簧柔和落位。
+  - 全局 `LuminaAlertDialog` / `LuminaDialogCard` 内置统一 Apple 风格弹性缩放 + 淡入入场动效，一步覆盖全应用 30+ 二级功能弹窗；听书面板（`TtsControlSheet`）升级常驻双层滑入/滑出动画容器（收起自动注销音量监听）；补齐划词操作条、离线双词典气泡、双指捏合字号 HUD、窗口重排提示、书架整理顶栏/视图切换、宽屏书城右侧详情分栏与漫画压暗条全链路平滑进退场动效。
+- **真机体检驱动的省电、内存瘦身与稳定性修复**：
+  - 切后台/退阅读页立即停止 5 秒阅读计时轮询协程，彻底根治后台 `cached` 态偷跑 CPU；
+  - `PageTurnCanvas` 升级闭环 Bitmap 复用池（淘汰页立即回收，电量变化与前后缓存页解耦，切后台 `ON_STOP` 主动释放前后缓存页立省 ~40MB）；书架/列表封面按视口降采样 `320×448` + `RGB_565`（显存再减半）；Coil 内存设 48MB 安全天花板并接入 `onTrimMemory` 自动清理。
+  - 彻底封堵书源体检「验目录」未捕获详情页异常与阅读页换源弹窗 `LazyColumn` 重复 Key 两处潜伏闪退；`MainActivity.applySystemBars` 新增状态去重守卫，减轻菜单开合 350ms 窗口的 `QueueBuffer` 掉帧。
+- **底层引擎全面提速**：
+  - `TextPurifierAndFormatter` 新增预编译 `Regex` 缓存与内联正则静态常量化（净化提速 5~10x）；`LuminaDatabase` 注入 SQLite `cache_size` / `mmap_size` / `synchronous=NORMAL` / `temp_store=MEMORY` 调优并在「系统 → 存储与缓存」新增一键「整理库 (`VACUUM`)」按钮；跨章预排改为优先下一章且坐标缓存扩容至 5 章。
+
 ### 8. 5 套风格迥异内置字体 & 免 VPN 离线双语词典
 - 内置 5 套 SIL OFL 1.1 开源字体（随仓跟踪）：思源宋体、思源黑体、霞鹜文楷 Lite、寒蝉全圆体、霞鹜漫黑，另支持导入自定义 `.ttf` / `.otf`。
 - 支持按需导入本地离线 SQLite 英汉词典（`ECDICT`）与汉语词典（`HanziDict`），断网/无 VPN 秒查。

@@ -6,8 +6,10 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -908,6 +910,16 @@ fun LuminaAlertDialog(
     val config = LocalLuminaConfig.current
     val shape = RoundedCornerShape(glassCornerRadius(GlassTier.SHEET, config.cornerRadiusStyle).coerceAtMost(24.dp))
     val borderColor = if (palette.isDark) Color.White.copy(alpha = 0.18f) else palette.divider.copy(alpha = 0.78f)
+    val animateEnter = !config.eInkFastMode && config.motionStyle != com.luminaread.app.data.prefs.MotionStyle.OFF
+    val enterScale = remember { Animatable(if (animateEnter) 0.93f else 1f) }
+    val enterAlpha = remember { Animatable(if (animateEnter) 0f else 1f) }
+
+    LaunchedEffect(Unit) {
+        if (animateEnter) {
+            launch { enterScale.animateTo(1f, LuminaMotion.transformSpring(config, dampingFluid = 0.78f, stiffness = 460f)) }
+            launch { enterAlpha.animateTo(1f, LuminaMotion.alphaSpec(LuminaMotion.QUICK_MS, config)) }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismissRequest,
@@ -920,7 +932,14 @@ fun LuminaAlertDialog(
         titleContentColor = palette.textPrimary,
         textContentColor = palette.textSecondary,
         tonalElevation = 0.dp,
-        modifier = modifier.border(0.75.dp, borderColor, shape)
+        modifier = modifier
+            .graphicsLayer {
+                val s = enterScale.value
+                scaleX = s
+                scaleY = s
+                alpha = enterAlpha.value
+            }
+            .border(0.75.dp, borderColor, shape)
     )
 }
 
@@ -933,9 +952,24 @@ fun LuminaDialogCard(
     val config = LocalLuminaConfig.current
     val shape = RoundedCornerShape(glassCornerRadius(GlassTier.SHEET, config.cornerRadiusStyle).coerceAtMost(24.dp))
     val borderColor = if (palette.isDark) Color.White.copy(alpha = 0.18f) else palette.divider.copy(alpha = 0.80f)
+    val animateEnter = !config.eInkFastMode && config.motionStyle != com.luminaread.app.data.prefs.MotionStyle.OFF
+    val enterScale = remember { Animatable(if (animateEnter) 0.93f else 1f) }
+    val enterAlpha = remember { Animatable(if (animateEnter) 0f else 1f) }
+
+    LaunchedEffect(Unit) {
+        if (animateEnter) {
+            launch { enterScale.animateTo(1f, LuminaMotion.transformSpring(config, dampingFluid = 0.78f, stiffness = 460f)) }
+            launch { enterAlpha.animateTo(1f, LuminaMotion.alphaSpec(LuminaMotion.QUICK_MS, config)) }
+        }
+    }
 
     Surface(
-        modifier = modifier,
+        modifier = modifier.graphicsLayer {
+            val s = enterScale.value
+            scaleX = s
+            scaleY = s
+            alpha = enterAlpha.value
+        },
         shape = shape,
         color = palette.surface.copy(alpha = if (palette.isDark) 0.97f else 0.99f),
         tonalElevation = 0.dp,

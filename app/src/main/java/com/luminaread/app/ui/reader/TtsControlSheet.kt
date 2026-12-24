@@ -93,6 +93,7 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TtsControlSheet(
+    visible: Boolean = true,
     config: ReaderConfig,
     onUpdateGlobalConfig: ((ReaderConfig) -> ReaderConfig) -> Unit,
     onStartOrTogglePlayback: () -> Unit,
@@ -116,8 +117,10 @@ fun TtsControlSheet(
     var mediaVolume by remember {
         mutableStateOf(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC))
     }
-    // 监听外部物理音量键实时同步媒体音量滑条
-    androidx.compose.runtime.DisposableEffect(context) {
+    // 仅面板可见时监听外部物理音量键实时同步媒体音量滑条，面板收起后零后台监听开销
+    androidx.compose.runtime.DisposableEffect(context, visible) {
+        if (!visible) return@DisposableEffect onDispose {}
+        mediaVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
         val receiver = object : android.content.BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: android.content.Intent?) {
                 if (intent?.action == "android.media.VOLUME_CHANGED_ACTION") {
@@ -642,64 +645,110 @@ fun TtsControlSheet(
     }
 
     val sheetDragY = remember { Animatable(0f) }
+    LaunchedEffect(visible) {
+        if (visible) sheetDragY.snapTo(0f)
+    }
+    val sheetFadeMs = com.luminaread.app.ui.glass.LuminaMotion.durationMs(
+        com.luminaread.app.ui.glass.LuminaMotion.QUICK_MS,
+        config
+    )
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.22f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss
+    // 双层动画：遮罩淡入淡出 + 听书面板右侧（宽屏）/底部（手机）弹簧滑入与完整退场滑出
+    Box(modifier = Modifier.fillMaxSize()) {
+        androidx.compose.animation.AnimatedVisibility(
+            visible = visible,
+            enter = androidx.compose.animation.fadeIn(
+                if (sheetFadeMs <= 0) androidx.compose.animation.core.snap()
+                else androidx.compose.animation.core.tween(sheetFadeMs, easing = com.luminaread.app.ui.glass.LuminaMotion.StandardEasing)
             ),
-        contentAlignment = if (layout.isExpanded) Alignment.CenterEnd else Alignment.BottomCenter
-    ) {
-        GlassSurface(
-            tier = GlassTier.SHEET,
-            shape = if (layout.isExpanded) {
-                RoundedCornerShape(topStart = 26.dp, bottomStart = 26.dp)
+            exit = androidx.compose.animation.fadeOut(
+                if (sheetFadeMs <= 0) androidx.compose.animation.core.snap()
+                else androidx.compose.animation.core.tween(sheetFadeMs, easing = com.luminaread.app.ui.glass.LuminaMotion.StandardEasing)
+            )
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.22f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss
+                    )
+            )
+        }
+
+        androidx.compose.animation.AnimatedVisibility(
+            visible = visible,
+            enter = if (layout.isExpanded) {
+                androidx.compose.animation.slideInHorizontally(
+                    com.luminaread.app.ui.glass.LuminaMotion.intOffsetSpring(config)
+                ) { it }
             } else {
-                RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+                androidx.compose.animation.slideInVertically(
+                    com.luminaread.app.ui.glass.LuminaMotion.intOffsetSpring(config)
+                ) { it }
             },
-            modifier = (if (layout.isExpanded) {
-                Modifier
-                    .width(380.dp)
-                    .fillMaxHeight()
+            exit = if (layout.isExpanded) {
+                androidx.compose.animation.slideOutHorizontally(
+                    if (sheetFadeMs <= 0) androidx.compose.animation.core.snap()
+                    else androidx.compose.animation.core.tween(sheetFadeMs, easing = com.luminaread.app.ui.glass.LuminaMotion.StandardEasing)
+                ) { it }
             } else {
-                Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 560.dp)
-                    .fillMaxHeight(0.78f)
-                    .offset { IntOffset(0, sheetDragY.value.coerceAtLeast(0f).roundToInt()) }
-                    .pointerInput(Unit) {
-                        detectVerticalDragGestures(
-                            onDragCancel = {
-                                scope.launch {
-                                    sheetDragY.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 420f))
-                                }
-                            },
-                            onDragEnd = {
-                                if (sheetDragY.value > 180f) {
-                                    onDismiss()
-                                } else {
+                androidx.compose.animation.slideOutVertically(
+                    if (sheetFadeMs <= 0) androidx.compose.animation.core.snap()
+                    else androidx.compose.animation.core.tween(sheetFadeMs, easing = com.luminaread.app.ui.glass.LuminaMotion.StandardEasing)
+                ) { it }
+            },
+            modifier = Modifier.align(if (layout.isExpanded) Alignment.CenterEnd else Alignment.BottomCenter)
+        ) {
+            GlassSurface(
+                tier = GlassTier.SHEET,
+                shape = if (layout.isExpanded) {
+                    RoundedCornerShape(topStart = 26.dp, bottomStart = 26.dp)
+                } else {
+                    RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+                },
+                modifier = (if (layout.isExpanded) {
+                    Modifier
+                        .width(380.dp)
+                        .fillMaxHeight()
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 560.dp)
+                        .fillMaxHeight(0.78f)
+                        .offset { IntOffset(0, sheetDragY.value.coerceAtLeast(0f).roundToInt()) }
+                        .pointerInput(Unit) {
+                            detectVerticalDragGestures(
+                                onDragCancel = {
                                     scope.launch {
                                         sheetDragY.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 420f))
                                     }
+                                },
+                                onDragEnd = {
+                                    if (sheetDragY.value > 180f) {
+                                        onDismiss()
+                                    } else {
+                                        scope.launch {
+                                            sheetDragY.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 420f))
+                                        }
+                                    }
+                                },
+                                onVerticalDrag = { _, dragAmount ->
+                                    val next = (sheetDragY.value + dragAmount).coerceAtLeast(0f)
+                                    scope.launch { sheetDragY.snapTo(next) }
                                 }
-                            },
-                            onVerticalDrag = { _, dragAmount ->
-                                val next = (sheetDragY.value + dragAmount).coerceAtLeast(0f)
-                                scope.launch { sheetDragY.snapTo(next) }
-                            }
-                        )
-                    }
-            }).clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {}
-            )
-        ) {
-            panelBody()
+                            )
+                        }
+                }).clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+            ) {
+                panelBody()
+            }
         }
     }
 

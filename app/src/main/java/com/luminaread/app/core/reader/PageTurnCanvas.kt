@@ -27,6 +27,9 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.luminaread.app.core.model.PageModel
 import com.luminaread.app.core.model.TextSelectionRange
 import com.luminaread.app.data.prefs.PageTurnEffect
@@ -299,7 +302,6 @@ fun PageTurnCanvas(
         spec.config.showProgress,
         spec.config.showChapterTitle,
         highlights,
-        batteryPercent,
         totalPagesInChapter,
         bookTitle
     ) {
@@ -317,17 +319,50 @@ fun PageTurnCanvas(
         h = 31 * h + spec.config.showProgress.hashCode()
         h = 31 * h + spec.config.showChapterTitle.hashCode()
         h = 31 * h + highlights.hashCode()
-        h = 31 * h + (batteryPercent ?: -1)
         h = 31 * h + totalPagesInChapter
         h = 31 * h + bookTitle.hashCode()
         h
     }
 
-    // 选区走独立轻量叠层绘制（零 16MB 位图重绘），仅 ttsHighlightRange 变化时刷新底图
-    val styleHash = remember(neighborStyleHash, ttsHighlightRange) {
+    // 选区走独立轻量叠层绘制（零 16MB 位图重绘）；电量变化仅刷新当前页，绝不连带重绘前后缓存页
+    val styleHash = remember(neighborStyleHash, batteryPercent, ttsHighlightRange) {
         var h = neighborStyleHash
+        h = 31 * h + (batteryPercent ?: -1)
         h = 31 * h + (ttsHighlightRange?.hashCode() ?: 0)
         h
+    }
+
+    fun recycleOrPool(old: Bitmap?, expectedW: Int, expectedH: Int) {
+        if (old == null || old.isRecycled) return
+        if (old === currBmp || old === prevBmp || old === nextBmp || old === transitionPrevBmp || old === spareBmp) return
+        if (old.width == expectedW && old.height == expectedH && (spareBmp == null || spareBmp?.isRecycled == true)) {
+            spareBmp = old
+        } else {
+            old.recycle()
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                // 切后台时主动释放非当前页整屏位图（保留 currBmp 保障回前台 0ms 秒显，立省 ~40MB 常驻内存）
+                val toFree = linkedSetOf<Bitmap>()
+                prevBmp?.takeIf { it !== currBmp }?.let(toFree::add)
+                nextBmp?.takeIf { it !== currBmp }?.let(toFree::add)
+                spareBmp?.takeIf { it !== currBmp }?.let(toFree::add)
+                prevBmp = null
+                nextBmp = null
+                spareBmp = null
+                prevKey = null
+                nextKey = null
+                toFree.forEach { if (!it.isRecycled) it.recycle() }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     // 单协程串行后台渲染：优先 currBmp 立即上屏刷新，再异步预渲染 prevBmp / nextBmp（零并发竞争）
@@ -402,11 +437,16 @@ fun PageTurnCanvas(
                 scope.launch {
                     crossfadeAlpha.snapTo(0f)
                     crossfadeAlpha.animateTo(1f, tween(durationMillis = 150, easing = FastOutSlowInEasing))
+                    val doneSnap = transitionPrevBmp
                     transitionPrevBmp = null
+                    recycleOrPool(doneSnap, spec.widthPx, spec.heightPx)
                 }
             } else {
                 currBmp = renderedCurr
                 currKey = wantedCurrKey
+                if (existingCurr !== renderedCurr) {
+                    recycleOrPool(existingCurr, spec.widthPx, spec.heightPx)
+                }
                 bmpRenderVersion++
             }
         }
@@ -443,10 +483,16 @@ fun PageTurnCanvas(
                 ensureActive()
                 prevBmp = renderedPrev
                 prevKey = wantedPrevKey
+                if (existingPrev !== renderedPrev) {
+                    recycleOrPool(existingPrev, spec.widthPx, spec.heightPx)
+                }
                 bmpRenderVersion++
             }
         } else {
+            val stalePrev = prevBmp
+            prevBmp = null
             prevKey = null
+            recycleOrPool(stalePrev, spec.widthPx, spec.heightPx)
         }
 
         // 3. 下一页异步预渲染
@@ -475,10 +521,16 @@ fun PageTurnCanvas(
                 ensureActive()
                 nextBmp = renderedNext
                 nextKey = wantedNextKey
+                if (existingNext !== renderedNext) {
+                    recycleOrPool(existingNext, spec.widthPx, spec.heightPx)
+                }
                 bmpRenderVersion++
             }
         } else {
+            val staleNext = nextBmp
+            nextBmp = null
             nextKey = null
+            recycleOrPool(staleNext, spec.widthPx, spec.heightPx)
         }
     }
 
