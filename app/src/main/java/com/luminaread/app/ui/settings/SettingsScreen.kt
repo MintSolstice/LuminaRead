@@ -583,7 +583,7 @@ private fun SettingsCategoryPane(
                         PaperTextureType.NEWSPRINT -> "新闻纸"
                         PaperTextureType.LINEN -> "亚麻"
                     }
-                    collapsibleGroupHeader(
+                    settingsAccordionGroup(
                         groupKey = "appearance_theme",
                         title = "视觉主题",
                         summary = "$themeName · $accentName · $paperLabel",
@@ -592,9 +592,8 @@ private fun SettingsCategoryPane(
                         first = true,
                         canInteract = canInteract,
                         onToggle = { expAppearanceTheme = !expAppearanceTheme }
-                    )
-                    if (expAppearanceTheme) {
-                        appearanceItems(
+                    ) {
+                        AppearanceSectionContent(
                             config = config,
                             previewConfig = glassPreviewConfig,
                             isCompact = isCompact,
@@ -619,7 +618,7 @@ private fun SettingsCategoryPane(
                             "$modeLabel · ${if (config.glassLensEnabled) "透镜开" else "透镜关"} · ${if (config.ambientGlowEnabled) "光晕开" else "光晕关"}"
                         }
                     }
-                    collapsibleGroupHeader(
+                    settingsAccordionGroup(
                         groupKey = "appearance_glass",
                         title = "液态玻璃",
                         summary = glassSummary,
@@ -627,12 +626,9 @@ private fun SettingsCategoryPane(
                         expanded = expAppearanceGlass,
                         canInteract = canInteract,
                         onToggle = { expAppearanceGlass = !expAppearanceGlass }
-                    )
-                    if (expAppearanceGlass) {
-                        item(key = "glass_preview_inline", contentType = "glass_preview") {
-                            GlassRefractionPreviewCard(config = glassPreviewConfig)
-                        }
-                        liquidGlassItems(
+                    ) {
+                        GlassRefractionPreviewCard(config = glassPreviewConfig)
+                        LiquidGlassSectionContent(
                             config = config,
                             canInteract = canInteract,
                             onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
@@ -650,7 +646,7 @@ private fun SettingsCategoryPane(
                         ShelfDensity.COMFORTABLE -> "舒适书架"
                         ShelfDensity.SPACIOUS -> "宽松书架"
                     }
-                    collapsibleGroupHeader(
+                    settingsAccordionGroup(
                         groupKey = "appearance_motion_shelf",
                         title = "动效与书架",
                         summary = "$motionLabel ${String.format(Locale.US, "%.1fx", config.motionSpeedScale)} · $densityLabel · ${if (config.showHeroBanner) "横条开" else "横条关"}",
@@ -658,9 +654,8 @@ private fun SettingsCategoryPane(
                         expanded = expAppearanceMotion,
                         canInteract = canInteract,
                         onToggle = { expAppearanceMotion = !expAppearanceMotion }
-                    )
-                    if (expAppearanceMotion) {
-                        motionAndShelfItems(
+                    ) {
+                        MotionAndShelfSectionContent(
                             config = config,
                             canInteract = canInteract,
                             onUpdateGlobal = onUpdateGlobal
@@ -676,7 +671,7 @@ private fun SettingsCategoryPane(
                         PageTurnEffect.FADE -> "淡入翻页"
                         PageTurnEffect.NONE -> "瞬切"
                     }
-                    collapsibleGroupHeader(
+                    settingsAccordionGroup(
                         groupKey = "reading_typo",
                         title = "小说排版与字体",
                         summary = "${String.format(Locale.US, "%.0f", config.fontSizeSp)}sp · ${String.format(Locale.US, "%.1f", config.lineHeightMultiplier)}x · $turnLabel",
@@ -685,9 +680,8 @@ private fun SettingsCategoryPane(
                         first = true,
                         canInteract = canInteract,
                         onToggle = { expReadingTypo = !expReadingTypo }
-                    )
-                    if (expReadingTypo) {
-                        typographyItems(
+                    ) {
+                        TypographySectionContent(
                             context = context,
                             config = config,
                             customFonts = customFonts,
@@ -698,7 +692,7 @@ private fun SettingsCategoryPane(
                         )
                     }
 
-                    collapsibleGroupHeader(
+                    settingsAccordionGroup(
                         groupKey = "reading_purify",
                         title = "净化、分段与 9 宫格手势",
                         summary = "${config.textLayoutPreset.label} · ${if (config.textPurifyEnabled) "净化开" else "净化关"} · ${if (config.useCustomTapGrid) "自定义热区" else "默认热区"}",
@@ -706,9 +700,8 @@ private fun SettingsCategoryPane(
                         expanded = expReadingPurify,
                         canInteract = canInteract,
                         onToggle = { expReadingPurify = !expReadingPurify }
-                    )
-                    if (expReadingPurify) {
-                        purifyAndGestureItems(
+                    ) {
+                        PurifyAndGestureSectionContent(
                             config = config,
                             canInteract = canInteract,
                             onUpdateGlobal = onUpdateGlobal
@@ -726,7 +719,7 @@ private fun SettingsCategoryPane(
                         StatusBarMode.ALWAYS_HIDE -> "全屏沉浸"
                         StatusBarMode.ALWAYS_SHOW -> "始终显示"
                     }
-                    collapsibleGroupHeader(
+                    settingsAccordionGroup(
                         groupKey = "reading_control",
                         title = "操控与屏幕",
                         summary = "$tapLabel · ${if (config.volumeKeyTurnPage) "音量翻页开" else "触控翻页"} · $statusLabel",
@@ -734,9 +727,8 @@ private fun SettingsCategoryPane(
                         expanded = expReadingControl,
                         canInteract = canInteract,
                         onToggle = { expReadingControl = !expReadingControl }
-                    )
-                    if (expReadingControl) {
-                        readingInteractionItems(
+                    ) {
+                        ReadingInteractionSectionContent(
                             config = config,
                             canInteract = canInteract,
                             onUpdateGlobal = onUpdateGlobal
@@ -748,7 +740,7 @@ private fun SettingsCategoryPane(
                         "PAGED_RTL" -> "日漫右→左"
                         else -> "条漫模式"
                     }
-                    collapsibleGroupHeader(
+                    settingsAccordionGroup(
                         groupKey = "reading_comic",
                         title = "漫画阅读",
                         summary = "$comicModeLabel · ${if (config.comicDoublePageOnTablet) "平板双页开" else "单页"}",
@@ -756,9 +748,8 @@ private fun SettingsCategoryPane(
                         expanded = expReadingComic,
                         canInteract = canInteract,
                         onToggle = { expReadingComic = !expReadingComic }
-                    )
-                    if (expReadingComic) {
-                        comicSettingsItems(
+                    ) {
+                        ComicSettingsSectionContent(
                             config = config,
                             canInteract = canInteract,
                             onUpdateGlobal = onUpdateGlobal
@@ -772,7 +763,7 @@ private fun SettingsCategoryPane(
                         TtsEngineType.SYSTEM_LOCAL -> "系统本地引擎"
                         TtsEngineType.CUSTOM_HTTP -> "外置自定义接口（${customTtsProfiles.size} 项）"
                     }
-                    collapsibleGroupHeader(
+                    settingsAccordionGroup(
                         groupKey = "tts_engine_group",
                         title = "朗读引擎与音色",
                         summary = ttsEngineSummary,
@@ -781,9 +772,8 @@ private fun SettingsCategoryPane(
                         first = true,
                         canInteract = canInteract,
                         onToggle = { expTtsEngine = !expTtsEngine }
-                    )
-                    if (expTtsEngine) {
-                        ttsSettingsItems(
+                    ) {
+                        TtsSettingsSectionContent(
                             config = config,
                             ttsManager = ttsManager,
                             systemEngines = systemEngines,
@@ -813,7 +803,7 @@ private fun SettingsCategoryPane(
                         )
                     }
 
-                    collapsibleGroupHeader(
+                    settingsAccordionGroup(
                         groupKey = "tts_params_group",
                         title = "播报参数与交互",
                         summary = "语速 ${String.format(Locale.US, "%.2fx", config.ttsSpeechRate)} · 音调 ${String.format(Locale.US, "%.2fx", config.ttsPitch)} · ${if (config.ttsTapToJumpEnabled) "点字跳读开" else "点字跳读关"}",
@@ -821,9 +811,8 @@ private fun SettingsCategoryPane(
                         expanded = expTtsParams,
                         canInteract = canInteract,
                         onToggle = { expTtsParams = !expTtsParams }
-                    )
-                    if (expTtsParams) {
-                        ttsPlaybackParamsItems(
+                    ) {
+                        TtsPlaybackParamsSectionContent(
                             config = config,
                             canInteract = canInteract,
                             onApplyConfig = applyTtsConfig
@@ -838,7 +827,7 @@ private fun SettingsCategoryPane(
                         if (activeAiProfile != null) append(" · ${activeAiProfile.name}")
                         else append(" · 尚未配置模型")
                     }
-                    collapsibleGroupHeader(
+                    settingsAccordionGroup(
                         groupKey = "ai_identity_model",
                         title = "伴读形象与模型",
                         summary = aiModelSummary,
@@ -847,9 +836,8 @@ private fun SettingsCategoryPane(
                         first = true,
                         canInteract = canInteract,
                         onToggle = { expAiIdentity = !expAiIdentity }
-                    )
-                    if (expAiIdentity) {
-                        aiCompanionSettingsItems(
+                    ) {
+                        AiCompanionSettingsContent(
                             config = config,
                             profiles = aiProfiles,
                             canInteract = canInteract,
@@ -894,7 +882,7 @@ private fun SettingsCategoryPane(
                     }
 
                     val personaLabel = AiProfileCodec.parsePersona(config.aiPersona).label
-                    collapsibleGroupHeader(
+                    settingsAccordionGroup(
                         groupKey = "ai_persona_token",
                         title = "人设口吻与省 Token 策略",
                         summary = "$personaLabel · ${if (config.aiLocalRecallEnabled) "本地回忆开" else "本地回忆关"} · ${config.aiMaxHistoryTurns} 轮上下文",
@@ -902,9 +890,8 @@ private fun SettingsCategoryPane(
                         expanded = expAiPersona,
                         canInteract = canInteract,
                         onToggle = { expAiPersona = !expAiPersona }
-                    )
-                    if (expAiPersona) {
-                        aiCompanionSettingsItems(
+                    ) {
+                        AiCompanionSettingsContent(
                             config = config,
                             profiles = aiProfiles,
                             canInteract = canInteract,
@@ -923,7 +910,7 @@ private fun SettingsCategoryPane(
 
                 SettingsCategory.SYSTEM -> {
                     val storageSummary = "书库 ${formatBytes(booksBytes)} · 缓存 ${formatBytes(cacheBytes)} · v${BuildConfig.VERSION_NAME}"
-                    collapsibleGroupHeader(
+                    settingsAccordionGroup(
                         groupKey = "sys_storage_about",
                         title = "存储与版本更新",
                         summary = storageSummary,
@@ -932,9 +919,8 @@ private fun SettingsCategoryPane(
                         first = true,
                         canInteract = canInteract,
                         onToggle = { expSystemStorage = !expSystemStorage }
-                    )
-                    if (expSystemStorage) {
-                        systemStorageAndAboutItems(
+                    ) {
+                        SystemStorageAndAboutSectionContent(
                             booksBytes = booksBytes,
                             legacyVoiceBytes = legacyVoiceBytes,
                             cacheBytes = cacheBytes,
@@ -963,7 +949,7 @@ private fun SettingsCategoryPane(
                         com.luminaread.app.core.sync.SyncProviderType.WEBDAV.name -> if (config.webDavUrl.isNotBlank()) "WebDAV 已配置" else "WebDAV 未配置"
                         else -> "本地备份 / 未启用"
                     }
-                    collapsibleGroupHeader(
+                    settingsAccordionGroup(
                         groupKey = "sys_cloud_sync",
                         title = "云同步与备份",
                         summary = syncProviderLabel,
@@ -971,9 +957,8 @@ private fun SettingsCategoryPane(
                         expanded = expSystemSync,
                         canInteract = canInteract,
                         onToggle = { expSystemSync = !expSystemSync }
-                    )
-                    if (expSystemSync) {
-                        cloudSyncSettingsItems(
+                    ) {
+                        CloudSyncSettingsContent(
                             config = config,
                             canInteract = canInteract,
                             onUpdateGlobal = onUpdateGlobal,
@@ -981,7 +966,7 @@ private fun SettingsCategoryPane(
                         )
                     }
 
-                    collapsibleGroupHeader(
+                    settingsAccordionGroup(
                         groupKey = "sys_dict_logs",
                         title = "离线词典与导入诊断",
                         summary = "${if (dictReady) "双词典已就绪" else "按需解压"} · ${importEntries.size}/20 条导入日志",
@@ -989,9 +974,8 @@ private fun SettingsCategoryPane(
                         expanded = expSystemDict,
                         canInteract = canInteract,
                         onToggle = { expSystemDict = !expSystemDict }
-                    )
-                    if (expSystemDict) {
-                        systemDictAndLogsItems(
+                    ) {
+                        SystemDictAndLogsSectionContent(
                             dictReady = dictReady,
                             testQuery = testQuery,
                             isTestingDict = isTestingDict,
@@ -1322,7 +1306,8 @@ private fun GlassRefractionPreviewCard(
 
 // ==================== 1. 主题外观 ====================
 
-private fun LazyListScope.appearanceItems(
+@Composable
+private fun AppearanceSectionContent(
     config: ReaderConfig,
     previewConfig: ReaderConfig,
     isCompact: Boolean,
@@ -1331,7 +1316,7 @@ private fun LazyListScope.appearanceItems(
     onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit,
     onPickWallpaper: () -> Unit
 ) {
-    item(key = "app_theme_accent", contentType = "section_card") {
+    run {
         val palette = LocalReaderPalette.current
         val themeName = if (config.themeId == ReaderThemes.CUSTOM_THEME_ID) "自定义" else ReaderThemes.byId(config.themeId).name
         val accentName = when {
@@ -1548,7 +1533,7 @@ private fun LazyListScope.appearanceItems(
         }
     }
 
-    item(key = "app_paper_wallpaper", contentType = "section_card") {
+    run {
         val palette = LocalReaderPalette.current
         val paperLabel = when (config.paperTexture) {
             PaperTextureType.NONE -> "无纹"
@@ -1687,7 +1672,7 @@ private fun LazyListScope.appearanceItems(
         }
     }
 
-    item(key = "app_custom_hex", contentType = "collapsible_card") {
+    run {
         val palette = LocalReaderPalette.current
         val isCustom = config.themeId == ReaderThemes.CUSTOM_THEME_ID || config.customAccentColorHex != null
         CollapsibleSettingsCard(
@@ -1782,13 +1767,14 @@ private fun LazyListScope.appearanceItems(
 
 // ==================== 2. 液态玻璃 ====================
 
-private fun LazyListScope.liquidGlassItems(
+@Composable
+private fun LiquidGlassSectionContent(
     config: ReaderConfig,
     canInteract: () -> Boolean,
     onPreviewChange: ((ReaderConfig) -> ReaderConfig) -> Unit,
     onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit
 ) {
-    item(key = "glass_material", contentType = "section_card") {
+    run {
         val palette = LocalReaderPalette.current
         // 方案 A：合二为一的四档玻璃材质（每个状态 100% 唯一映射，杜绝上下两行打架与错亮）
         val activeGlassStyle = remember(config.glassMode, config.glassOpacity) {
@@ -1950,7 +1936,7 @@ private fun LazyListScope.liquidGlassItems(
         }
     }
 
-    item(key = "eink_fast_mode", contentType = "section_card") {
+    run {
         val palette = LocalReaderPalette.current
         SettingsSectionCard(
             title = "极速无动画 / 墨水屏模式",
@@ -1993,7 +1979,8 @@ private fun LazyListScope.liquidGlassItems(
 
 // ==================== 3. 阅读排版 ====================
 
-private fun LazyListScope.typographyItems(
+@Composable
+private fun TypographySectionContent(
     context: android.content.Context,
     config: ReaderConfig,
     customFonts: List<CustomFontEntry>,
@@ -2002,7 +1989,7 @@ private fun LazyListScope.typographyItems(
     onImportFontClick: () -> Unit,
     onRemoveFont: (CustomFontEntry) -> Unit
 ) {
-    item(key = "typo_layout", contentType = "section_card") {
+    run {
         val turnLabel = when (config.pageTurnEffect) {
             PageTurnEffect.CURL -> "仿真"
             PageTurnEffect.COVER -> "覆盖"
@@ -2072,7 +2059,7 @@ private fun LazyListScope.typographyItems(
         }
     }
 
-    item(key = "typo_fonts", contentType = "collapsible_card") {
+    run {
         val palette = LocalReaderPalette.current
         val fonts = remember(customFonts) { FontCatalog.allFonts(context, customFonts) }
         val activeFontName = fonts.firstOrNull { it.id == config.fontId }?.displayName ?: "系统衬线"
@@ -2138,7 +2125,7 @@ private fun LazyListScope.typographyItems(
         }
     }
 
-    item(key = "typo_convert_auto", contentType = "section_card") {
+    run {
         val palette = LocalReaderPalette.current
         val convertLabel = when (config.chineseConvertMode) {
             ChineseConvertMode.NONE -> "原样"
@@ -2175,12 +2162,13 @@ private fun LazyListScope.typographyItems(
     }
 }
 
-private fun LazyListScope.purifyAndGestureItems(
+@Composable
+private fun PurifyAndGestureSectionContent(
     config: ReaderConfig,
     canInteract: () -> Boolean,
     onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit
 ) {
-    item(key = "typo_purify_and_smart_format", contentType = "section_card") {
+    run {
         val palette = LocalReaderPalette.current
         var showReplaceRulesDialog by remember { mutableStateOf(false) }
         var showTapGridDialog by remember { mutableStateOf(false) }
@@ -2255,7 +2243,8 @@ private fun LazyListScope.purifyAndGestureItems(
 
 // ==================== 4. 有声听书（完整摊开） ====================
 
-private fun LazyListScope.ttsSettingsItems(
+@Composable
+private fun TtsSettingsSectionContent(
     config: ReaderConfig,
     ttsManager: TtsPlaybackManager,
     systemEngines: List<SystemTtsEngineInfo>,
@@ -2272,7 +2261,7 @@ private fun LazyListScope.ttsSettingsItems(
     onOpenImportDialog: () -> Unit,
     onShowMessage: (String) -> Unit
 ) {
-    item(key = "tts_engine", contentType = "section_card") {
+    run {
         val engineLabel = when (config.ttsEngineType) {
             TtsEngineType.EDGE_NEURAL -> buildString {
                 append("免费微软神经")
@@ -2294,7 +2283,7 @@ private fun LazyListScope.ttsSettingsItems(
         }
     }
 
-    item(key = "tts_voice_model", contentType = "section_card") {
+    run {
         val sectionTitle = when (config.ttsEngineType) {
             TtsEngineType.EDGE_NEURAL -> "云端音色与剧场"
             TtsEngineType.SYSTEM_LOCAL -> "系统引擎与语音"
@@ -2358,12 +2347,13 @@ private fun LazyListScope.ttsSettingsItems(
 
 }
 
-private fun LazyListScope.ttsPlaybackParamsItems(
+@Composable
+private fun TtsPlaybackParamsSectionContent(
     config: ReaderConfig,
     canInteract: () -> Boolean,
     onApplyConfig: (ReaderConfig) -> Unit
 ) {
-    item(key = "tts_params", contentType = "section_card") {
+    run {
         val palette = LocalReaderPalette.current
         SettingsSectionCard(
             title = "播报参数与交互",
@@ -2385,12 +2375,13 @@ private fun LazyListScope.ttsPlaybackParamsItems(
 
 // ==================== 动效与书架（归属外观） ====================
 
-private fun LazyListScope.motionAndShelfItems(
+@Composable
+private fun MotionAndShelfSectionContent(
     config: ReaderConfig,
     canInteract: () -> Boolean,
     onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit
 ) {
-    item(key = "inter_motion", contentType = "section_card") {
+    run {
         val motionLabel = when (config.motionStyle) {
             MotionStyle.OFF -> "关闭"
             MotionStyle.STANDARD -> "标准"
@@ -2432,7 +2423,7 @@ private fun LazyListScope.motionAndShelfItems(
         }
     }
 
-    item(key = "inter_shelf", contentType = "section_card") {
+    run {
         val densityLabel = when (config.shelfDensity) {
             ShelfDensity.COMPACT -> "紧凑"
             ShelfDensity.COMFORTABLE -> "均衡"
@@ -2463,12 +2454,13 @@ private fun LazyListScope.motionAndShelfItems(
 
 // ==================== 操控与屏幕（归属阅读） ====================
 
-private fun LazyListScope.readingInteractionItems(
+@Composable
+private fun ReadingInteractionSectionContent(
     config: ReaderConfig,
     canInteract: () -> Boolean,
     onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit
 ) {
-    item(key = "inter_reading", contentType = "section_card") {
+    run {
         val palette = LocalReaderPalette.current
         val tapLabel = when (config.tapZoneScheme) {
             TapZoneScheme.STANDARD_THREE_COL -> "标准"
@@ -2526,12 +2518,13 @@ private fun LazyListScope.readingInteractionItems(
 
 // ==================== 漫画默认偏好 ====================
 
-private fun LazyListScope.comicSettingsItems(
+@Composable
+private fun ComicSettingsSectionContent(
     config: ReaderConfig,
     canInteract: () -> Boolean,
     onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit
 ) {
-    item(key = "comic_defaults", contentType = "section_card") {
+    run {
         val mode = config.comicReadingMode
         val modeLabel = when (mode) {
             "RTL" -> "日漫右→左"
@@ -2572,7 +2565,8 @@ private fun LazyListScope.comicSettingsItems(
 
 // ==================== 6. 词典系统 ====================
 
-private fun LazyListScope.systemDictAndLogsItems(
+@Composable
+private fun SystemDictAndLogsSectionContent(
     dictReady: Boolean,
     testQuery: String,
     isTestingDict: Boolean,
@@ -2584,7 +2578,7 @@ private fun LazyListScope.systemDictAndLogsItems(
     onRunDictTest: () -> Unit,
     onClearLogs: () -> Unit
 ) {
-    item(key = "sys_dict", contentType = "collapsible_card") {
+    run {
         val palette = LocalReaderPalette.current
         CollapsibleSettingsCard(
             title = "离线双词典",
@@ -2648,7 +2642,7 @@ private fun LazyListScope.systemDictAndLogsItems(
         }
     }
 
-    item(key = "sys_logs", contentType = "collapsible_card") {
+    run {
         val palette = LocalReaderPalette.current
         CollapsibleSettingsCard(
             title = "导入诊断日志",
@@ -2673,7 +2667,8 @@ private fun LazyListScope.systemDictAndLogsItems(
     }
 }
 
-private fun LazyListScope.systemStorageAndAboutItems(
+@Composable
+private fun SystemStorageAndAboutSectionContent(
     booksBytes: Long,
     legacyVoiceBytes: Long,
     cacheBytes: Long,
@@ -2683,7 +2678,7 @@ private fun LazyListScope.systemStorageAndAboutItems(
     onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit,
     onShowMessage: (String) -> Unit
 ) {
-    item(key = "sys_storage", contentType = "section_card") {
+    run {
         val palette = LocalReaderPalette.current
         val summary = if (legacyVoiceBytes > 0L) {
             "书库 ${formatBytes(booksBytes)} · 缓存 ${formatBytes(cacheBytes)} · 旧语音残留 ${formatBytes(legacyVoiceBytes)}"
@@ -2757,7 +2752,7 @@ private fun LazyListScope.systemStorageAndAboutItems(
         }
     }
 
-    item(key = "sys_about", contentType = "compact_card") {
+    run {
         val context = LocalContext.current
         val palette = LocalReaderPalette.current
         val scope = rememberCoroutineScope()
@@ -2933,12 +2928,13 @@ private fun LazyListScope.systemStorageAndAboutItems(
 // ==================== 可复用防误触组件 ====================
 
 /**
- * 可收纳/展开的大类毛玻璃折叠头：
- * - 独立位于 LazyColumn item 层级，与下属卡片并列（零嵌套 GlassSurface）；
- * - 收起时下属卡片不挂载（0 Compose 布局 + 0 离屏模糊采样），同时展示实时状态摘要；
- * - 120Hz 弹性阻尼旋转箭头，全大类支持一键展开或收纳。
+ * 丝滑高度伸缩大类折叠单元（v2.2.0）：
+ * - 每个大类作为单一稳定 LazyColumn item 存在，外层零绘制开销 Column 包裹「独立毛玻璃折叠头 + LuminaAnimatedExpand」；
+ * - 严格零嵌套 GlassSurface，收起后退出动画完毕即自动销毁子项；
+ * - 展开/收起全程 120Hz 连续高度伸缩，底部大类顺滑跟移彻底消除“闪现跳屏”；
+ * - 箭头旋转与按压缩放均在 graphicsLayer 渲染阶段直读（0 重组）。
  */
-private fun LazyListScope.collapsibleGroupHeader(
+private fun LazyListScope.settingsAccordionGroup(
     groupKey: String,
     title: String,
     summary: String,
@@ -2946,14 +2942,15 @@ private fun LazyListScope.collapsibleGroupHeader(
     expanded: Boolean,
     first: Boolean = false,
     canInteract: () -> Boolean,
-    onToggle: () -> Unit
+    onToggle: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit
 ) {
-    item(key = "grp_acc_$groupKey", contentType = "group_accordion_header") {
+    item(key = "grp_acc_$groupKey", contentType = "group_accordion") {
         val palette = LocalReaderPalette.current
         val config = LocalLuminaConfig.current
-        val chevronRotation by animateFloatAsState(
+        val chevronRotationState = animateFloatAsState(
             targetValue = if (expanded) 180f else 0f,
-            animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.74f, stiffnessBase = 440f),
+            animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.78f, stiffnessBase = 440f),
             label = "grp_chevron_$groupKey"
         )
         val badgeBg by animateColorAsState(
@@ -2969,16 +2966,16 @@ private fun LazyListScope.collapsibleGroupHeader(
             label = "grp_badge_$groupKey"
         )
 
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = if (first) 2.dp else 8.dp)
+                .padding(top = if (first) 2.dp else 6.dp)
         ) {
             GlassSurface(tier = GlassTier.CARD, modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .luminaPressable(pressedScale = 0.988f) {
+                        .luminaPressable(pressedScale = 0.985f) {
                             if (canInteract()) onToggle()
                         }
                         .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -3034,9 +3031,19 @@ private fun LazyListScope.collapsibleGroupHeader(
                         tint = if (expanded) palette.accent else palette.textSecondary,
                         modifier = Modifier
                             .size(20.dp)
-                            .graphicsLayer { rotationZ = chevronRotation }
+                            .graphicsLayer { rotationZ = chevronRotationState.value }
                     )
                 }
+            }
+
+            LuminaAnimatedExpand(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    content = content
+                )
             }
         }
     }
@@ -3141,9 +3148,9 @@ private fun CollapsibleSettingsCard(
     val palette = LocalReaderPalette.current
     val config = LocalLuminaConfig.current
     var expanded by rememberSaveable(title) { mutableStateOf(defaultExpanded) }
-    val chevronRotation by animateFloatAsState(
+    val chevronRotationState = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.74f, stiffnessBase = 420f),
+        animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.78f, stiffnessBase = 420f),
         label = "settings_chevron"
     )
 
@@ -3184,7 +3191,7 @@ private fun CollapsibleSettingsCard(
                     tint = palette.textSecondary,
                     modifier = Modifier
                         .size(20.dp)
-                        .graphicsLayer { rotationZ = chevronRotation }
+                        .graphicsLayer { rotationZ = chevronRotationState.value }
                 )
             }
 

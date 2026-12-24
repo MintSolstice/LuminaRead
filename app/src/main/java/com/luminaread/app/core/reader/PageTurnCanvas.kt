@@ -979,6 +979,7 @@ fun PageTurnCanvas(
                 isForward = isForward,
                 touchY = touchY,
                 paperColor = spec.backgroundColor,
+                paperTexture = spec.config.paperTexture,
                 isDualColumn = currentPage.isDualColumn,
                 density = spec.density
             )

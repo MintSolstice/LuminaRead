@@ -717,8 +717,10 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * 主动协商同分辨率下最高屏幕刷新率（120Hz / 144Hz），
-     * 防止 HyperOS / LTPO 机型在阅读器静态帧与翻页起始阶段被锁在 60Hz。
+     * 稳健协商高刷新率（上限 120Hz）：
+     * - 绝不强锁排他性 `preferredDisplayModeId` 申请 144Hz，避免 HyperOS 3.0 对非白名单应用
+     *   产生 VSync 排斥回退 60Hz（`failed to waitNextVsync`）导致动效跳频卡顿；
+     * - 仅设置柔和的 `preferredRefreshRate`（挑选同分辨率下 <= 121Hz 的最高档，如 120Hz / 90Hz）。
      */
     private fun applyPreferredHighRefreshRate(enableHighRefresh: Boolean) {
         lastHighRefreshEnabled = enableHighRefresh
@@ -740,19 +742,21 @@ class MainActivity : ComponentActivity() {
             } ?: return
 
             val activeMode = activeDisplay.mode ?: return
-            val bestMode = activeDisplay.supportedModes
-                .filter {
-                    it.physicalWidth == activeMode.physicalWidth &&
-                        it.physicalHeight == activeMode.physicalHeight
-                }
+            val sameResModes = activeDisplay.supportedModes.filter {
+                it.physicalWidth == activeMode.physicalWidth &&
+                    it.physicalHeight == activeMode.physicalHeight
+            }
+            // 优先匹配 <= 121Hz 的最高高刷档（兼容 120Hz/90Hz 屏并规避 144Hz ROM 策略冲突）
+            val targetRate = sameResModes
+                .filter { it.refreshRate <= 121f }
                 .maxByOrNull { it.refreshRate }
-                ?: activeMode
+                ?.refreshRate
+                ?: sameResModes.minByOrNull { it.refreshRate }?.refreshRate
+                ?: activeMode.refreshRate
 
-            if (lp.preferredDisplayModeId != bestMode.modeId ||
-                lp.preferredRefreshRate != bestMode.refreshRate
-            ) {
-                lp.preferredDisplayModeId = bestMode.modeId
-                lp.preferredRefreshRate = bestMode.refreshRate
+            if (lp.preferredDisplayModeId != 0 || kotlin.math.abs(lp.preferredRefreshRate - targetRate) > 0.5f) {
+                lp.preferredDisplayModeId = 0
+                lp.preferredRefreshRate = targetRate
                 window.attributes = lp
             }
         }
@@ -860,6 +864,12 @@ private fun MainAdaptiveGlassShell(
 ) {
     val palette = LocalReaderPalette.current
     val config = LocalLuminaConfig.current
+    val useAgslBackdrop = !config.eInkFastMode &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        config.glassMode == com.luminaread.app.data.prefs.GlassMode.LIQUID_BLUR
+    val useHazeFallback = !config.eInkFastMode &&
+        !useAgslBackdrop &&
+        config.glassMode == com.luminaread.app.data.prefs.GlassMode.LIQUID_BLUR
     val hazeState = rememberHazeState()
     val bgBackdrop = rememberLayerBackdrop()
     val mainBackdrop = rememberLayerBackdrop()
@@ -868,24 +878,28 @@ private fun MainAdaptiveGlassShell(
     Scaffold(
         containerColor = Color.Transparent
     ) { _ ->
-        // 双层无环 DAG Backdrop：严格拆分为内容采样容器 + 悬浮导航栏两个兄弟分支，彻底杜绝 RenderNode 自引用递归崩溃！
+        // 单轨互斥离屏捕获：API 33+ 仅挂载 AGSL Backdrop（绝不双开 Haze 浪费全屏显存）；纯纸面/墨水屏 0 离屏层
         Box(modifier = Modifier.fillMaxSize()) {
             // (a) 内容采样容器（bgBackdrop 纯背景叶节点 + 页面内容节点，内容绝不可访问 mainBackdrop / hazeState）
+            val contentCaptureMod = when {
+                useAgslBackdrop -> Modifier.layerBackdrop(mainBackdrop)
+                useHazeFallback -> Modifier.hazeSource(state = hazeState)
+                else -> Modifier
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .layerBackdrop(mainBackdrop)
-                    .hazeSource(state = hazeState)
+                    .then(contentCaptureMod)
             ) {
                 LuminaBackdrop(
                     config = config,
                     modifier = Modifier
                         .fillMaxSize()
-                        .layerBackdrop(bgBackdrop)
+                        .then(if (useAgslBackdrop) Modifier.layerBackdrop(bgBackdrop) else Modifier)
                 )
 
                 CompositionLocalProvider(
-                    LocalLuminaBackdrop provides bgBackdrop,
+                    LocalLuminaBackdrop provides if (useAgslBackdrop) bgBackdrop else null,
                     LocalLuminaHazeState provides null
                 ) {
                     Box(
@@ -903,8 +917,8 @@ private fun MainAdaptiveGlassShell(
 
             // (b) 悬浮导航栏兄弟节点（专享 mainBackdrop / hazeState 折射下方滚动内容）
             CompositionLocalProvider(
-                LocalLuminaBackdrop provides mainBackdrop,
-                LocalLuminaHazeState provides hazeState
+                LocalLuminaBackdrop provides if (useAgslBackdrop) mainBackdrop else null,
+                LocalLuminaHazeState provides if (useHazeFallback) hazeState else null
             ) {
                 if (isCompact) {
                     val bottomNavInset = 6.dp

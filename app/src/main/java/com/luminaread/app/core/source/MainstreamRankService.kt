@@ -503,12 +503,13 @@ class MainstreamRankService(
         private fun normalizeCoverUrl(raw: String?): String? {
             val trimmed = raw?.trim().orEmpty()
             if (trimmed.isEmpty()) return null
-            return when {
+            val withScheme = when {
                 trimmed.startsWith("//") -> "https:$trimmed"
                 trimmed.startsWith("http://") -> "https://${trimmed.removePrefix("http://")}"
                 trimmed.startsWith("https://") -> trimmed
-                else -> null
+                else -> return null
             }
+            return CoverUrlResolver.rewriteByteDanceNovelCover(withScheme)
         }
 
         internal fun parseQidianMobileHtml(html: String): List<MainstreamRankBook> {
@@ -1036,12 +1037,16 @@ class MainstreamRankService(
                 val link = li.selectFirst("a[href*=/Novel/]") ?: continue
                 val title = link.text().trim()
                 if (title.isBlank() || !seen.add(title)) continue
+                val img = li.selectFirst("img")
+                val rawImg = img?.attr("data-original")?.takeIf { it.isNotBlank() }
+                    ?: img?.attr("data-src")?.takeIf { it.isNotBlank() }
+                    ?: img?.attr("src")?.takeIf { it.isNotBlank() && !it.contains("default", ignoreCase = true) }
                 out.add(
                     MainstreamRankBook(
                         rank = out.size + 1,
                         title = title,
                         author = "",
-                        coverUrl = null,
+                        coverUrl = normalizeCoverUrl(rawImg),
                         intro = null,
                         category = "轻小说",
                         badge = null,

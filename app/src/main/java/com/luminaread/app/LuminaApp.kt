@@ -97,11 +97,55 @@ class LuminaApp : Application(), SingletonImageLoader.Factory {
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {
-        // 派生图片专用客户端：取消 14s 总时长硬杀，避免高清彩漫大图加载到一半断流
+        // 派生图片专用客户端：
+        // 1. 取消 14s 总时长硬杀，避免高清彩漫大图加载断流；
+        // 2. 全局封面智能防盗链拦截器：自动补全移动端浏览器 UA/Accept、重写番茄 403/过期签名图床、
+        //    自动匹配大厂 CDN 官方 Referer，并在 403/401 时自动无 Referer 重试、HTTPS 握手失败回退 HTTP。
         val imageHttpClient = container.okHttpClient.newBuilder()
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .callTimeout(0, TimeUnit.SECONDS)
+            .addInterceptor { chain ->
+                val orig = chain.request()
+                val rawUrl = orig.url.toString()
+                val rewrittenUrl = com.luminaread.app.core.source.CoverUrlResolver.rewriteByteDanceNovelCover(rawUrl)
+                val officialRef = com.luminaread.app.core.source.CoverUrlResolver.inferOfficialReferer(rewrittenUrl)
+
+                val reqBuilder = orig.newBuilder().url(rewrittenUrl)
+                if (orig.header("User-Agent").isNullOrBlank()) {
+                    reqBuilder.header("User-Agent", com.luminaread.app.core.source.CoverUrlResolver.DEFAULT_MOBILE_UA)
+                }
+                if (orig.header("Accept").isNullOrBlank()) {
+                    reqBuilder.header("Accept", com.luminaread.app.core.source.CoverUrlResolver.DEFAULT_IMAGE_ACCEPT)
+                }
+                if (officialRef != null) {
+                    // 大厂 CDN 强制使用对应官方 Referer，防止书架野源 Referer 误伤 403
+                    reqBuilder.header("Referer", officialRef)
+                } else if (orig.header("Referer").isNullOrBlank()) {
+                    reqBuilder.header("Referer", "${orig.url.scheme}://${orig.url.host}/")
+                }
+
+                val firstReq = reqBuilder.build()
+                val firstResp = try {
+                    chain.proceed(firstReq)
+                } catch (sslErr: javax.net.ssl.SSLException) {
+                    if (rewrittenUrl.startsWith("https://")) {
+                        val httpFallback = firstReq.newBuilder()
+                            .url("http://${rewrittenUrl.removePrefix("https://")}")
+                            .build()
+                        return@addInterceptor chain.proceed(httpFallback)
+                    }
+                    throw sslErr
+                }
+
+                // 若因防盗链策略返回 403/401，剥离 Referer 自动重试一次（兼容禁止外链 Referer 的图床）
+                if ((firstResp.code == 403 || firstResp.code == 401) && firstReq.header("Referer") != null) {
+                    firstResp.close()
+                    val noRefReq = firstReq.newBuilder().removeHeader("Referer").build()
+                    return@addInterceptor chain.proceed(noRefReq)
+                }
+                firstResp
+            }
             .build()
         return ImageLoader.Builder(context)
             .memoryCache {

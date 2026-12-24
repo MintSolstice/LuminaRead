@@ -623,7 +623,8 @@ fun AiProfileEditorDialog(
  * Settings Category #7: AI 伴读（专属形象与昵称 / BYOK 多方案配置 / 人设切换 / 省 Token 上下文策略）。
  */
 @OptIn(ExperimentalLayoutApi::class)
-fun LazyListScope.aiCompanionSettingsItems(
+@Composable
+fun AiCompanionSettingsContent(
     config: ReaderConfig,
     profiles: List<AiProviderProfile>,
     canInteract: () -> Boolean,
@@ -638,7 +639,6 @@ fun LazyListScope.aiCompanionSettingsItems(
     includePersonaAndToken: Boolean = true
 ) {
     if (includeIdentityAndModel) {
-    item(key = "ai_persona_identity_card") {
         val palette = LocalReaderPalette.current
         var nameDraft by remember(config.aiCompanionName) { mutableStateOf(config.aiCompanionName) }
         val avatarFile = remember(config.aiCompanionAvatarPath) {
@@ -749,10 +749,7 @@ fun LazyListScope.aiCompanionSettingsItems(
                 }
             }
         }
-    }
 
-    item(key = "ai_profiles_card") {
-        val palette = LocalReaderPalette.current
         val activeProfile = AiProfileCodec.resolveActiveProfile(profiles, config.aiActiveProfileId)
 
         GlassSurface(tier = GlassTier.CARD, modifier = Modifier.fillMaxWidth()) {
@@ -894,10 +891,8 @@ fun LazyListScope.aiCompanionSettingsItems(
             }
         }
     }
-    }
 
     if (includePersonaAndToken) {
-    item(key = "ai_persona_card") {
         val palette = LocalReaderPalette.current
         val currentPersona = AiProfileCodec.parsePersona(config.aiPersona)
 
@@ -978,10 +973,7 @@ fun LazyListScope.aiCompanionSettingsItems(
                 }
             }
         }
-    }
 
-    item(key = "ai_token_strategy_card") {
-        val palette = LocalReaderPalette.current
         val currentScope = AiProfileCodec.parseContextScope(config.aiDefaultContextScope)
 
         GlassSurface(tier = GlassTier.CARD, modifier = Modifier.fillMaxWidth()) {
@@ -1088,7 +1080,6 @@ fun LazyListScope.aiCompanionSettingsItems(
                 )
             }
         }
-    }
     }
 }
 

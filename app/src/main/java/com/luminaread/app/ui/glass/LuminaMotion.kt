@@ -156,19 +156,29 @@ fun LuminaAnimatedExpand(
     content: @Composable AnimatedVisibilityScope.() -> Unit
 ) {
     val config = LocalLuminaConfig.current
-    val fadeInMs = LuminaMotion.durationMs(LuminaMotion.QUICK_MS, config)
-    val fadeOutMs = LuminaMotion.durationMs(LuminaMotion.GLASS_IN_MS, config)
+    val expandMs = LuminaMotion.durationMs(240, config)
+    val collapseMs = LuminaMotion.durationMs(210, config)
+    val fadeInMs = LuminaMotion.durationMs(170, config)
+    val fadeOutMs = LuminaMotion.durationMs(130, config)
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
         enter = expandVertically(
-            animationSpec = LuminaMotion.intSizeSpring(config),
+            animationSpec = if (expandMs <= 0) {
+                snap()
+            } else {
+                LuminaMotion.spatialSpring(config, dampingFluid = 0.88f, stiffnessBase = 420f)
+            },
             expandFrom = Alignment.Top
-        ) + fadeIn(animationSpec = tween(durationMillis = fadeInMs, easing = LuminaMotion.StandardEasing)),
+        ) + fadeIn(animationSpec = if (fadeInMs <= 0) snap() else tween(durationMillis = fadeInMs, easing = LuminaMotion.StandardEasing)),
         exit = shrinkVertically(
-            animationSpec = LuminaMotion.intSizeSpring(config),
+            animationSpec = if (collapseMs <= 0) {
+                snap()
+            } else {
+                tween(durationMillis = collapseMs, easing = LuminaMotion.StandardEasing)
+            },
             shrinkTowards = Alignment.Top
-        ) + fadeOut(animationSpec = tween(durationMillis = fadeOutMs, easing = LuminaMotion.StandardEasing)),
+        ) + fadeOut(animationSpec = if (fadeOutMs <= 0) snap() else tween(durationMillis = fadeOutMs, easing = LuminaMotion.StandardEasing)),
         content = content
     )
 }
@@ -223,20 +233,22 @@ fun Modifier.luminaPressable(
     } else {
         1f
     }
-    val scale by animateFloatAsState(
+    // 保持 State<Float> 在 graphicsLayer 渲染阶段直读：点击动效全程 0 重组，120Hz 极度丝滑
+    val scaleState = animateFloatAsState(
         targetValue = targetScale,
         animationSpec = if (isPressed) {
-            LuminaMotion.tweenSpec(LuminaMotion.PRESS_MS, config)
+            LuminaMotion.tweenSpec(65, config)
         } else {
-            LuminaMotion.transformSpring(config, dampingFluid = 0.74f, stiffness = Spring.StiffnessMedium)
+            LuminaMotion.transformSpring(config, dampingFluid = 0.76f, stiffness = 460f)
         },
         label = "lumina_press_scale"
     )
 
     this
         .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
+            val s = scaleState.value
+            scaleX = s
+            scaleY = s
         }
         .clickable(
             enabled = enabled,
@@ -271,20 +283,21 @@ fun Modifier.luminaCombinedPressable(
     } else {
         1f
     }
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = targetScale,
         animationSpec = if (isPressed) {
-            LuminaMotion.tweenSpec(LuminaMotion.PRESS_MS, config)
+            LuminaMotion.tweenSpec(65, config)
         } else {
-            LuminaMotion.transformSpring(config, dampingFluid = 0.74f, stiffness = Spring.StiffnessMedium)
+            LuminaMotion.transformSpring(config, dampingFluid = 0.76f, stiffness = 460f)
         },
         label = "lumina_combined_press_scale"
     )
 
     this
         .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
+            val s = scaleState.value
+            scaleX = s
+            scaleY = s
         }
         .combinedClickable(
             enabled = enabled,
@@ -306,7 +319,7 @@ fun Modifier.luminaCombinedPressable(
 }
 
 /**
- * 首显错落上浮入场（仅 8dp + fadeIn，透明度绝不使用回弹弹簧）。
+ * 首显错落上浮入场（仅 8dp + fadeIn，透明度绝不使用回弹弹簧；全程 graphicsLayer 0 重组）。
  */
 fun Modifier.staggeredEntrance(
     index: Int,
@@ -328,20 +341,20 @@ fun Modifier.staggeredEntrance(
         visible = true
     }
 
-    val alpha by animateFloatAsState(
+    val alphaState = animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
         animationSpec = LuminaMotion.alphaSpec(LuminaMotion.STANDARD_MS, config),
         label = "lumina_stagger_alpha"
     )
     val risePx = with(density) { riseDp.toPx() }
-    val offsetY by animateFloatAsState(
+    val offsetYState = animateFloatAsState(
         targetValue = if (visible) 0f else risePx,
-        animationSpec = LuminaMotion.transformSpring(config, dampingFluid = 0.78f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = LuminaMotion.transformSpring(config, dampingFluid = 0.80f, stiffness = Spring.StiffnessMediumLow),
         label = "lumina_stagger_rise"
     )
 
     this.graphicsLayer {
-        this.alpha = alpha
-        translationY = offsetY
+        alpha = alphaState.value
+        translationY = offsetYState.value
     }
 }

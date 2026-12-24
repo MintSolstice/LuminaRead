@@ -601,11 +601,33 @@ fun ReaderScreen(
         }
     }
 
+    // 仅在阅读器上方实际弹出玻璃浮层时才按需开启单轨离屏捕获；
+    // 纯沉浸翻书期间 0 离屏层、GPU 100% 直出全屏 Canvas，彻底根治 120Hz 掉帧与显存/功耗飙升！
+    val hasVisibleGlassOverlay = showControls ||
+        showSettingsPanel ||
+        showDrawer ||
+        showTtsSheet ||
+        showBrightnessBar ||
+        state.selectionRange != null ||
+        state.showDictPopup ||
+        aiPanelMode != AiPanelMode.CLOSED ||
+        ttsState.isPlaying ||
+        ttsState.isSynthesizing ||
+        pinchHudFontSizeSp != null
+    val enableAgslReaderBackdrop = hasVisibleGlassOverlay &&
+        !config.eInkFastMode &&
+        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+        config.glassMode == com.luminaread.app.data.prefs.GlassMode.LIQUID_BLUR
+    val enableHazeReaderFallback = hasVisibleGlassOverlay &&
+        !config.eInkFastMode &&
+        !enableAgslReaderBackdrop &&
+        config.glassMode == com.luminaread.app.data.prefs.GlassMode.LIQUID_BLUR
+
     val readerHazeState = rememberHazeState()
     val readerBackdrop = rememberLayerBackdrop()
     CompositionLocalProvider(
-        LocalLuminaBackdrop provides readerBackdrop,
-        LocalLuminaHazeState provides readerHazeState
+        LocalLuminaBackdrop provides if (enableAgslReaderBackdrop) readerBackdrop else null,
+        LocalLuminaHazeState provides if (enableHazeReaderFallback) readerHazeState else null
     ) {
     BoxWithConstraints(
         modifier = Modifier
@@ -663,12 +685,16 @@ fun ReaderScreen(
             )
         }
 
-        // 阅读正文主画布（外层全屏作为 AGSL layerBackdrop 与 Haze 取样源；内层按分屏尺寸真实重排）
+        // 阅读正文主画布（纯看书期 0 离屏捕获层直出 120Hz；弹出菜单/面板时按需单轨开启 AGSL 或 Haze）
+        val readerCaptureModifier = when {
+            enableAgslReaderBackdrop -> Modifier.layerBackdrop(readerBackdrop)
+            enableHazeReaderFallback -> Modifier.hazeSource(state = readerHazeState)
+            else -> Modifier
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .layerBackdrop(readerBackdrop)
-                .hazeSource(state = readerHazeState)
+                .then(readerCaptureModifier)
         ) {
         Box(
             modifier = Modifier

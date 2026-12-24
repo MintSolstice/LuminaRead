@@ -78,6 +78,30 @@ import java.util.Locale
  * 设置页「云同步」分类（百度网盘一键 OAuth2 登录 / WebDAV / 7 项独立开关 / 本地 .zip 备份）。
  * 严格遵守 Backdrop DAG：仅卡片外层为 GlassSurface，内部控件使用纯 Box。
  */
+@Composable
+fun CloudSyncSettingsContent(
+    config: ReaderConfig,
+    canInteract: () -> Boolean,
+    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit,
+    onShowMessage: (String) -> Unit
+) {
+    CloudProviderConfigCard(
+        config = config,
+        canInteract = canInteract,
+        onUpdateGlobal = onUpdateGlobal,
+        onShowMessage = onShowMessage
+    )
+    SyncItemsToggleCard(
+        config = config,
+        canInteract = canInteract,
+        onUpdateGlobal = onUpdateGlobal
+    )
+    LocalBackupCard(
+        canInteract = canInteract,
+        onShowMessage = onShowMessage
+    )
+}
+
 fun LazyListScope.cloudSyncSettingsItems(
     config: ReaderConfig,
     canInteract: () -> Boolean,

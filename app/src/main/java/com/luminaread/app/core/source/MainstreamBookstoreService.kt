@@ -1074,7 +1074,9 @@ class MainstreamBookstoreService(
                 val status = tds[3].text().trim().takeIf { it.isNotBlank() }
                 val words = tds[4].text().trim().takeIf { it.isNotBlank() }?.let { if (it.endsWith("字")) it else "${it}字" }
                 val badge = listOfNotNull(status, words).joinToString(" · ").takeIf { it.isNotBlank() }
-                out.add(MainstreamRankBook(startRank + out.size, title, author, null, null, cat, badge, MALL_JJWXC, "晋江文学", 0))
+                val novelId = Regex("""novelid=(\d+)""").find(titleLink.attr("href"))?.groupValues?.getOrNull(1)
+                val coverUrl = novelId?.let { "https://s9-static.jjwxc.net/novelimage.php?novelid=$it" }
+                out.add(MainstreamRankBook(startRank + out.size, title, author, coverUrl, null, cat, badge, MALL_JJWXC, "晋江文学", 0))
             }
             return BookstorePageResult(out, page, hasMore = out.size >= 25)
         }
@@ -1082,13 +1084,14 @@ class MainstreamBookstoreService(
         private fun normalizeUrl(raw: String?, basePrefix: String? = null): String? {
             val s = raw?.trim().orEmpty()
             if (s.isEmpty()) return null
-            return when {
+            val resolved = when {
                 s.startsWith("//") -> "https:$s"
                 s.startsWith("http://") -> "https://${s.removePrefix("http://")}"
                 s.startsWith("https://") -> s
                 s.startsWith("/") && !basePrefix.isNullOrBlank() -> "${basePrefix.trimEnd('/')}$s"
-                else -> null
+                else -> return null
             }
+            return CoverUrlResolver.rewriteByteDanceNovelCover(resolved)
         }
 
         private fun stripHtmlTags(raw: String): String =
@@ -1356,12 +1359,14 @@ class MainstreamBookstoreService(
                 if (title.isBlank() || !seen.add(title)) continue
                 val author = li.selectFirst("a[href*=/wapauthor/]")?.text()?.trim().orEmpty()
                 val badge = li.selectFirst("label.drama_label")?.text()?.trim()?.takeIf { it.isNotBlank() }
+                val novelId = Regex("""/book2/(\d+)""").find(titleLink.attr("href"))?.groupValues?.getOrNull(1)
+                val coverUrl = novelId?.let { "https://s9-static.jjwxc.net/novelimage.php?novelid=$it" }
                 out.add(
                     MainstreamRankBook(
                         rank = out.size + 1,
                         title = title,
                         author = author,
-                        coverUrl = null,
+                        coverUrl = coverUrl,
                         intro = null,
                         category = "晋江",
                         badge = badge,

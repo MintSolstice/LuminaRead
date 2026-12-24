@@ -105,31 +105,30 @@ fun BookCoverView(
     val context = LocalContext.current
     val config = LocalLuminaConfig.current
     val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
-    val initialRemoteModel = remember(context, coverPathOrUrl, referer) {
-        if (!coverPathOrUrl.isNullOrBlank() &&
-            (coverPathOrUrl.startsWith("http://") || coverPathOrUrl.startsWith("https://"))
-        ) {
-            val builder = ImageRequest.Builder(context)
-                .data(coverPathOrUrl)
+    val resolvedRemote = remember(coverPathOrUrl, referer) {
+        com.luminaread.app.core.source.CoverUrlResolver.resolve(coverPathOrUrl, referer)
+    }
+    val initialRemoteModel = remember(context, resolvedRemote) {
+        if (resolvedRemote != null) {
+            val headersBuilder = NetworkHeaders.Builder()
+                .set("User-Agent", resolvedRemote.userAgent)
+                .set("Accept", com.luminaread.app.core.source.CoverUrlResolver.DEFAULT_IMAGE_ACCEPT)
+            if (!resolvedRemote.referer.isNullOrBlank()) {
+                headersBuilder.set("Referer", resolvedRemote.referer)
+            }
+            resolvedRemote.extraHeaders.forEach { (k, v) -> headersBuilder.set(k, v) }
+            ImageRequest.Builder(context)
+                .data(resolvedRemote.url)
                 .size(480, 686)
                 .precision(Precision.INEXACT)
-            if (!referer.isNullOrBlank()) {
-                val headers = NetworkHeaders.Builder()
-                    .set("Referer", referer)
-                    .set("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Mobile Safari/537.36")
-                    .build()
-                builder.httpHeaders(headers)
-            }
-            builder.build()
+                .httpHeaders(headersBuilder.build())
+                .build()
         } else {
             null
         }
     }
-    val initialLocalCached = remember(coverPathOrUrl) {
-        if (!coverPathOrUrl.isNullOrBlank() &&
-            !coverPathOrUrl.startsWith("http://") &&
-            !coverPathOrUrl.startsWith("https://")
-        ) {
+    val initialLocalCached = remember(coverPathOrUrl, resolvedRemote) {
+        if (!coverPathOrUrl.isNullOrBlank() && resolvedRemote == null) {
             localCoverStateCache[coverPathOrUrl]
         } else {
             null
@@ -142,7 +141,7 @@ fun BookCoverView(
     ) {
         if (coverPathOrUrl.isNullOrBlank()) {
             value = CoverModelState()
-        } else if (coverPathOrUrl.startsWith("http://") || coverPathOrUrl.startsWith("https://")) {
+        } else if (resolvedRemote != null) {
             value = CoverModelState(model = initialRemoteModel, isLowResLocal = false)
         } else if (initialLocalCached != null) {
             value = initialLocalCached
