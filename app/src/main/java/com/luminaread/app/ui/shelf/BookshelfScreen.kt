@@ -1237,7 +1237,7 @@ fun BookshelfScreen(
                             Text("强制重新下载（覆盖旧缓存）", style = MaterialTheme.typography.bodySmall, color = palette.textPrimary)
                             Text("若之前抓取不全或换源后需刷新请开启", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
                         }
-                        Switch(checked = forceOverwrite, onCheckedChange = { forceOverwrite = it })
+                        com.luminaread.app.ui.components.LuminaSwitch(checked = forceOverwrite, onCheckedChange = { forceOverwrite = it })
                     }
                     com.luminaread.app.core.source.OfflineCacheScope.entries.forEach { sc ->
                         val label = if (isComic && sc == com.luminaread.app.core.source.OfflineCacheScope.NEXT_50) {

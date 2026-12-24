@@ -2237,13 +2237,9 @@ private fun SourceManageCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Switch(
+                com.luminaread.app.ui.components.LuminaSwitch(
                     checked = src.enabled,
-                    onCheckedChange = { onToggleEnabled(src) },
-                    colors = SwitchDefaults.colors(
-                        checkedTrackColor = palette.accent,
-                        checkedThumbColor = Color.White
-                    )
+                    onCheckedChange = { onToggleEnabled(src) }
                 )
             }
             Spacer(modifier = Modifier.height(8.dp))
@@ -2383,13 +2379,9 @@ private fun SourceSubscriptionsDialog(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    Switch(
+                                    com.luminaread.app.ui.components.LuminaSwitch(
                                         checked = sub.autoSync,
-                                        onCheckedChange = { onToggleAutoSync(sub.url, it) },
-                                        colors = SwitchDefaults.colors(
-                                            checkedTrackColor = palette.accent,
-                                            checkedThumbColor = Color.White
-                                        )
+                                        onCheckedChange = { onToggleAutoSync(sub.url, it) }
                                     )
                                 }
                                 Row(

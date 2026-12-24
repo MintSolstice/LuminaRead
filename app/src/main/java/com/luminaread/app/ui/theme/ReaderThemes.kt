@@ -452,6 +452,27 @@ private fun buildColorScheme(palette: ReaderThemePalette): ColorScheme {
         ReaderThemes.blendColor(palette.surface, palette.accent, 0.14f)
     }
 
+    val surfaceLow = if (palette.isDark) {
+        ReaderThemes.blendColor(palette.background, palette.surface, 0.65f)
+    } else {
+        ReaderThemes.blendColor(palette.surface, palette.background, 0.35f)
+    }
+    val surfaceHigh = if (palette.isDark) {
+        ReaderThemes.blendColor(palette.surface, Color.White, 0.08f)
+    } else {
+        ReaderThemes.blendColor(palette.surface, palette.surfaceVariant, 0.72f)
+    }
+    val surfaceHighest = if (palette.isDark) {
+        ReaderThemes.blendColor(palette.surfaceVariant, Color.White, 0.12f)
+    } else {
+        ReaderThemes.blendColor(palette.surfaceVariant, palette.textPrimary, 0.08f)
+    }
+    val crispOutline = if (palette.isDark) {
+        ReaderThemes.blendColor(palette.divider, palette.textSecondary, 0.45f)
+    } else {
+        ReaderThemes.blendColor(palette.divider, palette.textSecondary, 0.42f)
+    }
+
     return if (palette.isDark) {
         darkColorScheme(
             primary = palette.accent,
@@ -468,7 +489,12 @@ private fun buildColorScheme(palette: ReaderThemePalette): ColorScheme {
             onSurface = palette.textPrimary,
             surfaceVariant = palette.surfaceVariant,
             onSurfaceVariant = palette.textSecondary,
-            outline = palette.divider,
+            surfaceContainerLowest = palette.background,
+            surfaceContainerLow = surfaceLow,
+            surfaceContainer = palette.surface,
+            surfaceContainerHigh = surfaceHigh,
+            surfaceContainerHighest = surfaceHighest,
+            outline = crispOutline,
             outlineVariant = palette.divider.copy(alpha = 0.65f)
         )
     } else {
@@ -487,7 +513,12 @@ private fun buildColorScheme(palette: ReaderThemePalette): ColorScheme {
             onSurface = palette.textPrimary,
             surfaceVariant = palette.surfaceVariant,
             onSurfaceVariant = palette.textSecondary,
-            outline = palette.divider,
+            surfaceContainerLowest = Color.White,
+            surfaceContainerLow = surfaceLow,
+            surfaceContainer = palette.surface,
+            surfaceContainerHigh = surfaceHigh,
+            surfaceContainerHighest = surfaceHighest,
+            outline = crispOutline,
             outlineVariant = palette.divider.copy(alpha = 0.65f)
         )
     }

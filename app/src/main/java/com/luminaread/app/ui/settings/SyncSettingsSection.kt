@@ -708,10 +708,9 @@ private fun SyncSwitchRow(
             Text(label, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
             Text(subtitle, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
         }
-        Switch(
+        com.luminaread.app.ui.components.LuminaSwitch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedTrackColor = palette.accent)
+            onCheckedChange = onCheckedChange
         )
     }
 }

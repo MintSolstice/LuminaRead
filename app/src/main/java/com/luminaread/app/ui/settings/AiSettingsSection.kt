@@ -633,8 +633,11 @@ fun LazyListScope.aiCompanionSettingsItems(
     onOpenAddProfile: () -> Unit,
     onOpenEditProfile: (AiProviderProfile) -> Unit,
     onDeleteProfile: (AiProviderProfile) -> Unit,
-    onShowMessage: (String) -> Unit
+    onShowMessage: (String) -> Unit,
+    includeIdentityAndModel: Boolean = true,
+    includePersonaAndToken: Boolean = true
 ) {
+    if (includeIdentityAndModel) {
     item(key = "ai_persona_identity_card") {
         val palette = LocalReaderPalette.current
         var nameDraft by remember(config.aiCompanionName) { mutableStateOf(config.aiCompanionName) }
@@ -891,7 +894,9 @@ fun LazyListScope.aiCompanionSettingsItems(
             }
         }
     }
+    }
 
+    if (includePersonaAndToken) {
     item(key = "ai_persona_card") {
         val palette = LocalReaderPalette.current
         val currentPersona = AiProfileCodec.parsePersona(config.aiPersona)
@@ -1054,17 +1059,13 @@ fun LazyListScope.aiCompanionSettingsItems(
                             color = palette.textSecondary
                         )
                     }
-                    Switch(
+                    com.luminaread.app.ui.components.LuminaSwitch(
                         checked = config.aiLocalRecallEnabled,
                         onCheckedChange = { checked ->
                             if (canInteract()) {
                                 onUpdateGlobal { it.copy(aiLocalRecallEnabled = checked) }
                             }
-                        },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = palette.accent
-                        )
+                        }
                     )
                 }
 
@@ -1087,6 +1088,7 @@ fun LazyListScope.aiCompanionSettingsItems(
                 )
             }
         }
+    }
     }
 }
 

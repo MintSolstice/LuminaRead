@@ -175,11 +175,13 @@ class MainActivity : ComponentActivity() {
     private var lastShowReaderOverlay: Boolean = false
     private var lastIsDarkPalette: Boolean = false
     private var lastExtendIntoCutout: Boolean = true
+    private var lastHighRefreshEnabled: Boolean = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        applyPreferredHighRefreshRate(enableHighRefresh = true)
         handleIncomingIntent(intent)
 
         setContent {
@@ -252,6 +254,10 @@ class MainActivity : ComponentActivity() {
             }
             val palette = remember(effectiveConfig) {
                 ReaderThemes.resolve(effectiveConfig)
+            }
+
+            LaunchedEffect(effectiveConfig.eInkFastMode) {
+                applyPreferredHighRefreshRate(enableHighRefresh = !effectiveConfig.eInkFastMode)
             }
 
             LaunchedEffect(
@@ -699,6 +705,7 @@ class MainActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
+            applyPreferredHighRefreshRate(lastHighRefreshEnabled)
             applySystemBars(
                 statusBarMode = lastStatusBarMode,
                 isInReader = lastIsInReader,
@@ -706,6 +713,48 @@ class MainActivity : ComponentActivity() {
                 isDarkPalette = lastIsDarkPalette,
                 extendIntoCutout = lastExtendIntoCutout
             )
+        }
+    }
+
+    /**
+     * 主动协商同分辨率下最高屏幕刷新率（120Hz / 144Hz），
+     * 防止 HyperOS / LTPO 机型在阅读器静态帧与翻页起始阶段被锁在 60Hz。
+     */
+    private fun applyPreferredHighRefreshRate(enableHighRefresh: Boolean) {
+        lastHighRefreshEnabled = enableHighRefresh
+        runCatching {
+            val lp = window.attributes
+            if (!enableHighRefresh) {
+                if (lp.preferredDisplayModeId != 0 || lp.preferredRefreshRate != 0f) {
+                    lp.preferredDisplayModeId = 0
+                    lp.preferredRefreshRate = 0f
+                    window.attributes = lp
+                }
+                return
+            }
+            @Suppress("DEPRECATION")
+            val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display ?: windowManager.defaultDisplay
+            } else {
+                windowManager.defaultDisplay
+            } ?: return
+
+            val activeMode = activeDisplay.mode ?: return
+            val bestMode = activeDisplay.supportedModes
+                .filter {
+                    it.physicalWidth == activeMode.physicalWidth &&
+                        it.physicalHeight == activeMode.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate }
+                ?: activeMode
+
+            if (lp.preferredDisplayModeId != bestMode.modeId ||
+                lp.preferredRefreshRate != bestMode.refreshRate
+            ) {
+                lp.preferredDisplayModeId = bestMode.modeId
+                lp.preferredRefreshRate = bestMode.refreshRate
+                window.attributes = lp
+            }
         }
     }
 

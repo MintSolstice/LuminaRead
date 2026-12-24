@@ -409,7 +409,7 @@ fun ReplaceRulesManagerDialog(
                         ) {
                             Icon(Icons.Outlined.DeleteOutline, "删除", tint = Color(0xFFB84C4C), modifier = Modifier.size(17.dp))
                         }
-                        Switch(
+                        com.luminaread.app.ui.components.LuminaSwitch(
                             checked = rule.isEnabled,
                             onCheckedChange = { checked ->
                                 scope.launch(Dispatchers.IO) { repo.setEnabled(rule.id, checked) }
@@ -558,7 +558,7 @@ private fun ReplaceRuleEditorDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("使用正则表达式", style = MaterialTheme.typography.bodySmall, color = palette.textPrimary)
-                    Switch(checked = isRegex, onCheckedChange = { isRegex = it })
+                    com.luminaread.app.ui.components.LuminaSwitch(checked = isRegex, onCheckedChange = { isRegex = it })
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -566,7 +566,7 @@ private fun ReplaceRuleEditorDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("净化正文", style = MaterialTheme.typography.bodySmall, color = palette.textPrimary)
-                    Switch(checked = scopeContent, onCheckedChange = { scopeContent = it })
+                    com.luminaread.app.ui.components.LuminaSwitch(checked = scopeContent, onCheckedChange = { scopeContent = it })
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -574,7 +574,7 @@ private fun ReplaceRuleEditorDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("净化章节标题", style = MaterialTheme.typography.bodySmall, color = palette.textPrimary)
-                    Switch(checked = scopeTitle, onCheckedChange = { scopeTitle = it })
+                    com.luminaread.app.ui.components.LuminaSwitch(checked = scopeTitle, onCheckedChange = { scopeTitle = it })
                 }
                 HorizontalDivider(color = palette.divider.copy(alpha = 0.5f))
                 Text("实时测试沙箱", style = MaterialTheme.typography.labelMedium, color = palette.accent)

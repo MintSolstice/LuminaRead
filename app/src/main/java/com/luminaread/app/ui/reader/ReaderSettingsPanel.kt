@@ -1357,13 +1357,9 @@ private fun SwitchRow(
                 Text(subtitle, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
             }
         }
-        Switch(
+        com.luminaread.app.ui.components.LuminaSwitch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedTrackColor = palette.accent,
-                checkedThumbColor = Color.White
-            )
+            onCheckedChange = onCheckedChange
         )
     }
 }

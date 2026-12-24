@@ -1501,7 +1501,7 @@ fun ReaderScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("强制重新下载（覆盖旧缓存）", style = MaterialTheme.typography.bodySmall, color = palette.textPrimary)
-                            androidx.compose.material3.Switch(
+                            com.luminaread.app.ui.components.LuminaSwitch(
                                 checked = forceOverwrite,
                                 onCheckedChange = { forceOverwrite = it }
                             )

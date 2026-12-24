@@ -299,10 +299,13 @@ private fun FallbackPaperCover(
     val palette = remember(title) {
         PaperCoverPalettes[abs(title.hashCode()) % PaperCoverPalettes.size]
     }
+    val bgBrush = remember(palette) {
+        Brush.linearGradient(listOf(palette.start, palette.end))
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Brush.linearGradient(listOf(palette.start, palette.end)))
+            .background(bgBrush)
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawLine(

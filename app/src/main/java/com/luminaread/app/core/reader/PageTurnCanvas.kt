@@ -2,6 +2,8 @@ package com.luminaread.app.core.reader
 
 import android.graphics.Bitmap
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -36,7 +38,67 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.hypot
+import kotlin.math.roundToInt
+
+private val CurlTapEasing: Easing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
+private val CrispTapEasing: Easing = CubicBezierEasing(0.18f, 0.96f, 0.28f, 1.0f)
+private val FadeTapEasing: Easing = CubicBezierEasing(0.25f, 0.92f, 0.35f, 1.0f)
+
+/**
+ * 速度连续的单调三次 Hermite 曲线（用于拖拽松手无缝惯性接管）：
+ * - h(0) = 0, h(1) = 1, h'(0) = m0, h'(1) = 0；
+ * - 当 m0 ∈ [0, 3] 时在 [0, 1] 上严格单调递增、绝对零过冲，彻底消灭 FastOutSlowIn 的松手急刹顿挫。
+ */
+internal fun evalVelocityMatchedHermite(t: Float, initialSlope: Float): Float {
+    val u = t.coerceIn(0f, 1f)
+    val m0 = initialSlope.coerceIn(0f, 2.98f)
+    val u2 = u * u
+    val u3 = u2 * u
+    return ((m0 - 2f) * u3 + (3f - 2f * m0) * u2 + m0 * u).coerceIn(0f, 1f)
+}
+
+/**
+ * 根据松手位置与真实划动速度计算无顿挫的惯性收尾时长（ms）与 Hermite 初始斜率。
+ */
+internal fun resolveReleasePhysics(
+    from: Float,
+    to: Float,
+    velocityPxPerSec: Float,
+    widthPx: Float,
+    isForward: Boolean,
+    effect: PageTurnEffect
+): Pair<Int, Float> {
+    val safeW = widthPx.coerceAtLeast(1f)
+    val delta = to - from
+    val dist = abs(delta).coerceAtLeast(0.001f)
+    val progressVel = if (isForward) -velocityPxPerSec / safeW else velocityPxPerSec / safeW
+    val towardSpeed = if (delta >= 0f) progressVel else -progressVel
+
+    val maxSec = when (effect) {
+        PageTurnEffect.CURL -> 0.340f
+        PageTurnEffect.FADE -> 0.220f
+        else -> 0.265f
+    }
+    val minSec = when (effect) {
+        PageTurnEffect.CURL -> 0.125f
+        PageTurnEffect.FADE -> 0.095f
+        else -> 0.105f
+    }
+
+    val gentleSec = (dist * maxSec * 0.90f + 0.085f).coerceIn(minSec, maxSec)
+    return if (towardSpeed > 0.35f) {
+        // 速度越快收尾越利落，且初切线 m0 ≥ towardSpeed * dur / dist 永不急刹、< 2.90 永不过冲
+        val boostedSec = (gentleSec / (1f + towardSpeed * 0.28f)).coerceIn(minSec, gentleSec)
+        val matchedSlope = towardSpeed * boostedSec / dist
+        val dynamicSlope = (1.68f + towardSpeed * 0.24f).coerceAtMost(2.86f)
+        val m0 = maxOf(matchedSlope, dynamicSlope).coerceIn(1.65f, 2.90f)
+        (boostedSec * 1000f).roundToInt() to m0
+    } else {
+        (gentleSec * 1000f).roundToInt() to 1.60f
+    }
+}
 
 /**
  * 纯函数翻页提交判定（便于单元测试）：
@@ -349,7 +411,13 @@ fun PageTurnCanvas(
             }
         }
 
-        // 2. 上一页异步预渲染
+        // 2. 错峰预渲染相邻页：给 120Hz 翻页收尾帧让出 CPU，避免后台排版抢占帧预算
+        if (prevPage != null || nextPage != null) {
+            delay(65L)
+            ensureActive()
+        }
+
+        // 上一页异步预渲染
         val pPage = prevPage
         if (pPage != null) {
             val wantedPrevKey = pPage.toBmpKey(bookId, neighborStyleHash)
@@ -484,7 +552,9 @@ fun PageTurnCanvas(
         to: Float,
         durationMs: Int,
         commitOnEnd: Boolean,
-        forward: Boolean
+        forward: Boolean,
+        hermiteSlope: Float? = null,
+        tapEasing: Easing = CurlTapEasing
     ) {
         animJob?.cancel()
         pendingCommitDirection = if (commitOnEnd) forward else null
@@ -507,7 +577,11 @@ fun PageTurnCanvas(
             while (!done) {
                 val frameNanos = withFrameNanos { it }
                 val rawT = ((frameNanos - startNanos).toFloat() / durationNanos.toFloat()).coerceIn(0f, 1f)
-                val eased = FastOutSlowInEasing.transform(rawT)
+                val eased = if (hermiteSlope != null) {
+                    evalVelocityMatchedHermite(rawT, hermiteSlope)
+                } else {
+                    tapEasing.transform(rawT)
+                }
                 visualProgress = from + (to - from) * eased
                 if (rawT >= 1f) done = true
             }
@@ -535,7 +609,20 @@ fun PageTurnCanvas(
         }
         touchY = startY
         isForward = forward
-        animateTo(from = 0f, to = 1f, durationMs = 220, commitOnEnd = true, forward = forward)
+        val (tapDurationMs, tapEasing) = when (latestEffect) {
+            PageTurnEffect.CURL -> 305 to CurlTapEasing
+            PageTurnEffect.FADE -> 195 to FadeTapEasing
+            else -> 240 to CrispTapEasing
+        }
+        animateTo(
+            from = 0f,
+            to = 1f,
+            durationMs = tapDurationMs,
+            commitOnEnd = true,
+            forward = forward,
+            hermiteSlope = null,
+            tapEasing = tapEasing
+        )
     }
 
     val isDarkBg = remember(spec.backgroundColor) { PageCanvasRenderer.isDarkColor(spec.backgroundColor) }
@@ -565,6 +652,7 @@ fun PageTurnCanvas(
                         var selectAnchorOffset = -1
                         var accumDx = 0f
                         var accumDy = 0f
+                        var dragOriginDx = 0f
                         var localForward = true
                         val startedInBottomEdge = downPos.y >= heightPx - 28f * latestSpec.density
                         var ignoredSystemSwipe = false
@@ -713,6 +801,7 @@ fun PageTurnCanvas(
                                         continue
                                     }
                                     axis = DragAxis.HORIZONTAL
+                                    dragOriginDx = accumDx
                                     localForward = accumDx < 0f
                                     isForward = localForward
                                     change.consume()
@@ -723,14 +812,17 @@ fun PageTurnCanvas(
                                 }
                             } else if (axis == DragAxis.HORIZONTAL) {
                                 change.consume()
-                                localForward = accumDx < 0f
+                                // 扣除越过 touchSlop 的起手偏移，让纸页从 0 像素起丝滑跟手不突跳
+                                val effectiveDx = accumDx - dragOriginDx
+                                localForward = if (abs(effectiveDx) > 2f) effectiveDx < 0f else accumDx < 0f
                                 isForward = localForward
                                 val hasTarget = if (localForward) latestNext != null else latestPrev != null
-                                val rawProgress = (abs(accumDx) / widthPx).coerceIn(0f, 1f)
+                                val rawProgress = (abs(effectiveDx) / widthPx).coerceIn(0f, 1f)
                                 visualProgress = if (hasTarget) {
                                     rawProgress
                                 } else {
-                                    (rawProgress * 0.14f).coerceIn(0f, 0.08f)
+                                    // 首末页丝滑橡皮筋非线性阻尼
+                                    (0.078f * (1f - exp(-rawProgress * 3.4f))).coerceIn(0f, 0.08f)
                                 }
                             } else if (axis == DragAxis.VERTICAL_GUIDE) {
                                 change.consume()
@@ -803,26 +895,38 @@ fun PageTurnCanvas(
                                 if (latestEffect == PageTurnEffect.NONE || latestSpec.config.eInkFastMode) {
                                     if (commit) promoteAndCommit(localForward) else visualProgress = 0f
                                 } else if (commit) {
-                                    val remain = (1f - curProgress).coerceIn(0f, 1f)
-                                    // 基于松手速度的物理惯性自适应衔接：快扫疾翻、轻拨柔滑
-                                    val speedBoost = (abs(velocityX) / (widthPx * 3.0f)).coerceIn(0f, 1.4f)
-                                    val dur = ((remain * 235f) / (1f + speedBoost)).toInt().coerceIn(55, 225)
+                                    val (dur, slope) = resolveReleasePhysics(
+                                        from = curProgress,
+                                        to = 1f,
+                                        velocityPxPerSec = velocityX,
+                                        widthPx = widthPx,
+                                        isForward = localForward,
+                                        effect = latestEffect
+                                    )
                                     animateTo(
                                         from = curProgress,
                                         to = 1f,
                                         durationMs = dur,
                                         commitOnEnd = true,
-                                        forward = localForward
+                                        forward = localForward,
+                                        hermiteSlope = slope
                                     )
                                 } else {
-                                    val speedBoost = (abs(velocityX) / (widthPx * 3.5f)).coerceIn(0f, 0.9f)
-                                    val dur = ((curProgress * 190f) / (1f + speedBoost)).toInt().coerceIn(55, 175)
+                                    val (dur, slope) = resolveReleasePhysics(
+                                        from = curProgress,
+                                        to = 0f,
+                                        velocityPxPerSec = velocityX,
+                                        widthPx = widthPx,
+                                        isForward = localForward,
+                                        effect = latestEffect
+                                    )
                                     animateTo(
                                         from = curProgress,
                                         to = 0f,
                                         durationMs = dur,
                                         commitOnEnd = false,
-                                        forward = localForward
+                                        forward = localForward,
+                                        hermiteSlope = slope
                                     )
                                 }
                             }

@@ -361,15 +361,11 @@ fun TtsEdgeConfigSection(
                 Text("96kbps 高清音质", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
                 Text("2 倍码率输出，人声更通透饱满", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
             }
-            Switch(
+            com.luminaread.app.ui.components.LuminaSwitch(
                 checked = config.ttsEdgeHighQuality,
                 onCheckedChange = { enabled ->
                     if (canInteract()) onApplyConfig(config.copy(ttsEdgeHighQuality = enabled))
-                },
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = ReaderThemes.contrastTextOn(palette.accent),
-                    checkedTrackColor = palette.accent
-                )
+                }
             )
         }
         Row(
@@ -381,15 +377,11 @@ fun TtsEdgeConfigSection(
                 Text("整段上下文连贯合成", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
                 Text("合并多句一次合成，语调自然且精准逐句高亮", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
             }
-            Switch(
+            com.luminaread.app.ui.components.LuminaSwitch(
                 checked = config.ttsEdgeContextBatching,
                 onCheckedChange = { enabled ->
                     if (canInteract()) onApplyConfig(config.copy(ttsEdgeContextBatching = enabled))
-                },
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = ReaderThemes.contrastTextOn(palette.accent),
-                    checkedTrackColor = palette.accent
-                )
+                }
             )
         }
     }
@@ -606,15 +598,11 @@ fun TtsPlaybackParamsSection(
                 Text("听书时点字跳读", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
                 Text("播放期间轻点正文任意句子即可直接跳读", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
             }
-            Switch(
+            com.luminaread.app.ui.components.LuminaSwitch(
                 checked = config.ttsTapToJumpEnabled,
                 onCheckedChange = { enabled ->
                     if (canInteract()) onApplyConfig(config.copy(ttsTapToJumpEnabled = enabled))
-                },
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = ReaderThemes.contrastTextOn(palette.accent),
-                    checkedTrackColor = palette.accent
-                )
+                }
             )
         }
     }

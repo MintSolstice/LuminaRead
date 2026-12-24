@@ -1,5 +1,7 @@
-# Rhino JS 引擎
+# Rhino JS 引擎与书源 JS 桥接对象（供脚本反射调用，必须保留）
 -keep class org.mozilla.javascript.** { *; }
+-keep class com.luminaread.app.core.source.RhinoJsBridge { *; }
+-keep class com.luminaread.app.core.source.RhinoJsBridge$* { *; }
 -dontwarn org.mozilla.javascript.**
 -dontwarn org.mozilla.classfile.**
 
@@ -21,27 +23,26 @@
 -dontwarn cn.wanghaomiao.xpath.**
 -dontwarn org.jsoup.**
 
-# 在线书源、数据模型、偏好配置与数据库实体
--keep class com.luminaread.app.core.source.** { *; }
+# 数据模型、偏好配置与 Room 数据库实体（其余纯 Kotlin 业务/UI 库交由 R8 深度内联与无用代码剪枝）
 -keep class com.luminaread.app.core.model.** { *; }
 -keep class com.luminaread.app.data.prefs.** { *; }
 -keep class com.luminaread.app.data.db.** { *; }
 
-# Haze / Kyant Backdrop AGSL 液态玻璃 / Capsule
--keep class dev.chrisbanes.haze.** { *; }
+# 第三方液态玻璃与繁简转换库（仅压制可选告警，不整包锁死以允许 R8 瘦身 DEX）
 -dontwarn dev.chrisbanes.haze.**
--keep class com.kyant.backdrop.** { *; }
 -dontwarn com.kyant.backdrop.**
--keep class com.kyant.capsule.** { *; }
 -dontwarn com.kyant.capsule.**
-
-# 繁简转换（quick-chinese-transfer）、TTS 朗读服务与 AI 伴读
 -keep class com.github.liuyueyi.** { *; }
 -dontwarn com.github.liuyueyi.**
--keep class com.luminaread.app.core.tts.** { *; }
 -dontwarn com.luminaread.app.core.tts.**
--keep class com.luminaread.app.core.ai.** { *; }
 -dontwarn com.luminaread.app.core.ai.**
+
+# Release 无损剥离低级别调试日志调用
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}
 
 # kotlinx.serialization 全量防护（修复 Release R8 下 enum / Serializable / $$serializer 反射失败）
 -keepattributes *Annotation*, InnerClasses, Signature, EnclosingMethod

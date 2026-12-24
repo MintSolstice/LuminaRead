@@ -26,13 +26,23 @@ android {
         applicationId = "com.luminaread.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 38
-        versionName = "2.0.0"
+        versionCode = 39
+        versionName = "2.1.0"
 
         buildConfigField("String", "BAIDU_APP_KEY", "\"$baiduAppKey\"")
         buildConfigField("String", "UPDATE_GITHUB_REPO", "\"MintSolstice/LuminaRead\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        ndk {
+            // 仅打包真机 ARM 架构，剔除 x86/x86_64 桌面模拟器 .so 无损瘦身
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+    }
+
+    androidResources {
+        // 仅保留中英资源，去除冷门地区语言包瘦身 resources.arsc
+        localeFilters += listOf("zh", "zh-rCN", "zh-rTW", "en")
     }
 
     buildTypes {
@@ -65,7 +75,17 @@ android {
             "META-INF/LGPL2.1",
             "META-INF/DEPENDENCIES",
             "META-INF/INDEX.LIST",
-            "META-INF/*.kotlin_module"
+            "META-INF/*.kotlin_module",
+            "META-INF/*.version",
+            "META-INF/CHANGES",
+            "META-INF/README*",
+            "META-INF/NOTICE*",
+            "META-INF/LICENSE*",
+            "META-INF/maven/**",
+            "META-INF/proguard/**",
+            "DebugProbesKt.bin",
+            "kotlin/**/*.kotlin_builtins",
+            "org/mozilla/javascript/resources/Messages_fr.properties"
         )
     }
 
