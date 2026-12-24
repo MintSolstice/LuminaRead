@@ -532,6 +532,17 @@ fun PageTurnCanvas(
             nextKey = null
             recycleOrPool(staleNext, spec.widthPx, spec.heightPx)
         }
+
+        // 4. 空闲 1.2s 后裁剪冗余备用位图（日常只保 curr/prev/next 最小 3 页），释放 ~13~26MB Native+GL 显存
+        if (spareBmp != null) {
+            delay(1200L)
+            ensureActive()
+            val idleSpare = spareBmp
+            if (idleSpare != null && idleSpare !== currBmp && idleSpare !== prevBmp && idleSpare !== nextBmp) {
+                spareBmp = null
+                if (!idleSpare.isRecycled) idleSpare.recycle()
+            }
+        }
     }
 
     DisposableEffect(Unit) {

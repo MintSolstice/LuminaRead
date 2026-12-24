@@ -2462,6 +2462,11 @@ private fun MotionAndShelfSectionContent(
             MiniSwitch("继续阅读横条", config.showHeroBanner, canInteract) { v ->
                 onUpdateGlobal { it.copy(showHeroBanner = v) }
             }
+            if (config.showHeroBanner) {
+                MiniSwitch("沉浸大书房（莫兰迪封面柔光）", config.shelfStudyHeroEnabled, canInteract) { v ->
+                    onUpdateGlobal { it.copy(shelfStudyHeroEnabled = v) }
+                }
+            }
             MiniSwitch("低清封面相框", config.smartCoverFraming, canInteract) { v ->
                 onUpdateGlobal { it.copy(smartCoverFraming = v) }
             }

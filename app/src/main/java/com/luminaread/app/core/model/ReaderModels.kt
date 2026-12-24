@@ -44,7 +44,9 @@ sealed interface PageElement {
         val isCode: Boolean = false,
         val align: BlockAlign = BlockAlign.JUSTIFY,
         val indentPx: Float = 0f,
-        val fontSizeScale: Float = 1f
+        val fontSizeScale: Float = 1f,
+        val isContinuedAtEnd: Boolean = false,
+        val isChapterOpeningHeading: Boolean = false
     ) : PageElement
 
     @Serializable

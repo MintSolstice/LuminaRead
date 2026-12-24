@@ -1048,6 +1048,46 @@ private fun TypographyTabContent(
             onUpdateConfig({ it.copy(justifyText = checked) }, { it.copy(justifyText = checked) })
         }
     )
+    SwitchRow(
+        title = "出版级中文微排印",
+        subtitle = "真字符齐行 · 连续标点挤压 · 避头尾 · 中英自动留白",
+        checked = config.chineseMicroTypographyEnabled,
+        onCheckedChange = { checked ->
+            onUpdateConfig(
+                { it.copy(chineseMicroTypographyEnabled = checked) },
+                { it.copy(chineseMicroTypographyEnabled = checked) }
+            )
+        }
+    )
+
+    HorizontalDivider(color = palette.divider)
+    SectionTitle("章节标题排版风格")
+    GlassSlidingPillRow(
+        options = com.luminaread.app.data.prefs.ChapterTitleStyle.entries.map { it to it.label },
+        selected = config.chapterTitleStyle,
+        onSelect = { style ->
+            onUpdateConfig(
+                { it.copy(chapterTitleStyle = style) },
+                { it.copy(chapterTitleStyle = style) }
+            )
+        },
+        modifier = Modifier.fillMaxWidth()
+    )
+    Text(
+        text = config.chapterTitleStyle.desc,
+        style = MaterialTheme.typography.labelSmall,
+        color = palette.textSecondary
+    )
+
+    LabeledSlider(
+        label = "无损护眼暖光",
+        valueText = if (config.eyeCareWarmth <= 0.01f) "关闭" else "${(config.eyeCareWarmth * 100f).roundToInt()}%",
+        value = config.eyeCareWarmth.coerceIn(0f, 0.60f),
+        range = 0f..0.60f,
+        onValueChange = { v ->
+            onUpdateConfig({ it.copy(eyeCareWarmth = v) }, { it.copy(eyeCareWarmth = v) })
+        }
+    )
 
     HorizontalDivider(color = palette.divider)
     SectionTitle("文章分类排版与内容净化")

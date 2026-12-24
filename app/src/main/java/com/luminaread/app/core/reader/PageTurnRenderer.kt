@@ -324,6 +324,90 @@ class PageCanvasRenderer(
             layoutWidth = (colWidth - (pad * 2).roundToInt()).coerceAtLeast(60)
         }
 
+        // 章节开头主标题：按 3 档艺术书卷风格渲染（经典书卷 / 极简杂志 / 紧凑网文）
+        if (run.isChapterOpeningHeading &&
+            spec.config.chapterTitleStyle != com.luminaread.app.data.prefs.ChapterTitleStyle.COMPACT_NOVEL
+        ) {
+            drawChapterOpeningHeading(
+                canvas = canvas,
+                run = run,
+                colLeft = colLeft,
+                top = top,
+                colWidth = colWidth,
+                spec = spec,
+                bodyTextSize = bodyTextSize,
+                titlePaint = paint
+            )
+            return
+        }
+
+        val useMicro = spec.config.chineseMicroTypographyEnabled && !run.isHeading && !run.isCode
+        val isPoetry = spec.config.textLayoutPreset == com.luminaread.app.data.prefs.TextLayoutPreset.POETRY_SCRIPT
+        val wantJustify = spec.config.justifyText && run.align == BlockAlign.JUSTIFY && !run.isHeading && !run.isCode && !isPoetry
+
+        canvas.save()
+        canvas.translate(drawLeft, if (run.isCode) top + 7f * spec.density else top)
+
+        val runStart = run.charOffsetInChapter
+        val runEnd = runStart + run.text.length
+
+        if (useMicro) {
+            val mLayout = ChineseTypesetter.layoutWithPaint(
+                text = run.text,
+                paint = paint,
+                widthPx = layoutWidth,
+                lineSpacingMult = lineSpacing,
+                align = run.align,
+                indentPx = run.indentPx,
+                justify = wantJustify,
+                forceJustifyLastLine = run.isContinuedAtEnd
+            )
+            for (hl in highlights) {
+                if (hl.endOffset <= runStart || hl.startOffset >= runEnd) continue
+                val localS = (max(hl.startOffset, runStart) - runStart).coerceIn(0, run.text.length)
+                val localE = (min(hl.endOffset, runEnd) - runStart).coerceIn(localS, run.text.length)
+                if (localE > localS) {
+                    drawMicroRangeOverlay(canvas, mLayout, localS, localE, hl.colorInt, hl.style, spec.density)
+                }
+            }
+            if (selection != null && selection.endOffset > runStart && selection.startOffset < runEnd) {
+                val localS = (max(selection.startOffset, runStart) - runStart).coerceIn(0, run.text.length)
+                val localE = (min(selection.endOffset, runEnd) - runStart).coerceIn(localS, run.text.length)
+                if (localE > localS) {
+                    drawMicroRangeOverlay(
+                        canvas,
+                        mLayout,
+                        localS,
+                        localE,
+                        withAlpha(spec.accentColor, 95),
+                        "HIGHLIGHT",
+                        spec.density
+                    )
+                }
+            }
+            if (ttsHighlightRange != null && !ttsHighlightRange.isEmpty()) {
+                val ttsStart = ttsHighlightRange.first
+                val ttsEnd = ttsHighlightRange.last + 1
+                if (ttsEnd > runStart && ttsStart < runEnd) {
+                    val localS = (max(ttsStart, runStart) - runStart).coerceIn(0, run.text.length)
+                    val localE = (min(ttsEnd, runEnd) - runStart).coerceIn(localS, run.text.length)
+                    if (localE > localS) {
+                        drawMicroRangeOverlay(canvas, mLayout, localS, localE, withAlpha(spec.accentColor, 48), "HIGHLIGHT", spec.density)
+                        drawMicroRangeOverlay(canvas, mLayout, localS, localE, withAlpha(spec.accentColor, 185), "UNDERLINE", spec.density)
+                    }
+                }
+            }
+            ChineseTypesetter.drawLayout(
+                canvas = canvas,
+                layout = mLayout,
+                basePaint = paint,
+                spans = run.spans,
+                accentColor = spec.accentColor
+            )
+            canvas.restore()
+            return
+        }
+
         val layout = PageLayoutEngine.buildStaticLayout(
             text = run.text,
             spans = run.spans,
@@ -332,15 +416,10 @@ class PageCanvasRenderer(
             lineSpacingMult = lineSpacing,
             align = run.align,
             indentPx = run.indentPx,
-            justify = spec.config.justifyText && run.align == BlockAlign.JUSTIFY && !run.isHeading && !run.isCode,
+            justify = wantJustify,
             accentColor = spec.accentColor
         )
 
-        canvas.save()
-        canvas.translate(drawLeft, if (run.isCode) top + 7f * spec.density else top)
-
-        val runStart = run.charOffsetInChapter
-        val runEnd = runStart + run.text.length
         for (hl in highlights) {
             if (hl.endOffset <= runStart || hl.startOffset >= runEnd) continue
             val localS = (max(hl.startOffset, runStart) - runStart).coerceIn(0, run.text.length)
@@ -398,6 +477,151 @@ class PageCanvasRenderer(
 
         layout.draw(canvas)
         canvas.restore()
+    }
+
+    private fun drawChapterOpeningHeading(
+        canvas: Canvas,
+        run: PageElement.TextRun,
+        colLeft: Float,
+        top: Float,
+        colWidth: Int,
+        spec: LayoutSpec,
+        bodyTextSize: Float,
+        titlePaint: android.text.TextPaint
+    ) {
+        val style = spec.config.chapterTitleStyle
+        val d = spec.density
+        if (style == com.luminaread.app.data.prefs.ChapterTitleStyle.CLASSIC_BOOK) {
+            val (prefix, bodyTitle) = ChineseTypesetter.splitChapterHeading(run.text)
+            var y = top + 10f * d
+            if (prefix != null) {
+                val prefixPaint = android.text.TextPaint(titlePaint).apply {
+                    textSize = bodyTextSize * 0.78f
+                    color = withAlpha(spec.accentColor, 215)
+                    letterSpacing = 0.16f
+                    isFakeBoldText = false
+                }
+                val pw = prefixPaint.measureText(prefix)
+                val cx = colLeft + colWidth * 0.5f
+                val fm = prefixPaint.fontMetrics
+                canvas.drawText(prefix, cx - pw * 0.5f, y - fm.ascent, prefixPaint)
+                y += bodyTextSize * 1.15f + 6f * d
+            }
+            val innerW = (colWidth * 0.92f).roundToInt().coerceAtLeast(80)
+            val titleLayout = PageLayoutEngine.buildStaticLayout(
+                text = bodyTitle.ifBlank { run.text },
+                spans = emptyList(),
+                paint = titlePaint,
+                width = innerW,
+                lineSpacingMult = 1.28f,
+                align = BlockAlign.CENTER,
+                indentPx = 0f,
+                justify = false
+            )
+            canvas.save()
+            canvas.translate(colLeft + (colWidth - innerW) * 0.5f, y)
+            titleLayout.draw(canvas)
+            canvas.restore()
+
+            // 对称书卷细线 + 中央精致墨菱装饰
+            val ornamentY = y + titleLayout.height.toFloat() + 11f * d
+            val cx = colLeft + colWidth * 0.5f
+            val lineSpan = min(colWidth * 0.24f, 68f * d)
+            val gap = 9f * d
+            decorPaint.style = Paint.Style.STROKE
+            decorPaint.strokeWidth = max(1f, 0.9f * d)
+            decorPaint.color = withAlpha(spec.secondaryColor, 95)
+            canvas.drawLine(cx - gap - lineSpan, ornamentY, cx - gap, ornamentY, decorPaint)
+            canvas.drawLine(cx + gap, ornamentY, cx + gap + lineSpan, ornamentY, decorPaint)
+
+            decorPaint.style = Paint.Style.FILL
+            decorPaint.color = withAlpha(spec.accentColor, 175)
+            val r = 2.6f * d
+            canvas.save()
+            canvas.translate(cx, ornamentY)
+            canvas.rotate(45f)
+            canvas.drawRect(-r, -r, r, r, decorPaint)
+            canvas.restore()
+        } else {
+            // MINIMAL_MAGAZINE：左侧强调色圆角细竖标 + 现代左对齐大标题 + 底部淡细分隔线
+            val barPad = 14f * d
+            val titleW = (colWidth - barPad.roundToInt()).coerceAtLeast(80)
+            val titleLayout = PageLayoutEngine.buildStaticLayout(
+                text = run.text,
+                spans = run.spans,
+                paint = titlePaint,
+                width = titleW,
+                lineSpacingMult = 1.28f,
+                align = BlockAlign.START,
+                indentPx = 0f,
+                justify = false
+            )
+            val textTop = top + 6f * d
+            decorPaint.style = Paint.Style.FILL
+            decorPaint.color = withAlpha(spec.accentColor, 210)
+            canvas.drawRoundRect(
+                colLeft + 1f * d,
+                textTop + 3f * d,
+                colLeft + 4.4f * d,
+                textTop + titleLayout.height.toFloat() - 2f * d,
+                2.2f * d,
+                2.2f * d,
+                decorPaint
+            )
+            canvas.save()
+            canvas.translate(colLeft + barPad, textTop)
+            titleLayout.draw(canvas)
+            canvas.restore()
+
+            val lineY = textTop + titleLayout.height.toFloat() + 10f * d
+            decorPaint.style = Paint.Style.STROKE
+            decorPaint.strokeWidth = max(1f, 0.75f * d)
+            decorPaint.color = withAlpha(spec.secondaryColor, 68)
+            canvas.drawLine(colLeft, lineY, colLeft + colWidth, lineY, decorPaint)
+        }
+    }
+
+    private fun drawMicroRangeOverlay(
+        canvas: Canvas,
+        layout: ChineseTypesetter.MicroTypesetLayout,
+        start: Int,
+        end: Int,
+        colorInt: Int,
+        style: String,
+        density: Float
+    ) {
+        if (layout.lines.isEmpty()) return
+        val startLine = layout.getLineForOffset(start)
+        val endLine = layout.getLineForOffset(max(start, end - 1))
+        highlightPaint.color = colorInt
+
+        for (line in startLine..endLine) {
+            val lineS = if (line == startLine) start else layout.getLineStart(line)
+            val lineE = if (line == endLine) end else layout.getLineEnd(line)
+            val x1 = layout.getPrimaryHorizontal(lineS)
+            val x2 = if (line == endLine) layout.getPrimaryHorizontal(lineE) else layout.getLineRight(line)
+            val left = min(x1, x2)
+            val right = max(x1, x2).coerceAtLeast(left + 4f)
+            val top = layout.getLineTop(line)
+            val bottom = layout.getLineBottom(line)
+
+            if (style.equals("UNDERLINE", ignoreCase = true)) {
+                highlightPaint.style = Paint.Style.STROKE
+                highlightPaint.strokeWidth = max(1.5f, 1.8f * density)
+                canvas.drawLine(left, bottom - 2f * density, right, bottom - 2f * density, highlightPaint)
+            } else {
+                highlightPaint.style = Paint.Style.FILL
+                canvas.drawRoundRect(
+                    left - 1f * density,
+                    top + 1f * density,
+                    right + 1f * density,
+                    bottom - 1f * density,
+                    4f * density,
+                    4f * density,
+                    highlightPaint
+                )
+            }
+        }
     }
 
     private fun drawRangeOverlay(

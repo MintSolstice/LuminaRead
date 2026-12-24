@@ -4,6 +4,7 @@ import android.content.Context
 import com.luminaread.app.AppContainer
 import com.luminaread.app.LuminaApp
 import com.luminaread.app.core.ai.OpenAiCompatibleClient
+import com.luminaread.app.core.audio.AmbientSoundEngine
 import com.luminaread.app.core.epub.EpubPackager
 import com.luminaread.app.core.epub.EpubParser
 import com.luminaread.app.core.reader.PageLayoutEngine
@@ -70,6 +71,11 @@ class AppServices(
     // 严格懒加载：仅在用户点击听书或打开 TTS 设置时才初始化
     val ttsManager: TtsPlaybackManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         TtsPlaybackManager(appContext, container.okHttpClient)
+    }
+
+    // 严格懒加载：仅在用户开启沉浸白噪音时才初始化（0 音频文件、零后台驻留）
+    val ambientSoundEngine: AmbientSoundEngine by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        AmbientSoundEngine()
     }
 
     // 严格懒加载：仅在用户打开 AI 伴读或测试模型连通性时初始化

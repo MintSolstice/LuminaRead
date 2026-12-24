@@ -94,6 +94,8 @@ data class LayoutSpec(
         append('|').append(config.showFooter)
         append('|').append(config.textPurifyEnabled).append('|').append(config.smartTypesettingEnabled)
         append('|').append(config.textLayoutPreset.name)
+        append('|').append(config.chineseMicroTypographyEnabled)
+        append('|').append(config.chapterTitleStyle.name)
     }
 
     companion object {
@@ -258,24 +260,70 @@ class PageLayoutEngine {
                 }
 
                 is ChapterBlock.Heading -> {
-                    val scale = when (block.level) {
-                        1 -> 1.42f
-                        2 -> 1.24f
-                        3 -> 1.12f
+                    val isOpening = block.level == 1 && blockIdx == 0
+                    val titleStyle = spec.config.chapterTitleStyle
+                    val scale = when {
+                        isOpening && titleStyle == com.luminaread.app.data.prefs.ChapterTitleStyle.CLASSIC_BOOK -> 1.46f
+                        isOpening && titleStyle == com.luminaread.app.data.prefs.ChapterTitleStyle.MINIMAL_MAGAZINE -> 1.44f
+                        block.level == 1 -> 1.42f
+                        block.level == 2 -> 1.24f
+                        block.level == 3 -> 1.12f
                         else -> 1.05f
                     }
                     val hPaint = buildTextPaint(spec, bodyTextSize * scale, isHeading = true, isCode = false)
-                    val layout = buildStaticLayout(
-                        text = block.text,
-                        spans = block.spans,
-                        paint = hPaint,
-                        width = colWidth,
-                        lineSpacingMult = 1.32f,
-                        align = BlockAlign.START,
-                        indentPx = 0f,
-                        justify = false
-                    )
-                    val blockH = layout.height.toFloat()
+                    val blockH: Float
+                    val effectiveAlign: BlockAlign
+                    val effectiveGapAfter: Float
+
+                    if (isOpening && titleStyle == com.luminaread.app.data.prefs.ChapterTitleStyle.CLASSIC_BOOK) {
+                        val (prefix, bodyTitle) = ChineseTypesetter.splitChapterHeading(block.text)
+                        val titleLayout = buildStaticLayout(
+                            text = bodyTitle.ifBlank { block.text },
+                            spans = emptyList(),
+                            paint = hPaint,
+                            width = (colWidth * 0.92f).roundToInt().coerceAtLeast(80),
+                            lineSpacingMult = 1.28f,
+                            align = BlockAlign.CENTER,
+                            indentPx = 0f,
+                            justify = false
+                        )
+                        val topBreath = 10f * spec.density
+                        val prefixReserve = if (prefix != null) bodyTextSize * 1.15f + 6f * spec.density else 0f
+                        val ornamentReserve = 20f * spec.density
+                        blockH = topBreath + prefixReserve + titleLayout.height.toFloat() + ornamentReserve
+                        effectiveAlign = BlockAlign.CENTER
+                        effectiveGapAfter = bodyTextSize * 0.85f
+                    } else if (isOpening && titleStyle == com.luminaread.app.data.prefs.ChapterTitleStyle.MINIMAL_MAGAZINE) {
+                        val barPad = (14f * spec.density).roundToInt()
+                        val titleLayout = buildStaticLayout(
+                            text = block.text,
+                            spans = block.spans,
+                            paint = hPaint,
+                            width = (colWidth - barPad).coerceAtLeast(80),
+                            lineSpacingMult = 1.28f,
+                            align = BlockAlign.START,
+                            indentPx = 0f,
+                            justify = false
+                        )
+                        blockH = 6f * spec.density + titleLayout.height.toFloat() + 14f * spec.density
+                        effectiveAlign = BlockAlign.START
+                        effectiveGapAfter = bodyTextSize * 0.78f
+                    } else {
+                        val layout = buildStaticLayout(
+                            text = block.text,
+                            spans = block.spans,
+                            paint = hPaint,
+                            width = colWidth,
+                            lineSpacingMult = 1.32f,
+                            align = BlockAlign.START,
+                            indentPx = 0f,
+                            justify = false
+                        )
+                        blockH = layout.height.toFloat()
+                        effectiveAlign = BlockAlign.START
+                        effectiveGapAfter = headingGapAfter
+                    }
+
                     val topSpace = if (cursorY > 0f) headingGapBefore else 0f
                     if (cursorY > 0f && cursorY + topSpace + blockH > colHeight) {
                         flushColumn()
@@ -291,12 +339,13 @@ class PageLayoutEngine {
                             charOffsetInChapter = plainOffsetCursor,
                             isHeading = true,
                             headingLevel = block.level,
-                            align = BlockAlign.START,
+                            align = effectiveAlign,
                             indentPx = 0f,
-                            fontSizeScale = scale
+                            fontSizeScale = scale,
+                            isChapterOpeningHeading = isOpening
                         )
                     )
-                    cursorY = placeTop + blockH + headingGapAfter
+                    cursorY = placeTop + blockH + effectiveGapAfter
                     plainOffsetCursor += block.text.length + 1
                 }
 
@@ -341,33 +390,62 @@ class PageLayoutEngine {
                     val qPaint = buildTextPaint(spec, bodyTextSize * quoteScale, isHeading = false, isCode = false)
                     val quoteIndent = 14f * spec.density
                     val innerWidth = (colWidth - quoteIndent.roundToInt()).coerceAtLeast(80)
-                    val layout = buildStaticLayout(
-                        text = block.text,
-                        spans = block.spans,
-                        paint = qPaint,
-                        width = innerWidth,
-                        lineSpacingMult = spec.config.lineHeightMultiplier * 0.96f,
-                        align = BlockAlign.JUSTIFY,
-                        indentPx = 0f,
-                        justify = spec.config.justifyText
-                    )
-                    paginateTextLayout(
-                        blockIdx = blockIdx,
-                        fullText = block.text,
-                        fullSpans = block.spans,
-                        layout = layout,
-                        baseCharOffset = plainOffsetCursor,
-                        isQuote = true,
-                        align = BlockAlign.JUSTIFY,
-                        firstLineIndentPx = 0f,
-                        fontSizeScale = quoteScale,
-                        colHeight = colHeight,
-                        paragraphGap = paragraphGap,
-                        getCursorY = { cursorY },
-                        setCursorY = { cursorY = it },
-                        addElement = { currentElements.add(it) },
-                        flushColumn = ::flushColumn
-                    )
+                    if (spec.config.chineseMicroTypographyEnabled) {
+                        val mLayout = ChineseTypesetter.layoutWithPaint(
+                            text = block.text,
+                            paint = qPaint,
+                            widthPx = innerWidth,
+                            lineSpacingMult = spec.config.lineHeightMultiplier * 0.96f,
+                            align = BlockAlign.JUSTIFY,
+                            indentPx = 0f,
+                            justify = spec.config.justifyText
+                        )
+                        paginateMicroLayout(
+                            blockIdx = blockIdx,
+                            fullText = block.text,
+                            fullSpans = block.spans,
+                            layout = mLayout,
+                            baseCharOffset = plainOffsetCursor,
+                            isQuote = true,
+                            align = BlockAlign.JUSTIFY,
+                            firstLineIndentPx = 0f,
+                            fontSizeScale = quoteScale,
+                            colHeight = colHeight,
+                            paragraphGap = paragraphGap,
+                            getCursorY = { cursorY },
+                            setCursorY = { cursorY = it },
+                            addElement = { currentElements.add(it) },
+                            flushColumn = ::flushColumn
+                        )
+                    } else {
+                        val layout = buildStaticLayout(
+                            text = block.text,
+                            spans = block.spans,
+                            paint = qPaint,
+                            width = innerWidth,
+                            lineSpacingMult = spec.config.lineHeightMultiplier * 0.96f,
+                            align = BlockAlign.JUSTIFY,
+                            indentPx = 0f,
+                            justify = spec.config.justifyText
+                        )
+                        paginateTextLayout(
+                            blockIdx = blockIdx,
+                            fullText = block.text,
+                            fullSpans = block.spans,
+                            layout = layout,
+                            baseCharOffset = plainOffsetCursor,
+                            isQuote = true,
+                            align = BlockAlign.JUSTIFY,
+                            firstLineIndentPx = 0f,
+                            fontSizeScale = quoteScale,
+                            colHeight = colHeight,
+                            paragraphGap = paragraphGap,
+                            getCursorY = { cursorY },
+                            setCursorY = { cursorY = it },
+                            addElement = { currentElements.add(it) },
+                            flushColumn = ::flushColumn
+                        )
+                    }
                     plainOffsetCursor += block.text.length + 1
                 }
 
@@ -424,33 +502,63 @@ class PageLayoutEngine {
                         com.luminaread.app.data.prefs.TextLayoutPreset.LIGHT_NOVEL -> paragraphGap * 1.15f
                         else -> paragraphGap
                     }
-                    val layout = buildStaticLayout(
-                        text = block.text,
-                        spans = block.spans,
-                        paint = basePaint,
-                        width = colWidth,
-                        lineSpacingMult = spec.config.lineHeightMultiplier,
-                        align = block.align,
-                        indentPx = indentPx,
-                        justify = spec.config.justifyText && block.align == BlockAlign.JUSTIFY && !isPoetry
-                    )
-                    paginateTextLayout(
-                        blockIdx = blockIdx,
-                        fullText = block.text,
-                        fullSpans = block.spans,
-                        layout = layout,
-                        baseCharOffset = plainOffsetCursor,
-                        isQuote = false,
-                        align = block.align,
-                        firstLineIndentPx = indentPx,
-                        fontSizeScale = 1f,
-                        colHeight = colHeight,
-                        paragraphGap = effectiveGap,
-                        getCursorY = { cursorY },
-                        setCursorY = { cursorY = it },
-                        addElement = { currentElements.add(it) },
-                        flushColumn = ::flushColumn
-                    )
+                    val wantJustify = spec.config.justifyText && block.align == BlockAlign.JUSTIFY && !isPoetry
+                    if (spec.config.chineseMicroTypographyEnabled) {
+                        val mLayout = ChineseTypesetter.layoutWithPaint(
+                            text = block.text,
+                            paint = basePaint,
+                            widthPx = colWidth,
+                            lineSpacingMult = spec.config.lineHeightMultiplier,
+                            align = block.align,
+                            indentPx = indentPx,
+                            justify = wantJustify
+                        )
+                        paginateMicroLayout(
+                            blockIdx = blockIdx,
+                            fullText = block.text,
+                            fullSpans = block.spans,
+                            layout = mLayout,
+                            baseCharOffset = plainOffsetCursor,
+                            isQuote = false,
+                            align = block.align,
+                            firstLineIndentPx = indentPx,
+                            fontSizeScale = 1f,
+                            colHeight = colHeight,
+                            paragraphGap = effectiveGap,
+                            getCursorY = { cursorY },
+                            setCursorY = { cursorY = it },
+                            addElement = { currentElements.add(it) },
+                            flushColumn = ::flushColumn
+                        )
+                    } else {
+                        val layout = buildStaticLayout(
+                            text = block.text,
+                            spans = block.spans,
+                            paint = basePaint,
+                            width = colWidth,
+                            lineSpacingMult = spec.config.lineHeightMultiplier,
+                            align = block.align,
+                            indentPx = indentPx,
+                            justify = wantJustify
+                        )
+                        paginateTextLayout(
+                            blockIdx = blockIdx,
+                            fullText = block.text,
+                            fullSpans = block.spans,
+                            layout = layout,
+                            baseCharOffset = plainOffsetCursor,
+                            isQuote = false,
+                            align = block.align,
+                            firstLineIndentPx = indentPx,
+                            fontSizeScale = 1f,
+                            colHeight = colHeight,
+                            paragraphGap = effectiveGap,
+                            getCursorY = { cursorY },
+                            setCursorY = { cursorY = it },
+                            addElement = { currentElements.add(it) },
+                            flushColumn = ::flushColumn
+                        )
+                    }
                     plainOffsetCursor += block.text.length + 1
                 }
             }
@@ -543,7 +651,80 @@ class PageLayoutEngine {
                     isQuote = isQuote,
                     align = align,
                     indentPx = if (startLine == 0) firstLineIndentPx else 0f,
-                    fontSizeScale = fontSizeScale
+                    fontSizeScale = fontSizeScale,
+                    isContinuedAtEnd = endLine < lineCount
+                )
+            )
+            cursorY += sliceHeight
+            if (endLine >= lineCount) {
+                setCursorY(cursorY + paragraphGap)
+            } else {
+                flushColumn()
+            }
+            startLine = endLine
+        }
+    }
+
+    private fun paginateMicroLayout(
+        blockIdx: Int,
+        fullText: String,
+        fullSpans: List<StyledSpan>,
+        layout: ChineseTypesetter.MicroTypesetLayout,
+        baseCharOffset: Int,
+        isQuote: Boolean,
+        align: BlockAlign,
+        firstLineIndentPx: Float,
+        fontSizeScale: Float,
+        colHeight: Float,
+        paragraphGap: Float,
+        getCursorY: () -> Float,
+        setCursorY: (Float) -> Unit,
+        addElement: (PageElement) -> Unit,
+        flushColumn: () -> Unit
+    ) {
+        val lineCount = layout.lineCount
+        if (lineCount == 0) return
+
+        var startLine = 0
+        while (startLine < lineCount) {
+            var cursorY = getCursorY()
+            val remaining = colHeight - cursorY
+            val firstLineH = (layout.getLineBottom(startLine) - layout.getLineTop(startLine)).coerceAtLeast(1f)
+
+            if (cursorY > 0f && remaining < firstLineH) {
+                flushColumn()
+                cursorY = 0f
+            }
+
+            val avail = (colHeight - cursorY).coerceAtLeast(firstLineH)
+            val startLineTop = layout.getLineTop(startLine)
+            var endLine = startLine
+            while (endLine < lineCount) {
+                val sliceH = layout.getLineBottom(endLine) - startLineTop
+                if (sliceH > avail && endLine > startLine) break
+                endLine++
+            }
+            val lastIncludedLine = endLine - 1
+            val sliceHeight = layout.getLineBottom(lastIncludedLine) - startLineTop
+            val startChar = layout.getLineStart(startLine).coerceIn(0, fullText.length)
+            val endChar = layout.getLineEnd(lastIncludedLine).coerceIn(startChar, fullText.length)
+            val sliceText = fullText.substring(startChar, endChar)
+            val sliceSpans = sliceSpans(fullSpans, startChar, endChar)
+            val continued = endLine < lineCount && !layout.lines[lastIncludedLine].isParagraphEnd
+
+            addElement(
+                PageElement.TextRun(
+                    blockIndex = blockIdx,
+                    text = sliceText,
+                    spans = sliceSpans,
+                    topPx = cursorY,
+                    heightPx = sliceHeight,
+                    charOffsetInChapter = baseCharOffset + startChar,
+                    isQuote = isQuote,
+                    align = align,
+                    indentPx = if (startLine == 0) firstLineIndentPx else 0f,
+                    fontSizeScale = fontSizeScale,
+                    isContinuedAtEnd = continued
                 )
             )
             cursorY += sliceHeight
@@ -608,28 +789,18 @@ class PageLayoutEngine {
 
         if (hitRun.text.isEmpty()) return null
 
-        val paint = buildTextPaint(
-            spec = spec,
-            textSizePx = spec.bodyTextSizePx * hitRun.fontSizeScale,
-            isHeading = hitRun.isHeading,
-            isCode = hitRun.isCode
-        )
-        val layoutWidth = if (hitRun.isQuote) {
-            (col.widthPx - (14f * spec.density).roundToInt()).coerceAtLeast(80)
-        } else col.widthPx
-        val layout = buildStaticLayout(
-            text = hitRun.text,
-            spans = hitRun.spans,
-            paint = paint,
-            width = layoutWidth,
-            lineSpacingMult = if (hitRun.isHeading) 1.32f else spec.config.lineHeightMultiplier,
-            align = hitRun.align,
-            indentPx = hitRun.indentPx,
-            justify = spec.config.justifyText && hitRun.align == BlockAlign.JUSTIFY && !hitRun.isHeading && !hitRun.isCode
-        )
-        val lineY = (localY - hitRun.topPx).coerceIn(0f, max(0f, layout.height - 1f))
-        val line = layout.getLineForVertical(lineY.roundToInt())
-        val rawIdx = layout.getOffsetForHorizontal(line, colLocalX).coerceIn(0, hitRun.text.length - 1)
+        val rawIdx = if (shouldUseMicroTypeset(hitRun, spec)) {
+            val mLayout = buildMicroRunLayout(hitRun, col.widthPx, spec)
+            val lineY = (localY - hitRun.topPx).coerceIn(0f, max(0f, mLayout.heightPx - 1f))
+            val line = mLayout.getLineForVertical(lineY)
+            val adjX = if (hitRun.isQuote) (colLocalX - 14f * spec.density).coerceAtLeast(0f) else colLocalX
+            mLayout.getOffsetForHorizontal(line, adjX).coerceIn(0, hitRun.text.length - 1)
+        } else {
+            val layout = buildRunLayout(hitRun, col.widthPx, spec)
+            val lineY = (localY - hitRun.topPx).coerceIn(0f, max(0f, layout.height - 1f))
+            val line = layout.getLineForVertical(lineY.roundToInt())
+            layout.getOffsetForHorizontal(line, colLocalX).coerceIn(0, hitRun.text.length - 1)
+        }
 
         val (start, end) = expandWordBoundary(hitRun.text, rawIdx)
         val selected = hitRun.text.substring(start, end).trim()
@@ -673,10 +844,18 @@ class PageLayoutEngine {
             }
             ?: return null
 
-        val layout = buildRunLayout(hitRun, col.widthPx, spec)
-        val lineY = (localY - hitRun.topPx).coerceIn(0f, max(0f, layout.height - 1f))
-        val line = layout.getLineForVertical(lineY.roundToInt())
-        val rawIdx = layout.getOffsetForHorizontal(line, colLocalX).coerceIn(0, hitRun.text.length)
+        val rawIdx = if (shouldUseMicroTypeset(hitRun, spec)) {
+            val mLayout = buildMicroRunLayout(hitRun, col.widthPx, spec)
+            val lineY = (localY - hitRun.topPx).coerceIn(0f, max(0f, mLayout.heightPx - 1f))
+            val line = mLayout.getLineForVertical(lineY)
+            val adjX = if (hitRun.isQuote) (colLocalX - 14f * spec.density).coerceAtLeast(0f) else colLocalX
+            mLayout.getOffsetForHorizontal(line, adjX).coerceIn(0, hitRun.text.length)
+        } else {
+            val layout = buildRunLayout(hitRun, col.widthPx, spec)
+            val lineY = (localY - hitRun.topPx).coerceIn(0f, max(0f, layout.height - 1f))
+            val line = layout.getLineForVertical(lineY.roundToInt())
+            layout.getOffsetForHorizontal(line, colLocalX).coerceIn(0, hitRun.text.length)
+        }
         return hitRun.charOffsetInChapter + rawIdx
     }
 
@@ -712,20 +891,36 @@ class PageLayoutEngine {
                 else if (run.isCode) colLeft + 10f * spec.density
                 else colLeft
                 val drawTop = contentTop + if (run.isCode) run.topPx + 7f * spec.density else run.topPx
-                val layout = buildRunLayout(run, col.widthPx, spec)
-
-                val startLine = layout.getLineForOffset(localS)
-                val endLine = layout.getLineForOffset(max(localS, localE - 1))
-                for (line in startLine..endLine) {
-                    val lineS = if (line == startLine) localS else layout.getLineStart(line)
-                    val lineE = if (line == endLine) localE else layout.getLineEnd(line)
-                    val x1 = layout.getPrimaryHorizontal(lineS)
-                    val x2 = if (line == endLine) layout.getPrimaryHorizontal(lineE) else layout.getLineRight(line)
-                    val left = drawLeft + min(x1, x2)
-                    val right = drawLeft + max(x1, x2).coerceAtLeast(min(x1, x2) + 4f)
-                    val top = drawTop + layout.getLineTop(line).toFloat()
-                    val bottom = drawTop + layout.getLineBottom(line).toFloat()
-                    rects.add(RectF(left, top + 1f * spec.density, right, bottom - 1f * spec.density))
+                if (shouldUseMicroTypeset(run, spec)) {
+                    val mLayout = buildMicroRunLayout(run, col.widthPx, spec)
+                    val startLine = mLayout.getLineForOffset(localS)
+                    val endLine = mLayout.getLineForOffset(max(localS, localE - 1))
+                    for (line in startLine..endLine) {
+                        val lineS = if (line == startLine) localS else mLayout.getLineStart(line)
+                        val lineE = if (line == endLine) localE else mLayout.getLineEnd(line)
+                        val x1 = mLayout.getPrimaryHorizontal(lineS)
+                        val x2 = if (line == endLine) mLayout.getPrimaryHorizontal(lineE) else mLayout.getLineRight(line)
+                        val left = drawLeft + min(x1, x2)
+                        val right = drawLeft + max(x1, x2).coerceAtLeast(min(x1, x2) + 4f)
+                        val top = drawTop + mLayout.getLineTop(line)
+                        val bottom = drawTop + mLayout.getLineBottom(line)
+                        rects.add(RectF(left, top + 1f * spec.density, right, bottom - 1f * spec.density))
+                    }
+                } else {
+                    val layout = buildRunLayout(run, col.widthPx, spec)
+                    val startLine = layout.getLineForOffset(localS)
+                    val endLine = layout.getLineForOffset(max(localS, localE - 1))
+                    for (line in startLine..endLine) {
+                        val lineS = if (line == startLine) localS else layout.getLineStart(line)
+                        val lineE = if (line == endLine) localE else layout.getLineEnd(line)
+                        val x1 = layout.getPrimaryHorizontal(lineS)
+                        val x2 = if (line == endLine) layout.getPrimaryHorizontal(lineE) else layout.getLineRight(line)
+                        val left = drawLeft + min(x1, x2)
+                        val right = drawLeft + max(x1, x2).coerceAtLeast(min(x1, x2) + 4f)
+                        val top = drawTop + layout.getLineTop(line).toFloat()
+                        val bottom = drawTop + layout.getLineBottom(line).toFloat()
+                        rects.add(RectF(left, top + 1f * spec.density, right, bottom - 1f * spec.density))
+                    }
                 }
             }
         }
@@ -761,6 +956,39 @@ class PageLayoutEngine {
             align = run.align,
             indentPx = run.indentPx,
             justify = spec.config.justifyText && run.align == BlockAlign.JUSTIFY && !run.isHeading && !run.isCode
+        )
+    }
+
+    private fun shouldUseMicroTypeset(run: PageElement.TextRun, spec: LayoutSpec): Boolean =
+        spec.config.chineseMicroTypographyEnabled && !run.isHeading && !run.isCode
+
+    private fun buildMicroRunLayout(
+        run: PageElement.TextRun,
+        colWidthPx: Int,
+        spec: LayoutSpec
+    ): ChineseTypesetter.MicroTypesetLayout {
+        val paint = buildTextPaint(
+            spec = spec,
+            textSizePx = spec.bodyTextSizePx * run.fontSizeScale,
+            isHeading = false,
+            isCode = false
+        )
+        val layoutWidth = if (run.isQuote) {
+            (colWidthPx - (14f * spec.density).roundToInt()).coerceAtLeast(80)
+        } else {
+            colWidthPx
+        }
+        val lineSpacing = if (run.isQuote) spec.config.lineHeightMultiplier * 0.96f else spec.config.lineHeightMultiplier
+        val isPoetry = spec.config.textLayoutPreset == com.luminaread.app.data.prefs.TextLayoutPreset.POETRY_SCRIPT
+        return ChineseTypesetter.layoutWithPaint(
+            text = run.text,
+            paint = paint,
+            widthPx = layoutWidth,
+            lineSpacingMult = lineSpacing,
+            align = run.align,
+            indentPx = run.indentPx,
+            justify = spec.config.justifyText && run.align == BlockAlign.JUSTIFY && !isPoetry,
+            forceJustifyLastLine = run.isContinuedAtEnd
         )
     }
 

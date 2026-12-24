@@ -120,6 +120,11 @@ enum class GlassTier {
 val LocalLuminaBackdrop = staticCompositionLocalOf<Backdrop?> { null }
 val LocalLuminaHazeState = staticCompositionLocalOf<HazeState?> { null }
 val LocalLuminaConfig = staticCompositionLocalOf { ReaderConfig() }
+/**
+ * 当覆盖在黑白高对比正文上方（如阅读器菜单）时启用：
+ * 保留 AGSL 实时背景模糊与苹果级镜面高光，屏蔽会在黑白文字上引发强调色水波/频闪抖动的 `vibrancy` 与 `lens` 折射。
+ */
+val LocalGlassPureFrostMode = staticCompositionLocalOf { false }
 
 fun glassCornerRadius(tier: GlassTier, style: CornerRadiusStyle): Dp {
     return when (style) {
@@ -354,9 +359,10 @@ fun GlassSurface(
     }
 
     if (useAgslLens && backdrop != null) {
+        val pureFrostOnText = LocalGlassPureFrostMode.current
         val blurRadius = config.glassBlurDp.coerceIn(4f, 32f).dp
         val strength = config.glassLensStrength.coerceIn(0.25f, 1.60f)
-        val lensOn = config.glassLensEnabled
+        val lensOn = config.glassLensEnabled && !pureFrostOnText
         val refractHeight = (if (tier == GlassTier.SHEET) 16f else 14f) * strength
         val refractAmount = (if (tier == GlassTier.SHEET) 28f else 26f) * strength
         val glassShadowRadius = elevation ?: if (tier == GlassTier.SHEET) 16.dp else 12.dp
@@ -380,7 +386,9 @@ fun GlassSurface(
                     backdrop = backdrop,
                     shape = { effectiveShape },
                     effects = {
-                        vibrancy()
+                        if (!pureFrostOnText) {
+                            vibrancy()
+                        }
                         blur(blurRadius.toPx())
                         if (lensOn && size.minDimension > 2f) {
                             val clampedH = minOf(refractHeight.dp.toPx(), size.minDimension * 0.46f)

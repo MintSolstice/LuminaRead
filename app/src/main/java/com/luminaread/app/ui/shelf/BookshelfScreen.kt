@@ -105,7 +105,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -141,7 +144,9 @@ import com.luminaread.app.ui.glass.LocalLuminaHazeState
 import com.luminaread.app.ui.glass.luminaCombinedPressable
 import com.luminaread.app.ui.glass.luminaPressable
 import com.luminaread.app.ui.glass.staggeredEntrance
+import com.luminaread.app.ui.theme.CoverPaletteExtractor
 import com.luminaread.app.ui.theme.LocalReaderPalette
+import com.luminaread.app.ui.theme.MorandiCoverMood
 import com.luminaread.app.ui.theme.ReaderThemes
 import com.luminaread.app.viewmodel.BookshelfViewModel
 import com.luminaread.app.viewmodel.ShelfFilter
@@ -517,6 +522,20 @@ fun BookshelfScreen(
                             HorizontalDivider(color = palette.divider.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 4.dp))
                         }
                         LuminaDropdownItem(
+                            text = if (config.shelfStudyHeroEnabled) "切回经典书架" else "开启沉浸大书房",
+                            leadingIcon = Icons.Outlined.AutoStories,
+                            onClick = {
+                                showMoreActionsMenu = false
+                                val next = !config.shelfStudyHeroEnabled
+                                scope.launch {
+                                    services.container.readerPreferences.updateGlobalConfig {
+                                        it.copy(shelfStudyHeroEnabled = next)
+                                    }
+                                }
+                                onShowMessage(if (next) "已开启沉浸大书房封面柔光" else "已切回经典紧凑书架")
+                            }
+                        )
+                        LuminaDropdownItem(
                             text = if (state.isGridView) "切换列表视图" else "切换宫格视图",
                             leadingIcon = if (state.isGridView) Icons.Outlined.ViewAgenda else Icons.Outlined.GridView,
                             onClick = {
@@ -882,10 +901,26 @@ fun BookshelfScreen(
                 if (showHero) {
                     val hero = state.recentHeroBook!!
                     item(span = { GridItemSpan(maxLineSpan) }, contentType = "hero_bar") {
-                        CompactContinueBar(
-                            book = hero,
-                            onContinue = { onOpenBook(hero.bookId) }
-                        )
+                        if (config.shelfStudyHeroEnabled) {
+                            val recentOthers = remember(state.allBooks, hero.bookId) {
+                                state.allBooks
+                                    .filter { it.bookId != hero.bookId && it.lastReadAt > 0L }
+                                    .sortedByDescending { it.lastReadAt }
+                                    .take(3)
+                            }
+                            ImmersiveStudyHeroCard(
+                                book = hero,
+                                recentOthers = recentOthers,
+                                isWide = !layout.isCompact,
+                                onContinue = { handleOpenBook(hero) },
+                                onOpenOther = { handleOpenBook(it) }
+                            )
+                        } else {
+                            CompactContinueBar(
+                                book = hero,
+                                onContinue = { handleOpenBook(hero) }
+                            )
+                        }
                     }
                 }
 
@@ -1022,10 +1057,26 @@ fun BookshelfScreen(
                 if (showHero) {
                     val hero = state.recentHeroBook!!
                     item(contentType = "hero_bar") {
-                        CompactContinueBar(
-                            book = hero,
-                            onContinue = { onOpenBook(hero.bookId) }
-                        )
+                        if (config.shelfStudyHeroEnabled) {
+                            val recentOthers = remember(state.allBooks, hero.bookId) {
+                                state.allBooks
+                                    .filter { it.bookId != hero.bookId && it.lastReadAt > 0L }
+                                    .sortedByDescending { it.lastReadAt }
+                                    .take(3)
+                            }
+                            ImmersiveStudyHeroCard(
+                                book = hero,
+                                recentOthers = recentOthers,
+                                isWide = !layout.isCompact,
+                                onContinue = { handleOpenBook(hero) },
+                                onOpenOther = { handleOpenBook(it) }
+                            )
+                        } else {
+                            CompactContinueBar(
+                                book = hero,
+                                onContinue = { handleOpenBook(hero) }
+                            )
+                        }
                     }
                 }
                 items(displayedBooks, key = { it.bookId }, contentType = { "book_list_item" }) { book ->
@@ -1646,7 +1697,266 @@ fun BookshelfScreen(
 }
 
 /**
- * 紧凑精致继续阅读玻璃横条（高度约 84dp，不抢占书封墙视觉面积）。
+ * v3.0.0「沉浸大书房」杂志风 Hero 续读卡：
+ * - 后台毫秒级提取在读书封莫兰迪双色氛围柔光（drawWithCache 零每帧分配）
+ * - 左侧立体实体纸书质感（书脊高光 + 右侧 3.5dp 纸页厚度叠边）
+ * - 宽屏平板右侧优雅展示最近翻阅微缩书架；随时可一键切回经典紧凑条。
+ */
+@Composable
+private fun ImmersiveStudyHeroCard(
+    book: BookEntity,
+    recentOthers: List<BookEntity>,
+    isWide: Boolean,
+    onContinue: () -> Unit,
+    onOpenOther: (BookEntity) -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    val pct = (book.overallProgress * 100f).coerceIn(0f, 100f)
+    val onAccent = ReaderThemes.contrastTextOn(palette.accent)
+
+    var mood by remember(book.bookId, book.coverPath, palette.isDark) {
+        mutableStateOf<MorandiCoverMood?>(null)
+    }
+    LaunchedEffect(book.bookId, book.coverPath, palette.isDark) {
+        mood = CoverPaletteExtractor.extractMood(
+            bookId = book.bookId,
+            title = book.title,
+            coverPathOrUrl = book.coverPath,
+            isDark = palette.isDark
+        )
+    }
+
+    val glow1 = mood?.primaryGlow ?: palette.surface
+    val glow2 = mood?.secondaryGlow ?: palette.background
+    val moodAccent = mood?.accent ?: palette.accent
+    val cardShape = RoundedCornerShape(22.dp)
+    val borderCol = if (palette.isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.72f)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .staggeredEntrance(0)
+            .shadow(
+                elevation = if (palette.isDark) 10.dp else 8.dp,
+                shape = cardShape,
+                ambientColor = moodAccent.copy(alpha = 0.16f),
+                spotColor = moodAccent.copy(alpha = 0.18f)
+            )
+            .clip(cardShape)
+            .drawWithCache {
+                val baseGrad = Brush.linearGradient(
+                    colors = listOf(
+                        glow1.copy(alpha = if (palette.isDark) 0.92f else 0.94f),
+                        glow2.copy(alpha = if (palette.isDark) 0.96f else 0.96f)
+                    ),
+                    start = Offset.Zero,
+                    end = Offset(size.width, size.height)
+                )
+                val radialAura = Brush.radialGradient(
+                    colors = listOf(
+                        moodAccent.copy(alpha = if (palette.isDark) 0.24f else 0.18f),
+                        Color.Transparent
+                    ),
+                    center = Offset(size.width * 0.18f, size.height * 0.25f),
+                    radius = size.width * 0.72f
+                )
+                onDrawBehind {
+                    drawRect(baseGrad)
+                    drawRect(radialAura)
+                }
+            }
+            .border(0.8.dp, borderCol, cardShape)
+            .luminaPressable(onClick = onContinue)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(15.dp)
+        ) {
+            // 立体实体纸边书封（右侧 4dp 分层纸页厚度 + 柔润阴影）
+            Box(modifier = Modifier.width(if (isWide) 82.dp else 72.dp)) {
+                // 纸页厚度叠边
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .width(6.dp)
+                        .height(if (isWide) 106.dp else 94.dp)
+                        .clip(RoundedCornerShape(topEnd = 6.dp, bottomEnd = 6.dp))
+                        .background(
+                            if (palette.isDark) Color(0xFFCBC4B8).copy(alpha = 0.42f)
+                            else Color(0xFFF3EFE6)
+                        )
+                        .border(
+                            0.5.dp,
+                            palette.divider.copy(alpha = 0.7f),
+                            RoundedCornerShape(topEnd = 6.dp, bottomEnd = 6.dp)
+                        )
+                )
+                BookCoverView(
+                    title = book.title,
+                    author = book.author,
+                    coverPathOrUrl = book.coverPath,
+                    referer = book.sourceUrl?.trimEnd('/')?.plus("/"),
+                    modifier = Modifier
+                        .padding(end = 3.5.dp)
+                        .fillMaxWidth(),
+                    cornerRadius = 8.dp,
+                    elevation = 6.dp
+                )
+            }
+
+            // 中间杂志排版信息区
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(moodAccent.copy(alpha = if (palette.isDark) 0.24f else 0.14f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "正在阅读",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                            color = moodAccent
+                        )
+                    }
+                    Text(
+                        text = buildString {
+                            if (book.chapterCount > 0) {
+                                append("第 ").append(book.currentChapterIndex + 1).append(" / ").append(book.chapterCount).append(" 章")
+                            } else {
+                                append(String.format(Locale.US, "已读 %.1f%%", pct))
+                            }
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Text(
+                    text = book.title,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = if (isWide) 19.sp else 17.sp
+                    ),
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                if (book.author.isNotBlank()) {
+                    Text(
+                        text = book.author,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(2.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    LinearProgressIndicator(
+                        progress = { book.overallProgress.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp)),
+                        color = moodAccent,
+                        trackColor = palette.divider.copy(alpha = 0.55f)
+                    )
+                    Text(
+                        text = String.format(Locale.US, "%.1f%%", pct),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = palette.textSecondary
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(3.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(palette.accent)
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, null, tint = onAccent, modifier = Modifier.size(15.dp))
+                            Text(
+                                text = "继续阅读",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = onAccent
+                            )
+                        }
+                    }
+                    if (book.totalReadSeconds >= 60L) {
+                        val mins = (book.totalReadSeconds / 60L).toInt()
+                        val readStr = if (mins >= 60) "已伴读 ${mins / 60}h${mins % 60}m" else "已伴读 ${mins} 分钟"
+                        Text(
+                            text = readStr,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSecondary,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            // 宽屏平板右侧：优雅展示最近翻阅的 2–3 本微缩书封快捷切换
+            if (isWide && recentOthers.isNotEmpty()) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalAlignment = Alignment.End
+                ) {
+                    Text(
+                        text = "最近翻阅",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        recentOthers.forEach { other ->
+                            BookCoverView(
+                                title = other.title,
+                                author = other.author,
+                                coverPathOrUrl = other.coverPath,
+                                referer = other.sourceUrl?.trimEnd('/')?.plus("/"),
+                                modifier = Modifier
+                                    .width(48.dp)
+                                    .luminaPressable { onOpenOther(other) },
+                                cornerRadius = 6.dp,
+                                elevation = 3.dp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 经典紧凑继续阅读条（当用户关闭沉浸大书房时 100% 退回此清爽形态）。
  */
 @Composable
 private fun CompactContinueBar(

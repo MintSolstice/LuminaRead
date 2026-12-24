@@ -134,6 +134,13 @@ enum class AutoReadMode(val label: String) {
 }
 
 @Serializable
+enum class ChapterTitleStyle(val label: String, val desc: String) {
+    CLASSIC_BOOK("经典书卷", "眉标章号 + 居中大字标题 + 对称书卷细线"),
+    MINIMAL_MAGAZINE("极简杂志", "强调色竖标 + 左对齐现代报刊大标题"),
+    COMPACT_NOVEL("紧凑网文", "简洁左对齐加粗标题，省空间直入正文")
+}
+
+@Serializable
 data class CustomFontEntry(
     val id: String,
     val name: String,
@@ -316,7 +323,16 @@ data class ReaderConfig(
     val autoReadMode: AutoReadMode = AutoReadMode.CURTAIN_SWEEP,
     val autoReadSpeedCpm: Int = 520,
     val eInkFastMode: Boolean = false,
-    val shelfSortMode: String = "RECENT"
+    val shelfSortMode: String = "RECENT",
+
+    // v3.0.0 出版级中文微排印 / 3档章节扉页 / 沉浸大书房 / 无损护眼暖光 / 本地DSP白噪音
+    val chineseMicroTypographyEnabled: Boolean = true,
+    val chapterTitleStyle: ChapterTitleStyle = ChapterTitleStyle.CLASSIC_BOOK,
+    val eyeCareWarmth: Float = 0f,
+    val eyeCareNightOnly: Boolean = false,
+    val shelfStudyHeroEnabled: Boolean = true,
+    val ambientSoundVolumesJson: String = "{}",
+    val ambientDuckWithTts: Boolean = true
 )
 
 /**
@@ -360,7 +376,10 @@ data class BookReaderOverrides(
     val brightnessOverride: Float? = null,
     val keepScreenOn: Boolean? = null,
     val textPurifyEnabled: Boolean? = null,
-    val textLayoutPreset: TextLayoutPreset? = null
+    val textLayoutPreset: TextLayoutPreset? = null,
+    val chineseMicroTypographyEnabled: Boolean? = null,
+    val chapterTitleStyle: ChapterTitleStyle? = null,
+    val eyeCareWarmth: Float? = null
 ) {
     fun applyTo(base: ReaderConfig): ReaderConfig = base.copy(
         themeId = themeId ?: base.themeId,
@@ -397,7 +416,10 @@ data class BookReaderOverrides(
         brightnessOverride = brightnessOverride ?: base.brightnessOverride,
         keepScreenOn = keepScreenOn ?: base.keepScreenOn,
         textPurifyEnabled = textPurifyEnabled ?: base.textPurifyEnabled,
-        textLayoutPreset = textLayoutPreset ?: base.textLayoutPreset
+        textLayoutPreset = textLayoutPreset ?: base.textLayoutPreset,
+        chineseMicroTypographyEnabled = chineseMicroTypographyEnabled ?: base.chineseMicroTypographyEnabled,
+        chapterTitleStyle = chapterTitleStyle ?: base.chapterTitleStyle,
+        eyeCareWarmth = eyeCareWarmth ?: base.eyeCareWarmth
     )
 }
 

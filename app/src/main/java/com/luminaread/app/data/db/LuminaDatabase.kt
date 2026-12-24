@@ -219,11 +219,11 @@ abstract class LuminaDatabase : RoomDatabase() {
                 .addCallback(object : Callback() {
                     override fun onOpen(db: SupportSQLiteDatabase) {
                         super.onOpen(db)
-                        // 针对 50MB+ 囤书大库的 SQLite 底层性能调优：8MB 页缓存 + 32MB 内存映射 + WAL 安全快速刷盘
+                        // 针对 50MB+ 囤书大库的 SQLite 底层性能调优：8MB 页缓存 + 16MB 内存映射（平衡大库秒开与 Native 内存）+ WAL 安全快速刷盘
                         runCatching { db.query("PRAGMA cache_size = -8000").close() }
                         runCatching { db.query("PRAGMA temp_store = MEMORY").close() }
                         runCatching { db.query("PRAGMA synchronous = NORMAL").close() }
-                        runCatching { db.query("PRAGMA mmap_size = 33554432").close() }
+                        runCatching { db.query("PRAGMA mmap_size = 16777216").close() }
                     }
                 })
                 .build()

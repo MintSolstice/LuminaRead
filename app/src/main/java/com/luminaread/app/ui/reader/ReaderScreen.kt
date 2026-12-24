@@ -79,6 +79,7 @@ import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.PauseCircle
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Search
@@ -273,6 +274,7 @@ fun ReaderScreen(
     var aiHasUnreadWhileMinimized by remember(bookId) { mutableStateOf(false) }
     var showQuickAiConfigDialog by remember { mutableStateOf(false) }
     var showSwitchSourceDialog by remember(bookId) { mutableStateOf(false) }
+    var showAmbientDialog by remember { mutableStateOf(false) }
     var quoteCardText by remember { mutableStateOf<String?>(null) }
 
     val phoneAiDetent = remember(config.aiPhoneDetent) {
@@ -285,12 +287,27 @@ fun ReaderScreen(
         }
     }
 
-    // 懒加载三轨听书引擎状态、AI 客户端与云同步引擎
+    // 懒加载三轨听书引擎状态、沉浸声景引擎、AI 客户端与云同步引擎
     val ttsManager = remember(context) { AppServices.get(context).ttsManager }
+    val ambientEngine = remember(context) { AppServices.get(context).ambientSoundEngine }
     val aiClient = remember(context) { AppServices.get(context).aiClient }
     val syncEngine = remember(context) { AppServices.get(context).syncEngine }
     val ttsState by ttsManager.state.collectAsStateWithLifecycle()
+    val ambientState by ambientEngine.state.collectAsStateWithLifecycle()
     val syncState by syncEngine.state.collectAsStateWithLifecycle()
+
+    // 恢复上次混音配比（绝不自动播放出声），并联动听书自动压低垫底
+    LaunchedEffect(Unit) {
+        ambientEngine.restoreSavedMix(config.ambientSoundVolumesJson)
+    }
+    LaunchedEffect(ttsState.isPlaying, config.ambientDuckWithTts) {
+        ambientEngine.setTtsDucking(ttsState.isPlaying && config.ambientDuckWithTts)
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            ambientEngine.stop()
+        }
+    }
 
     LaunchedEffect(showTtsSheet, config.ttsEngineType, config.ttsEdgeHighQuality) {
         if (showTtsSheet) {
@@ -604,7 +621,8 @@ fun ReaderScreen(
     }
 
     // 仅在阅读器上方实际弹出玻璃浮层时才按需开启单轨离屏捕获；
-    // 纯沉浸翻书期间 0 离屏层、GPU 100% 直出全屏 Canvas，彻底根治 120Hz 掉帧与显存/功耗飙升！
+    // v3.0.0：新增 280ms 退出冷却期（确保收起滑出动画播完再卸载，彻底消除中途闪变纯色与 73 个 Scratch RenderTarget 堆积），
+    // 并启用 LocalGlassPureFrostMode 根治黑字正文上方的强调色水波抖动！
     val hasVisibleGlassOverlay = showControls ||
         showSettingsPanel ||
         showDrawer ||
@@ -616,11 +634,21 @@ fun ReaderScreen(
         ttsState.isPlaying ||
         ttsState.isSynthesizing ||
         pinchHudFontSizeSp != null
-    val enableAgslReaderBackdrop = hasVisibleGlassOverlay &&
+    var keepReaderBackdropAlive by remember { mutableStateOf(hasVisibleGlassOverlay) }
+    LaunchedEffect(hasVisibleGlassOverlay) {
+        if (hasVisibleGlassOverlay) {
+            keepReaderBackdropAlive = true
+        } else {
+            delay(280L)
+            keepReaderBackdropAlive = false
+        }
+    }
+    val effectiveGlassOverlayActive = hasVisibleGlassOverlay || keepReaderBackdropAlive
+    val enableAgslReaderBackdrop = effectiveGlassOverlayActive &&
         !config.eInkFastMode &&
         android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
         config.glassMode == com.luminaread.app.data.prefs.GlassMode.LIQUID_BLUR
-    val enableHazeReaderFallback = hasVisibleGlassOverlay &&
+    val enableHazeReaderFallback = effectiveGlassOverlayActive &&
         !config.eInkFastMode &&
         !enableAgslReaderBackdrop &&
         config.glassMode == com.luminaread.app.data.prefs.GlassMode.LIQUID_BLUR
@@ -629,7 +657,8 @@ fun ReaderScreen(
     val readerBackdrop = rememberLayerBackdrop()
     CompositionLocalProvider(
         LocalLuminaBackdrop provides if (enableAgslReaderBackdrop) readerBackdrop else null,
-        LocalLuminaHazeState provides if (enableHazeReaderFallback) readerHazeState else null
+        LocalLuminaHazeState provides if (enableHazeReaderFallback) readerHazeState else null,
+        com.luminaread.app.ui.glass.LocalGlassPureFrostMode provides true
     ) {
     BoxWithConstraints(
         modifier = Modifier
@@ -1023,11 +1052,11 @@ fun ReaderScreen(
         }
 
         // 顶部液态玻璃轻量控制栏 + 多书秒切胶囊条
+        // v3.0.0：去掉随状态栏动画逐帧变化的 safeDrawing，恒定取 statusBarsIgnoringVisibility / displayCutout 消除拉起顶栏高度微跳
         val safePadding = WindowInsets.safeDrawing.asPaddingValues()
         val topBarInset = maxOf(
             WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
-            WindowInsets.displayCutout.asPaddingValues().calculateTopPadding(),
-            safePadding.calculateTopPadding()
+            WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
         )
         AnimatedVisibility(
             visible = showControls && !showSettingsPanel && !showDrawer && !showTtsSheet && aiPanelMode != AiPanelMode.EXPANDED_CHAT,
@@ -1065,6 +1094,17 @@ fun ReaderScreen(
                                 color = palette.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(onClick = {
+                            showAmbientDialog = true
+                            showControls = false
+                        }) {
+                            val activeAmb = ambientState.isPlaying || config.eyeCareWarmth > 0.01f
+                            Icon(
+                                imageVector = Icons.Outlined.MusicNote,
+                                contentDescription = "护眼暖光与白噪音",
+                                tint = if (activeAmb) palette.accent else palette.textPrimary
                             )
                         }
                         IconButton(onClick = {
@@ -1148,6 +1188,7 @@ fun ReaderScreen(
                             val isCurrent = rb.bookId == bookId
                             GlassPill(
                                 selected = isCurrent,
+                                backdrop = null,
                                 modifier = Modifier.luminaPressable {
                                     if (!isCurrent) {
                                         viewModel.saveProgressNow(force = true)
@@ -1173,6 +1214,7 @@ fun ReaderScreen(
                             Box {
                                 GlassPill(
                                     selected = showMoreBooksMenu,
+                                    backdrop = null,
                                     modifier = Modifier.luminaPressable { showMoreBooksMenu = true }
                                 ) {
                                     Row(
@@ -2033,6 +2075,18 @@ fun ReaderScreen(
                 }
             }
         }
+
+        // 无损护眼暖色温滤镜（纯零开销柔暖琥珀层，完全透传触控，不改变用户主题配色）
+        val effectiveWarmth = if (config.eyeCareWarmth > 0.01f && (!config.eyeCareNightOnly || palette.isDark)) {
+            config.eyeCareWarmth.coerceIn(0f, 0.60f)
+        } else 0f
+        if (effectiveWarmth > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFFFFB74D).copy(alpha = effectiveWarmth * 0.28f))
+            )
+        }
     }
     } // end CompositionLocalProvider(LocalLuminaHazeState)
 
@@ -2057,104 +2111,62 @@ fun ReaderScreen(
         )
     }
 
-    // 高清金句书摘卡生成与分享弹窗
+    // v3.0.0 护眼暖光与纯本地 5 声景实时 DSP 白噪音控制台
+    if (showAmbientDialog) {
+        AmbientAndEyeCareDialog(
+            config = config,
+            ambientState = ambientState,
+            onEyeCareWarmthChange = { v ->
+                viewModel.updateConfig({ it.copy(eyeCareWarmth = v) }, { it.copy(eyeCareWarmth = v) })
+            },
+            onEyeCareNightOnlyChange = { nightOnly ->
+                viewModel.updateGlobalConfig { it.copy(eyeCareNightOnly = nightOnly) }
+            },
+            onAmbientDuckWithTtsChange = { duck ->
+                viewModel.updateGlobalConfig { it.copy(ambientDuckWithTts = duck) }
+            },
+            onTogglePlayPause = { ambientEngine.togglePlayPause() },
+            onApplyPreset = { preset ->
+                ambientEngine.applyPreset(preset)
+                val encoded = ambientEngine.encodeCurrentMixJson()
+                viewModel.updateGlobalConfig { it.copy(ambientSoundVolumesJson = encoded) }
+            },
+            onSceneVolumeChange = { scene, vol ->
+                ambientEngine.setSceneVolume(scene, vol)
+                val encoded = ambientEngine.encodeCurrentMixJson()
+                viewModel.updateGlobalConfig { it.copy(ambientSoundVolumesJson = encoded) }
+            },
+            onToggleScene = { scene ->
+                ambientEngine.toggleScene(scene)
+                val encoded = ambientEngine.encodeCurrentMixJson()
+                viewModel.updateGlobalConfig { it.copy(ambientSoundVolumesJson = encoded) }
+            },
+            onMasterVolumeChange = { ambientEngine.setMasterVolume(it) },
+            onSetSleepTimer = { mins ->
+                ambientEngine.setSleepTimer(mins)
+                onShowMessage(if (mins == null) "已关闭声景定时" else "声景将在 $mins 分钟后渐弱停止")
+            },
+            onDismiss = { showAmbientDialog = false }
+        )
+    }
+
+    // v3.0.0 四套出版级高清金句书摘海报生成与分享弹窗
     val activeQuote = quoteCardText
     if (activeQuote != null) {
-        var previewBmp by remember(activeQuote, palette.id) { mutableStateOf<Bitmap?>(null) }
-        val typeface = remember(config.fontId, state.prefsState.customFonts, config.fontWeight) {
+        val posterTypeface = remember(config.fontId, state.prefsState.customFonts, config.fontWeight) {
             FontCatalog.resolveTypeface(context, config.fontId, state.prefsState.customFonts, config.fontWeight)
         }
-        LaunchedEffect(activeQuote, palette, typeface) {
-            previewBmp = withContext(Dispatchers.Default) {
-                QuoteCardGenerator.renderQuoteCard(
-                    quote = activeQuote,
-                    bookTitle = state.bookEntity?.title.orEmpty(),
-                    author = state.bookEntity?.author.orEmpty(),
-                    bgColor = palette.background.toArgb(),
-                    surfaceColor = palette.surface.toArgb(),
-                    textColor = palette.textPrimary.toArgb(),
-                    secondaryColor = palette.textSecondary.toArgb(),
-                    accentColor = palette.accent.toArgb(),
-                    isDark = palette.isDark,
-                    typeface = typeface,
-                    widthPx = 1080
-                )
-            }
-        }
-        LuminaAlertDialog(
-            onDismissRequest = { quoteCardText = null },
-            title = { Text("金句书摘卡", color = palette.textPrimary) },
-            text = {
-                val bmp = previewBmp
-                if (bmp == null) {
-                    Box(modifier = Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = palette.accent)
-                    }
-                } else {
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = "书摘卡预览",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                    )
-                }
-            },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(
-                        enabled = previewBmp != null,
-                        onClick = {
-                            val bmp = previewBmp ?: return@TextButton
-                            uiScope.launch {
-                                val res = withContext(Dispatchers.IO) {
-                                    QuoteCardGenerator.saveToGallery(context, bmp)
-                                }
-                                res.onSuccess { onShowMessage("已保存到相册") }
-                                    .onFailure { onShowMessage("保存失败：${it.message}") }
-                            }
-                        }
-                    ) {
-                        Icon(Icons.Outlined.Download, null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("保存相册")
-                    }
-                    Button(
-                        enabled = previewBmp != null,
-                        onClick = {
-                            val bmp = previewBmp ?: return@Button
-                            uiScope.launch {
-                                val file = withContext(Dispatchers.IO) {
-                                    QuoteCardGenerator.saveTempForShare(context, bmp)
-                                }
-                                runCatching {
-                                    val uri = FileProvider.getUriForFile(
-                                        context,
-                                        "${context.packageName}.fileprovider",
-                                        file
-                                    )
-                                    val share = Intent(Intent.ACTION_SEND).apply {
-                                        type = "image/png"
-                                        putExtra(Intent.EXTRA_STREAM, uri)
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                    context.startActivity(Intent.createChooser(share, "分享书摘卡"))
-                                }.onFailure {
-                                    onShowMessage("分享失败：${it.message}")
-                                }
-                            }
-                        }
-                    ) {
-                        Icon(Icons.Outlined.Share, null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("分享")
-                    }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { quoteCardText = null }) { Text("关闭") }
-            }
+        QuotePosterDialog(
+            input = com.luminaread.app.core.reader.QuotePosterInput(
+                quoteText = activeQuote,
+                bookTitle = state.bookEntity?.title.orEmpty(),
+                author = state.bookEntity?.author.orEmpty(),
+                chapterTitle = state.currentChapterContent?.title.orEmpty(),
+                coverPathOrUrl = state.bookEntity?.coverPath
+            ),
+            typeface = posterTypeface,
+            onMessage = onShowMessage,
+            onDismiss = { quoteCardText = null }
         )
     }
 

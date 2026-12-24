@@ -1,0 +1,198 @@
+package com.luminaread.app.ui.theme
+
+import android.graphics.BitmapFactory
+import android.graphics.Color as AndroidColor
+import android.util.LruCache
+import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import kotlin.math.abs
+
+/**
+ * 书籍封面莫兰迪氛围双色（用于「沉浸大书房」Hero 卡与莫兰迪金句书摘海报）。
+ */
+data class MorandiCoverMood(
+    val primaryGlowArgb: Int,
+    val secondaryGlowArgb: Int,
+    val accentArgb: Int
+) {
+    val primaryGlow: Color get() = Color(primaryGlowArgb)
+    val secondaryGlow: Color get() = Color(secondaryGlowArgb)
+    val accent: Color get() = Color(accentArgb)
+}
+
+/**
+ * 极速低开销封面主色提取器：
+ * - 后台 `Dispatchers.IO` 将本地封面图直接 `inSampleSize` 降采样到 ~24×32（<2ms）；
+ * - 避开极暗/极白/纯灰噪点，按视觉显著度加权提取主色并调制为高级低饱和莫兰迪色；
+ * - 无本地图或网络图未落地时，按书名确定性生成柔和莫兰迪书卷色（永不闪烁）。
+ */
+object CoverPaletteExtractor {
+    private val cache = object : LruCache<String, MorandiCoverMood>(128) {}
+
+    private val FALLBACK_HUES = floatArrayOf(28f, 152f, 208f, 342f, 44f, 186f, 265f)
+
+    suspend fun extractMood(
+        bookId: String,
+        title: String,
+        coverPathOrUrl: String?,
+        isDark: Boolean
+    ): MorandiCoverMood {
+        val cacheKey = "$bookId|${coverPathOrUrl.orEmpty()}|$isDark"
+        cache.get(cacheKey)?.let { return it }
+
+        val computed = withContext(Dispatchers.IO) {
+            val dominantArgb = extractDominantFromLocalFile(coverPathOrUrl)
+                ?: deterministicSeedArgb(title.ifBlank { bookId })
+            toMorandiMood(dominantArgb, isDark)
+        }
+        cache.put(cacheKey, computed)
+        return computed
+    }
+
+    private fun extractDominantFromLocalFile(coverPathOrUrl: String?): Int? {
+        if (coverPathOrUrl.isNullOrBlank()) return null
+        if (coverPathOrUrl.startsWith("http://", true) || coverPathOrUrl.startsWith("https://", true)) {
+            return null
+        }
+        val path = coverPathOrUrl.removePrefix("file://")
+        val file = File(path)
+        if (!file.isFile || file.length() <= 0L) return null
+
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+
+            var sample = 1
+            while (bounds.outWidth / sample > 48 && bounds.outHeight / sample > 64) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+            }
+            val bmp = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return@runCatching null
+            try {
+                sampleDominantColorFromPixels(bmp)
+            } finally {
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+        }.getOrNull()
+    }
+
+    private fun sampleDominantColorFromPixels(bmp: android.graphics.Bitmap): Int? {
+        val w = bmp.width
+        val h = bmp.height
+        if (w <= 0 || h <= 0) return null
+        val stepX = (w / 16).coerceAtLeast(1)
+        val stepY = (h / 20).coerceAtLeast(1)
+
+        val hsv = FloatArray(3)
+        // 18 个色相桶（每 20° 一桶），按饱和度与中间明度加权投票，天然忽略大面积白纸与黑字
+        val bucketWeight = FloatArray(18)
+        val bucketR = FloatArray(18)
+        val bucketG = FloatArray(18)
+        val bucketB = FloatArray(18)
+
+        var y = 0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                val px = bmp.getPixel(x, y)
+                AndroidColor.colorToHSV(px, hsv)
+                val sat = hsv[1]
+                val v = hsv[2]
+                if (sat >= 0.14f && v in 0.16f..0.94f) {
+                    val b = ((hsv[0] / 20f).toInt()).coerceIn(0, 17)
+                    val weight = sat * (1f - abs(v - 0.56f))
+                    bucketWeight[b] += weight
+                    bucketR[b] += AndroidColor.red(px) * weight
+                    bucketG[b] += AndroidColor.green(px) * weight
+                    bucketB[b] += AndroidColor.blue(px) * weight
+                }
+                x += stepX
+            }
+            y += stepY
+        }
+
+        var best = -1
+        var bestW = 0f
+        for (i in 0 until 18) {
+            if (bucketWeight[i] > bestW) {
+                bestW = bucketWeight[i]
+                best = i
+            }
+        }
+        if (best < 0 || bestW <= 0.05f) return null
+        val r = (bucketR[best] / bestW).toInt().coerceIn(0, 255)
+        val g = (bucketG[best] / bestW).toInt().coerceIn(0, 255)
+        val b = (bucketB[best] / bestW).toInt().coerceIn(0, 255)
+        return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
+    /**
+     * 纯算法函数（JVM 可直接单测）：将任意 RGB 主色调制成高雅低饱和莫兰迪双层氛围光色。
+     */
+    fun toMorandiMood(seedArgb: Int, isDark: Boolean): MorandiCoverMood {
+        val r = ((seedArgb ushr 16) and 0xFF) / 255f
+        val g = ((seedArgb ushr 8) and 0xFF) / 255f
+        val b = (seedArgb and 0xFF) / 255f
+        val (h, s, _) = rgbToHsvPure(r, g, b)
+        val hue2 = (h + 28f) % 360f
+
+        return if (isDark) {
+            val primary = hsvToArgbPure(h, (s * 0.55f).coerceIn(0.24f, 0.42f), 0.27f)
+            val secondary = hsvToArgbPure(hue2, (s * 0.48f).coerceIn(0.18f, 0.34f), 0.20f)
+            val accent = hsvToArgbPure(h, (s * 0.65f).coerceIn(0.32f, 0.56f), 0.78f)
+            MorandiCoverMood(primary, secondary, accent)
+        } else {
+            val primary = hsvToArgbPure(h, (s * 0.40f).coerceIn(0.14f, 0.28f), 0.93f)
+            val secondary = hsvToArgbPure(hue2, (s * 0.34f).coerceIn(0.10f, 0.22f), 0.96f)
+            val accent = hsvToArgbPure(h, (s * 0.68f).coerceIn(0.34f, 0.58f), 0.52f)
+            MorandiCoverMood(primary, secondary, accent)
+        }
+    }
+
+    internal fun deterministicSeedArgb(key: String): Int {
+        val hash = abs(key.hashCode())
+        val hue = FALLBACK_HUES[hash % FALLBACK_HUES.size]
+        return hsvToArgbPure(hue, 0.42f, 0.65f)
+    }
+
+    internal fun rgbToHsvPure(r: Float, g: Float, b: Float): Triple<Float, Float, Float> {
+        val maxC = maxOf(r, g, b)
+        val minC = minOf(r, g, b)
+        val delta = maxC - minC
+        val h = when {
+            delta < 1e-5f -> 0f
+            maxC == r -> 60f * (((g - b) / delta) % 6f)
+            maxC == g -> 60f * (((b - r) / delta) + 2f)
+            else -> 60f * (((r - g) / delta) + 4f)
+        }.let { if (it < 0f) it + 360f else it }
+        val s = if (maxC < 1e-5f) 0f else delta / maxC
+        return Triple(h, s, maxC)
+    }
+
+    internal fun hsvToArgbPure(h: Float, s: Float, v: Float): Int {
+        val hue = ((h % 360f) + 360f) % 360f
+        val sat = s.coerceIn(0f, 1f)
+        val valC = v.coerceIn(0f, 1f)
+        val c = valC * sat
+        val x = c * (1f - abs(((hue / 60f) % 2f) - 1f))
+        val m = valC - c
+        val (rp, gp, bp) = when {
+            hue < 60f -> Triple(c, x, 0f)
+            hue < 120f -> Triple(x, c, 0f)
+            hue < 180f -> Triple(0f, c, x)
+            hue < 240f -> Triple(0f, x, c)
+            hue < 300f -> Triple(x, 0f, c)
+            else -> Triple(c, 0f, x)
+        }
+        val r = ((rp + m) * 255f).toInt().coerceIn(0, 255)
+        val g = ((gp + m) * 255f).toInt().coerceIn(0, 255)
+        val b = ((bp + m) * 255f).toInt().coerceIn(0, 255)
+        return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+}
