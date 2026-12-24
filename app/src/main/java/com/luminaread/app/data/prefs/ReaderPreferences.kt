@@ -242,7 +242,7 @@ data class ReaderConfig(
     val aiActiveProfileId: String = "",
     val aiPersona: String = "WARM_FRIEND",
     val aiCustomSystemPrompt: String = "",
-    val aiDefaultContextScope: String = "CURRENT_CHAPTER",
+    val aiDefaultContextScope: String = "AGENT_BOOK",
     val aiLocalRecallEnabled: Boolean = true,
     val aiMaxHistoryTurns: Int = 6,
 

@@ -131,10 +131,11 @@ object AiContextBuilder {
                 if (clean.length <= scope.maxChars) clean else clean.take(scope.maxChars)
             }
 
-            AiContextScope.CURRENT_CHAPTER -> {
+            AiContextScope.CURRENT_CHAPTER, AiContextScope.AGENT_BOOK -> {
                 val limit = readEndOffset.coerceIn(0, currentChapterText.length)
                 val readText = (if (limit > 0) currentChapterText.take(limit) else currentChapterText).trim()
-                capHeadTail(readText, headChars = 500, tailChars = 2500, maxTotal = scope.maxChars)
+                val cap = if (scope == AiContextScope.AGENT_BOOK) 2400 else scope.maxChars
+                capHeadTail(readText, headChars = 420, tailChars = cap - 430, maxTotal = cap)
             }
 
             AiContextScope.RECENT_3_CHAPTERS -> {
@@ -190,7 +191,9 @@ object AiContextBuilder {
         historyMessages: List<AiRequestMessage>,
         maxHistoryTurns: Int,
         userQuestion: String,
-        recallSnippets: List<RecallSnippet> = emptyList()
+        recallSnippets: List<RecallSnippet> = emptyList(),
+        bookMemoryDigest: String = "",
+        agentToolInstruction: String = ""
     ): BuiltAiRequest {
         val cleanBook = bookTitle.trim().ifBlank { "未知书籍" }
         val cleanAuthor = author.trim()
@@ -204,6 +207,14 @@ object AiContextBuilder {
         systemBuilder.append("\n\n当前书籍：《").append(cleanBook).append("》")
         if (cleanAuthor.isNotEmpty()) systemBuilder.append("（作者：").append(cleanAuthor).append("）")
         systemBuilder.append("\n当前进度：").append(cleanChapter)
+
+        if (agentToolInstruction.isNotBlank()) {
+            systemBuilder.append("\n\n").append(agentToolInstruction.trim())
+        }
+
+        if (bookMemoryDigest.isNotBlank()) {
+            systemBuilder.append("\n\n【本书已沉淀记忆概要】\n").append(bookMemoryDigest.trim().take(1500))
+        }
 
         if (scopedContext.isNotBlank()) {
             val contextLabel = if (cleanQuote.isNotEmpty()) "【选区前后语境】" else "【当前阅读正文参考】"
@@ -253,6 +264,7 @@ object AiContextBuilder {
                 AiContextScope.CURRENT_PAGE -> currentPageLen.coerceAtMost(scope.maxChars)
                 AiContextScope.CURRENT_CHAPTER -> currentChapterReadLen.coerceAtMost(scope.maxChars)
                 AiContextScope.RECENT_3_CHAPTERS -> (currentChapterReadLen + 2000).coerceAtMost(scope.maxChars)
+                AiContextScope.AGENT_BOOK -> currentChapterReadLen.coerceAtMost(2400) + 450
             }
         }
         return baseSystem + contextChars + historyChars.coerceAtMost(4000)

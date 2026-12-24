@@ -56,6 +56,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AddComment
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BookmarkAdd
@@ -63,19 +64,27 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloseFullscreen
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.StopCircle
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -112,7 +121,11 @@ import com.luminaread.app.core.ai.AiContextScope
 import com.luminaread.app.core.ai.AiPersona
 import com.luminaread.app.core.ai.AiProfileCodec
 import com.luminaread.app.core.ai.AiQuickAction
+import com.luminaread.app.core.ai.AiToolTraceCodec
+import com.luminaread.app.core.ai.AiToolTraceItem
+import com.luminaread.app.core.ai.BookMemoryKind
 import com.luminaread.app.data.db.AiChatMessageEntity
+import com.luminaread.app.data.db.BookAiMemoryEntity
 import com.luminaread.app.data.prefs.ReaderConfig
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
@@ -209,6 +222,12 @@ fun AiCompanionPanel(
     onSendMessage: (String, AiQuickAction?) -> Unit,
     onStopStreaming: () -> Unit,
     onSetContextScope: (AiContextScope) -> Unit,
+    onToggleSpoilerTools: () -> Unit,
+    onSummarizeReadChapters: () -> Unit,
+    onStopSummarizing: () -> Unit,
+    onSaveManualMemory: (Long?, String, String, String, Int, Int) -> Unit,
+    onDeleteMemory: (Long) -> Unit,
+    onClearMemories: () -> Unit,
     onClearPendingQuote: () -> Unit,
     onNewTopic: () -> Unit,
     onClearHistory: () -> Unit,
@@ -234,6 +253,7 @@ fun AiCompanionPanel(
     var inputText by remember { mutableStateOf("") }
     var showCompanionMenu by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
+    var showMemoryDialog by remember { mutableStateOf(false) }
     val companionName = remember(config.aiCompanionName) {
         config.aiCompanionName.trim().ifBlank { "Lumina" }
     }
@@ -278,11 +298,28 @@ fun AiCompanionPanel(
     val listState = rememberLazyListState()
     val messages = state.aiMessages
 
-    LaunchedEffect(messages.size, state.aiStreamingContent.length, state.aiStreamingReasoning.length) {
+    LaunchedEffect(
+        messages.size,
+        state.aiStreamingContent.length,
+        state.aiStreamingReasoning.length,
+        state.aiStreamingToolTraces.size
+    ) {
         val total = messages.size + (if (state.aiIsStreaming) 1 else 0)
         if (total > 0) {
             runCatching { listState.scrollToItem(total - 1) }
         }
+    }
+
+    if (showMemoryDialog) {
+        BookAiMemoryDialog(
+            state = state,
+            onDismiss = { showMemoryDialog = false },
+            onSummarizeReadChapters = onSummarizeReadChapters,
+            onStopSummarizing = onStopSummarizing,
+            onSaveManualMemory = onSaveManualMemory,
+            onDeleteMemory = onDeleteMemory,
+            onClearMemories = onClearMemories
+        )
     }
 
     if (showClearConfirm) {
@@ -620,17 +657,18 @@ fun AiCompanionPanel(
                 }
                 } // end wide drag area (grabber + header)
 
-                // Token-saving context scope bar
+                // Token-saving context scope bar + Agentic anti-spoiler & Book Memory pill
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 14.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    AiContextScope.entries.forEach { scope ->
-                        val selected = state.aiContextScope == scope
-                        Box(
+                    AiContextScope.entries.forEach { scopeItem ->
+                        val selected = state.aiContextScope == scopeItem
+                        Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(
@@ -642,34 +680,116 @@ fun AiCompanionPanel(
                                     color = if (selected) palette.accent else palette.divider,
                                     shape = RoundedCornerShape(8.dp)
                                 )
-                                .clickable { onSetContextScope(scope) }
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                .clickable { onSetContextScope(scopeItem) }
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
+                            if (scopeItem == AiContextScope.AGENT_BOOK) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Search,
+                                    contentDescription = null,
+                                    tint = if (selected) palette.accent else palette.textSecondary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
                             Text(
-                                text = scope.label,
+                                text = scopeItem.label,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (selected) palette.accent else palette.textSecondary,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.weight(1f))
-                    Text(
-                        text = buildString {
-                            if (state.aiEstimatedContextChars > 0) {
+
+                    if (state.aiContextScope == AiContextScope.AGENT_BOOK) {
+                        val unlocked = state.aiAllowSpoilerTools
+                        val lockColor = if (unlocked) Color(0xFFD9822B) else palette.accent
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(lockColor.copy(alpha = if (unlocked) 0.16f else 0.10f))
+                                .border(0.6.dp, lockColor.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                .clickable { onToggleSpoilerTools() }
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (unlocked) Icons.Outlined.LockOpen else Icons.Outlined.Lock,
+                                contentDescription = null,
+                                tint = lockColor,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = if (unlocked) "全书解锁" else "防剧透",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = lockColor,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    val memCount = state.aiBookMemories.size
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (memCount > 0 || state.aiIsSummarizing) palette.accent.copy(alpha = 0.12f)
+                                else palette.background.copy(alpha = 0.45f)
+                            )
+                            .border(
+                                0.6.dp,
+                                if (memCount > 0 || state.aiIsSummarizing) palette.accent.copy(alpha = 0.4f)
+                                else palette.divider,
+                                RoundedCornerShape(8.dp)
+                            )
+                            .clickable { showMemoryDialog = true }
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        if (state.aiIsSummarizing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(11.dp),
+                                strokeWidth = 1.5.dp,
+                                color = palette.accent
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.MenuBook,
+                                contentDescription = null,
+                                tint = if (memCount > 0) palette.accent else palette.textSecondary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                        Text(
+                            text = if (state.aiIsSummarizing) "总结中" else if (memCount > 0) "档案 $memCount" else "本书档案",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (memCount > 0 || state.aiIsSummarizing) palette.accent else palette.textSecondary,
+                            fontWeight = if (memCount > 0) FontWeight.Medium else FontWeight.Normal,
+                            maxLines = 1
+                        )
+                    }
+
+                    if (state.aiEstimatedContextChars > 0) {
+                        Text(
+                            text = buildString {
                                 append("约 ")
                                 append(formatCharEstimate(state.aiEstimatedContextChars))
                                 append(" 字")
-                            }
-                            if (state.aiLastRecallCount > 0) {
-                                if (isNotEmpty()) append(" · ")
-                                append("回忆+${state.aiLastRecallCount}")
-                            }
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.textSecondary,
-                        maxLines = 1
-                    )
+                                if (state.aiLastRecallCount > 0) {
+                                    append(" · 回忆+${state.aiLastRecallCount}")
+                                }
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            modifier = Modifier.padding(start = 2.dp)
+                        )
+                    }
                 }
 
                 HorizontalDivider(color = palette.divider.copy(alpha = 0.6f))
@@ -691,6 +811,7 @@ fun AiCompanionPanel(
                         AiEmptyPromptHints(
                             bookTitle = state.bookEntity?.title.orEmpty(),
                             hasPendingQuote = state.aiPendingQuote != null,
+                            isAgentBookMode = state.aiContextScope == AiContextScope.AGENT_BOOK,
                             onPickPrompt = { prompt -> onSendMessage(prompt, null) },
                             modifier = Modifier
                                 .align(Alignment.Center)
@@ -728,6 +849,8 @@ fun AiCompanionPanel(
                                     StreamingAssistantBubble(
                                         content = state.aiStreamingContent,
                                         reasoning = state.aiStreamingReasoning,
+                                        phaseText = state.aiStreamingPhase,
+                                        toolTraces = state.aiStreamingToolTraces,
                                         companionName = companionName,
                                         avatarFile = avatarFile
                                     )
@@ -1301,18 +1424,23 @@ private fun AiOnboardingCard(
 private fun AiEmptyPromptHints(
     bookTitle: String,
     hasPendingQuote: Boolean,
+    isAgentBookMode: Boolean,
     onPickPrompt: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalReaderPalette.current
-    val hints = if (hasPendingQuote) {
-        listOf(
+    val hints = when {
+        hasPendingQuote -> listOf(
             "帮我分析一下选中这段的情绪与潜台词",
-            "这段里出现的人物和前文有什么关系？",
-            "这里有没有埋什么伏笔？"
+            "查查前文，这段提到的人物或伏笔之前出现过吗？",
+            "用大白话给我解释一下这段的来龙去脉"
         )
-    } else {
-        listOf(
+        isAgentBookMode -> listOf(
+            "帮我检索前文，梳理目前出场的核心人物和彼此关系",
+            "翻一下前面的章节，帮我总结目前主线脉络和还没回收的伏笔",
+            "当前这章的剧情和前面哪些伏笔或事件呼应上了？"
+        )
+        else -> listOf(
             "帮我理一下目前这章的关键剧情和看点",
             "当前出场人物各自的立场是什么？",
             "有没有容易忽略的细节或伏笔？"
@@ -1329,7 +1457,7 @@ private fun AiEmptyPromptHints(
             color = palette.textPrimary
         )
         Text(
-            text = "按需提问才消耗 Token · 温和防剧透",
+            text = if (isAgentBookMode) "AI 可自主翻目录/搜已读正文/记档案 · 默认严格防剧透" else "按需提问才消耗 Token · 温和防剧透",
             style = MaterialTheme.typography.labelSmall,
             color = palette.textSecondary
         )
@@ -1410,6 +1538,8 @@ private fun AssistantMessageBubble(
 ) {
     val palette = LocalReaderPalette.current
     var showReasoning by remember(msg.id) { mutableStateOf(false) }
+    var showTraces by remember(msg.id) { mutableStateOf(false) }
+    val traces = remember(msg.id, msg.toolTraceJson) { AiToolTraceCodec.decode(msg.toolTraceJson) }
     val formattedText = remember(msg.id, msg.content, palette.textPrimary) {
         formatLightMarkdown(msg.content, palette.textPrimary)
     }
@@ -1433,6 +1563,16 @@ private fun AssistantMessageBubble(
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                 color = palette.textSecondary,
                 maxLines = 1
+            )
+        }
+
+        if (traces.isNotEmpty()) {
+            ToolTraceBlock(
+                traces = traces,
+                phaseText = "",
+                expanded = showTraces,
+                isStreaming = false,
+                onToggle = { showTraces = !showTraces }
             )
         }
 
@@ -1471,11 +1611,14 @@ private fun AssistantMessageBubble(
 private fun StreamingAssistantBubble(
     content: String,
     reasoning: String,
+    phaseText: String,
+    toolTraces: List<AiToolTraceItem>,
     companionName: String,
     avatarFile: File?
 ) {
     val palette = LocalReaderPalette.current
     var showReasoning by remember { mutableStateOf(content.isBlank()) }
+    var showTraces by remember { mutableStateOf(true) }
 
     Column(
         modifier = Modifier
@@ -1492,10 +1635,20 @@ private fun StreamingAssistantBubble(
         ) {
             CompanionAvatar(avatarFile = avatarFile, size = 18.dp)
             Text(
-                text = "$companionName · 思考回复中",
+                text = if (phaseText.isNotBlank()) "$companionName · $phaseText" else "$companionName · 思考回复中",
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                 color = palette.accent.copy(alpha = 0.85f),
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (toolTraces.isNotEmpty() || phaseText.isNotBlank()) {
+            ToolTraceBlock(
+                traces = toolTraces,
+                phaseText = phaseText,
+                expanded = showTraces || content.isBlank(),
+                isStreaming = content.isBlank(),
+                onToggle = { showTraces = !showTraces }
             )
         }
         if (reasoning.isNotBlank()) {
@@ -1506,12 +1659,428 @@ private fun StreamingAssistantBubble(
                 onToggle = { showReasoning = !showReasoning }
             )
         }
-        Text(
-            text = if (content.isNotBlank()) "${content}▌" else "思考中...",
-            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
-            color = if (content.isNotBlank()) palette.textPrimary else palette.textSecondary
+        if (content.isNotBlank() || (toolTraces.isEmpty() && phaseText.isBlank())) {
+            Text(
+                text = if (content.isNotBlank()) "${content}▌" else "思考中...",
+                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
+                color = if (content.isNotBlank()) palette.textPrimary else palette.textSecondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun ToolTraceBlock(
+    traces: List<AiToolTraceItem>,
+    phaseText: String,
+    expanded: Boolean,
+    isStreaming: Boolean,
+    onToggle: () -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(palette.accent.copy(alpha = 0.08f))
+            .border(0.5.dp, palette.accent.copy(alpha = 0.22f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggle),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            if (isStreaming && phaseText.isNotBlank()) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(12.dp),
+                    strokeWidth = 1.6.dp,
+                    color = palette.accent
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Outlined.Search,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+            Text(
+                text = when {
+                    isStreaming && phaseText.isNotBlank() -> phaseText
+                    traces.isNotEmpty() -> "已自主检索 ${traces.size} 步"
+                    else -> "全书检索过程"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.accent,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(
+                imageVector = if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                contentDescription = null,
+                tint = palette.accent,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+        AnimatedVisibility(
+            visible = expanded && traces.isNotEmpty(),
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut()
+        ) {
+            Column(
+                modifier = Modifier.padding(top = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                traces.forEachIndexed { idx, step ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "${idx + 1}.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (step.isError) Color(0xFFC75252) else palette.accent
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = step.summary,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (step.isError) Color(0xFFC75252) else palette.textPrimary
+                            )
+                            if (step.detail.isNotBlank() || step.durationMs > 0L) {
+                                Text(
+                                    text = buildString {
+                                        if (step.detail.isNotBlank()) append(step.detail)
+                                        if (step.durationMs > 0L) {
+                                            if (isNotEmpty()) append(" · ")
+                                            append("${step.durationMs}ms")
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = palette.textSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BookAiMemoryDialog(
+    state: ReaderUiState,
+    onDismiss: () -> Unit,
+    onSummarizeReadChapters: () -> Unit,
+    onStopSummarizing: () -> Unit,
+    onSaveManualMemory: (Long?, String, String, String, Int, Int) -> Unit,
+    onDeleteMemory: (Long) -> Unit,
+    onClearMemories: () -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    val memories = state.aiBookMemories
+    val currentCh1 = state.currentChapterIndex + 1
+    val isOnline = state.bookEntity?.originType == com.luminaread.app.core.model.BookOriginType.ONLINE.name
+    val cachedCount = if (isOnline) state.cachedChapterIndices.size else (state.parsedBook?.spine?.size ?: state.bookEntity?.chapterCount ?: currentCh1)
+    val coveredMax = memories.filter { it.kind == BookMemoryKind.SUMMARY }.maxOfOrNull { it.toChapter + 1 } ?: 0
+
+    var editingMemory by remember { mutableStateOf<BookAiMemoryEntity?>(null) }
+    var creatingNew by remember { mutableStateOf(false) }
+    var showClearConfirm by remember { mutableStateOf(false) }
+    var expandedId by remember { mutableStateOf<Long?>(memories.firstOrNull { it.kind == BookMemoryKind.ARCHIVE }?.id) }
+
+    if (editingMemory != null || creatingNew) {
+        val target = editingMemory
+        var title by remember(target?.id) { mutableStateOf(target?.title.orEmpty()) }
+        var content by remember(target?.id) { mutableStateOf(target?.content.orEmpty()) }
+        var kind by remember(target?.id) { mutableStateOf(target?.kind ?: BookMemoryKind.NOTE) }
+        LuminaAlertDialog(
+            onDismissRequest = {
+                editingMemory = null
+                creatingNew = false
+            },
+            title = { Text(if (target == null) "新增本书档案条目" else "编辑「${target.title}」") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(BookMemoryKind.ARCHIVE, BookMemoryKind.SUMMARY, BookMemoryKind.NOTE).forEach { k ->
+                            val sel = kind == k
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (sel) palette.accent.copy(alpha = 0.18f) else palette.background.copy(alpha = 0.5f))
+                                    .border(0.7.dp, if (sel) palette.accent else palette.divider, RoundedCornerShape(8.dp))
+                                    .clickable { kind = k }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    BookMemoryKind.label(k),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (sel) palette.accent else palette.textSecondary
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("标题") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = content,
+                        onValueChange = { content = it },
+                        label = { Text("档案内容（人物/设定/剧情梗概）") },
+                        minLines = 4,
+                        maxLines = 8,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onSaveManualMemory(
+                            target?.id,
+                            kind,
+                            title.ifBlank { BookMemoryKind.label(kind) },
+                            content,
+                            target?.fromChapter ?: 0,
+                            target?.toChapter ?: state.currentChapterIndex
+                        )
+                        editingMemory = null
+                        creatingNew = false
+                    },
+                    enabled = content.isNotBlank()
+                ) { Text("保存", color = palette.accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingMemory = null; creatingNew = false }) {
+                    Text("取消", color = palette.textSecondary)
+                }
+            }
         )
     }
+
+    if (showClearConfirm) {
+        LuminaAlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text("清空本书 AI 档案与梗概？") },
+            text = { Text("仅清空本地持久化的剧情总结与人物档案，不影响正文与你的划线笔记。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearConfirm = false
+                        onClearMemories()
+                    }
+                ) { Text("清空", color = Color(0xFFC75252)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) { Text("取消", color = palette.textSecondary) }
+            }
+        )
+    }
+
+    LuminaAlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Outlined.MenuBook, null, tint = palette.accent, modifier = Modifier.size(20.dp))
+                Text(
+                    text = "本书档案与前文总结",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Status summary strip
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.accent.copy(alpha = 0.09f))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = "当前进度：第 $currentCh1 章 · 本地可读 $cachedCount 章 · 记忆 ${memories.size} 条",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = palette.textPrimary
+                    )
+                    Text(
+                        text = if (coveredMax > 0) {
+                            "分段梗概已覆盖至第 $coveredMax 章（每次对话自动携带精简总档案，省 Token 又有全局观）"
+                        } else {
+                            "点击下方按钮手动总结已读前文（每批最多 15 章，绝不后台偷跑额度）"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary
+                    )
+                }
+
+                // Action row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (state.aiIsSummarizing) {
+                        Button(
+                            onClick = onStopSummarizing,
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB84C4C)),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 1.8.dp,
+                                color = Color.White
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = state.aiSummaryProgressText.ifBlank { "总结中…点此停止" },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    } else {
+                        Button(
+                            onClick = onSummarizeReadChapters,
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Outlined.AutoAwesome, null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (coveredMax > 0) "继续总结前文 (≤15章)" else "一键总结前文 (≤15章)",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { creatingNew = true },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Outlined.Add, null, modifier = Modifier.size(15.dp))
+                    }
+                }
+
+                // Memory items list
+                if (memories.isEmpty()) {
+                    Text(
+                        text = "暂无档案。你可以点上方「一键总结前文」建立全书人物/设定/伏笔档案，或在「全书检索」聊天时让 AI 边查边记。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(260.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        itemsIndexed(memories, key = { _, m -> m.id }) { _, mem ->
+                            val isExp = expandedId == mem.id
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(palette.background.copy(alpha = 0.65f))
+                                    .border(
+                                        0.6.dp,
+                                        if (mem.kind == BookMemoryKind.ARCHIVE) palette.accent.copy(alpha = 0.45f)
+                                        else palette.divider,
+                                        RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable { expandedId = if (isExp) null else mem.id }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(palette.accent.copy(alpha = 0.14f))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = BookMemoryKind.label(mem.kind),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            color = palette.accent,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    Text(
+                                        text = mem.title,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = "第${mem.fromChapter + 1}–${mem.toChapter + 1}章",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = palette.textSecondary
+                                    )
+                                }
+                                Text(
+                                    text = mem.content,
+                                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
+                                    color = palette.textSecondary,
+                                    maxLines = if (isExp) Int.MAX_VALUE else 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (isExp) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End
+                                    ) {
+                                        SmallBubbleAction(Icons.Outlined.Edit, "编辑") { editingMemory = mem }
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        SmallBubbleAction(Icons.Outlined.DeleteOutline, "删除") { onDeleteMemory(mem.id) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("完成", color = palette.accent) }
+        },
+        dismissButton = {
+            if (memories.isNotEmpty()) {
+                TextButton(onClick = { showClearConfirm = true }) {
+                    Text("清空档案", color = Color(0xFFC75252))
+                }
+            }
+        }
+    )
 }
 
 @Composable

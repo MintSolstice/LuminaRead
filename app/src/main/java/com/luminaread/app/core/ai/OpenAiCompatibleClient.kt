@@ -14,10 +14,12 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -42,7 +44,9 @@ class OpenAiCompatibleClient(
 
     fun streamChat(
         profile: AiProviderProfile,
-        messages: List<AiRequestMessage>
+        messages: List<AiRequestMessage>,
+        tools: JsonArray? = null,
+        maxTokensOverride: Int? = null
     ): Flow<AiStreamDelta> = callbackFlow {
         val url = normalizeChatCompletionsUrl(profile.baseUrl)
         if (url.isBlank()) {
@@ -58,7 +62,9 @@ class OpenAiCompatibleClient(
         val payload = buildChatPayloadJson(
             profile = profile,
             messages = messages,
-            stream = true
+            stream = true,
+            maxTokensOverride = maxTokensOverride,
+            tools = tools
         )
 
         val reqBuilder = Request.Builder()
@@ -103,7 +109,13 @@ class OpenAiCompatibleClient(
                         val data = trimmed.removePrefix("data:").trim()
                         if (data == "[DONE]") break
                         val delta = parseSseDelta(data)
-                        if (delta != null && (delta.contentDelta.isNotEmpty() || delta.reasoningDelta.isNotEmpty())) {
+                        if (delta != null && (
+                                delta.contentDelta.isNotEmpty() ||
+                                    delta.reasoningDelta.isNotEmpty() ||
+                                    delta.toolCallDeltas.isNotEmpty() ||
+                                    delta.finishReason.isNotEmpty()
+                                )
+                        ) {
                             trySend(delta)
                         }
                     }
@@ -233,7 +245,8 @@ class OpenAiCompatibleClient(
             profile: AiProviderProfile,
             messages: List<AiRequestMessage>,
             stream: Boolean,
-            maxTokensOverride: Int? = null
+            maxTokensOverride: Int? = null,
+            tools: JsonArray? = null
         ): String {
             val mode = AiProfileCodec.parseThinkingMode(profile.thinkingMode)
             val omitTemp = shouldOmitTemperature(profile)
@@ -250,6 +263,10 @@ class OpenAiCompatibleClient(
                     AiThinkingMode.DISABLED -> put("thinking", buildJsonObject { put("type", "disabled") })
                     AiThinkingMode.AUTO -> Unit
                 }
+                if (tools != null && tools.isNotEmpty()) {
+                    put("tools", tools)
+                    put("tool_choice", "auto")
+                }
                 put(
                     "messages",
                     buildJsonArray {
@@ -257,7 +274,36 @@ class OpenAiCompatibleClient(
                             add(
                                 buildJsonObject {
                                     put("role", msg.role)
-                                    put("content", msg.content)
+                                    if (msg.role == "assistant" && msg.toolCalls.isNotEmpty()) {
+                                        if (msg.content.isNotEmpty()) {
+                                            put("content", msg.content)
+                                        } else {
+                                            put("content", "")
+                                        }
+                                        put(
+                                            "tool_calls",
+                                            buildJsonArray {
+                                                msg.toolCalls.forEach { tc ->
+                                                    add(
+                                                        buildJsonObject {
+                                                            put("id", tc.id)
+                                                            put("type", "function")
+                                                            putJsonObject("function") {
+                                                                put("name", tc.name)
+                                                                put("arguments", tc.argumentsJson.ifBlank { "{}" })
+                                                            }
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        )
+                                    } else {
+                                        put("content", msg.content)
+                                    }
+                                    if (msg.role == "tool") {
+                                        msg.toolCallId?.takeIf { it.isNotBlank() }?.let { put("tool_call_id", it) }
+                                        msg.toolName?.takeIf { it.isNotBlank() }?.let { put("name", it) }
+                                    }
                                 }
                             )
                         }
@@ -295,12 +341,19 @@ class OpenAiCompatibleClient(
                 val obj = json.parseToJsonElement(rawJson) as? JsonObject ?: return null
                 val choices = obj["choices"] as? JsonArray ?: return null
                 val first = choices.firstOrNull() as? JsonObject ?: return null
-                val delta = first["delta"] as? JsonObject ?: return null
-                val content = (delta["content"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                val reasoning = (delta["reasoning_content"] as? JsonPrimitive)?.contentOrNull
-                    ?: (delta["reasoning"] as? JsonPrimitive)?.contentOrNull
+                val delta = first["delta"] as? JsonObject
+                val finishReason = (first["finish_reason"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val content = (delta?.get("content") as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val reasoning = (delta?.get("reasoning_content") as? JsonPrimitive)?.contentOrNull
+                    ?: (delta?.get("reasoning") as? JsonPrimitive)?.contentOrNull
                     ?: ""
-                AiStreamDelta(contentDelta = content, reasoningDelta = reasoning)
+                val toolCalls = parseToolCallDeltas(delta?.get("tool_calls") as? JsonArray)
+                AiStreamDelta(
+                    contentDelta = content,
+                    reasoningDelta = reasoning,
+                    toolCallDeltas = toolCalls,
+                    finishReason = finishReason
+                )
             }.getOrNull()
         }
 
@@ -311,12 +364,53 @@ class OpenAiCompatibleClient(
                 val choices = obj["choices"] as? JsonArray ?: return null
                 val first = choices.firstOrNull() as? JsonObject ?: return null
                 val message = first["message"] as? JsonObject ?: return null
+                val finishReason = (first["finish_reason"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                 val content = (message["content"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                 val reasoning = (message["reasoning_content"] as? JsonPrimitive)?.contentOrNull
                     ?: (message["reasoning"] as? JsonPrimitive)?.contentOrNull
                     ?: ""
-                AiStreamDelta(contentDelta = content, reasoningDelta = reasoning)
+                val toolCalls = parseToolCallDeltas(message["tool_calls"] as? JsonArray)
+                AiStreamDelta(
+                    contentDelta = content,
+                    reasoningDelta = reasoning,
+                    toolCallDeltas = toolCalls,
+                    finishReason = finishReason
+                )
             }.getOrNull()
+        }
+
+        private fun parseToolCallDeltas(arr: JsonArray?): List<AiToolCallDelta> {
+            if (arr == null || arr.isEmpty()) return emptyList()
+            val out = mutableListOf<AiToolCallDelta>()
+            arr.forEachIndexed { pos, el ->
+                val tcObj = el as? JsonObject ?: return@forEachIndexed
+                val idx = (tcObj["index"] as? JsonPrimitive)?.intOrNull ?: pos
+                val id = (tcObj["id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val fnObj = tcObj["function"] as? JsonObject
+                val name = (fnObj?.get("name") as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val argsDelta = (fnObj?.get("arguments") as? JsonPrimitive)?.contentOrNull.orEmpty()
+                if (id.isNotEmpty() || name.isNotEmpty() || argsDelta.isNotEmpty()) {
+                    out.add(AiToolCallDelta(index = idx, id = id, name = name, argumentsDelta = argsDelta))
+                }
+            }
+            return out
+        }
+
+        /**
+         * Detects API errors indicating that the chosen model/proxy does not support native `tools` /
+         * function calling, so the caller can seamlessly retry with prompt-based `<tool_call>` fallback.
+         */
+        fun isUnsupportedToolsError(errorMessage: String): Boolean {
+            val lower = errorMessage.lowercase()
+            return (lower.contains("tool") || lower.contains("function")) && (
+                lower.contains("not support") ||
+                    lower.contains("unsupported") ||
+                    lower.contains("does not support") ||
+                    lower.contains("invalid") ||
+                    lower.contains("unrecognized") ||
+                    lower.contains("not allowed") ||
+                    lower.contains("unknown field")
+                )
         }
 
         fun parseModelsResponse(rawJson: String): List<String> {
@@ -356,4 +450,39 @@ class OpenAiCompatibleClient(
         private val JsonPrimitive.contentOrNull: String?
             get() = if (isString || content != "null") content else null
     }
+}
+
+/**
+ * Reassembles incremental SSE `delta.tool_calls` chunks into complete [AiToolCall] objects.
+ */
+class AiToolCallAccumulator {
+    private data class Slot(
+        var id: String = "",
+        val nameBuf: StringBuilder = StringBuilder(),
+        val argsBuf: StringBuilder = StringBuilder()
+    )
+
+    private val slots = linkedMapOf<Int, Slot>()
+
+    fun append(deltas: List<AiToolCallDelta>) {
+        deltas.forEach { d ->
+            val slot = slots.getOrPut(d.index) { Slot() }
+            if (d.id.isNotEmpty()) slot.id = d.id
+            if (d.name.isNotEmpty()) slot.nameBuf.append(d.name)
+            if (d.argumentsDelta.isNotEmpty()) slot.argsBuf.append(d.argumentsDelta)
+        }
+    }
+
+    fun hasToolCalls(): Boolean = slots.values.any { it.nameBuf.isNotEmpty() }
+
+    fun buildCalls(): List<AiToolCall> =
+        slots.entries
+            .sortedBy { it.key }
+            .mapIndexedNotNull { idx, (_, slot) ->
+                val name = slot.nameBuf.toString().trim()
+                if (name.isEmpty()) return@mapIndexedNotNull null
+                val id = slot.id.trim().ifBlank { "call_${idx + 1}" }
+                val args = slot.argsBuf.toString().trim().ifBlank { "{}" }
+                AiToolCall(id = id, name = name, argumentsJson = args)
+            }
 }

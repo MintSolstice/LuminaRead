@@ -19,9 +19,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SyncTombstoneEntity::class,
         BookBackupSourceEntity::class,
         SourceSubscriptionEntity::class,
-        ReplaceRuleEntity::class
+        ReplaceRuleEntity::class,
+        BookAiMemoryEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = true
 )
 abstract class LuminaDatabase : RoomDatabase() {
@@ -36,6 +37,7 @@ abstract class LuminaDatabase : RoomDatabase() {
     abstract fun bookBackupSourceDao(): BookBackupSourceDao
     abstract fun sourceSubscriptionDao(): SourceSubscriptionDao
     abstract fun replaceRuleDao(): ReplaceRuleDao
+    abstract fun bookAiMemoryDao(): BookAiMemoryDao
 
     companion object {
         const val DATABASE_NAME = "luminaread.db"
@@ -177,13 +179,43 @@ abstract class LuminaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `ai_chat_messages` ADD COLUMN `toolTraceJson` TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `book_ai_memories` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `bookId` TEXT NOT NULL,
+                        `kind` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `fromChapter` INTEGER NOT NULL,
+                        `toChapter` INTEGER NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        FOREIGN KEY(`bookId`) REFERENCES `books`(`bookId`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_book_ai_memories_bookId` ON `book_ai_memories` (`bookId`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_book_ai_memories_bookId_kind` ON `book_ai_memories` (`bookId`, `kind`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_book_ai_memories_bookId_toChapter` ON `book_ai_memories` (`bookId`, `toChapter`)"
+                )
+            }
+        }
+
         fun create(context: Context): LuminaDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 LuminaDatabase::class.java,
                 DATABASE_NAME
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .addCallback(object : Callback() {
                     override fun onOpen(db: SupportSQLiteDatabase) {
                         super.onOpen(db)

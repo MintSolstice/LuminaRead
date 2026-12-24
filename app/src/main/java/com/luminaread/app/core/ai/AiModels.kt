@@ -157,9 +157,10 @@ enum class AiContextScope(
     val label: String,
     val maxChars: Int
 ) {
-    CURRENT_PAGE("当前页", 1500),
+    AGENT_BOOK("全书检索", 3200),
     CURRENT_CHAPTER("当前章", 3000),
-    RECENT_3_CHAPTERS("近3章", 4500)
+    RECENT_3_CHAPTERS("近3章", 4500),
+    CURRENT_PAGE("当前页", 1500)
 }
 
 enum class AiQuickAction(
@@ -172,14 +173,60 @@ enum class AiQuickAction(
     PLAIN_TRANSLATE("白话直译", "用更通俗直白的大白话给我解释一下这段内容。")
 }
 
+@Serializable
+data class AiToolCall(
+    val id: String,
+    val name: String,
+    val argumentsJson: String = "{}"
+)
+
+data class AiToolCallDelta(
+    val index: Int = 0,
+    val id: String = "",
+    val name: String = "",
+    val argumentsDelta: String = ""
+)
+
+@Serializable
+data class AiToolTraceItem(
+    val toolName: String,
+    val summary: String,
+    val detail: String = "",
+    val isError: Boolean = false,
+    val durationMs: Long = 0L
+)
+
+object AiToolTraceCodec {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = false
+        coerceInputValues = true
+    }
+
+    fun encode(items: List<AiToolTraceItem>): String {
+        if (items.isEmpty()) return ""
+        return runCatching { json.encodeToString(items) }.getOrDefault("")
+    }
+
+    fun decode(raw: String): List<AiToolTraceItem> {
+        if (raw.isBlank()) return emptyList()
+        return runCatching { json.decodeFromString<List<AiToolTraceItem>>(raw) }.getOrDefault(emptyList())
+    }
+}
+
 data class AiRequestMessage(
     val role: String,
-    val content: String
+    val content: String,
+    val toolCallId: String? = null,
+    val toolName: String? = null,
+    val toolCalls: List<AiToolCall> = emptyList()
 )
 
 data class AiStreamDelta(
     val contentDelta: String = "",
-    val reasoningDelta: String = ""
+    val reasoningDelta: String = "",
+    val toolCallDeltas: List<AiToolCallDelta> = emptyList(),
+    val finishReason: String = ""
 )
 
 data class AiConnectionTestResult(
@@ -218,7 +265,7 @@ object AiProfileCodec {
 
     fun parseContextScope(raw: String): AiContextScope =
         AiContextScope.entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) }
-            ?: AiContextScope.CURRENT_CHAPTER
+            ?: AiContextScope.AGENT_BOOK
 
     fun parseThinkingMode(raw: String): AiThinkingMode =
         AiThinkingMode.entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) }

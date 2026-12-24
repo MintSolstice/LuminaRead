@@ -1813,6 +1813,14 @@ fun ReaderScreen(
                 onSendMessage = { msg, action -> viewModel.sendAiMessage(msg, action) },
                 onStopStreaming = { viewModel.stopAiStreaming() },
                 onSetContextScope = { scope -> viewModel.setAiContextScope(scope) },
+                onToggleSpoilerTools = { viewModel.toggleAiAllowSpoilerTools() },
+                onSummarizeReadChapters = { viewModel.summarizeReadChapters() },
+                onStopSummarizing = { viewModel.stopAiSummarizing() },
+                onSaveManualMemory = { id, kind, title, content, fromCh, toCh ->
+                    viewModel.saveManualBookMemory(id, kind, title, content, fromCh, toCh)
+                },
+                onDeleteMemory = { id -> viewModel.deleteBookMemory(id) },
+                onClearMemories = { viewModel.clearBookMemories() },
                 onClearPendingQuote = { viewModel.clearAiPendingQuote() },
                 onNewTopic = { viewModel.startNewAiTopic() },
                 onClearHistory = { viewModel.clearBookAiHistory() },

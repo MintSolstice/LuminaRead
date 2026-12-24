@@ -990,7 +990,7 @@ fun AiCompanionSettingsContent(
                         color = palette.textPrimary
                     )
                     Text(
-                        text = "默认仅发送必要片段，划词解析只发前后 ±400 字",
+                        text = "默认「全书检索」允许 AI 自主查目录、搜已读正文并沉淀本书档案，严守防剧透",
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.textSecondary
                     )
@@ -998,7 +998,7 @@ fun AiCompanionSettingsContent(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     AiContextScope.entries.forEach { scope ->
                         val selected = currentScope == scope
@@ -1020,14 +1020,15 @@ fun AiCompanionSettingsContent(
                                         onUpdateGlobal { it.copy(aiDefaultContextScope = scope.name) }
                                     }
                                 }
-                                .padding(vertical = 8.dp),
+                                .padding(horizontal = 4.dp, vertical = 8.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = scope.label,
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelSmall,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (selected) palette.accent else palette.textPrimary
+                                color = if (selected) palette.accent else palette.textPrimary,
+                                maxLines = 1
                             )
                         }
                     }

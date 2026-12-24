@@ -209,7 +209,37 @@ data class AiChatMessageEntity(
     val chapterTitle: String = "",
     val charOffset: Int = 0,
     val modelLabel: String = "",
+    val toolTraceJson: String = "",
     val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "book_ai_memories",
+    foreignKeys = [
+        ForeignKey(
+            entity = BookEntity::class,
+            parentColumns = ["bookId"],
+            childColumns = ["bookId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["bookId"]),
+        Index(value = ["bookId", "kind"]),
+        Index(value = ["bookId", "toChapter"])
+    ]
+)
+data class BookAiMemoryEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val bookId: String,
+    /** ARCHIVE: 全局档案(人物/设定/主线/伏笔); SUMMARY: 分段前文梗概; NOTE: AI检索随手记 */
+    val kind: String,
+    val title: String,
+    val fromChapter: Int = 0,
+    val toChapter: Int = 0,
+    val content: String,
+    val updatedAt: Long = System.currentTimeMillis()
 )
 
 @Entity(

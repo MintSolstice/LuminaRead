@@ -211,12 +211,43 @@ interface ChapterCacheDao {
 
     @Query("DELETE FROM chapter_cache WHERE bookId = :bookId")
     suspend fun deleteForBook(bookId: String)
+
+    @Query(
+        "SELECT chapterIndex, title, plainText FROM chapter_cache " +
+            "WHERE bookId = :bookId AND chapterIndex BETWEEN :fromChapter AND :toChapter " +
+            "AND plainText LIKE :likePattern ESCAPE '\\' " +
+            "ORDER BY chapterIndex ASC LIMIT :limit"
+    )
+    suspend fun searchTextSlices(
+        bookId: String,
+        fromChapter: Int,
+        toChapter: Int,
+        likePattern: String,
+        limit: Int
+    ): List<ChapterCacheTextSlice>
+
+    @Query(
+        "SELECT chapterIndex, title, plainText FROM chapter_cache " +
+            "WHERE bookId = :bookId AND chapterIndex BETWEEN :fromChapter AND :toChapter " +
+            "ORDER BY chapterIndex ASC"
+    )
+    suspend fun getTextSlicesInRange(
+        bookId: String,
+        fromChapter: Int,
+        toChapter: Int
+    ): List<ChapterCacheTextSlice>
 }
 
 data class ChapterCacheSummary(
     val chapterIndex: Int,
     val title: String,
     val charCount: Int
+)
+
+data class ChapterCacheTextSlice(
+    val chapterIndex: Int,
+    val title: String,
+    val plainText: String
 )
 
 @Dao
@@ -553,4 +584,34 @@ interface ReplaceRuleDao {
 
     @Query("DELETE FROM replace_rules WHERE isBuiltIn = 0")
     suspend fun deleteAllCustom()
+}
+
+@Dao
+interface BookAiMemoryDao {
+    @Query(
+        "SELECT * FROM book_ai_memories WHERE bookId = :bookId " +
+            "ORDER BY CASE kind WHEN 'ARCHIVE' THEN 0 WHEN 'SUMMARY' THEN 1 ELSE 2 END, fromChapter ASC, updatedAt DESC"
+    )
+    fun observeForBook(bookId: String): Flow<List<BookAiMemoryEntity>>
+
+    @Query(
+        "SELECT * FROM book_ai_memories WHERE bookId = :bookId " +
+            "ORDER BY CASE kind WHEN 'ARCHIVE' THEN 0 WHEN 'SUMMARY' THEN 1 ELSE 2 END, fromChapter ASC, updatedAt DESC"
+    )
+    suspend fun getForBook(bookId: String): List<BookAiMemoryEntity>
+
+    @Query("SELECT * FROM book_ai_memories WHERE bookId = :bookId AND kind = :kind ORDER BY fromChapter ASC, updatedAt DESC")
+    suspend fun getByKind(bookId: String, kind: String): List<BookAiMemoryEntity>
+
+    @Query("SELECT * FROM book_ai_memories WHERE bookId = :bookId AND kind = :kind AND title = :title LIMIT 1")
+    suspend fun findByKindAndTitle(bookId: String, kind: String, title: String): BookAiMemoryEntity?
+
+    @Upsert
+    suspend fun upsert(memory: BookAiMemoryEntity): Long
+
+    @Query("DELETE FROM book_ai_memories WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM book_ai_memories WHERE bookId = :bookId")
+    suspend fun deleteForBook(bookId: String)
 }

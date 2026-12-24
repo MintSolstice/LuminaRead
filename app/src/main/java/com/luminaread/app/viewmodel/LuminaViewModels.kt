@@ -7,11 +7,18 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.luminaread.app.core.ai.AiBookDataSource
+import com.luminaread.app.core.ai.AiBookToolbox
 import com.luminaread.app.core.ai.AiContextBuilder
 import com.luminaread.app.core.ai.AiContextScope
 import com.luminaread.app.core.ai.AiProfileCodec
 import com.luminaread.app.core.ai.AiQuickAction
 import com.luminaread.app.core.ai.AiRequestMessage
+import com.luminaread.app.core.ai.AiToolCallAccumulator
+import com.luminaread.app.core.ai.AiToolTraceCodec
+import com.luminaread.app.core.ai.AiToolTraceItem
+import com.luminaread.app.core.ai.BookMemoryKind
+import com.luminaread.app.core.ai.OpenAiCompatibleClient
 import com.luminaread.app.core.ai.RecallSnippet
 import com.luminaread.app.core.model.BookOriginType
 import com.luminaread.app.core.model.BookSourceRule
@@ -52,6 +59,7 @@ import com.luminaread.app.core.source.toEntity
 import com.luminaread.app.core.source.toRule
 import com.luminaread.app.core.source.toSummary
 import com.luminaread.app.data.db.AiChatMessageEntity
+import com.luminaread.app.data.db.BookAiMemoryEntity
 import com.luminaread.app.data.db.BookEntity
 import com.luminaread.app.data.db.BookmarkEntity
 import com.luminaread.app.data.db.ChapterCacheEntity
@@ -886,13 +894,19 @@ data class ReaderUiState(
     val dictError: String? = null,
     val showDictPopup: Boolean = false,
 
-    // AI 伴读与划词解析（v1.5.0）
+    // AI 伴读与划词解析（v1.5.0 → v2.4.0 Agentic 检索与本书档案）
     val aiMessages: List<AiChatMessageEntity> = emptyList(),
     val aiCurrentTopicId: Long = 1L,
-    val aiContextScope: AiContextScope = AiContextScope.CURRENT_CHAPTER,
+    val aiContextScope: AiContextScope = AiContextScope.AGENT_BOOK,
+    val aiAllowSpoilerTools: Boolean = false,
     val aiIsStreaming: Boolean = false,
     val aiStreamingContent: String = "",
     val aiStreamingReasoning: String = "",
+    val aiStreamingPhase: String = "",
+    val aiStreamingToolTraces: List<AiToolTraceItem> = emptyList(),
+    val aiBookMemories: List<BookAiMemoryEntity> = emptyList(),
+    val aiIsSummarizing: Boolean = false,
+    val aiSummaryProgressText: String = "",
     val aiError: String? = null,
     val aiPendingQuote: TextSelectionRange? = null,
     val aiLastRecallCount: Int = 0,
@@ -910,6 +924,7 @@ class ReaderViewModel(
     private val chapterCacheDao = services.container.database.chapterCacheDao()
     private val bookSourceDao = services.container.database.bookSourceDao()
     private val aiChatDao = services.container.database.aiChatDao()
+    private val bookAiMemoryDao = services.container.database.bookAiMemoryDao()
     private val readerPrefs = services.container.readerPreferences
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
@@ -947,6 +962,8 @@ class ReaderViewModel(
     private var searchJob: Job? = null
     private var aiStreamJob: Job? = null
     private var aiObserveJob: Job? = null
+    private var aiMemoryObserveJob: Job? = null
+    private var aiSummaryJob: Job? = null
     private var aiTopicInitializedForBook: String? = null
     private var lastSavedProgressMs = 0L
 
@@ -997,6 +1014,8 @@ class ReaderViewModel(
         prefetchJob?.cancel()
         aiStreamJob?.cancel()
         aiObserveJob?.cancel()
+        aiMemoryObserveJob?.cancel()
+        aiSummaryJob?.cancel()
         aiTopicInitializedForBook = null
         chapterCache.clear()
         imageAspectCache.clear()
@@ -1318,6 +1337,15 @@ class ReaderViewModel(
                     )
                 }
             }
+        }
+        aiMemoryObserveJob?.cancel()
+        aiMemoryObserveJob = viewModelScope.launch {
+            bookAiMemoryDao.observeForBook(bookId)
+                .flowOn(Dispatchers.IO)
+                .conflate()
+                .collect { memories ->
+                    _uiState.update { it.copy(aiBookMemories = memories) }
+                }
         }
     }
 
@@ -2577,6 +2605,20 @@ class ReaderViewModel(
         refreshAiContextEstimate()
     }
 
+    fun toggleAiAllowSpoilerTools() {
+        val next = !_uiState.value.aiAllowSpoilerTools
+        _uiState.update {
+            it.copy(
+                aiAllowSpoilerTools = next,
+                toastMessage = if (next) {
+                    "已解锁全书检索（允许 AI 查阅未读章节）"
+                } else {
+                    "已恢复严格防剧透（仅检索到当前已读进度）"
+                }
+            )
+        }
+    }
+
     fun clearAiError() {
         _uiState.update { it.copy(aiError = null) }
     }
@@ -2623,6 +2665,7 @@ class ReaderViewModel(
         aiStreamJob = null
         val partialContent = _uiState.value.aiStreamingContent
         val partialReasoning = _uiState.value.aiStreamingReasoning
+        val partialTraces = _uiState.value.aiStreamingToolTraces
         val state = _uiState.value
         activeJob?.cancel()
         if (state.aiIsStreaming && partialContent.isNotBlank()) {
@@ -2641,7 +2684,8 @@ class ReaderViewModel(
                         chapterIndex = state.currentChapterIndex,
                         chapterTitle = state.currentChapterContent?.title.orEmpty(),
                         charOffset = state.currentCharOffset,
-                        modelLabel = activeProfile?.model.orEmpty()
+                        modelLabel = activeProfile?.model.orEmpty(),
+                        toolTraceJson = AiToolTraceCodec.encode(partialTraces)
                     )
                 )
             }
@@ -2650,7 +2694,9 @@ class ReaderViewModel(
             it.copy(
                 aiIsStreaming = false,
                 aiStreamingContent = "",
-                aiStreamingReasoning = ""
+                aiStreamingReasoning = "",
+                aiStreamingPhase = "",
+                aiStreamingToolTraces = emptyList()
             )
         }
     }
@@ -2687,8 +2733,12 @@ class ReaderViewModel(
         val chTitle = chContent?.title ?: "第 ${chIndex + 1} 章"
         val charOffset = quoteRange?.startOffset ?: state.currentCharOffset
         val scope = state.aiContextScope
+        val allowSpoiler = state.aiAllowSpoilerTools
         val persona = AiProfileCodec.parsePersona(cfg.aiPersona)
         val pageText = currentPage?.let { extractPagePlainText(it) }.orEmpty()
+        val isOnlineOrWeb = state.bookEntity?.originType == BookOriginType.ONLINE.name ||
+            state.bookEntity?.originType == BookOriginType.WEB_ARTICLE.name
+        val useAgentTools = scope == AiContextScope.AGENT_BOOK
 
         _uiState.update {
             it.copy(
@@ -2696,13 +2746,16 @@ class ReaderViewModel(
                 aiError = null,
                 aiIsStreaming = true,
                 aiStreamingContent = "",
-                aiStreamingReasoning = ""
+                aiStreamingReasoning = "",
+                aiStreamingPhase = if (useAgentTools) "分析问题并准备检索…" else "",
+                aiStreamingToolTraces = emptyList()
             )
         }
 
         aiStreamJob = viewModelScope.launch {
             val contentBuf = StringBuilder()
             val reasoningBuf = StringBuilder()
+            val collectedTraces = mutableListOf<AiToolTraceItem>()
             var lastUiEmitMs = 0L
             try {
                 // 1. Snapshot prior history before inserting the new user message
@@ -2736,10 +2789,28 @@ class ReaderViewModel(
                     )
                 }
 
-                // 3. Build smart token-saving context + zero-cost local recall (strictly <= currentChapterIndex)
-                val built = withContext(Dispatchers.IO) {
-                    val chText = chContent?.plainText.orEmpty()
-                    val scopedContext = if (quoteRange != null && chText.isNotBlank()) {
+                // 3. Build context + book memory digest + toolbox data source
+                val chText = chContent?.plainText.orEmpty()
+                val readEndOffset = (charOffset + pageText.length).coerceIn(0, chText.length)
+                    .let { if (it > 0) it else chText.length }
+
+                val dataSource = createAiBookDataSource(
+                    state = state,
+                    readEndOffset = readEndOffset,
+                    allowSpoiler = allowSpoiler
+                )
+                val cachedCount = withContext(Dispatchers.IO) { dataSource.getCachedChapterIndices().size }
+                val memoryDigest = withContext(Dispatchers.IO) {
+                    buildBookMemoryDigest(
+                        memories = bookAiMemoryDao.getForBook(bookId),
+                        maxChapterIndex = chIndex,
+                        allowSpoiler = allowSpoiler,
+                        maxChars = if (useAgentTools) 1400 else 800
+                    )
+                }
+
+                val scopedContext = withContext(Dispatchers.IO) {
+                    if (quoteRange != null && chText.isNotBlank()) {
                         AiContextBuilder.buildSelectionSnippet(
                             chapterText = chText,
                             startOffset = quoteRange.startOffset,
@@ -2759,68 +2830,272 @@ class ReaderViewModel(
                         } else {
                             emptyList()
                         }
-                        val readEnd = (charOffset + pageText.length).coerceIn(0, chText.length)
                         AiContextBuilder.buildScopedReadingContext(
                             scope = scope,
                             currentPageText = pageText,
                             currentChapterText = chText,
-                            readEndOffset = if (readEnd > 0) readEnd else chText.length,
+                            readEndOffset = readEndOffset,
                             previousChapters = prevChapters
                         )
                     }
+                }
 
-                    val recalls = if (cfg.aiLocalRecallEnabled) {
+                val recalls = withContext(Dispatchers.IO) {
+                    if (!useAgentTools && cfg.aiLocalRecallEnabled) {
                         val keywords = AiContextBuilder.extractRecallKeywords(trimmedInput, quoteText)
                         searchLocalRecallSnippets(
                             bookId = bookId,
-                            isOnline = state.bookEntity?.originType == BookOriginType.ONLINE.name,
+                            isOnline = isOnlineOrWeb,
                             keywords = keywords,
                             maxChapterIndex = chIndex
                         )
                     } else {
                         emptyList()
                     }
-
-                    AiContextBuilder.buildChatMessages(
-                        bookTitle = state.bookEntity?.title.orEmpty(),
-                        author = state.bookEntity?.author.orEmpty(),
-                        chapterTitle = chTitle,
-                        persona = persona,
-                        customSystemPrompt = cfg.aiCustomSystemPrompt,
-                        scopedContext = scopedContext,
-                        quoteText = quoteText,
-                        historyMessages = priorHistory,
-                        maxHistoryTurns = cfg.aiMaxHistoryTurns,
-                        userQuestion = trimmedInput,
-                        recallSnippets = recalls
-                    )
                 }
 
+                fun buildInitialRequest(useFallbackProtocol: Boolean) = AiContextBuilder.buildChatMessages(
+                    bookTitle = state.bookEntity?.title.orEmpty(),
+                    author = state.bookEntity?.author.orEmpty(),
+                    chapterTitle = chTitle,
+                    persona = persona,
+                    customSystemPrompt = cfg.aiCustomSystemPrompt,
+                    scopedContext = scopedContext,
+                    quoteText = quoteText,
+                    historyMessages = priorHistory,
+                    maxHistoryTurns = cfg.aiMaxHistoryTurns,
+                    userQuestion = trimmedInput,
+                    recallSnippets = recalls,
+                    bookMemoryDigest = memoryDigest,
+                    agentToolInstruction = if (useAgentTools) {
+                        AiBookToolbox.buildAgentToolInstruction(
+                            allowSpoiler = allowSpoiler,
+                            currentChapterNumber = chIndex + 1,
+                            totalChapters = dataSource.totalChapters.coerceAtLeast(chIndex + 1),
+                            cachedCount = cachedCount,
+                            isOnlineBook = isOnlineOrWeb,
+                            usePromptFallbackProtocol = useFallbackProtocol
+                        )
+                    } else {
+                        ""
+                    }
+                )
+
+                val initialBuilt = buildInitialRequest(useFallbackProtocol = false)
                 _uiState.update {
                     it.copy(
-                        aiLastRecallCount = built.recallCount,
-                        aiEstimatedContextChars = built.estimatedContextChars
+                        aiLastRecallCount = initialBuilt.recallCount,
+                        aiEstimatedContextChars = initialBuilt.estimatedContextChars
                     )
                 }
 
-                // 4. Stream SSE tokens with throttled UI updates (~40ms) for 120Hz smoothness
-                services.aiClient.streamChat(profile, built.messages).collect { delta ->
-                    if (delta.reasoningDelta.isNotEmpty()) reasoningBuf.append(delta.reasoningDelta)
-                    if (delta.contentDelta.isNotEmpty()) contentBuf.append(delta.contentDelta)
-                    val now = System.currentTimeMillis()
-                    if (now - lastUiEmitMs >= 40L) {
-                        lastUiEmitMs = now
+                // 4. Execute either single-shot streaming or multi-round Agentic Tool Loop
+                if (!useAgentTools) {
+                    services.aiClient.streamChat(profile, initialBuilt.messages).collect { delta ->
+                        if (delta.reasoningDelta.isNotEmpty()) reasoningBuf.append(delta.reasoningDelta)
+                        if (delta.contentDelta.isNotEmpty()) contentBuf.append(delta.contentDelta)
+                        val now = System.currentTimeMillis()
+                        if (now - lastUiEmitMs >= 40L) {
+                            lastUiEmitMs = now
+                            _uiState.update {
+                                it.copy(
+                                    aiStreamingContent = contentBuf.toString(),
+                                    aiStreamingReasoning = reasoningBuf.toString()
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val toolbox = AiBookToolbox(dataSource)
+                    val openAiTools = AiBookToolbox.buildOpenAiToolsJson()
+                    var useFallbackProtocol = false
+                    val conversation = initialBuilt.messages.toMutableList()
+
+                    var round = 0
+                    while (round < AiBookToolbox.MAX_AGENT_ROUNDS) {
+                        round++
+                        val roundContent = StringBuilder()
+                        val roundReasoning = StringBuilder()
+                        val toolAcc = AiToolCallAccumulator()
+
                         _uiState.update {
                             it.copy(
-                                aiStreamingContent = contentBuf.toString(),
-                                aiStreamingReasoning = reasoningBuf.toString()
+                                aiStreamingPhase = if (round == 1) "思考是否需要检索前文…" else "整理检索结果中…"
                             )
+                        }
+
+                        var needFallbackRetry = false
+                        try {
+                            services.aiClient.streamChat(
+                                profile = profile,
+                                messages = conversation,
+                                tools = if (useFallbackProtocol) null else openAiTools
+                            ).collect { delta ->
+                                if (delta.reasoningDelta.isNotEmpty()) {
+                                    roundReasoning.append(delta.reasoningDelta)
+                                    reasoningBuf.append(delta.reasoningDelta)
+                                }
+                                if (delta.toolCallDeltas.isNotEmpty()) {
+                                    toolAcc.append(delta.toolCallDeltas)
+                                }
+                                if (delta.contentDelta.isNotEmpty()) {
+                                    roundContent.append(delta.contentDelta)
+                                }
+                                val now = System.currentTimeMillis()
+                                if (now - lastUiEmitMs >= 40L) {
+                                    lastUiEmitMs = now
+                                    val rawRound = roundContent.toString()
+                                    val hideTag = useFallbackProtocol && rawRound.contains("<tool_call", ignoreCase = true)
+                                    val visibleContent = when {
+                                        toolAcc.hasToolCalls() -> ""
+                                        hideTag -> rawRound.substringBefore("<tool_call").trim()
+                                        else -> rawRound
+                                    }
+                                    val livePhase = when {
+                                        toolAcc.hasToolCalls() || hideTag -> "准备调用全书检索工具…"
+                                        visibleContent.isNotEmpty() -> ""
+                                        else -> _uiState.value.aiStreamingPhase
+                                    }
+                                    _uiState.update {
+                                        it.copy(
+                                            aiStreamingContent = visibleContent,
+                                            aiStreamingReasoning = reasoningBuf.toString(),
+                                            aiStreamingPhase = livePhase
+                                        )
+                                    }
+                                }
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (t: Throwable) {
+                            if (!useFallbackProtocol && round == 1 &&
+                                OpenAiCompatibleClient.isUnsupportedToolsError(t.message.orEmpty())
+                            ) {
+                                useFallbackProtocol = true
+                                needFallbackRetry = true
+                                conversation.clear()
+                                conversation.addAll(buildInitialRequest(useFallbackProtocol = true).messages)
+                                collectedTraces.add(
+                                    AiToolTraceItem(
+                                        toolName = "protocol_fallback",
+                                        summary = "模型不支持原生工具，已自动切换兼容检索协议"
+                                    )
+                                )
+                                _uiState.update {
+                                    it.copy(
+                                        aiStreamingToolTraces = collectedTraces.toList(),
+                                        aiStreamingPhase = "切换兼容检索模式重试…"
+                                    )
+                                }
+                            } else {
+                                throw t
+                            }
+                        }
+
+                        if (needFallbackRetry) {
+                            round--
+                            continue
+                        }
+
+                        val rawText = roundContent.toString()
+                        val calls = if (!useFallbackProtocol) {
+                            toolAcc.buildCalls()
+                        } else {
+                            AiBookToolbox.parsePromptFallbackToolCalls(rawText)
+                        }
+
+                        if (calls.isEmpty()) {
+                            contentBuf.clear()
+                            contentBuf.append(
+                                if (useFallbackProtocol) AiBookToolbox.stripFallbackToolCallTags(rawText) else rawText
+                            )
+                            break
+                        }
+
+                        // Record assistant tool-call turn and execute each requested local tool
+                        if (!useFallbackProtocol) {
+                            conversation.add(
+                                AiRequestMessage(
+                                    role = "assistant",
+                                    content = rawText.trim(),
+                                    toolCalls = calls
+                                )
+                            )
+                        } else {
+                            conversation.add(AiRequestMessage(role = "assistant", content = rawText.trim()))
+                        }
+
+                        val fallbackResultPack = StringBuilder()
+                        for (call in calls) {
+                            _uiState.update {
+                                it.copy(
+                                    aiStreamingContent = "",
+                                    aiStreamingPhase = "正在${AiBookToolbox.displayToolName(call.name)}…"
+                                )
+                            }
+                            val res = withContext(Dispatchers.IO) { toolbox.execute(call) }
+                            collectedTraces.add(res.trace)
+                            _uiState.update {
+                                it.copy(aiStreamingToolTraces = collectedTraces.toList())
+                            }
+                            if (!useFallbackProtocol) {
+                                conversation.add(
+                                    AiRequestMessage(
+                                        role = "tool",
+                                        content = res.outputText,
+                                        toolCallId = call.id,
+                                        toolName = call.name
+                                    )
+                                )
+                            } else {
+                                fallbackResultPack.append("<tool_result name=\"").append(call.name).append("\">\n")
+                                    .append(res.outputText).append("\n</tool_result>\n\n")
+                            }
+                        }
+                        if (useFallbackProtocol) {
+                            conversation.add(
+                                AiRequestMessage(
+                                    role = "user",
+                                    content = fallbackResultPack.toString().trim() +
+                                        "\n\n请基于以上工具检索结果回答我刚才的问题；如信息仍不足可继续输出 <tool_call>。"
+                                )
+                            )
+                        }
+
+                        // Safety cap reached: force one final answer without tools
+                        if (round >= AiBookToolbox.MAX_AGENT_ROUNDS) {
+                            _uiState.update { it.copy(aiStreamingPhase = "检索轮次已达上限，正在汇总回答…") }
+                            conversation.add(
+                                AiRequestMessage(
+                                    role = "user",
+                                    content = "检索步骤已达到上限，请直接根据目前查到的全部资料给我清晰回答。"
+                                )
+                            )
+                            val finalBuf = StringBuilder()
+                            services.aiClient.streamChat(profile, conversation, tools = null).collect { delta ->
+                                if (delta.reasoningDelta.isNotEmpty()) reasoningBuf.append(delta.reasoningDelta)
+                                if (delta.contentDelta.isNotEmpty()) finalBuf.append(delta.contentDelta)
+                                val now = System.currentTimeMillis()
+                                if (now - lastUiEmitMs >= 40L) {
+                                    lastUiEmitMs = now
+                                    _uiState.update {
+                                        it.copy(
+                                            aiStreamingContent = finalBuf.toString(),
+                                            aiStreamingReasoning = reasoningBuf.toString(),
+                                            aiStreamingPhase = ""
+                                        )
+                                    }
+                                }
+                            }
+                            contentBuf.clear()
+                            contentBuf.append(finalBuf.toString())
                         }
                     }
                 }
 
                 val finalContent = contentBuf.toString().trim()
                 val finalReasoning = reasoningBuf.toString().trim()
+                val traceJson = AiToolTraceCodec.encode(collectedTraces)
                 if (finalContent.isNotEmpty() || finalReasoning.isNotEmpty()) {
                     withContext(Dispatchers.IO) {
                         aiChatDao.insert(
@@ -2834,7 +3109,8 @@ class ReaderViewModel(
                                 chapterIndex = chIndex,
                                 chapterTitle = chTitle,
                                 charOffset = charOffset,
-                                modelLabel = profile.model
+                                modelLabel = profile.model,
+                                toolTraceJson = traceJson
                             )
                         )
                     }
@@ -2858,7 +3134,8 @@ class ReaderViewModel(
                                 chapterIndex = chIndex,
                                 chapterTitle = chTitle,
                                 charOffset = charOffset,
-                                modelLabel = profile.model
+                                modelLabel = profile.model,
+                                toolTraceJson = AiToolTraceCodec.encode(collectedTraces)
                             )
                         )
                     }
@@ -2871,11 +3148,452 @@ class ReaderViewModel(
                     it.copy(
                         aiIsStreaming = false,
                         aiStreamingContent = "",
-                        aiStreamingReasoning = ""
+                        aiStreamingReasoning = "",
+                        aiStreamingPhase = "",
+                        aiStreamingToolTraces = emptyList()
                     )
                 }
             }
         }
+    }
+
+    private fun createAiBookDataSource(
+        state: ReaderUiState,
+        readEndOffset: Int,
+        allowSpoiler: Boolean
+    ): AiBookDataSource {
+        val bookId = state.bookId
+        val entity = state.bookEntity
+        val isOnlineOrWeb = entity?.originType == BookOriginType.ONLINE.name ||
+            entity?.originType == BookOriginType.WEB_ARTICLE.name
+        val total = maxOf(
+            state.onlineChapters.size,
+            state.parsedBook?.spine?.size ?: 0,
+            entity?.chapterCount ?: 0,
+            state.currentChapterIndex + 1
+        )
+        return object : AiBookDataSource {
+            override val bookId: String = bookId
+            override val bookTitle: String = entity?.title.orEmpty()
+            override val author: String = entity?.author.orEmpty()
+            override val totalChapters: Int = total
+            override val currentChapterIndex: Int = state.currentChapterIndex
+            override val currentReadOffset: Int = readEndOffset
+            override val isOnlineBook: Boolean = isOnlineOrWeb
+            override val allowSpoiler: Boolean = allowSpoiler
+
+            override suspend fun getChapterTitles(): List<Pair<Int, String>> {
+                if (state.onlineChapters.isNotEmpty()) {
+                    return state.onlineChapters.map { it.index to it.title }
+                }
+                val spine = state.parsedBook?.spine
+                if (!spine.isNullOrEmpty()) {
+                    return spine.map { it.index to it.title }
+                }
+                return chapterCacheDao.getCachedSummaries(bookId).map { it.chapterIndex to it.title }
+            }
+
+            override suspend fun getCachedChapterIndices(): Set<Int> {
+                return if (!isOnlineOrWeb) {
+                    (0 until total).toSet()
+                } else {
+                    chapterCacheDao.getCachedIndices(bookId).toSet()
+                }
+            }
+
+            override suspend fun readChapterPlainText(chapterIndex: Int): String? {
+                if (chapterIndex == state.currentChapterIndex && !state.currentChapterContent?.plainText.isNullOrBlank()) {
+                    return state.currentChapterContent?.plainText
+                }
+                chapterCache[chapterIndex]?.plainText?.takeIf { it.isNotBlank() }?.let { return it }
+                return if (isOnlineOrWeb) {
+                    // 仅读本地 Room 离线缓存，绝不阻塞去外网抓取
+                    chapterCacheDao.getChapter(bookId, chapterIndex)?.plainText?.takeIf { it.isNotBlank() }
+                } else {
+                    services.epubParser.parseChapter(bookId, chapterIndex).getOrNull()?.plainText?.takeIf { it.isNotBlank() }
+                }
+            }
+
+            override suspend fun searchCachedChapters(
+                query: String,
+                fromChapter: Int,
+                toChapter: Int,
+                maxHits: Int
+            ): List<InBookSearchHit> {
+                val trimmed = query.trim()
+                if (trimmed.isEmpty() || maxHits <= 0) return emptyList()
+                val hits = mutableListOf<InBookSearchHit>()
+                if (isOnlineOrWeb) {
+                    val likePattern = "%" + escapeSqlLike(trimmed) + "%"
+                    val slices = chapterCacheDao.searchTextSlices(
+                        bookId = bookId,
+                        fromChapter = fromChapter,
+                        toChapter = toChapter,
+                        likePattern = likePattern,
+                        limit = (maxHits * 2).coerceAtMost(40)
+                    )
+                    for (slice in slices) {
+                        if (hits.size >= maxHits) break
+                        extractHitsFromChapterText(
+                            chapterIndex = slice.chapterIndex,
+                            chapterTitle = slice.title,
+                            text = slice.plainText,
+                            query = trimmed,
+                            maxPerChapter = 2,
+                            remainingBudget = maxHits - hits.size,
+                            out = hits
+                        )
+                    }
+                } else {
+                    val spine = state.parsedBook?.spine.orEmpty()
+                    for (meta in spine) {
+                        if (hits.size >= maxHits) break
+                        if (meta.index !in fromChapter..toChapter) continue
+                        val text = readChapterPlainText(meta.index) ?: continue
+                        extractHitsFromChapterText(
+                            chapterIndex = meta.index,
+                            chapterTitle = meta.title,
+                            text = text,
+                            query = trimmed,
+                            maxPerChapter = 2,
+                            remainingBudget = maxHits - hits.size,
+                            out = hits
+                        )
+                    }
+                }
+                return hits
+            }
+
+            override suspend fun getUserHighlights(): List<HighlightEntity> =
+                highlightDao.getForBook(bookId)
+
+            override suspend fun getUserBookmarks(): List<BookmarkEntity> =
+                bookmarkDao.getForBook(bookId)
+
+            override suspend fun getMemories(): List<BookAiMemoryEntity> =
+                bookAiMemoryDao.getForBook(bookId)
+
+            override suspend fun upsertMemory(
+                kind: String,
+                title: String,
+                fromChapter: Int,
+                toChapter: Int,
+                content: String
+            ) {
+                val normKind = BookMemoryKind.normalize(kind)
+                val existing = if (normKind == BookMemoryKind.ARCHIVE) {
+                    bookAiMemoryDao.getByKind(bookId, BookMemoryKind.ARCHIVE).firstOrNull()
+                } else {
+                    bookAiMemoryDao.findByKindAndTitle(bookId, normKind, title)
+                }
+                bookAiMemoryDao.upsert(
+                    BookAiMemoryEntity(
+                        id = existing?.id ?: 0L,
+                        bookId = bookId,
+                        kind = normKind,
+                        title = if (normKind == BookMemoryKind.ARCHIVE) "全书核心档案" else title,
+                        fromChapter = if (normKind == BookMemoryKind.ARCHIVE) 0 else fromChapter,
+                        toChapter = maxOf(existing?.toChapter ?: 0, toChapter),
+                        content = content,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
+    }
+
+    private fun extractHitsFromChapterText(
+        chapterIndex: Int,
+        chapterTitle: String,
+        text: String,
+        query: String,
+        maxPerChapter: Int,
+        remainingBudget: Int,
+        out: MutableList<InBookSearchHit>
+    ) {
+        if (text.isBlank() || remainingBudget <= 0) return
+        val lowerText = text.lowercase()
+        val lowerQuery = query.lowercase()
+        var from = 0
+        var added = 0
+        while (added < maxPerChapter && added < remainingBudget) {
+            val idx = lowerText.indexOf(lowerQuery, from)
+            if (idx < 0) break
+            val start = (idx - 90).coerceAtLeast(0)
+            val end = (idx + query.length + 130).coerceAtMost(text.length)
+            out.add(
+                InBookSearchHit(
+                    chapterIndex = chapterIndex,
+                    chapterTitle = chapterTitle,
+                    charOffset = idx,
+                    matchLength = query.length,
+                    snippet = text.substring(start, end)
+                )
+            )
+            added++
+            from = idx + query.length
+        }
+    }
+
+    private fun escapeSqlLike(raw: String): String =
+        raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+    private fun buildBookMemoryDigest(
+        memories: List<BookAiMemoryEntity>,
+        maxChapterIndex: Int,
+        allowSpoiler: Boolean,
+        maxChars: Int
+    ): String {
+        if (memories.isEmpty()) return ""
+        val visible = memories.filter { m ->
+            allowSpoiler || m.kind == BookMemoryKind.ARCHIVE || m.toChapter <= maxChapterIndex
+        }
+        if (visible.isEmpty()) return ""
+
+        val sb = StringBuilder()
+        val archive = visible.firstOrNull { it.kind == BookMemoryKind.ARCHIVE }
+        if (archive != null) {
+            sb.append("【全书核心档案（至第").append(archive.toChapter + 1).append("章）】\n")
+            sb.append(archive.content.trim().take(900)).append("\n")
+        }
+        val notes = visible.filter { it.kind == BookMemoryKind.NOTE }.take(4)
+        if (notes.isNotEmpty() && sb.length < maxChars - 140) {
+            sb.append("\n【近期随手线索】\n")
+            notes.forEach { n ->
+                val line = "- ${n.title}：${n.content.replace(Regex("\\s+"), " ").trim().take(120)}\n"
+                if (sb.length + line.length <= maxChars) sb.append(line)
+            }
+        }
+        val summaries = visible.filter { it.kind == BookMemoryKind.SUMMARY }
+        if (summaries.isNotEmpty() && sb.length < maxChars - 120) {
+            val coveredMax = summaries.maxOf { it.toChapter } + 1
+            sb.append("\n（另有 ").append(summaries.size).append(" 段前文梗概覆盖至第 ")
+                .append(coveredMax).append(" 章，需要细节时可调用 read_book_memory 查看）")
+        }
+        return sb.toString().trim().take(maxChars)
+    }
+
+    /**
+     * 手动触发：将尚未总结的已读本地章节按批（默认最多15章）压缩为「分段梗概」并增量融合进「全书核心档案」。
+     * 绝不在后台静默触发，由用户自主掌控 API 消耗。
+     */
+    fun summarizeReadChapters(maxBatchChapters: Int = 15) {
+        val state = _uiState.value
+        if (state.aiIsSummarizing) return
+
+        val cfg = state.effectiveConfig
+        val profiles = AiProfileCodec.decodeProfiles(cfg.aiProfilesJson)
+        val profile = AiProfileCodec.resolveActiveProfile(profiles, cfg.aiActiveProfileId)
+        if (profile == null || profile.baseUrl.isBlank() || profile.model.isBlank()) {
+            _uiState.update { it.copy(aiError = "请先配置 AI 模型后再生成前文总结") }
+            return
+        }
+        if (profile.apiKey.isBlank() && !AiProfileCodec.isLocalEndpoint(profile.baseUrl)) {
+            _uiState.update { it.copy(aiError = "当前方案未填写 API Key，请先在配置中补全") }
+            return
+        }
+
+        val bookId = state.bookId
+        val maxReadIdx = state.currentChapterIndex.coerceAtLeast(0)
+        val isOnlineOrWeb = state.bookEntity?.originType == BookOriginType.ONLINE.name ||
+            state.bookEntity?.originType == BookOriginType.WEB_ARTICLE.name
+
+        _uiState.update {
+            it.copy(
+                aiIsSummarizing = true,
+                aiSummaryProgressText = "正在扫描已读章节…",
+                aiError = null
+            )
+        }
+
+        aiSummaryJob = viewModelScope.launch {
+            try {
+                val existingMemories = withContext(Dispatchers.IO) { bookAiMemoryDao.getForBook(bookId) }
+                val existingArchive = existingMemories.firstOrNull { it.kind == BookMemoryKind.ARCHIVE }
+                val coveredRanges = existingMemories
+                    .filter { it.kind == BookMemoryKind.SUMMARY }
+                    .map { it.fromChapter..it.toChapter }
+
+                fun isCovered(idx: Int): Boolean = coveredRanges.any { idx in it }
+
+                val chaptersToProcess = withContext(Dispatchers.IO) {
+                    val result = mutableListOf<Triple<Int, String, String>>()
+                    if (isOnlineOrWeb) {
+                        val cachedSlices = chapterCacheDao.getTextSlicesInRange(bookId, 0, maxReadIdx)
+                        for (s in cachedSlices) {
+                            if (isCovered(s.chapterIndex)) continue
+                            if (s.plainText.isBlank()) continue
+                            result.add(Triple(s.chapterIndex, s.title, s.plainText))
+                            if (result.size >= maxBatchChapters) break
+                        }
+                    } else {
+                        val spine = state.parsedBook?.spine.orEmpty()
+                        for (meta in spine) {
+                            if (meta.index > maxReadIdx) break
+                            if (isCovered(meta.index)) continue
+                            val text = services.epubParser.parseChapter(bookId, meta.index)
+                                .getOrNull()?.plainText.orEmpty()
+                            if (text.isBlank()) continue
+                            result.add(Triple(meta.index, meta.title, text))
+                            if (result.size >= maxBatchChapters) break
+                        }
+                    }
+                    result
+                }
+
+                if (chaptersToProcess.isEmpty()) {
+                    val hint = if (isOnlineOrWeb) {
+                        "第 1–${maxReadIdx + 1} 章里所有已缓存章节均已总结（未缓存章节请先离线缓存）"
+                    } else {
+                        "已读的第 1–${maxReadIdx + 1} 章均已完成前文总结"
+                    }
+                    _uiState.update { it.copy(toastMessage = hint) }
+                    return@launch
+                }
+
+                val fromIdx = chaptersToProcess.first().first
+                val toIdx = chaptersToProcess.last().first
+                _uiState.update {
+                    it.copy(
+                        aiSummaryProgressText = "正在总结第 ${fromIdx + 1}–${toIdx + 1} 章（共 ${chaptersToProcess.size} 章）…"
+                    )
+                }
+
+                val messages = AiBookToolbox.buildBatchSummaryMessages(
+                    bookTitle = state.bookEntity?.title.orEmpty(),
+                    author = state.bookEntity?.author.orEmpty(),
+                    existingArchive = existingArchive?.content.orEmpty(),
+                    chapters = chaptersToProcess
+                )
+
+                val outputBuf = StringBuilder()
+                services.aiClient.streamChat(
+                    profile = profile,
+                    messages = messages,
+                    tools = null,
+                    maxTokensOverride = maxOf(profile.maxTokens, 2000).coerceAtMost(4096)
+                ).collect { delta ->
+                    if (delta.contentDelta.isNotEmpty()) outputBuf.append(delta.contentDelta)
+                }
+
+                val rawOutput = outputBuf.toString().trim()
+                if (rawOutput.isEmpty()) {
+                    _uiState.update { it.copy(aiError = "总结返回为空，请稍后重试") }
+                    return@launch
+                }
+
+                val draft = AiBookToolbox.parseBatchSummaryResponse(
+                    raw = rawOutput,
+                    fromChapter1 = fromIdx + 1,
+                    toChapter1 = toIdx + 1,
+                    existingArchive = existingArchive?.content.orEmpty()
+                )
+
+                withContext(Dispatchers.IO) {
+                    val existingSeg = bookAiMemoryDao.findByKindAndTitle(
+                        bookId = bookId,
+                        kind = BookMemoryKind.SUMMARY,
+                        title = draft.segmentTitle
+                    )
+                    bookAiMemoryDao.upsert(
+                        BookAiMemoryEntity(
+                            id = existingSeg?.id ?: 0L,
+                            bookId = bookId,
+                            kind = BookMemoryKind.SUMMARY,
+                            title = draft.segmentTitle,
+                            fromChapter = fromIdx,
+                            toChapter = toIdx,
+                            content = draft.segmentSummary,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                    bookAiMemoryDao.upsert(
+                        BookAiMemoryEntity(
+                            id = existingArchive?.id ?: 0L,
+                            bookId = bookId,
+                            kind = BookMemoryKind.ARCHIVE,
+                            title = "全书核心档案",
+                            fromChapter = 0,
+                            toChapter = maxOf(existingArchive?.toChapter ?: 0, toIdx),
+                            content = draft.updatedArchive,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                }
+
+                _uiState.update {
+                    it.copy(toastMessage = "已完成第 ${fromIdx + 1}–${toIdx + 1} 章总结并更新全书档案")
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _uiState.update { it.copy(aiError = "总结前文失败：${t.message ?: "网络异常"}") }
+            } finally {
+                _uiState.update {
+                    it.copy(
+                        aiIsSummarizing = false,
+                        aiSummaryProgressText = ""
+                    )
+                }
+            }
+        }
+    }
+
+    fun stopAiSummarizing() {
+        aiSummaryJob?.cancel()
+        aiSummaryJob = null
+        _uiState.update {
+            it.copy(
+                aiIsSummarizing = false,
+                aiSummaryProgressText = "",
+                toastMessage = "已停止前文总结"
+            )
+        }
+    }
+
+    fun saveManualBookMemory(
+        id: Long?,
+        kind: String,
+        title: String,
+        content: String,
+        fromChapter: Int,
+        toChapter: Int
+    ) {
+        val state = _uiState.value
+        val cleanTitle = title.trim()
+        val cleanContent = content.trim()
+        if (state.bookId.isBlank() || cleanTitle.isEmpty() || cleanContent.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val normKind = BookMemoryKind.normalize(kind)
+            bookAiMemoryDao.upsert(
+                BookAiMemoryEntity(
+                    id = id ?: 0L,
+                    bookId = state.bookId,
+                    kind = normKind,
+                    title = cleanTitle.take(48),
+                    fromChapter = fromChapter.coerceAtLeast(0),
+                    toChapter = toChapter.coerceAtLeast(fromChapter.coerceAtLeast(0)),
+                    content = cleanContent.take(2400),
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            _uiState.update { it.copy(toastMessage = "已保存本书档案") }
+        }
+    }
+
+    fun deleteBookMemory(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            bookAiMemoryDao.deleteById(id)
+        }
+    }
+
+    fun clearBookMemories() {
+        val bookId = _uiState.value.bookId
+        if (bookId.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            bookAiMemoryDao.deleteForBook(bookId)
+        }
+        _uiState.update { it.copy(toastMessage = "已清空本书 AI 档案与前文总结") }
     }
 
     private suspend fun searchLocalRecallSnippets(
@@ -3006,6 +3724,8 @@ class ReaderViewModel(
         searchJob?.cancel()
         aiStreamJob?.cancel()
         aiObserveJob?.cancel()
+        aiMemoryObserveJob?.cancel()
+        aiSummaryJob?.cancel()
         super.onCleared()
     }
 }
