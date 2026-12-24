@@ -78,6 +78,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
@@ -1654,6 +1655,46 @@ private fun LazyListScope.liquidGlassItems(
             }
         }
     }
+
+    item(key = "eink_fast_mode", contentType = "section_card") {
+        val palette = LocalReaderPalette.current
+        SettingsSectionCard(
+            title = "极速无动画 / 墨水屏模式",
+            summary = if (config.eInkFastMode) "已开启 · 零模糊零动画高对比" else "常规 120Hz 液态玻璃动效"
+        ) {
+            MiniSwitch(
+                title = "一键开启极速 / 墨水屏模式",
+                checked = config.eInkFastMode,
+                canInteract = canInteract
+            ) { enabled ->
+                val updater: (ReaderConfig) -> ReaderConfig = {
+                    if (enabled) {
+                        it.copy(
+                            eInkFastMode = true,
+                            glassMode = GlassMode.PURE_PAPER,
+                            motionStyle = MotionStyle.OFF,
+                            pageTurnEffect = PageTurnEffect.NONE,
+                            volumeKeyTurnPage = true
+                        )
+                    } else {
+                        it.copy(
+                            eInkFastMode = false,
+                            glassMode = GlassMode.LIQUID_BLUR,
+                            motionStyle = MotionStyle.FLUID,
+                            pageTurnEffect = PageTurnEffect.CURL
+                        )
+                    }
+                }
+                onPreviewChange(updater)
+                onUpdateGlobal(updater)
+            }
+            Text(
+                text = "开启后瞬间关闭所有实时模糊、过渡动效与阴影，适合墨水屏设备或追求极致省电与瞬时响应。",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary
+            )
+        }
+    }
 }
 
 // ==================== 3. 阅读排版 ====================
@@ -1836,6 +1877,78 @@ private fun LazyListScope.typographyItems(
             MiniSwitch("深色柔化插图", config.softenImagesInDarkMode, canInteract) { v ->
                 onUpdateGlobal { it.copy(softenImagesInDarkMode = v) }
             }
+        }
+    }
+
+    item(key = "typo_purify_and_smart_format", contentType = "section_card") {
+        val palette = LocalReaderPalette.current
+        var showReplaceRulesDialog by remember { mutableStateOf(false) }
+        var showTapGridDialog by remember { mutableStateOf(false) }
+        SettingsSectionCard(
+            title = "内容净化、智能分段与 9 宫格手势",
+            summary = "${config.textLayoutPreset.label} · ${if (config.textPurifyEnabled) "净化已开" else "净化已关"}"
+        ) {
+            MiniSwitch("启用内容净化规则（去广告/水印/乱码）", config.textPurifyEnabled, canInteract) { v ->
+                onUpdateGlobal { it.copy(textPurifyEnabled = v) }
+            }
+            MiniSwitch("智能分段与对话拆行（治好乱分段）", config.smartTypesettingEnabled, canInteract) { v ->
+                onUpdateGlobal { it.copy(smartTypesettingEnabled = v) }
+            }
+            MiniSwitch("防盗章 / 乱码章自动换备用源修复", config.antiTheftAutoHealEnabled, canInteract) { v ->
+                onUpdateGlobal { it.copy(antiTheftAutoHealEnabled = v) }
+            }
+            Text(
+                text = "默认文体分类排版（阅读内可按单书独立覆盖）",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary
+            )
+            GlassSlidingPillRow(
+                options = com.luminaread.app.data.prefs.TextLayoutPreset.entries.map { it to it.label },
+                selected = config.textLayoutPreset,
+                onSelect = { preset ->
+                    if (canInteract()) onUpdateGlobal { it.copy(textLayoutPreset = preset) }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                text = config.textLayoutPreset.desc,
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = { if (canInteract()) showReplaceRulesDialog = true },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("管理净化规则库")
+                }
+                OutlinedButton(
+                    onClick = { if (canInteract()) showTapGridDialog = true },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("9 宫格触控热区")
+                }
+            }
+        }
+        if (showReplaceRulesDialog) {
+            ReplaceRulesManagerDialog(
+                onDismiss = { showReplaceRulesDialog = false },
+                onShowMessage = {}
+            )
+        }
+        if (showTapGridDialog) {
+            com.luminaread.app.ui.reader.TapZoneGridEditorDialog(
+                config = config,
+                onDismiss = { showTapGridDialog = false },
+                onApply = { useCustom, gridJson ->
+                    onUpdateGlobal { it.copy(useCustomTapGrid = useCustom, customTapGridJson = gridJson) }
+                }
+            )
         }
     }
 }

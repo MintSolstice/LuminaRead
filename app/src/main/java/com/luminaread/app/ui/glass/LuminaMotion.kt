@@ -62,13 +62,14 @@ object LuminaMotion {
     val EmphasizedEasing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
 
     fun durationMs(baseMs: Int, config: ReaderConfig): Int {
-        if (config.motionStyle == MotionStyle.OFF) return 0
+        if (config.eInkFastMode || config.motionStyle == MotionStyle.OFF) return 0
         val scale = config.motionSpeedScale.coerceIn(0.6f, 1.4f)
         return (baseMs / scale).roundToInt().coerceAtLeast(0)
     }
 
     /** 位移 / 缩放用弹性规格（仅限 transform 属性） */
     fun transformSpring(config: ReaderConfig, dampingFluid: Float = 0.75f, stiffness: Float = Spring.StiffnessMediumLow): FiniteAnimationSpec<Float> {
+        if (config.eInkFastMode) return snap()
         return when (config.motionStyle) {
             MotionStyle.OFF -> snap()
             MotionStyle.STANDARD -> spring(
@@ -99,6 +100,7 @@ object LuminaMotion {
         dampingFluid: Float = 0.78f,
         stiffnessBase: Float = 380f
     ): FiniteAnimationSpec<T> {
+        if (config.eInkFastMode) return snap()
         val scale = config.motionSpeedScale.coerceIn(0.6f, 1.4f)
         return when (config.motionStyle) {
             MotionStyle.OFF -> snap()
@@ -119,6 +121,7 @@ object LuminaMotion {
         dampingFluid: Float = 0.72f,
         stiffnessBase: Float = 420f
     ): FiniteAnimationSpec<T> {
+        if (config.eInkFastMode) return snap()
         val scale = config.motionSpeedScale.coerceIn(0.6f, 1.4f)
         return when (config.motionStyle) {
             MotionStyle.OFF -> snap()

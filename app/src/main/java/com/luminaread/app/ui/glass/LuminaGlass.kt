@@ -145,7 +145,8 @@ fun glassCornerRadius(tier: GlassTier, style: CornerRadiusStyle): Dp {
 fun cardCornerDp(style: CornerRadiusStyle): Dp = glassCornerRadius(GlassTier.CARD, style)
 
 fun agslLiquidGlassAvailable(backdrop: Backdrop?, config: ReaderConfig): Boolean =
-    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+    !config.eInkFastMode &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
         backdrop != null &&
         config.glassMode == GlassMode.LIQUID_BLUR
 

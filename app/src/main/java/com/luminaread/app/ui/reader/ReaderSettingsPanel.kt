@@ -57,6 +57,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -1047,6 +1048,52 @@ private fun TypographyTabContent(
             onUpdateConfig({ it.copy(justifyText = checked) }, { it.copy(justifyText = checked) })
         }
     )
+
+    HorizontalDivider(color = palette.divider)
+    SectionTitle("文章分类排版与内容净化")
+    GlassSlidingPillRow(
+        options = com.luminaread.app.data.prefs.TextLayoutPreset.entries.map { it to it.label },
+        selected = config.textLayoutPreset,
+        onSelect = { preset ->
+            onUpdateConfig({ it.copy(textLayoutPreset = preset) }, { it.copy(textLayoutPreset = preset) })
+        },
+        modifier = Modifier.fillMaxWidth()
+    )
+    Text(
+        text = config.textLayoutPreset.desc,
+        style = MaterialTheme.typography.labelSmall,
+        color = palette.textSecondary
+    )
+    SwitchRow(
+        title = "智能分段与乱排修复",
+        subtitle = "自动修复硬断行残句与多人对话粘连",
+        checked = config.smartTypesettingEnabled,
+        onCheckedChange = { checked ->
+            onUpdateConfig({ it.copy(smartTypesettingEnabled = checked) }, { it })
+        }
+    )
+    SwitchRow(
+        title = "启用内容净化规则",
+        subtitle = "自动过滤网址水印、分页提示、求票与防盗干扰",
+        checked = config.textPurifyEnabled,
+        onCheckedChange = { checked ->
+            onUpdateConfig({ it.copy(textPurifyEnabled = checked) }, { it.copy(textPurifyEnabled = checked) })
+        }
+    )
+    var showReplaceRulesInReader by remember { mutableStateOf(false) }
+    OutlinedButton(
+        onClick = { showReplaceRulesInReader = true },
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text("管理净化规则库（24 条内置 + 自定义/导入）", color = palette.accent)
+    }
+    if (showReplaceRulesInReader) {
+        com.luminaread.app.ui.settings.ReplaceRulesManagerDialog(
+            onDismiss = { showReplaceRulesInReader = false },
+            onShowMessage = {}
+        )
+    }
 }
 
 // ==================== Tab 3: 阅读方式 ====================
@@ -1109,20 +1156,54 @@ private fun ReadingModeTabContent(
     }
 
     HorizontalDivider(color = palette.divider)
-    SectionTitle("点击热区方案")
-    GlassSlidingPillRow(
-        options = listOf(
-            TapZoneScheme.STANDARD_THREE_COL to "标准三列",
-            TapZoneScheme.LEFT_HAND to "左手模式",
-            TapZoneScheme.RIGHT_HAND to "右手模式",
-            TapZoneScheme.EDGE_ONLY to "仅边缘翻页"
-        ),
-        selected = config.tapZoneScheme,
-        onSelect = { scheme ->
-            onUpdateConfig({ it.copy(tapZoneScheme = scheme) }, { it.copy(tapZoneScheme = scheme) })
-        },
-        modifier = Modifier.fillMaxWidth()
+    SectionTitle("点击热区与 9 宫格手势")
+    var showTapGridEditor by remember { mutableStateOf(false) }
+    SwitchRow(
+        title = "启用自定义 9 宫格触控",
+        subtitle = if (config.useCustomTapGrid) "已启用自定义 3×3 热区映射" else "当前使用预设三列/单手方案",
+        checked = config.useCustomTapGrid,
+        onCheckedChange = { v ->
+            onUpdateConfig({ it.copy(useCustomTapGrid = v) }, { it })
+        }
     )
+    if (config.useCustomTapGrid) {
+        OutlinedButton(
+            onClick = { showTapGridEditor = true },
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("编辑 9 宫格触控热区", color = palette.accent)
+        }
+    } else {
+        GlassSlidingPillRow(
+            options = listOf(
+                TapZoneScheme.STANDARD_THREE_COL to "标准三列",
+                TapZoneScheme.LEFT_HAND to "左手模式",
+                TapZoneScheme.RIGHT_HAND to "右手模式",
+                TapZoneScheme.EDGE_ONLY to "仅边缘翻页"
+            ),
+            selected = config.tapZoneScheme,
+            onSelect = { scheme ->
+                onUpdateConfig({ it.copy(tapZoneScheme = scheme) }, { it.copy(tapZoneScheme = scheme) })
+            },
+            modifier = Modifier.fillMaxWidth()
+        )
+        TextButton(onClick = { showTapGridEditor = true }) {
+            Text("高级：自定义 9 宫格热区 →", style = MaterialTheme.typography.labelMedium, color = palette.accent)
+        }
+    }
+    if (showTapGridEditor) {
+        TapZoneGridEditorDialog(
+            config = config,
+            onDismiss = { showTapGridEditor = false },
+            onApply = { useCustom, gridJson ->
+                onUpdateConfig(
+                    { it.copy(useCustomTapGrid = useCustom, customTapGridJson = gridJson) },
+                    { it }
+                )
+            }
+        )
+    }
 
     HorizontalDivider(color = palette.divider)
     SectionTitle("页眉与页脚")
@@ -1149,11 +1230,33 @@ private fun ReadingModeTabContent(
     SwitchRow("专注护眼聚光带", "上下柔暗，中间清晰阅读窗", config.focusGuideEnabled) { v ->
         onUpdateConfig({ it.copy(focusGuideEnabled = v) }, { it })
     }
+    SectionTitle("自动阅读方式")
+    GlassSegmentedControl(
+        options = listOf(
+            com.luminaread.app.data.prefs.AutoReadMode.CURTAIN_SWEEP to "卷帘推进",
+            com.luminaread.app.data.prefs.AutoReadMode.TIMED_FLIP to "定时翻页",
+            com.luminaread.app.data.prefs.AutoReadMode.CONTINUOUS_SCROLL to "平滑滚屏"
+        ),
+        selected = config.autoReadMode,
+        onSelect = { mode ->
+            onUpdateConfig({
+                it.copy(
+                    autoReadMode = mode,
+                    readingMode = if (mode == com.luminaread.app.data.prefs.AutoReadMode.CONTINUOUS_SCROLL) {
+                        ReadingMode.SCROLLED
+                    } else {
+                        it.readingMode
+                    }
+                )
+            }, { it })
+        },
+        height = 36.dp
+    )
     LabeledSlider(
         label = "自动阅读速度",
         valueText = "${config.autoReadSpeedWpm} 字/分",
         value = config.autoReadSpeedWpm.toFloat(),
-        range = 150f..900f,
+        range = 150f..1200f,
         onValueChange = { v ->
             val wpm = v.roundToInt()
             onUpdateConfig({ it.copy(autoReadSpeedWpm = wpm) }, { it })

@@ -159,7 +159,7 @@ class EpubPackager(private val context: Context) : EpubPackagerApi {
                 epubFile = outputFile,
                 destDir = targetExtract,
                 bookId = bookId,
-                originType = BookOriginType.ONLINE
+                originType = BookOriginType.LOCAL_EPUB
             ).getOrThrow()
         }
 

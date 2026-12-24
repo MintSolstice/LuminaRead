@@ -106,6 +106,34 @@ enum class TtsEngineType {
 }
 
 @Serializable
+enum class TextLayoutPreset(val label: String, val desc: String) {
+    AUTO("智能适配", "自动判断网文/出版/轻小说/诗词并匹配最佳分段排版"),
+    WEB_NOVEL("网文爽读", "修复残句硬断行、拆开粘连对话、去除重复章名"),
+    PUBLISHED("出版文学", "尊重原书段落结构与留白，仅做清洗与标点规范"),
+    LIGHT_NOVEL("轻小说", "保留短句对话节奏与留白，适度呼吸感"),
+    POETRY_SCRIPT("诗词 / 剧本", "严格保留每行原始换行与对齐，关闭强行缩进")
+}
+
+@Serializable
+enum class TapZoneAction(val label: String) {
+    NEXT_PAGE("下一页"),
+    PREV_PAGE("上一页"),
+    TOGGLE_MENU("呼出菜单"),
+    TOGGLE_BOOKMARK("添加书签"),
+    TOGGLE_DARK("切换日夜"),
+    TOGGLE_AUTO_READ("自动阅读"),
+    TOGGLE_TTS("朗读听书"),
+    NONE("无操作")
+}
+
+@Serializable
+enum class AutoReadMode(val label: String) {
+    CONTINUOUS_SCROLL("平滑滚屏"),
+    CURTAIN_SWEEP("卷帘推进"),
+    TIMED_FLIP("定时翻页")
+}
+
+@Serializable
 data class CustomFontEntry(
     val id: String,
     val name: String,
@@ -276,7 +304,19 @@ data class ReaderConfig(
     val lastLightCustomAccentHex: String? = null,
     val lastDarkCustomBgHex: String? = null,
     val lastDarkCustomTextHex: String? = null,
-    val lastDarkCustomAccentHex: String? = null
+    val lastDarkCustomAccentHex: String? = null,
+
+    // v2.0.0 内容净化 / 智能分段排版 / 书架自定义排序 / 自动阅读 / 9宫格触控 / 极速墨水屏
+    val textPurifyEnabled: Boolean = true,
+    val smartTypesettingEnabled: Boolean = true,
+    val textLayoutPreset: TextLayoutPreset = TextLayoutPreset.AUTO,
+    val antiTheftAutoHealEnabled: Boolean = true,
+    val useCustomTapGrid: Boolean = false,
+    val customTapGridJson: String = "",
+    val autoReadMode: AutoReadMode = AutoReadMode.CURTAIN_SWEEP,
+    val autoReadSpeedCpm: Int = 520,
+    val eInkFastMode: Boolean = false,
+    val shelfSortMode: String = "RECENT"
 )
 
 /**
@@ -318,7 +358,9 @@ data class BookReaderOverrides(
     val volumeKeyTurnPage: Boolean? = null,
     val tapZoneScheme: TapZoneScheme? = null,
     val brightnessOverride: Float? = null,
-    val keepScreenOn: Boolean? = null
+    val keepScreenOn: Boolean? = null,
+    val textPurifyEnabled: Boolean? = null,
+    val textLayoutPreset: TextLayoutPreset? = null
 ) {
     fun applyTo(base: ReaderConfig): ReaderConfig = base.copy(
         themeId = themeId ?: base.themeId,
@@ -353,7 +395,9 @@ data class BookReaderOverrides(
         volumeKeyTurnPage = volumeKeyTurnPage ?: base.volumeKeyTurnPage,
         tapZoneScheme = tapZoneScheme ?: base.tapZoneScheme,
         brightnessOverride = brightnessOverride ?: base.brightnessOverride,
-        keepScreenOn = keepScreenOn ?: base.keepScreenOn
+        keepScreenOn = keepScreenOn ?: base.keepScreenOn,
+        textPurifyEnabled = textPurifyEnabled ?: base.textPurifyEnabled,
+        textLayoutPreset = textLayoutPreset ?: base.textLayoutPreset
     )
 }
 

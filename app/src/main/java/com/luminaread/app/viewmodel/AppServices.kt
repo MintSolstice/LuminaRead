@@ -7,6 +7,7 @@ import com.luminaread.app.core.ai.OpenAiCompatibleClient
 import com.luminaread.app.core.epub.EpubPackager
 import com.luminaread.app.core.epub.EpubParser
 import com.luminaread.app.core.reader.PageLayoutEngine
+import com.luminaread.app.core.reader.ReplaceRuleRepository
 import com.luminaread.app.core.source.ExploreFeedCacheStore
 import com.luminaread.app.core.source.GlobalDownloadManager
 import com.luminaread.app.core.source.MainstreamBookstoreService
@@ -41,6 +42,10 @@ class AppServices(
         PageLayoutEngine()
     }
 
+    val replaceRuleRepository: ReplaceRuleRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        ReplaceRuleRepository(container.database.replaceRuleDao())
+    }
+
     val readingTimerController: ReadingTimerController by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         ReadingTimerController(
             sessionDao = container.database.readingSessionDao(),
@@ -53,6 +58,7 @@ class AppServices(
         GlobalDownloadManager(
             appContext = appContext,
             bookDao = container.database.bookDao(),
+            chapterCacheDao = container.database.chapterCacheDao(),
             onlineBookServiceProvider = { onlineBookService }
         )
     }

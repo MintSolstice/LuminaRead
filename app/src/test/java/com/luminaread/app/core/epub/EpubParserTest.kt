@@ -76,7 +76,7 @@ class EpubParserTest {
         // 2. 验证元数据与封面
         assertEquals("拾页漫游指南", parsed.title)
         assertEquals("林清墨", parsed.author)
-        assertEquals(BookOriginType.ONLINE, parsed.originType)
+        assertEquals(BookOriginType.LOCAL_EPUB, parsed.originType)
         assertNotNull("应成功解析封面路径", parsed.coverPath)
         assertTrue(File(parsed.coverPath!!).exists())
 

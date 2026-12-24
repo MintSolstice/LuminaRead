@@ -45,7 +45,9 @@ data class BookEntity(
     val syncKey: String = "",
     val unreadNewChapters: Int = 0,
     val lastCheckedAt: Long = 0L,
-    val isInShelf: Boolean = true
+    val isInShelf: Boolean = true,
+    val customOrder: Int = 0,
+    val cachedChapterCount: Int = 0
 )
 
 @Entity(
@@ -258,4 +260,29 @@ data class SourceSubscriptionEntity(
     val lastAddedCount: Int = 0,
     val lastError: String? = null,
     val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "replace_rules",
+    indices = [
+        Index(value = ["isEnabled"]),
+        Index(value = ["orderIndex"])
+    ]
+)
+data class ReplaceRuleEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val name: String,
+    val groupName: String = "通用净化",
+    val pattern: String,
+    val replacement: String = "",
+    val isRegex: Boolean = true,
+    val scope: String = "",
+    val excludeScope: String = "",
+    val scopeTitle: Boolean = false,
+    val scopeContent: Boolean = true,
+    val isEnabled: Boolean = true,
+    val isBuiltIn: Boolean = false,
+    val orderIndex: Int = 0,
+    val updatedAt: Long = System.currentTimeMillis()
 )

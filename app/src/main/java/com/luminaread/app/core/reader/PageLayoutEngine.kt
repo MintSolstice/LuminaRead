@@ -92,6 +92,8 @@ data class LayoutSpec(
         append('|').append(config.columnGapDp).append('|').append(config.justifyText)
         append('|').append(effectiveDoubleColumn).append('|').append(config.showHeader)
         append('|').append(config.showFooter)
+        append('|').append(config.textPurifyEnabled).append('|').append(config.smartTypesettingEnabled)
+        append('|').append(config.textLayoutPreset.name)
     }
 
     companion object {
@@ -405,11 +407,21 @@ class PageLayoutEngine {
                 }
 
                 is ChapterBlock.Paragraph -> {
-                    val indentEm = block.indentEm ?: spec.config.firstLineIndentEm
+                    val isPoetry = spec.config.textLayoutPreset == com.luminaread.app.data.prefs.TextLayoutPreset.POETRY_SCRIPT
+                    val indentEm = when {
+                        isPoetry -> 0f
+                        block.indentEm != null -> block.indentEm
+                        else -> spec.config.firstLineIndentEm
+                    }
                     val indentPx = if (block.align == BlockAlign.CENTER || block.align == BlockAlign.END) {
                         0f
                     } else {
                         bodyTextSize * indentEm.coerceAtLeast(0f)
+                    }
+                    val effectiveGap = when (spec.config.textLayoutPreset) {
+                        com.luminaread.app.data.prefs.TextLayoutPreset.POETRY_SCRIPT -> paragraphGap * 0.45f
+                        com.luminaread.app.data.prefs.TextLayoutPreset.LIGHT_NOVEL -> paragraphGap * 1.15f
+                        else -> paragraphGap
                     }
                     val layout = buildStaticLayout(
                         text = block.text,
@@ -419,7 +431,7 @@ class PageLayoutEngine {
                         lineSpacingMult = spec.config.lineHeightMultiplier,
                         align = block.align,
                         indentPx = indentPx,
-                        justify = spec.config.justifyText && block.align == BlockAlign.JUSTIFY
+                        justify = spec.config.justifyText && block.align == BlockAlign.JUSTIFY && !isPoetry
                     )
                     paginateTextLayout(
                         blockIdx = blockIdx,
@@ -432,7 +444,7 @@ class PageLayoutEngine {
                         firstLineIndentPx = indentPx,
                         fontSizeScale = 1f,
                         colHeight = colHeight,
-                        paragraphGap = paragraphGap,
+                        paragraphGap = effectiveGap,
                         getCursorY = { cursorY },
                         setCursorY = { cursorY = it },
                         addElement = { currentElements.add(it) },

@@ -65,6 +65,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -75,6 +76,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -581,31 +583,78 @@ fun ComicReaderScreen(
                             }
                         }
                         if (isOnlineComic && pages.isNotEmpty()) {
+                            var showComicCacheMenu by remember { mutableStateOf(false) }
                             IconButton(
                                 enabled = !isCachingChapter,
-                                onClick = {
-                                    isCachingChapter = true
-                                    scope.launch {
-                                        val dir = File(context.filesDir, "books/$bookId")
-                                        val res = services.onlineBookService.cacheComicChapterImages(
-                                            bookDir = dir,
-                                            chapterIndex = currentChapterIndex,
-                                            pages = pages
-                                        )
-                                        isCachingChapter = false
-                                        res.onSuccess { count ->
-                                            onShowMessage("已缓存本话 $count / ${pages.size} 页")
-                                        }.onFailure { err ->
-                                            onShowMessage("缓存失败：${err.message}")
-                                        }
-                                    }
-                                }
+                                onClick = { showComicCacheMenu = true }
                             ) {
                                 if (isCachingChapter) {
                                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.accent)
                                 } else {
-                                    Icon(Icons.Outlined.Download, "缓存本话", tint = palette.textPrimary)
+                                    Icon(Icons.Outlined.Download, "离线缓存漫画", tint = palette.textPrimary)
                                 }
+                            }
+                            if (showComicCacheMenu && bookEntity != null) {
+                                val curComicBook = bookEntity!!
+                                com.luminaread.app.ui.glass.LuminaAlertDialog(
+                                    onDismissRequest = { showComicCacheMenu = false },
+                                    title = { Text("离线缓存漫画《${curComicBook.title}》") },
+                                    text = {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text(
+                                                text = "已缓存的话将在目录亮起绿点，并在书架「本地·离线」直接可见，断网秒看。",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = palette.textSecondary
+                                            )
+                                            Button(
+                                                onClick = {
+                                                    showComicCacheMenu = false
+                                                    isCachingChapter = true
+                                                    scope.launch {
+                                                        val dir = File(context.filesDir, "books/$bookId")
+                                                        val res = services.onlineBookService.cacheComicChapterImages(
+                                                            bookDir = dir,
+                                                            chapterIndex = currentChapterIndex,
+                                                            pages = pages
+                                                        )
+                                                        isCachingChapter = false
+                                                        res.onSuccess { count ->
+                                                            withContext(Dispatchers.IO) {
+                                                                if (!curComicBook.isInShelf) bookDao.setInShelf(bookId, true)
+                                                                val cachedTotal = com.luminaread.app.core.source.GlobalDownloadManager.countCachedComicChapters(context, bookId)
+                                                                bookDao.updateCachedChapterCount(bookId, cachedTotal)
+                                                            }
+                                                            onShowMessage("已缓存本话 $count / ${pages.size} 页")
+                                                        }.onFailure { err ->
+                                                            onShowMessage("缓存失败：${err.message}")
+                                                        }
+                                                    }
+                                                },
+                                                modifier = Modifier.fillMaxWidth(),
+                                                shape = RoundedCornerShape(12.dp)
+                                            ) { Text("立即缓存当前话") }
+                                            com.luminaread.app.core.source.OfflineCacheScope.entries.forEach { sc ->
+                                                val label = if (sc == com.luminaread.app.core.source.OfflineCacheScope.NEXT_50) "后 10 话" else sc.label
+                                                Button(
+                                                    onClick = {
+                                                        showComicCacheMenu = false
+                                                        services.globalDownloadManager.startOfflineCacheForBook(
+                                                            book = curComicBook,
+                                                            cacheScope = sc,
+                                                            onMessage = onShowMessage
+                                                        )
+                                                    },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    shape = RoundedCornerShape(12.dp)
+                                                ) { Text("后台批量缓存 · $label") }
+                                            }
+                                        }
+                                    },
+                                    confirmButton = {},
+                                    dismissButton = {
+                                        TextButton(onClick = { showComicCacheMenu = false }) { Text("取消") }
+                                    }
+                                )
                             }
                         }
                     }
@@ -816,6 +865,17 @@ fun ComicReaderScreen(
                                 }
                             }
                             HorizontalDivider(color = palette.divider.copy(alpha = 0.5f))
+                            val cachedComicIndices by produceState(
+                                initialValue = emptySet<Int>(),
+                                key1 = showChapterDrawer,
+                                key2 = isCachingChapter
+                            ) {
+                                value = if (isOnlineComic && showChapterDrawer) {
+                                    withContext(Dispatchers.IO) {
+                                        com.luminaread.app.core.source.GlobalDownloadManager.getCachedComicChapterIndices(context, bookId)
+                                    }
+                                } else emptySet()
+                            }
                             LazyColumn(
                                 contentPadding = PaddingValues(vertical = 8.dp),
                                 modifier = Modifier.weight(1f)
@@ -835,6 +895,16 @@ fun ComicReaderScreen(
                                             .padding(horizontal = 16.dp, vertical = 12.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        if (isOnlineComic) {
+                                            val isCached = ch.index in cachedComicIndices
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(7.dp)
+                                                    .clip(androidx.compose.foundation.shape.CircleShape)
+                                                    .background(if (isCached) Color(0xFF4CAF70) else palette.divider)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                        }
                                         Text(
                                             text = ch.title,
                                             style = MaterialTheme.typography.bodyMedium,
@@ -1130,17 +1200,29 @@ private fun ComicPagedViewer(
         modifier = Modifier.fillMaxSize()
     ) { spreadIdx ->
         val spread = spreads.getOrNull(spreadIdx) ?: return@HorizontalPager
-        var zoomScale by remember(spreadIdx) { mutableFloatStateOf(1f) }
-        var offset by remember(spreadIdx) { mutableStateOf(Offset.Zero) }
+        val zoomAnim = remember(spreadIdx) { androidx.compose.animation.core.Animatable(1f) }
+        val offsetXAnim = remember(spreadIdx) { androidx.compose.animation.core.Animatable(0f) }
+        val offsetYAnim = remember(spreadIdx) { androidx.compose.animation.core.Animatable(0f) }
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(spreadIdx, isRtl) {
                     detectTapGestures(
-                        onDoubleTap = {
-                            zoomScale = if (zoomScale > 1.2f) 1f else 2.2f
-                            if (zoomScale == 1f) offset = Offset.Zero
+                        onDoubleTap = { tap ->
+                            val targetScale = if (zoomAnim.value > 1.25f) 1f else 2.4f
+                            val maxOffX = size.width * (targetScale - 1f) * 0.5f
+                            val maxOffY = size.height * (targetScale - 1f) * 0.5f
+                            val targetX = if (targetScale > 1f) {
+                                ((size.width * 0.5f - tap.x) * (targetScale - 1f)).coerceIn(-maxOffX, maxOffX)
+                            } else 0f
+                            val targetY = if (targetScale > 1f) {
+                                ((size.height * 0.5f - tap.y) * (targetScale - 1f)).coerceIn(-maxOffY, maxOffY)
+                            } else 0f
+                            val spec = spring<Float>(dampingRatio = 0.82f, stiffness = 460f)
+                            scope.launch { zoomAnim.animateTo(targetScale, spec) }
+                            scope.launch { offsetXAnim.animateTo(targetX, spec) }
+                            scope.launch { offsetYAnim.animateTo(targetY, spec) }
                         },
                         onTap = { tap ->
                             val frac = tap.x / size.width.coerceAtLeast(1)
@@ -1179,18 +1261,26 @@ private fun ComicPagedViewer(
                         awaitFirstDown(requireUnconsumed = false)
                         do {
                             val event = awaitPointerEvent()
-                            if (event.changes.size >= 2 || zoomScale > 1.05f) {
+                            val curScale = zoomAnim.value
+                            if (event.changes.size >= 2 || curScale > 1.05f) {
                                 val zoom = event.calculateZoom()
                                 val pan = event.calculatePan()
-                                val nextScale = (zoomScale * zoom).coerceIn(1f, 4f)
-                                if (nextScale > 1.05f || event.changes.size >= 2) {
-                                    zoomScale = nextScale
-                                    offset = if (nextScale > 1.05f) {
-                                        Offset(
-                                            (offset.x + pan.x).coerceIn(-size.width * 0.8f, size.width * 0.8f),
-                                            (offset.y + pan.y).coerceIn(-size.height * 0.8f, size.height * 0.8f)
-                                        )
-                                    } else Offset.Zero
+                                val nextScale = (curScale * zoom).coerceIn(1f, 4f)
+                                val maxX = size.width * (nextScale - 1f) * 0.5f
+                                val maxY = size.height * (nextScale - 1f) * 0.5f
+                                val curX = offsetXAnim.value
+                                val atHorizontalEdge = event.changes.size == 1 && nextScale > 1.05f && (
+                                    (curX >= maxX - 4f && pan.x > 4f) || (curX <= -maxX + 4f && pan.x < -4f)
+                                )
+                                // 放大态滑到画面边缘继续推时，放行给 HorizontalPager 平滑切页
+                                if (!atHorizontalEdge && (nextScale > 1.05f || event.changes.size >= 2)) {
+                                    val nextX = if (nextScale > 1.05f) (curX + pan.x).coerceIn(-maxX, maxX) else 0f
+                                    val nextY = if (nextScale > 1.05f) (offsetYAnim.value + pan.y).coerceIn(-maxY, maxY) else 0f
+                                    scope.launch {
+                                        zoomAnim.snapTo(nextScale)
+                                        offsetXAnim.snapTo(nextX)
+                                        offsetYAnim.snapTo(nextY)
+                                    }
                                     event.changes.forEach { it.consume() }
                                 }
                             }
@@ -1202,10 +1292,10 @@ private fun ComicPagedViewer(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        scaleX = zoomScale
-                        scaleY = zoomScale
-                        translationX = offset.x
-                        translationY = offset.y
+                        scaleX = zoomAnim.value
+                        scaleY = zoomAnim.value
+                        translationX = offsetXAnim.value
+                        translationY = offsetYAnim.value
                     },
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically

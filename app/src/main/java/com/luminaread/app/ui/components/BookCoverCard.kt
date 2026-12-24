@@ -83,6 +83,7 @@ private val COVER_SPINE_SHEEN_BRUSH = Brush.horizontalGradient(
 )
 
 private val lowResCoverCache = ConcurrentHashMap<String, Boolean>()
+private val localCoverStateCache = ConcurrentHashMap<String, CoverModelState>()
 
 private data class CoverModelState(
     val model: Any? = null,
@@ -124,8 +125,18 @@ fun BookCoverView(
             null
         }
     }
+    val initialLocalCached = remember(coverPathOrUrl) {
+        if (!coverPathOrUrl.isNullOrBlank() &&
+            !coverPathOrUrl.startsWith("http://") &&
+            !coverPathOrUrl.startsWith("https://")
+        ) {
+            localCoverStateCache[coverPathOrUrl]
+        } else {
+            null
+        }
+    }
     val modelInfo by produceState(
-        initialValue = CoverModelState(model = initialRemoteModel, isLowResLocal = false),
+        initialValue = initialLocalCached ?: CoverModelState(model = initialRemoteModel, isLowResLocal = false),
         key1 = coverPathOrUrl,
         key2 = referer
     ) {
@@ -133,6 +144,8 @@ fun BookCoverView(
             value = CoverModelState()
         } else if (coverPathOrUrl.startsWith("http://") || coverPathOrUrl.startsWith("https://")) {
             value = CoverModelState(model = initialRemoteModel, isLowResLocal = false)
+        } else if (initialLocalCached != null) {
+            value = initialLocalCached
         } else {
             val resolved = withContext(Dispatchers.IO) {
                 val file = File(coverPathOrUrl)
@@ -153,19 +166,23 @@ fun BookCoverView(
                         .memoryCacheKey(cacheKey)
                         .diskCacheKey(cacheKey)
                         .build()
-                    CoverModelState(model = req, isLowResLocal = isLowRes)
+                    CoverModelState(model = req, isLowResLocal = isLowRes).also { st ->
+                        if (localCoverStateCache.size > 512) localCoverStateCache.clear()
+                        localCoverStateCache[coverPathOrUrl] = st
+                    }
                 }
             }
             value = resolved
         }
     }
     val model = modelInfo.model
-    val isLowResLocal = modelInfo.isLowResLocal && config.smartCoverFraming
+    val isLowResLocal = modelInfo.isLowResLocal && config.smartCoverFraming && !config.eInkFastMode
+    val effectiveElevation = if (config.eInkFastMode) 0.dp else elevation
 
     Box(
         modifier = modifier
             .aspectRatio(0.70f)
-            .shadow(elevation = elevation, shape = shape, clip = false)
+            .let { mod -> if (effectiveElevation > 0.dp) mod.shadow(elevation = effectiveElevation, shape = shape, clip = false) else mod }
             .clip(shape)
     ) {
         when {

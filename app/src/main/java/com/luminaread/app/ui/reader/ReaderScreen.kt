@@ -525,8 +525,8 @@ fun ReaderScreen(
         } else {
             240
         }
-        val wpm = config.autoReadSpeedWpm.coerceIn(150, 900)
-        val durationMs = ((charCount.toFloat() / wpm) * 60_000f).coerceIn(2500f, 60_000f)
+        val wpm = config.autoReadSpeedWpm.coerceIn(150, 1200)
+        val durationMs = ((charCount.toFloat() / wpm) * 60_000f).coerceIn(1800f, 60_000f)
         val stepMs = 50L
         var elapsed = 0f
         autoReadProgress = 0f
@@ -721,6 +721,7 @@ fun ReaderScreen(
                     selection = state.selectionRange,
                     ttsHighlightRange = activeTtsRange,
                     ttsTapToJumpEnabled = tapTextForTtsActive,
+                    isAutoReading = isAutoReading,
                     onTapCharOffsetForTts = { charOffset ->
                         startTtsFrom(charOffset, null)
                         ttsPickSentenceMode = false
@@ -790,7 +791,9 @@ fun ReaderScreen(
                         highlights = currentPageHighlights,
                         selection = state.selectionRange,
                         focusGuideEnabled = config.focusGuideEnabled,
-                        autoReadProgress = if (isAutoReading) autoReadProgress else null,
+                        autoReadProgress = if (isAutoReading && config.autoReadMode != com.luminaread.app.data.prefs.AutoReadMode.TIMED_FLIP) {
+                            autoReadProgress
+                        } else null,
                         ttsHighlightRange = activeTtsRange,
                         onPinchFontScale = { scale ->
                             val newSize = (config.fontSizeSp * scale).coerceIn(12f, 32f)
@@ -815,6 +818,29 @@ fun ReaderScreen(
                             } else {
                                 showControls = !showControls
                             }
+                        },
+                        onTapZoneAction = { action ->
+                            viewModel.onUserInteraction()
+                            when (action) {
+                                com.luminaread.app.data.prefs.TapZoneAction.TOGGLE_BOOKMARK -> viewModel.toggleBookmarkAtCurrentPage()
+                                com.luminaread.app.data.prefs.TapZoneAction.TOGGLE_DARK -> viewModel.toggleDarkQuickly()
+                                com.luminaread.app.data.prefs.TapZoneAction.TOGGLE_AUTO_READ -> {
+                                    isAutoReading = !isAutoReading
+                                    onShowMessage(if (isAutoReading) "已开启自动阅读" else "已暂停自动阅读")
+                                }
+                                com.luminaread.app.data.prefs.TapZoneAction.TOGGLE_TTS -> {
+                                    if (ttsState.isPlaying && ttsState.bookId == bookId) {
+                                        ttsManager.pause()
+                                    } else {
+                                        showTtsSheet = true
+                                    }
+                                }
+                                else -> showControls = !showControls
+                            }
+                        },
+                        onAutoReadSpeedDelta = { delta ->
+                            val next = (config.autoReadSpeedWpm + delta).coerceIn(150, 1200)
+                            viewModel.updateGlobalConfig { it.copy(autoReadSpeedWpm = next) }
                         },
                         onLongPressWord = { x, y, page ->
                             viewModel.onLongPressWordOnPage(x, y, page)
@@ -1458,17 +1484,38 @@ fun ReaderScreen(
 
         if (showDownloadScopeDialog && state.bookEntity != null) {
             val curOnlineBook = state.bookEntity!!
+            var forceOverwrite by remember(curOnlineBook.bookId) { mutableStateOf(false) }
             LuminaAlertDialog(
                 onDismissRequest = { showDownloadScopeDialog = false },
                 title = { Text("离线下载《${curOnlineBook.title}》") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("离线缓存保存在原书中，不生成重复书，断网秒读且保留进度与笔记。", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                        Text(
+                            text = "离线缓存保存在原书中（当前已缓存 ${state.cachedChapterIndices.size} 章），下载后自动加入书架并出现在「本地·离线」。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("强制重新下载（覆盖旧缓存）", style = MaterialTheme.typography.bodySmall, color = palette.textPrimary)
+                            androidx.compose.material3.Switch(
+                                checked = forceOverwrite,
+                                onCheckedChange = { forceOverwrite = it }
+                            )
+                        }
                         com.luminaread.app.core.source.OfflineCacheScope.entries.forEach { sc ->
                             Button(
                                 onClick = {
                                     showDownloadScopeDialog = false
-                                    com.luminaread.app.viewmodel.AppServices.get(context).globalDownloadManager.startOfflineCacheForBook(curOnlineBook, sc, onShowMessage)
+                                    com.luminaread.app.viewmodel.AppServices.get(context).globalDownloadManager.startOfflineCacheForBook(
+                                        book = curOnlineBook,
+                                        cacheScope = sc,
+                                        forceOverwrite = forceOverwrite,
+                                        onMessage = onShowMessage
+                                    )
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp)
@@ -1479,7 +1526,10 @@ fun ReaderScreen(
                         TextButton(
                             onClick = {
                                 showDownloadScopeDialog = false
-                                com.luminaread.app.viewmodel.AppServices.get(context).globalDownloadManager.startEpubDownloadForShelfBook(curOnlineBook, onShowMessage)
+                                com.luminaread.app.viewmodel.AppServices.get(context).globalDownloadManager.startEpubDownloadForShelfBook(
+                                    book = curOnlineBook,
+                                    onMessage = onShowMessage
+                                )
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -1791,7 +1841,7 @@ fun ReaderScreen(
                 ) {
                     TextButton(
                         onClick = {
-                            val next = (config.autoReadSpeedWpm - 60).coerceIn(150, 900)
+                            val next = (config.autoReadSpeedWpm - 60).coerceIn(150, 1200)
                             viewModel.updateGlobalConfig { it.copy(autoReadSpeedWpm = next) }
                         }
                     ) { Text("－", color = palette.textPrimary) }
@@ -1802,7 +1852,7 @@ fun ReaderScreen(
                     )
                     TextButton(
                         onClick = {
-                            val next = (config.autoReadSpeedWpm + 60).coerceIn(150, 900)
+                            val next = (config.autoReadSpeedWpm + 60).coerceIn(150, 1200)
                             viewModel.updateGlobalConfig { it.copy(autoReadSpeedWpm = next) }
                         }
                     ) { Text("＋", color = palette.textPrimary) }
@@ -2105,6 +2155,7 @@ private fun ScrolledReaderContent(
     selection: TextSelectionRange? = null,
     ttsHighlightRange: IntRange? = null,
     ttsTapToJumpEnabled: Boolean = false,
+    isAutoReading: Boolean = false,
     onTapCharOffsetForTts: ((Int) -> Unit)? = null,
     marginHorizontalDp: Float,
     onResolveImage: (String) -> File?,
@@ -2186,6 +2237,26 @@ private fun ScrolledReaderContent(
         if (!didInitialAnchor || !listState.isScrollInProgress) return@LaunchedEffect
         val current = items.getOrNull(listState.firstVisibleItemIndex) ?: return@LaunchedEffect
         onScrollChapterChanged(current.chapterIndex, current.charOffset)
+    }
+
+    // 滚动模式 120Hz 连续像素平滑自动滚屏
+    val densityPx = androidx.compose.ui.platform.LocalDensity.current.density
+    LaunchedEffect(isAutoReading, config.autoReadSpeedWpm, config.fontSizeSp) {
+        if (!isAutoReading) return@LaunchedEffect
+        var lastNanos = androidx.compose.runtime.withFrameNanos { it }
+        while (isAutoReading) {
+            val now = androidx.compose.runtime.withFrameNanos { it }
+            val dtSec = ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+            lastNanos = now
+            // 按阅读速度（150..1200 字/分）换算平滑滚屏像素速率
+            val pxPerSec = (config.autoReadSpeedWpm.coerceIn(150, 1200) / 360f) * 34f * densityPx
+            val delta = pxPerSec * dtSec
+            if (delta > 0.01f && !listState.isScrollInProgress) {
+                runCatching {
+                    listState.dispatchRawDelta(delta)
+                }
+            }
+        }
     }
 
     LazyColumn(
@@ -2491,6 +2562,8 @@ private fun ReaderDrawerPanel(
                         toc = state.parsedBook?.toc.orEmpty(),
                         spine = state.parsedBook?.spine.orEmpty(),
                         currentChapterIndex = state.currentChapterIndex,
+                        isOnlineBook = state.bookEntity?.originType == com.luminaread.app.core.model.BookOriginType.ONLINE.name,
+                        cachedChapterIndices = state.cachedChapterIndices,
                         onJumpToChapter = onJumpToChapter,
                         modifier = Modifier.weight(1f)
                     )
@@ -2790,6 +2863,8 @@ private fun CollapsibleTocTabContent(
     toc: List<TocItem>,
     spine: List<com.luminaread.app.core.model.ChapterMeta>,
     currentChapterIndex: Int,
+    isOnlineBook: Boolean = false,
+    cachedChapterIndices: Set<Int> = emptySet(),
     onJumpToChapter: (chapterIndex: Int, charOffset: Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -3020,6 +3095,16 @@ private fun CollapsibleTocTabContent(
                             .padding(start = (18 + row.depth * 16).dp, end = 16.dp, top = 11.dp, bottom = 11.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (isOnlineBook) {
+                            val isCached = row.item.chapterIndex in cachedChapterIndices
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isCached) Color(0xFF4CAF70) else palette.divider)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
                         Text(
                             text = row.item.title,
                             style = MaterialTheme.typography.bodyMedium,

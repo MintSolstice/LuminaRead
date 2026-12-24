@@ -142,6 +142,8 @@ fun PageTurnCanvas(
     onNextPage: () -> Unit,
     onPrevPage: () -> Unit,
     onCenterTap: () -> Unit,
+    onTapZoneAction: ((com.luminaread.app.data.prefs.TapZoneAction) -> Unit)? = null,
+    onAutoReadSpeedDelta: ((Int) -> Unit)? = null,
     onLongPressWord: (x: Float, y: Float, page: PageModel) -> Unit = { _, _, _ -> },
     layoutEngine: PageLayoutEngine? = null,
     onSelectionRangeChanged: ((startOffset: Int, endOffset: Int, anchorX: Float, anchorY: Float) -> Unit)? = null,
@@ -205,6 +207,9 @@ fun PageTurnCanvas(
     val latestOnNext by rememberUpdatedState(onNextPage)
     val latestOnPrev by rememberUpdatedState(onPrevPage)
     val latestOnCenter by rememberUpdatedState(onCenterTap)
+    val latestOnTapZoneAction by rememberUpdatedState(onTapZoneAction)
+    val latestOnAutoReadSpeedDelta by rememberUpdatedState(onAutoReadSpeedDelta)
+    val latestAutoReadActive by rememberUpdatedState(autoReadProgress != null)
     val latestOnLongPress by rememberUpdatedState(onLongPressWord)
     val latestOnInteraction by rememberUpdatedState(onInteraction)
 
@@ -524,13 +529,13 @@ fun PageTurnCanvas(
             return
         }
         latestOnInteraction()
-        if (latestEffect == PageTurnEffect.NONE) {
+        if (latestEffect == PageTurnEffect.NONE || latestSpec.config.eInkFastMode) {
             promoteAndCommit(forward)
             return
         }
         touchY = startY
         isForward = forward
-        animateTo(from = 0f, to = 1f, durationMs = 240, commitOnEnd = true, forward = forward)
+        animateTo(from = 0f, to = 1f, durationMs = 220, commitOnEnd = true, forward = forward)
     }
 
     val isDarkBg = remember(spec.backgroundColor) { PageCanvasRenderer.isDarkColor(spec.backgroundColor) }
@@ -711,7 +716,7 @@ fun PageTurnCanvas(
                                     localForward = accumDx < 0f
                                     isForward = localForward
                                     change.consume()
-                                } else if (latestFocusGuide && absY > touchSlop && absY > absX * 1.2f) {
+                                } else if ((latestFocusGuide || (latestAutoReadActive && downPos.x >= widthPx * 0.80f)) && absY > touchSlop && absY > absX * 1.2f) {
                                     longPressJob?.cancel()
                                     axis = DragAxis.VERTICAL_GUIDE
                                     change.consume()
@@ -729,7 +734,13 @@ fun PageTurnCanvas(
                                 }
                             } else if (axis == DragAxis.VERTICAL_GUIDE) {
                                 change.consume()
-                                guideCenterY = (change.position.y / heightPx).coerceIn(0.15f, 0.85f)
+                                if (latestAutoReadActive && downPos.x >= widthPx * 0.80f && latestOnAutoReadSpeedDelta != null) {
+                                    val dy = change.position.y - change.previousPosition.y
+                                    val delta = (-dy * 0.8f).toInt()
+                                    if (delta != 0) latestOnAutoReadSpeedDelta?.invoke(delta)
+                                } else {
+                                    guideCenterY = (change.position.y / heightPx).coerceIn(0.15f, 0.85f)
+                                }
                             }
                         }
 
@@ -763,10 +774,14 @@ fun PageTurnCanvas(
                                     }
                                 } else {
                                     val relX = (downPos.x / widthPx).coerceIn(0f, 1f)
-                                    when (resolveTapAction(relX, latestScheme)) {
-                                        TapAction.PREV -> triggerTurn(forward = false, startY = downPos.y)
-                                        TapAction.NEXT -> triggerTurn(forward = true, startY = downPos.y)
-                                        TapAction.CENTER -> latestOnCenter()
+                                    val relY = (downPos.y / heightPx).coerceIn(0f, 1f)
+                                    val action = com.luminaread.app.ui.reader.TapZoneGridCodec.resolveAction(relX, relY, latestSpec.config)
+                                    when (action) {
+                                        com.luminaread.app.data.prefs.TapZoneAction.PREV_PAGE -> triggerTurn(forward = false, startY = downPos.y)
+                                        com.luminaread.app.data.prefs.TapZoneAction.NEXT_PAGE -> triggerTurn(forward = true, startY = downPos.y)
+                                        com.luminaread.app.data.prefs.TapZoneAction.TOGGLE_MENU -> latestOnCenter()
+                                        com.luminaread.app.data.prefs.TapZoneAction.NONE -> Unit
+                                        else -> latestOnTapZoneAction?.invoke(action) ?: latestOnCenter()
                                     }
                                 }
                             }
@@ -785,11 +800,13 @@ fun PageTurnCanvas(
                                     hasTarget = hasTarget
                                 )
 
-                                if (latestEffect == PageTurnEffect.NONE) {
+                                if (latestEffect == PageTurnEffect.NONE || latestSpec.config.eInkFastMode) {
                                     if (commit) promoteAndCommit(localForward) else visualProgress = 0f
                                 } else if (commit) {
                                     val remain = (1f - curProgress).coerceIn(0f, 1f)
-                                    val dur = (remain * 230f).toInt().coerceIn(85, 220)
+                                    // 基于松手速度的物理惯性自适应衔接：快扫疾翻、轻拨柔滑
+                                    val speedBoost = (abs(velocityX) / (widthPx * 3.0f)).coerceIn(0f, 1.4f)
+                                    val dur = ((remain * 235f) / (1f + speedBoost)).toInt().coerceIn(55, 225)
                                     animateTo(
                                         from = curProgress,
                                         to = 1f,
@@ -798,7 +815,8 @@ fun PageTurnCanvas(
                                         forward = localForward
                                     )
                                 } else {
-                                    val dur = (curProgress * 190f).toInt().coerceIn(70, 175)
+                                    val speedBoost = (abs(velocityX) / (widthPx * 3.5f)).coerceIn(0f, 0.9f)
+                                    val dur = ((curProgress * 190f) / (1f + speedBoost)).toInt().coerceIn(55, 175)
                                     animateTo(
                                         from = curProgress,
                                         to = 0f,

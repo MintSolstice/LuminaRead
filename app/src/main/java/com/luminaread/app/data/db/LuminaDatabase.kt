@@ -18,9 +18,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AiChatMessageEntity::class,
         SyncTombstoneEntity::class,
         BookBackupSourceEntity::class,
-        SourceSubscriptionEntity::class
+        SourceSubscriptionEntity::class,
+        ReplaceRuleEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class LuminaDatabase : RoomDatabase() {
@@ -34,6 +35,7 @@ abstract class LuminaDatabase : RoomDatabase() {
     abstract fun syncTombstoneDao(): SyncTombstoneDao
     abstract fun bookBackupSourceDao(): BookBackupSourceDao
     abstract fun sourceSubscriptionDao(): SourceSubscriptionDao
+    abstract fun replaceRuleDao(): ReplaceRuleDao
 
     companion object {
         const val DATABASE_NAME = "luminaread.db"
@@ -138,13 +140,50 @@ abstract class LuminaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `customOrder` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `cachedChapterCount` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    "UPDATE `books` SET `cachedChapterCount` = " +
+                        "(SELECT COUNT(*) FROM `chapter_cache` WHERE `chapter_cache`.`bookId` = `books`.`bookId`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `replace_rules` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `groupName` TEXT NOT NULL,
+                        `pattern` TEXT NOT NULL,
+                        `replacement` TEXT NOT NULL,
+                        `isRegex` INTEGER NOT NULL,
+                        `scope` TEXT NOT NULL,
+                        `excludeScope` TEXT NOT NULL,
+                        `scopeTitle` INTEGER NOT NULL,
+                        `scopeContent` INTEGER NOT NULL,
+                        `isEnabled` INTEGER NOT NULL,
+                        `isBuiltIn` INTEGER NOT NULL,
+                        `orderIndex` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_replace_rules_isEnabled` ON `replace_rules` (`isEnabled`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_replace_rules_orderIndex` ON `replace_rules` (`orderIndex`)"
+                )
+            }
+        }
+
         fun create(context: Context): LuminaDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 LuminaDatabase::class.java,
                 DATABASE_NAME
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build()
     }
 }

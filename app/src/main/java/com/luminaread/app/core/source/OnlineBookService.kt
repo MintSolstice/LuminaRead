@@ -691,7 +691,8 @@ class OnlineBookService(
     suspend fun getChapterContentSelfHealing(
         bookId: String,
         book: OnlineBookItem,
-        chapter: OnlineChapterItem
+        chapter: OnlineChapterItem,
+        checkAntiTheft: Boolean = true
     ): Result<SelfHealChapterResult> = withContext(Dispatchers.IO) {
         val effectiveBook = if (!chapter.overrideSourceUrl.isNullOrBlank() && !chapter.overrideBookUrl.isNullOrBlank()) {
             book.copy(
@@ -703,8 +704,17 @@ class OnlineBookService(
             book
         }
 
+        fun isContentAcceptable(text: String): Boolean {
+            if (text.isBlank()) return false
+            if (!ChapterQualityChecker.evaluate(chapter.title, text).isHealthy) return false
+            if (checkAntiTheft && com.luminaread.app.core.reader.TextPurifierAndFormatter.detectAntiTheftOrCorrupted(text) != null) {
+                return false
+            }
+            return true
+        }
+
         val dbCached = runCatching { chapterCacheDao.getChapter(bookId, chapter.index) }.getOrNull()
-        if (dbCached != null && ChapterQualityChecker.evaluate(chapter.title, dbCached.plainText).isHealthy) {
+        if (dbCached != null && isContentAcceptable(dbCached.plainText)) {
             return@withContext Result.success(SelfHealChapterResult(content = dbCached.plainText))
         }
 
@@ -714,7 +724,7 @@ class OnlineBookService(
             fetchChapterLive(source, chapter)
         }
         val primaryText = primaryResult.getOrNull().orEmpty()
-        if (primaryText.isNotBlank() && ChapterQualityChecker.evaluate(chapter.title, primaryText).isHealthy) {
+        if (isContentAcceptable(primaryText)) {
             persistChapterCacheIfBookExists(bookId, chapter, primaryText)
             return@withContext Result.success(
                 SelfHealChapterResult(
@@ -724,7 +734,7 @@ class OnlineBookService(
             )
         }
 
-        // 主源拉取失败或体检不通过：按速度依次尝试备用源无感自愈
+        // 主源拉取失败或命中防盗章/乱码体检不通过：按速度依次尝试备用源无感自愈
         val backups = bookBackupSourceDao?.getForBook(bookId).orEmpty()
             .filter { it.sourceUrl != effectiveBook.sourceUrl }
             .take(4)
@@ -737,7 +747,7 @@ class OnlineBookService(
             val healedText = withTimeoutOrNull(CHAPTER_TIMEOUT_MS) {
                 runCatching { fetchChapterLive(backupSource, matchedCh) }.getOrNull()
             }.orEmpty()
-            if (healedText.isNotBlank() && ChapterQualityChecker.evaluate(chapter.title, healedText).isHealthy) {
+            if (isContentAcceptable(healedText)) {
                 persistChapterCacheIfBookExists(bookId, chapter, healedText)
                 return@withContext Result.success(
                     SelfHealChapterResult(
@@ -2397,15 +2407,25 @@ class OnlineBookService(
      * - Runs 10 cancellable concurrent async HTTP calls with 1 transient retry.
      * - Skips per-chapter Room ChapterCache JSON writes (final artifact is local EPUB).
      */
+    data class OfflineCacheBatchResult(
+        val newlySaved: Int,
+        val skippedExisting: Int,
+        val failedChapters: List<OnlineChapterItem>,
+        val totalCachedInDb: Int
+    ) {
+        val effectiveAvailable: Int get() = newlySaved + skippedExisting
+    }
+
     /**
-     * 原地离线缓存指定章节至 Room `chapter_cache`（零重书，保留阅读进度/书签/高亮/AI对话）。
+     * 原地离线缓存指定章节至 Room `chapter_cache`（零重书，严格校验落盘成功，支持强制重下与失败章节回传）。
      */
     suspend fun cacheOnlineChaptersToDb(
         bookId: String,
         book: OnlineBookItem,
         chapters: List<OnlineChapterItem>,
+        forceOverwrite: Boolean = false,
         onProgress: (current: Int, total: Int, title: String) -> Unit
-    ): Result<Int> = withContext(Dispatchers.IO) {
+    ): Result<OfflineCacheBatchResult> = withContext(Dispatchers.IO) {
         runCatching {
             val source = resolveSource(book.sourceUrl)
                 ?: throw IllegalStateException("未找到对应书源：${book.sourceName}")
@@ -2413,21 +2433,29 @@ class OnlineBookService(
             val total = realChapters.size
             val semaphore = Semaphore(DOWNLOAD_CONCURRENCY)
             val completed = AtomicInteger(0)
-            val saved = AtomicInteger(0)
+            val newlySaved = AtomicInteger(0)
+            val skippedExisting = AtomicInteger(0)
+            val failedList = java.util.Collections.synchronizedList(mutableListOf<OnlineChapterItem>())
 
             coroutineScope {
                 realChapters.map { ch ->
                     async(Dispatchers.IO) {
                         semaphore.withPermit {
-                            val existing = chapterCacheDao.getChapter(bookId, ch.index)
+                            val existing = if (forceOverwrite) null else chapterCacheDao.getChapter(bookId, ch.index)
                             if (existing != null && existing.plainText.length >= 60) {
-                                saved.incrementAndGet()
+                                skippedExisting.incrementAndGet()
                             } else {
                                 val text = fetchChapterWithRetry(source, ch)
                                 if (text.isNotBlank()) {
                                     memoryChapterCache["$bookId:${ch.index}:${ch.url}"] = text
-                                    persistChapterCacheIfBookExists(bookId, ch, text)
-                                    saved.incrementAndGet()
+                                    val persisted = persistChapterCacheIfBookExists(bookId, ch, text)
+                                    if (persisted) {
+                                        newlySaved.incrementAndGet()
+                                    } else {
+                                        failedList.add(ch)
+                                    }
+                                } else {
+                                    failedList.add(ch)
                                 }
                             }
                             val done = completed.incrementAndGet()
@@ -2436,7 +2464,13 @@ class OnlineBookService(
                     }
                 }.awaitAll()
             }
-            saved.get()
+            val totalInDb = runCatching { chapterCacheDao.countForBook(bookId) }.getOrDefault(newlySaved.get() + skippedExisting.get())
+            OfflineCacheBatchResult(
+                newlySaved = newlySaved.get(),
+                skippedExisting = skippedExisting.get(),
+                failedChapters = failedList.sortedBy { it.index },
+                totalCachedInDb = totalInDb
+            )
         }
     }
 
@@ -3183,7 +3217,7 @@ class OnlineBookService(
         bookId: String,
         chapter: OnlineChapterItem,
         plainText: String
-    ) {
+    ): Boolean {
         val blocks = plainText.split("\n")
             .map { it.trim() }
             .filter { it.isNotEmpty() }
@@ -3197,7 +3231,10 @@ class OnlineBookService(
             plainText = plainText,
             charCount = plainText.length
         )
-        runCatching { chapterCacheDao.upsert(entity) }
+        return runCatching {
+            chapterCacheDao.upsert(entity)
+            true
+        }.getOrDefault(false)
     }
 
     private fun buildTemplatedRequest(
@@ -3433,15 +3470,8 @@ class OnlineBookService(
 
     private fun normalizeChapterText(raw: String, replaceRegex: String?): String {
         if (raw.isBlank()) return ""
-        var text = raw
-        if (text.contains('<') && text.contains('>')) {
-            text = text
-                .replace(Regex("(?i)<br\\s*/?>"), "\n")
-                .replace(Regex("(?i)</p\\s*>"), "\n")
-                .replace(Regex("(?i)<div[^>]*>"), "\n")
-            text = Jsoup.parse(text).text()
-                .replace('\u00A0', ' ')
-        }
+        // 使用结构化 HTML 提取（严禁直接 Jsoup.parse().text() 吞掉所有换行符）
+        var text = com.luminaread.app.core.reader.TextPurifierAndFormatter.extractStructuredTextFromHtml(raw)
         if (!replaceRegex.isNullOrBlank()) {
             replaceRegex.lines().forEach { rule ->
                 val cleanRule = rule.trim()
@@ -3451,14 +3481,14 @@ class OnlineBookService(
                     val replacement = parts.getOrNull(1).orEmpty()
                     if (pattern.isNotEmpty()) {
                         runCatching {
-                            text = text.replace(Regex(pattern), replacement)
+                            text = text.replace(Regex(pattern, setOf(RegexOption.MULTILINE)), replacement)
                         }
                     }
                 }
             }
         }
         return text.lines()
-            .map { it.trim() }
+            .map { it.trim().trim('\u3000') }
             .filter { it.isNotEmpty() }
             .joinToString("\n")
     }

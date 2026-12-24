@@ -84,12 +84,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -186,14 +190,23 @@ class MainActivity : ComponentActivity() {
             val factory = remember { LuminaViewModelFactory(this) }
 
             var activeTab by rememberSaveable { mutableStateOf(LuminaTab.SHELF) }
+            val visitedTabs = remember { androidx.compose.runtime.mutableStateListOf(LuminaTab.SHELF) }
             val tabBackStack = remember { androidx.compose.runtime.mutableStateListOf<LuminaTab>() }
             var savedSettingsCategoryName by rememberSaveable { mutableStateOf("APPEARANCE") }
             val settingsScrollMap = remember { mutableMapOf<String, Pair<Int, Int>>() }
             val navigateToTab: (LuminaTab) -> Unit = { target ->
+                if (target !in visitedTabs) visitedTabs.add(target)
                 if (target != activeTab) {
-                    tabBackStack.remove(target)
-                    tabBackStack.add(activeTab)
-                    while (tabBackStack.size > 8) tabBackStack.removeAt(0)
+                    if (target == LuminaTab.SHELF) {
+                        // 回到首页即清空返回栈，保证在书架按返回直接退回桌面，绝不再乱跳设置页
+                        tabBackStack.clear()
+                    } else {
+                        tabBackStack.remove(target)
+                        if (activeTab != LuminaTab.SHELF) {
+                            tabBackStack.add(activeTab)
+                            while (tabBackStack.size > 4) tabBackStack.removeAt(0)
+                        }
+                    }
                     activeTab = target
                 }
             }
@@ -226,7 +239,7 @@ class MainActivity : ComponentActivity() {
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
 
-            BackHandler(enabled = openingBookId == null && (tabBackStack.isNotEmpty() || activeTab != LuminaTab.SHELF)) {
+            BackHandler(enabled = openingBookId == null && activeTab != LuminaTab.SHELF) {
                 activeTab = if (tabBackStack.isNotEmpty()) {
                     tabBackStack.removeAt(tabBackStack.lastIndex)
                 } else {
@@ -280,7 +293,7 @@ class MainActivity : ComponentActivity() {
                             val url = incomingSourceUrl ?: return@LaunchedEffect
                             pendingSourceImportUrl.value = null
                             openingBookId = null
-                            activeTab = LuminaTab.SOURCE
+                            navigateToTab(LuminaTab.SOURCE)
                             showMessage("已收到一键导入书源链接，正在智能拉取…")
                             val res = withContext(Dispatchers.IO) {
                                 services.onlineBookService.importSourcesFromUrlSmart(url)
@@ -303,7 +316,7 @@ class MainActivity : ComponentActivity() {
                         LaunchedEffect(oauthDone) {
                             if (oauthDone) {
                                 pendingOAuthDone.value = false
-                                activeTab = LuminaTab.SETTINGS
+                                navigateToTab(LuminaTab.SETTINGS)
                                 showMessage("已返回 LuminaRead，可在「云同步」查看授权状态")
                             }
                         }
@@ -459,74 +472,93 @@ class MainActivity : ComponentActivity() {
                                         onSelectTab = navigateToTab,
                                         hasAppUpdate = availableRelease != null
                                     ) {
-                                        // 方向性空间滑动（保持底层 LuminaBackdrop 静止）
-                                        AnimatedContent(
-                                            targetState = activeTab,
-                                            transitionSpec = {
-                                                if (effectiveConfig.motionStyle == MotionStyle.OFF) {
-                                                    fadeIn(tween(0)) togetherWith fadeOut(tween(0))
-                                                } else {
-                                                    val forward = targetState.ordinal >= initialState.ordinal
-                                                    val sign = if (forward) 1 else -1
-                                                    val enter = if (layout.isCompact) {
-                                                        slideInHorizontally(tween(motionMs, easing = LuminaMotion.StandardEasing)) { sign * 36 } +
-                                                            fadeIn(tween(quickMs, easing = LuminaMotion.StandardEasing))
-                                                    } else {
-                                                        slideInVertically(tween(motionMs, easing = LuminaMotion.StandardEasing)) { sign * 28 } +
-                                                            fadeIn(tween(quickMs, easing = LuminaMotion.StandardEasing))
-                                                    }
-                                                    val exit = if (layout.isCompact) {
-                                                        slideOutHorizontally(tween(quickMs, easing = LuminaMotion.StandardEasing)) { -sign * 28 } +
-                                                            fadeOut(tween(quickMs, easing = LuminaMotion.StandardEasing))
-                                                    } else {
-                                                        slideOutVertically(tween(quickMs, easing = LuminaMotion.StandardEasing)) { -sign * 24 } +
-                                                            fadeOut(tween(quickMs, easing = LuminaMotion.StandardEasing))
-                                                    }
-                                                    enter togetherWith exit
-                                                }
-                                            },
-                                            label = "tab_directional_transition"
-                                        ) { tab ->
-                                            when (tab) {
-                                                LuminaTab.SHELF -> BookshelfScreen(
-                                                    viewModel = shelfVm,
-                                                    onOpenBook = { openingBookId = it },
-                                                    onShowMessage = showMessage,
-                                                    onGoToSource = { navigateToTab(LuminaTab.SOURCE) },
-                                                    onGoToSettings = { navigateToTab(LuminaTab.SETTINGS) }
-                                                )
-
-                                                LuminaTab.STATS -> {
-                                                    val statsVm: StatsViewModel = viewModel(factory = factory)
-                                                    ReadingStatsScreen(
-                                                        viewModel = statsVm,
-                                                        onOpenBook = { openingBookId = it }
+                                        // 120Hz 主 Tab 视图保活容器：保留已访问 Tab 状态零销毁重建，非激活 Tab 零绘制零触控拦截
+                                        Box(modifier = Modifier.fillMaxSize()) {
+                                            LuminaTab.entries.forEach { tab ->
+                                                if (tab in visitedTabs || tab == activeTab) {
+                                                    val isSelected = tab == activeTab
+                                                    val tabAlpha = animateFloatAsState(
+                                                        targetValue = if (isSelected) 1f else 0f,
+                                                        animationSpec = if (effectiveConfig.motionStyle == MotionStyle.OFF || effectiveConfig.eInkFastMode) {
+                                                            snap()
+                                                        } else {
+                                                            tween(quickMs, easing = LuminaMotion.StandardEasing)
+                                                        },
+                                                        label = "tab_keepalive_alpha_${tab.name}"
                                                     )
-                                                }
-
-                                                LuminaTab.SOURCE -> {
-                                                    // 严格懒加载：仅切至书源 Tab 时初始化 Rhino
-                                                    val sourceVm: SourceViewModel = viewModel(factory = factory)
-                                                    BookSourceScreen(
-                                                        viewModel = sourceVm,
-                                                        onOpenBook = { openingBookId = it },
-                                                        onShowMessage = showMessage,
-                                                        onOpenWebArticle = { rawUrl ->
-                                                            shelfVm.openWebArticleUrl(rawUrl) { bookId ->
-                                                                openingBookId = bookId
+                                                    val tabShiftPx = animateFloatAsState(
+                                                        targetValue = if (isSelected) 0f else 18f,
+                                                        animationSpec = if (effectiveConfig.motionStyle == MotionStyle.OFF || effectiveConfig.eInkFastMode) {
+                                                            snap()
+                                                        } else {
+                                                            LuminaMotion.spatialSpring(effectiveConfig, dampingFluid = 0.86f, stiffnessBase = 480f)
+                                                        },
+                                                        label = "tab_keepalive_shift_${tab.name}"
+                                                    )
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .layout { measurable, constraints ->
+                                                                if (!isSelected && tabAlpha.value <= 0.01f) {
+                                                                    layout(0, 0) {}
+                                                                } else {
+                                                                    val placeable = measurable.measure(constraints)
+                                                                    layout(placeable.width, placeable.height) {
+                                                                        placeable.placeRelative(0, 0)
+                                                                    }
+                                                                }
                                                             }
-                                                        }
-                                                    )
-                                                }
+                                                            .graphicsLayer {
+                                                                alpha = tabAlpha.value
+                                                                if (layout.isCompact) {
+                                                                    translationX = tabShiftPx.value
+                                                                } else {
+                                                                    translationY = tabShiftPx.value
+                                                                }
+                                                            }
+                                                    ) {
+                                                        when (tab) {
+                                                            LuminaTab.SHELF -> BookshelfScreen(
+                                                                viewModel = shelfVm,
+                                                                onOpenBook = { openingBookId = it },
+                                                                onShowMessage = showMessage,
+                                                                onGoToSource = { navigateToTab(LuminaTab.SOURCE) },
+                                                                onGoToSettings = { navigateToTab(LuminaTab.SETTINGS) }
+                                                            )
 
-                                                LuminaTab.SETTINGS -> SettingsScreen(
-                                                    prefState = prefState,
-                                                    onShowMessage = showMessage,
-                                                    initialCategoryName = savedSettingsCategoryName,
-                                                    onCategoryChanged = { savedSettingsCategoryName = it },
-                                                    getCategoryScroll = { cat -> settingsScrollMap[cat] ?: (0 to 0) },
-                                                    saveCategoryScroll = { cat, i, o -> settingsScrollMap[cat] = i to o }
-                                                )
+                                                            LuminaTab.STATS -> {
+                                                                val statsVm: StatsViewModel = viewModel(factory = factory)
+                                                                ReadingStatsScreen(
+                                                                    viewModel = statsVm,
+                                                                    onOpenBook = { openingBookId = it }
+                                                                )
+                                                            }
+
+                                                            LuminaTab.SOURCE -> {
+                                                                val sourceVm: SourceViewModel = viewModel(factory = factory)
+                                                                BookSourceScreen(
+                                                                    viewModel = sourceVm,
+                                                                    onOpenBook = { openingBookId = it },
+                                                                    onShowMessage = showMessage,
+                                                                    onOpenWebArticle = { rawUrl ->
+                                                                        shelfVm.openWebArticleUrl(rawUrl) { bookId ->
+                                                                            openingBookId = bookId
+                                                                        }
+                                                                    }
+                                                                )
+                                                            }
+
+                                                            LuminaTab.SETTINGS -> SettingsScreen(
+                                                                prefState = prefState,
+                                                                onShowMessage = showMessage,
+                                                                initialCategoryName = savedSettingsCategoryName,
+                                                                onCategoryChanged = { savedSettingsCategoryName = it },
+                                                                getCategoryScroll = { cat -> settingsScrollMap[cat] ?: (0 to 0) },
+                                                                saveCategoryScroll = { cat, i, o -> settingsScrollMap[cat] = i to o }
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }

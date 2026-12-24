@@ -1,12 +1,18 @@
 package com.luminaread.app.ui.shelf
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,20 +31,25 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.DragHandle
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Image
@@ -48,7 +59,9 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Reorder
 import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material.icons.rounded.Book
@@ -69,6 +82,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -81,12 +95,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.luminaread.app.core.model.BookOriginType
 import com.luminaread.app.core.sync.SyncEngine
@@ -170,6 +190,58 @@ fun BookshelfScreen(
     var infoBook by remember { mutableStateOf<BookEntity?>(null) }
     var deleteConfirmBook by remember { mutableStateOf<BookEntity?>(null) }
     var showWebArticleDialog by remember { mutableStateOf(false) }
+    var exportTargetBook by remember { mutableStateOf<BookEntity?>(null) }
+
+    // v2.0.0 独立「整理书架」模式：丝滑拖拽自定义排位 + 多选批量分组/离线/置顶/删除
+    var isOrganizing by remember { mutableStateOf(false) }
+    var selectedBookIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var organizeOrderList by remember { mutableStateOf<List<BookEntity>>(emptyList()) }
+    var draggingBookId by remember { mutableStateOf<String?>(null) }
+    var dragTranslation by remember { mutableStateOf(Offset.Zero) }
+    var showBatchGroupDialog by remember { mutableStateOf(false) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    val gridState = rememberLazyGridState()
+    val listState = rememberLazyListState()
+
+    val enterOrganizeMode: (String?) -> Unit = { preselectId ->
+        organizeOrderList = state.filteredBooks
+        selectedBookIds = if (preselectId != null) setOf(preselectId) else emptySet()
+        draggingBookId = null
+        dragTranslation = Offset.Zero
+        isOrganizing = true
+    }
+
+    val exitOrganizeMode: () -> Unit = {
+        if (organizeOrderList.isNotEmpty() && state.selectedSort == ShelfSort.CUSTOM) {
+            viewModel.saveCustomBookOrder(organizeOrderList.map { it.bookId })
+        }
+        isOrganizing = false
+        selectedBookIds = emptySet()
+        draggingBookId = null
+        dragTranslation = Offset.Zero
+    }
+
+    LaunchedEffect(state.filteredBooks, isOrganizing) {
+        if (isOrganizing) {
+            val map = state.filteredBooks.associateBy { it.bookId }
+            val kept = organizeOrderList.mapNotNull { map[it.bookId] }
+            val added = state.filteredBooks.filter { b -> kept.none { it.bookId == b.bookId } }
+            organizeOrderList = kept + added
+            selectedBookIds = selectedBookIds.filter { it in map }.toSet()
+        }
+    }
+
+    // 在书架首页按返回：优先退出整理态或收起搜索栏，其次直接交给系统退回桌面
+    BackHandler(enabled = isOrganizing || showSearchBar) {
+        when {
+            isOrganizing -> exitOrganizeMode()
+            showSearchBar -> {
+                showSearchBar = false
+                viewModel.setSearchQuery("")
+            }
+        }
+    }
 
     val openDocLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -209,11 +281,61 @@ fun BookshelfScreen(
     val startPadding = if (layout.isCompact) 14.dp else 94.dp
     val endPadding = if (layout.isCompact) 14.dp else 24.dp
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Transparent)
     ) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Transparent)
+    ) {
+        if (isOrganizing) {
+            // 整理态专属顶栏：全选 / 拖拽提示 / 完成
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = startPadding, end = endPadding, top = 12.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val allSelected = organizeOrderList.isNotEmpty() && selectedBookIds.size == organizeOrderList.size
+                GlassPill(
+                    selected = allSelected,
+                    modifier = Modifier.luminaPressable {
+                        selectedBookIds = if (allSelected) emptySet() else organizeOrderList.map { it.bookId }.toSet()
+                    }
+                ) {
+                    Text(
+                        text = if (allSelected) "取消全选" else "全选 (${selectedBookIds.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (allSelected) palette.accent else palette.textPrimary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+                Text(
+                    text = "拖曳可自定义排位 · 点选可批量操作",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                GlassSurface(
+                    tier = GlassTier.PILL,
+                    tintOverride = palette.accent,
+                    modifier = Modifier.luminaPressable { exitOrganizeMode() }
+                ) {
+                    Text(
+                        text = "完成",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = ReaderThemes.contrastTextOn(palette.accent),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+            }
+        } else {
         // 极简单行顶栏：左侧分组胶囊，右侧紧凑工具按钮 + 导入胶囊（无应用名！）
         Row(
             modifier = Modifier
@@ -305,6 +427,14 @@ fun BookshelfScreen(
                         expanded = showMoreActionsMenu,
                         onDismissRequest = { showMoreActionsMenu = false }
                     ) {
+                        LuminaDropdownItem(
+                            text = "整理书架与拖拽排位",
+                            leadingIcon = Icons.Outlined.Reorder,
+                            onClick = {
+                                showMoreActionsMenu = false
+                                enterOrganizeMode(null)
+                            }
+                        )
                         if (state.hasOnlineBooks) {
                             LuminaDropdownItem(
                                 text = if (state.isRefreshingUpdates) "正在刷新追更..." else "刷新在线追更",
@@ -377,6 +507,10 @@ fun BookshelfScreen(
                     )
                 }
 
+                IconButton(onClick = { enterOrganizeMode(null) }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Outlined.Reorder, "整理排位", tint = palette.textPrimary, modifier = Modifier.size(20.dp))
+                }
+
                 IconButton(onClick = onGoToSettings, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Outlined.Palette, "外观", tint = palette.accent, modifier = Modifier.size(20.dp))
                 }
@@ -443,6 +577,7 @@ fun BookshelfScreen(
                 }
             }
         }
+        } // end if (isOrganizing) else
 
         if (showWebArticleDialog) {
             var webUrlText by remember {
@@ -530,7 +665,10 @@ fun BookshelfScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "${globalDlState.modeLabel}《${globalDlState.bookTitle}》· ${globalDlState.chapterTitle}",
+                                text = buildString {
+                                    append("${globalDlState.modeLabel}《${globalDlState.bookTitle}》· ${globalDlState.chapterTitle}")
+                                    if (globalDlState.queuedCount > 0) append("（排队 ${globalDlState.queuedCount}）")
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.textPrimary,
                                 maxLines = 1,
@@ -571,13 +709,20 @@ fun BookshelfScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "已完成：${globalDlState.completedSummary ?: globalDlState.completedBookTitle.orEmpty()}",
+                            text = globalDlState.completedSummary ?: "已完成：${globalDlState.completedBookTitle.orEmpty()}",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.textPrimary,
                             modifier = Modifier.weight(1f),
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (globalDlState.canRetryFailed) {
+                            TextButton(onClick = {
+                                services.globalDownloadManager.retryFailedChapters(onShowMessage)
+                            }) {
+                                Text("重试失败(${globalDlState.failedChapterCount})", style = MaterialTheme.typography.labelSmall, color = Color(0xFFB87A35))
+                            }
+                        }
                         TextButton(onClick = { services.globalDownloadManager.clearCompleted() }) {
                             Text("知道了", style = MaterialTheme.typography.labelSmall, color = palette.accent)
                         }
@@ -612,11 +757,14 @@ fun BookshelfScreen(
             }
         }
 
-        val showHero = config.showHeroBanner &&
+        val showHero = !isOrganizing &&
+            config.showHeroBanner &&
             state.recentHeroBook != null &&
             state.searchQuery.isBlank() &&
             state.selectedFilter == ShelfFilter.ALL &&
             state.selectedGroup == null
+
+        val displayedBooks = if (isOrganizing) organizeOrderList else state.filteredBooks
 
         if (state.allBooks.isEmpty()) {
             EmptyShelfView(
@@ -631,12 +779,13 @@ fun BookshelfScreen(
             val minCover = layout.shelfMinCoverDp(config.shelfDensity)
             val gap = layout.shelfHorizontalGapDp(config.shelfDensity)
             LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Adaptive(minSize = minCover),
                 contentPadding = PaddingValues(
                     start = startPadding,
                     end = endPadding,
                     top = 6.dp,
-                    bottom = 108.dp
+                    bottom = if (isOrganizing) 136.dp else 108.dp
                 ),
                 horizontalArrangement = Arrangement.spacedBy(gap),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
@@ -652,7 +801,7 @@ fun BookshelfScreen(
                     }
                 }
 
-                if (state.filteredBooks.isEmpty()) {
+                if (displayedBooks.isEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }, contentType = "empty_hint") {
                         Box(
                             modifier = Modifier
@@ -664,22 +813,99 @@ fun BookshelfScreen(
                         }
                     }
                 } else {
-                    items(state.filteredBooks, key = { it.bookId }, contentType = { "book_grid_item" }) { book ->
-                        ShelfGridItem(
-                            book = book,
-                            onClick = { handleOpenBook(book) },
-                            onLongClick = { activeMenuBook = book }
-                        )
+                    items(displayedBooks, key = { it.bookId }, contentType = { "book_grid_item" }) { book ->
+                        val isDraggingThis = isOrganizing && draggingBookId == book.bookId
+                        val isSelected = isOrganizing && book.bookId in selectedBookIds
+                        Box(
+                            modifier = Modifier
+                                .animateItem()
+                                .zIndex(if (isDraggingThis) 10f else 0f)
+                                .graphicsLayer {
+                                    if (isDraggingThis) {
+                                        translationX = dragTranslation.x
+                                        translationY = dragTranslation.y
+                                        scaleX = 1.05f
+                                        scaleY = 1.05f
+                                        alpha = 0.92f
+                                    }
+                                }
+                                .let { mod ->
+                                    if (!isOrganizing) mod
+                                    else mod.pointerInput(book.bookId, isOrganizing) {
+                                        detectDragGestures(
+                                            onDragStart = {
+                                                draggingBookId = book.bookId
+                                                dragTranslation = Offset.Zero
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            },
+                                            onDragEnd = {
+                                                draggingBookId = null
+                                                dragTranslation = Offset.Zero
+                                                viewModel.saveCustomBookOrder(organizeOrderList.map { it.bookId })
+                                            },
+                                            onDragCancel = {
+                                                draggingBookId = null
+                                                dragTranslation = Offset.Zero
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                dragTranslation += dragAmount
+                                                val currentInfo = gridState.layoutInfo.visibleItemsInfo
+                                                    .firstOrNull { it.key == book.bookId } ?: return@detectDragGestures
+                                                val centerX = currentInfo.offset.x + currentInfo.size.width / 2f + dragTranslation.x
+                                                val centerY = currentInfo.offset.y + currentInfo.size.height / 2f + dragTranslation.y
+                                                val targetInfo = gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                                    info.key is String && info.key != book.bookId &&
+                                                        centerX >= info.offset.x && centerX <= info.offset.x + info.size.width &&
+                                                        centerY >= info.offset.y && centerY <= info.offset.y + info.size.height
+                                                }
+                                                if (targetInfo != null) {
+                                                    val fromIdx = organizeOrderList.indexOfFirst { it.bookId == book.bookId }
+                                                    val toIdx = organizeOrderList.indexOfFirst { it.bookId == targetInfo.key }
+                                                    if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx) {
+                                                        val mutable = organizeOrderList.toMutableList()
+                                                        val moved = mutable.removeAt(fromIdx)
+                                                        mutable.add(toIdx, moved)
+                                                        organizeOrderList = mutable
+                                                        dragTranslation = Offset(
+                                                            dragTranslation.x - (targetInfo.offset.x - currentInfo.offset.x),
+                                                            dragTranslation.y - (targetInfo.offset.y - currentInfo.offset.y)
+                                                        )
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                        ) {
+                            ShelfGridItem(
+                                book = book,
+                                isOrganizing = isOrganizing,
+                                isSelected = isSelected,
+                                onClick = {
+                                    if (isOrganizing) {
+                                        selectedBookIds = if (isSelected) selectedBookIds - book.bookId else selectedBookIds + book.bookId
+                                    } else {
+                                        handleOpenBook(book)
+                                    }
+                                },
+                                onLongClick = {
+                                    if (!isOrganizing) activeMenuBook = book
+                                }
+                            )
+                        }
                     }
                 }
             }
         } else {
             LazyColumn(
+                state = listState,
                 contentPadding = PaddingValues(
                     start = startPadding,
                     end = endPadding,
                     top = 6.dp,
-                    bottom = 108.dp
+                    bottom = if (isOrganizing) 136.dp else 108.dp
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
@@ -693,16 +919,160 @@ fun BookshelfScreen(
                         )
                     }
                 }
-                items(state.filteredBooks, key = { it.bookId }, contentType = { "book_list_item" }) { book ->
-                    ShelfListItem(
-                        book = book,
-                        onClick = { handleOpenBook(book) },
-                        onLongClick = { activeMenuBook = book }
-                    )
+                items(displayedBooks, key = { it.bookId }, contentType = { "book_list_item" }) { book ->
+                    val isDraggingThis = isOrganizing && draggingBookId == book.bookId
+                    val isSelected = isOrganizing && book.bookId in selectedBookIds
+                    Box(
+                        modifier = Modifier
+                            .animateItem()
+                            .zIndex(if (isDraggingThis) 10f else 0f)
+                            .graphicsLayer {
+                                if (isDraggingThis) {
+                                    translationY = dragTranslation.y
+                                    scaleX = 1.02f
+                                    scaleY = 1.02f
+                                }
+                            }
+                            .let { mod ->
+                                if (!isOrganizing) mod
+                                else mod.pointerInput(book.bookId, isOrganizing) {
+                                    detectDragGestures(
+                                        onDragStart = {
+                                            draggingBookId = book.bookId
+                                            dragTranslation = Offset.Zero
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        },
+                                        onDragEnd = {
+                                            draggingBookId = null
+                                            dragTranslation = Offset.Zero
+                                            viewModel.saveCustomBookOrder(organizeOrderList.map { it.bookId })
+                                        },
+                                        onDragCancel = {
+                                            draggingBookId = null
+                                            dragTranslation = Offset.Zero
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            dragTranslation += dragAmount
+                                            val currentInfo = listState.layoutInfo.visibleItemsInfo
+                                                .firstOrNull { it.key == book.bookId } ?: return@detectDragGestures
+                                            val centerY = currentInfo.offset + currentInfo.size / 2f + dragTranslation.y
+                                            val targetInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                                info.key is String && info.key != book.bookId &&
+                                                    centerY >= info.offset && centerY <= info.offset + info.size
+                                            }
+                                            if (targetInfo != null) {
+                                                val fromIdx = organizeOrderList.indexOfFirst { it.bookId == book.bookId }
+                                                val toIdx = organizeOrderList.indexOfFirst { it.bookId == targetInfo.key }
+                                                if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx) {
+                                                    val mutable = organizeOrderList.toMutableList()
+                                                    val moved = mutable.removeAt(fromIdx)
+                                                    mutable.add(toIdx, moved)
+                                                    organizeOrderList = mutable
+                                                    dragTranslation = Offset(0f, dragTranslation.y - (targetInfo.offset - currentInfo.offset))
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                    ) {
+                        ShelfListItem(
+                            book = book,
+                            isOrganizing = isOrganizing,
+                            isSelected = isSelected,
+                            onClick = {
+                                if (isOrganizing) {
+                                    selectedBookIds = if (isSelected) selectedBookIds - book.bookId else selectedBookIds + book.bookId
+                                } else {
+                                    handleOpenBook(book)
+                                }
+                            },
+                            onLongClick = {
+                                if (!isOrganizing) activeMenuBook = book
+                            }
+                        )
+                    }
                 }
             }
         }
     }
+
+    // 整理态底部液态玻璃批量操作栏
+    AnimatedVisibility(
+        visible = isOrganizing,
+        enter = slideInVertically { it } + fadeIn(),
+        exit = slideOutVertically { it } + fadeOut(),
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(
+                start = startPadding,
+                end = endPadding,
+                bottom = if (layout.isCompact) 84.dp else 20.dp
+            )
+    ) {
+        val selectedBooks = remember(organizeOrderList, selectedBookIds) {
+            organizeOrderList.filter { it.bookId in selectedBookIds }
+        }
+        val hasSel = selectedBooks.isNotEmpty()
+        GlassSurface(
+            tier = GlassTier.CHROME,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    enabled = hasSel,
+                    onClick = { showBatchGroupDialog = true }
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.DriveFileMove, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("分组", style = MaterialTheme.typography.labelMedium)
+                }
+                TextButton(
+                    enabled = hasSel,
+                    onClick = {
+                        services.globalDownloadManager.enqueueBatchOfflineCache(
+                            books = selectedBooks,
+                            cacheScope = com.luminaread.app.core.source.OfflineCacheScope.ALL,
+                            onMessage = onShowMessage
+                        )
+                        exitOrganizeMode()
+                    }
+                ) {
+                    Icon(Icons.Outlined.Download, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("离线", style = MaterialTheme.typography.labelMedium)
+                }
+                TextButton(
+                    enabled = hasSel,
+                    onClick = {
+                        val shouldPin = selectedBooks.any { !it.isPinned }
+                        viewModel.batchTogglePin(selectedBooks, shouldPin)
+                    }
+                ) {
+                    Icon(Icons.Outlined.PushPin, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("置顶", style = MaterialTheme.typography.labelMedium)
+                }
+                TextButton(
+                    enabled = hasSel,
+                    onClick = { showBatchDeleteConfirm = true }
+                ) {
+                    Icon(Icons.Outlined.DeleteOutline, null, tint = if (hasSel) Color(0xFFB84C4C) else palette.textSecondary, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("删除", color = if (hasSel) Color(0xFFB84C4C) else palette.textSecondary, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
+    } // end outer Box
 
     // 长按书籍操作 Sheet（含更换封面 / 恢复默认装帧）
     activeMenuBook?.let { book ->
@@ -777,6 +1147,24 @@ fun BookshelfScreen(
                         }
                     )
                 }
+                if (book.originType != BookOriginType.LOCAL_COMIC.name && book.originType != BookOriginType.ONLINE_COMIC.name) {
+                    SheetActionRow(
+                        icon = Icons.Outlined.SaveAlt,
+                        label = "导出到手机 Download（EPUB / TXT）",
+                        onClick = {
+                            activeMenuBook = null
+                            exportTargetBook = book
+                        }
+                    )
+                }
+                SheetActionRow(
+                    icon = Icons.Outlined.Reorder,
+                    label = "整理书架与拖拽排位",
+                    onClick = {
+                        activeMenuBook = null
+                        enterOrganizeMode(book.bookId)
+                    }
+                )
                 SheetActionRow(
                     icon = Icons.Outlined.PushPin,
                     label = if (book.isPinned) "取消置顶" else "置顶到书架",
@@ -825,16 +1213,32 @@ fun BookshelfScreen(
 
     offlineCacheTargetBook?.let { book ->
         val isComic = book.originType == BookOriginType.ONLINE_COMIC.name
+        var forceOverwrite by remember(book.bookId) { mutableStateOf(false) }
         LuminaAlertDialog(
             onDismissRequest = { offlineCacheTargetBook = null },
             title = { Text(if (isComic) "离线缓存漫画《${book.title}》" else "离线下载《${book.title}》") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = if (isComic) "图片缓存在原书中，断网可看。" else "离线缓存保存在原书中，不生成重复书，保留阅读进度与笔记。",
+                        text = if (isComic) {
+                            "图片缓存在原书中（当前已离线 ${book.cachedChapterCount} 话），缓存后自动出现在「本地·离线」。"
+                        } else {
+                            "缓存保存在原书中（当前已离线 ${book.cachedChapterCount}/${book.chapterCount.coerceAtLeast(1)} 章），缓存后自动入架并出现在「本地·离线」，不生成重复书。"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.textSecondary
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("强制重新下载（覆盖旧缓存）", style = MaterialTheme.typography.bodySmall, color = palette.textPrimary)
+                            Text("若之前抓取不全或换源后需刷新请开启", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                        }
+                        Switch(checked = forceOverwrite, onCheckedChange = { forceOverwrite = it })
+                    }
                     com.luminaread.app.core.source.OfflineCacheScope.entries.forEach { sc ->
                         val label = if (isComic && sc == com.luminaread.app.core.source.OfflineCacheScope.NEXT_50) {
                             "后 10 话"
@@ -842,7 +1246,12 @@ fun BookshelfScreen(
                         Button(
                             onClick = {
                                 offlineCacheTargetBook = null
-                                services.globalDownloadManager.startOfflineCacheForBook(book, sc, onShowMessage)
+                                services.globalDownloadManager.startOfflineCacheForBook(
+                                    book = book,
+                                    cacheScope = sc,
+                                    forceOverwrite = forceOverwrite,
+                                    onMessage = onShowMessage
+                                )
                             },
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp)
@@ -858,7 +1267,7 @@ fun BookshelfScreen(
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("打包导出为本地 EPUB（继承进度）", color = palette.accent)
+                            Text("打包为独立本地 EPUB（继承进度）", color = palette.accent)
                         }
                     }
                 }
@@ -866,6 +1275,119 @@ fun BookshelfScreen(
             confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { offlineCacheTargetBook = null }) { Text("取消") }
+            }
+        )
+    }
+
+    exportTargetBook?.let { book ->
+        LuminaAlertDialog(
+            onDismissRequest = { exportTargetBook = null },
+            title = { Text("导出《${book.title}》到手机 Download") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "文件将保存到系统公开目录 Download/LuminaRead/（文件管理器直接可见）。导出 TXT 会自动应用当前净化规则与智能分段排版。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary
+                    )
+                    Button(
+                        onClick = {
+                            exportTargetBook = null
+                            viewModel.exportBookToPublicDownloads(book, asTxt = false)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("导出为标准 EPUB")
+                    }
+                    Button(
+                        onClick = {
+                            exportTargetBook = null
+                            viewModel.exportBookToPublicDownloads(book, asTxt = true)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceVariant),
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("导出为净化排版 TXT", color = palette.textPrimary)
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { exportTargetBook = null }) { Text("取消") }
+            }
+        )
+    }
+
+    if (showBatchGroupDialog) {
+        var batchGroupText by remember { mutableStateOf("默认书架") }
+        LuminaAlertDialog(
+            onDismissRequest = { showBatchGroupDialog = false },
+            title = { Text("批量移动 ${selectedBookIds.size} 本书到分组") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = batchGroupText,
+                        onValueChange = { batchGroupText = it },
+                        label = { Text("目标分组名称") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (state.customGroups.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            state.customGroups.forEach { g ->
+                                GlassPill(
+                                    selected = batchGroupText == g,
+                                    modifier = Modifier.luminaPressable { batchGroupText = g }
+                                ) {
+                                    Text(
+                                        text = g,
+                                        color = if (batchGroupText == g) palette.accent else palette.textPrimary,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.batchMoveGroup(selectedBookIds, batchGroupText)
+                    showBatchGroupDialog = false
+                    exitOrganizeMode()
+                }) { Text("确定") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchGroupDialog = false }) { Text("取消") }
+            }
+        )
+    }
+
+    if (showBatchDeleteConfirm) {
+        val targets = organizeOrderList.filter { it.bookId in selectedBookIds }
+        LuminaAlertDialog(
+            onDismissRequest = { showBatchDeleteConfirm = false },
+            title = { Text("批量删除 ${targets.size} 本书？") },
+            text = { Text("将移除选中书籍及其书签与批注，此操作不可撤销。", color = palette.textSecondary) },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB84C4C)),
+                    onClick = {
+                        viewModel.batchDeleteBooks(targets)
+                        showBatchDeleteConfirm = false
+                        exitOrganizeMode()
+                    }
+                ) { Text("确认删除", color = Color.White) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchDeleteConfirm = false }) { Text("取消") }
             }
         )
     }
@@ -931,11 +1453,20 @@ fun BookshelfScreen(
                         "来源",
                         when (book.originType) {
                             BookOriginType.LOCAL_TXT.name -> "本地 TXT"
-                            BookOriginType.ONLINE.name -> "在线书源"
-                            else -> "本地 EPUB"
+                            BookOriginType.LOCAL_EPUB.name -> "本地 EPUB"
+                            BookOriginType.LOCAL_COMIC.name -> "本地漫画"
+                            BookOriginType.ONLINE.name -> "在线小说书源"
+                            BookOriginType.ONLINE_COMIC.name -> "在线漫画书源"
+                            BookOriginType.WEB_ARTICLE.name -> "网页净化阅读"
+                            SyncEngine.ORIGIN_CLOUD_PENDING -> "云端待下载"
+                            else -> book.originType
                         }
                     )
-                    InfoLine("章节", "${book.chapterCount} 章")
+                    InfoLine("章节", "${book.chapterCount} ${if (book.originType.contains("COMIC")) "话" else "章"}")
+                    if (book.originType == BookOriginType.ONLINE.name || book.originType == BookOriginType.ONLINE_COMIC.name) {
+                        val unit = if (book.originType == BookOriginType.ONLINE_COMIC.name) "话" else "章"
+                        InfoLine("离线缓存", "${book.cachedChapterCount} / ${book.chapterCount.coerceAtLeast(book.cachedChapterCount)} $unit")
+                    }
                     InfoLine("进度", "$progressPct%")
                     InfoLine("时长", formatDurationChinese(book.totalReadSeconds))
                 }
@@ -1065,19 +1596,25 @@ private fun CompactContinueBar(
 @Composable
 private fun ShelfGridItem(
     book: BookEntity,
+    isOrganizing: Boolean = false,
+    isSelected: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
     val palette = LocalReaderPalette.current
     val badge = when {
         book.originType == SyncEngine.ORIGIN_CLOUD_PENDING -> "云端"
-        book.originType == BookOriginType.LOCAL_COMIC.name ||
-            book.originType == BookOriginType.ONLINE_COMIC.name -> "漫画"
+        book.originType == BookOriginType.ONLINE_COMIC.name && book.cachedChapterCount > 0 ->
+            if (book.chapterCount > 0 && book.cachedChapterCount >= book.chapterCount) "全漫离线" else "离线${book.cachedChapterCount}话"
+        book.originType == BookOriginType.LOCAL_COMIC.name -> "本地漫"
+        book.originType == BookOriginType.ONLINE_COMIC.name -> "漫画"
         book.originType == BookOriginType.WEB_ARTICLE.name -> "网页"
+        book.originType == BookOriginType.ONLINE.name && book.cachedChapterCount > 0 ->
+            if (book.chapterCount > 0 && book.cachedChapterCount >= book.chapterCount) "全本离线" else "离线${book.cachedChapterCount}章"
         book.isPinned -> "置顶"
         book.isFinished -> "完结"
         book.originType == BookOriginType.ONLINE.name -> "在线"
-        else -> null
+        else -> "本地"
     }
     Column(
         modifier = Modifier
@@ -1096,7 +1633,27 @@ private fun ShelfGridItem(
                 elevation = 3.dp,
                 modifier = Modifier.fillMaxWidth()
             )
-            if (book.unreadNewChapters > 0) {
+            if (isOrganizing) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(if (isSelected) palette.accent else Color.Black.copy(alpha = 0.48f))
+                        .border(1.2.dp, Color.White.copy(alpha = 0.85f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isSelected) {
+                        Icon(
+                            imageVector = Icons.Outlined.Check,
+                            contentDescription = "已选",
+                            tint = ReaderThemes.contrastTextOn(palette.accent),
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            } else if (book.unreadNewChapters > 0) {
                 val label = if (book.unreadNewChapters > 99) "+99" else "+${book.unreadNewChapters}"
                 Box(
                     modifier = Modifier
@@ -1156,6 +1713,8 @@ private fun ShelfGridItem(
 @Composable
 private fun ShelfListItem(
     book: BookEntity,
+    isOrganizing: Boolean = false,
+    isSelected: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
@@ -1170,6 +1729,26 @@ private fun ShelfListItem(
             modifier = Modifier.padding(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (isOrganizing) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(if (isSelected) palette.accent else palette.surfaceVariant)
+                        .border(1.2.dp, if (isSelected) palette.accent else palette.divider, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isSelected) {
+                        Icon(
+                            imageVector = Icons.Outlined.Check,
+                            contentDescription = null,
+                            tint = ReaderThemes.contrastTextOn(palette.accent),
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+            }
             BookCoverView(
                 title = book.title,
                 author = book.author,
@@ -1194,7 +1773,7 @@ private fun ShelfListItem(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (book.unreadNewChapters > 0) {
+                    if (!isOrganizing && book.unreadNewChapters > 0) {
                         val label = if (book.unreadNewChapters > 99) "+99" else "+${book.unreadNewChapters}"
                         Spacer(modifier = Modifier.width(6.dp))
                         Box(
@@ -1215,10 +1794,25 @@ private fun ShelfListItem(
                         }
                     }
                 }
+                val offlineHint = when {
+                    book.originType == BookOriginType.ONLINE.name && book.cachedChapterCount > 0 ->
+                        " · 离线 ${book.cachedChapterCount}章"
+                    book.originType == BookOriginType.ONLINE_COMIC.name && book.cachedChapterCount > 0 ->
+                        " · 离线 ${book.cachedChapterCount}话"
+                    else -> ""
+                }
                 Text(
-                    text = "${book.author.ifBlank { "未知" }} · ${(book.overallProgress * 100f).roundToInt()}%",
+                    text = "${book.author.ifBlank { "未知" }} · ${(book.overallProgress * 100f).roundToInt()}%$offlineHint",
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.textSecondary
+                )
+            }
+            if (isOrganizing) {
+                Icon(
+                    imageVector = Icons.Outlined.DragHandle,
+                    contentDescription = "拖动排序",
+                    tint = palette.textSecondary,
+                    modifier = Modifier.size(20.dp)
                 )
             }
         }

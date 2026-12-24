@@ -142,6 +142,37 @@ interface BookDao {
     @Query("UPDATE books SET isPinned = :pinned, updatedAt = :updatedAt WHERE bookId = :bookId")
     suspend fun setPinned(bookId: String, pinned: Boolean, updatedAt: Long = System.currentTimeMillis())
 
+    @Query("UPDATE books SET cachedChapterCount = :count, updatedAt = :updatedAt WHERE bookId = :bookId")
+    suspend fun updateCachedChapterCount(
+        bookId: String,
+        count: Int,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query("UPDATE books SET customOrder = :customOrder WHERE bookId = :bookId")
+    suspend fun updateCustomOrder(bookId: String, customOrder: Int)
+
+    @Transaction
+    suspend fun updateCustomOrdersBatch(orders: Map<String, Int>) {
+        for ((bookId, order) in orders) {
+            updateCustomOrder(bookId, order)
+        }
+    }
+
+    @Query("UPDATE books SET groupName = :groupName, updatedAt = :updatedAt WHERE bookId IN (:bookIds)")
+    suspend fun updateGroupBatch(
+        bookIds: List<String>,
+        groupName: String,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query("UPDATE books SET isPinned = :pinned, updatedAt = :updatedAt WHERE bookId IN (:bookIds)")
+    suspend fun setPinnedBatch(
+        bookIds: List<String>,
+        pinned: Boolean,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
     @Query("UPDATE books SET isFinished = :finished, updatedAt = :updatedAt WHERE bookId = :bookId")
     suspend fun setFinished(bookId: String, finished: Boolean, updatedAt: Long = System.currentTimeMillis())
 
@@ -165,6 +196,15 @@ interface ChapterCacheDao {
 
     @Query("SELECT chapterIndex, title, charCount FROM chapter_cache WHERE bookId = :bookId ORDER BY chapterIndex ASC")
     suspend fun getCachedSummaries(bookId: String): List<ChapterCacheSummary>
+
+    @Query("SELECT COUNT(*) FROM chapter_cache WHERE bookId = :bookId")
+    suspend fun countForBook(bookId: String): Int
+
+    @Query("SELECT chapterIndex FROM chapter_cache WHERE bookId = :bookId ORDER BY chapterIndex ASC")
+    suspend fun getCachedIndices(bookId: String): List<Int>
+
+    @Query("SELECT chapterIndex FROM chapter_cache WHERE bookId = :bookId ORDER BY chapterIndex ASC")
+    fun observeCachedIndices(bookId: String): Flow<List<Int>>
 
     @Upsert
     suspend fun upsert(entity: ChapterCacheEntity)
@@ -480,4 +520,37 @@ interface SourceSubscriptionDao {
 
     @Query("UPDATE source_subscriptions SET name = :name WHERE url = :url")
     suspend fun rename(url: String, name: String)
+}
+
+@Dao
+interface ReplaceRuleDao {
+    @Query("SELECT * FROM replace_rules ORDER BY orderIndex ASC, id ASC")
+    fun observeAll(): Flow<List<ReplaceRuleEntity>>
+
+    @Query("SELECT * FROM replace_rules ORDER BY orderIndex ASC, id ASC")
+    suspend fun getAll(): List<ReplaceRuleEntity>
+
+    @Query("SELECT * FROM replace_rules WHERE isEnabled = 1 ORDER BY orderIndex ASC, id ASC")
+    suspend fun getEnabled(): List<ReplaceRuleEntity>
+
+    @Query("SELECT COUNT(*) FROM replace_rules")
+    suspend fun count(): Int
+
+    @Upsert
+    suspend fun upsert(rule: ReplaceRuleEntity): Long
+
+    @Upsert
+    suspend fun upsertAll(rules: List<ReplaceRuleEntity>)
+
+    @Query("UPDATE replace_rules SET isEnabled = :enabled, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun setEnabled(id: Long, enabled: Boolean, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE replace_rules SET isEnabled = :enabled, updatedAt = :updatedAt WHERE groupName = :groupName")
+    suspend fun setGroupEnabled(groupName: String, enabled: Boolean, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM replace_rules WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM replace_rules WHERE isBuiltIn = 0")
+    suspend fun deleteAllCustom()
 }
