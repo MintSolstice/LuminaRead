@@ -687,14 +687,13 @@ fun ComicReaderScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Icon(Icons.Outlined.Nightlight, null, tint = palette.textSecondary, modifier = Modifier.size(16.dp))
-                                Slider(
+                                com.luminaread.app.ui.components.LuminaThinSlider(
                                     value = nightDimAlpha,
                                     onValueChange = { nightDimAlpha = it },
                                     onValueChangeFinished = {
                                         onUpdateGlobalConfig { it.copy(comicNightDimAlpha = nightDimAlpha) }
                                     },
                                     valueRange = 0f..0.45f,
-                                    colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent),
                                     modifier = Modifier.weight(1f)
                                 )
                                 Text("${(nightDimAlpha * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
@@ -717,14 +716,13 @@ fun ComicReaderScreen(
                             ) {
                                 Icon(Icons.Outlined.SkipPrevious, "上一话", tint = if (currentChapterIndex > 0) palette.textPrimary else palette.textSecondary.copy(alpha = 0.4f))
                             }
-                            Slider(
+                            com.luminaread.app.ui.components.LuminaThinSlider(
                                 value = currentPageIndex.toFloat().coerceIn(0f, (pages.size - 1).coerceAtLeast(1).toFloat()),
                                 onValueChange = { currentPageIndex = it.roundToInt().coerceIn(0, (pages.size - 1).coerceAtLeast(0)) },
                                 onValueChangeFinished = {
                                     jumpTargetPage = currentPageIndex to System.nanoTime()
                                 },
                                 valueRange = 0f..(pages.size - 1).coerceAtLeast(1).toFloat(),
-                                colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent),
                                 modifier = Modifier.weight(1f)
                             )
                             Text(

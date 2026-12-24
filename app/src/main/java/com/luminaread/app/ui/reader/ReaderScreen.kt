@@ -53,8 +53,20 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.LibraryAdd
+import com.luminaread.app.ui.components.LuminaThinSlider
+import com.luminaread.app.ui.glass.PageSnapshotBackdrop
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -498,7 +510,7 @@ fun ReaderScreen(
 
     // 屏幕常亮 + 独立亮度控制 + 同步浮层显隐状态给 MainActivity 统一管理系统栏策略
     val activity = remember(context) { context.findActivity() }
-    val overlayVisible = showControls || showSettingsPanel || showDrawer || showTtsSheet || aiPanelMode == AiPanelMode.EXPANDED_CHAT
+    val overlayVisible = showControls || showSettingsPanel || showDrawer || showTtsSheet || showAmbientDialog || aiPanelMode == AiPanelMode.EXPANDED_CHAT
     LaunchedEffect(overlayVisible, config.statusBarMode, config.extendIntoCutout, palette.isDark) {
         onOverlayVisibilityChanged(overlayVisible)
     }
@@ -584,6 +596,7 @@ fun ReaderScreen(
         when {
             showPreviewExitDialog -> showPreviewExitDialog = false
             showDownloadScopeDialog -> showDownloadScopeDialog = false
+            showAmbientDialog -> showAmbientDialog = false
             quoteCardText != null -> quoteCardText = null
             aiPanelMode == AiPanelMode.EXPANDED_CHAT -> aiPanelMode = AiPanelMode.DOCKED_SPLIT
             aiPanelMode == AiPanelMode.DOCKED_SPLIT -> {
@@ -620,13 +633,16 @@ fun ReaderScreen(
         }
     }
 
-    // 仅在阅读器上方实际弹出玻璃浮层时才按需开启单轨离屏捕获；
-    // v3.0.0：新增 280ms 退出冷却期（确保收起滑出动画播完再卸载，彻底消除中途闪变纯色与 73 个 Scratch RenderTarget 堆积），
-    // 并启用 LocalGlassPureFrostMode 根治黑字正文上方的强调色水波抖动！
+    // 零抖动真·AGSL 液态玻璃架构：
+    // - 翻页模式（PAGINATED）：通过 PageSnapshotBackdrop 直接复用 PageTurnCanvas 当前页 Bitmap 精确对齐屏幕坐标，
+    //   底层正文画布永远无需挂载/卸载 Modifier.layerBackdrop，彻底根治拉起/收起菜单时的 1px 亚像素抖动与 FBO 切换闪烁，
+    //   同时 100% 保留真·AGSL 实时高斯模糊与镜面高光的液态玻璃质感！
+    // - 滚动模式（SCROLLED）：无单页 Bitmap，稳定常驻 layerBackdrop（不动态拆装），同样零热切换抖动。
     val hasVisibleGlassOverlay = showControls ||
         showSettingsPanel ||
         showDrawer ||
         showTtsSheet ||
+        showAmbientDialog ||
         showBrightnessBar ||
         state.selectionRange != null ||
         state.showDictPopup ||
@@ -644,19 +660,45 @@ fun ReaderScreen(
         }
     }
     val effectiveGlassOverlayActive = hasVisibleGlassOverlay || keepReaderBackdropAlive
-    val enableAgslReaderBackdrop = effectiveGlassOverlayActive &&
-        !config.eInkFastMode &&
+    val isScrolledMode = config.readingMode == ReadingMode.SCROLLED
+    val agslCapable = !config.eInkFastMode &&
         android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
         config.glassMode == com.luminaread.app.data.prefs.GlassMode.LIQUID_BLUR
+    val enableScrolledAgslBackdrop = isScrolledMode && agslCapable
     val enableHazeReaderFallback = effectiveGlassOverlayActive &&
         !config.eInkFastMode &&
-        !enableAgslReaderBackdrop &&
+        !agslCapable &&
         config.glassMode == com.luminaread.app.data.prefs.GlassMode.LIQUID_BLUR
 
+    var currentPageBmp by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var currentPageBmpVersion by remember { mutableIntStateOf(0) }
+    var readerViewportOrigin by remember { mutableStateOf(Offset.Zero) }
+    val latestPaletteBg by rememberUpdatedState(palette.background)
+    val effectiveWarmthAlpha = if (config.eyeCareWarmth > 0.01f && (!config.eyeCareNightOnly || palette.isDark)) {
+        config.eyeCareWarmth.coerceIn(0f, 0.60f) * 0.28f
+    } else 0f
+    val latestWarmthColor by rememberUpdatedState(
+        if (effectiveWarmthAlpha > 0.001f) Color(0xFFFFB74D).copy(alpha = effectiveWarmthAlpha) else Color.Transparent
+    )
+
     val readerHazeState = rememberHazeState()
-    val readerBackdrop = rememberLayerBackdrop()
+    val scrolledLayerBackdrop = rememberLayerBackdrop()
+    val pageSnapshotBackdrop = remember {
+        PageSnapshotBackdrop(
+            bitmapProvider = { currentPageBmp },
+            versionProvider = { currentPageBmpVersion },
+            originProvider = { readerViewportOrigin },
+            fallbackColorProvider = { latestPaletteBg },
+            warmthOverlayProvider = { latestWarmthColor }
+        )
+    }
+    val activeReaderBackdrop = when {
+        !agslCapable -> null
+        isScrolledMode -> scrolledLayerBackdrop
+        else -> pageSnapshotBackdrop
+    }
     CompositionLocalProvider(
-        LocalLuminaBackdrop provides if (enableAgslReaderBackdrop) readerBackdrop else null,
+        LocalLuminaBackdrop provides activeReaderBackdrop,
         LocalLuminaHazeState provides if (enableHazeReaderFallback) readerHazeState else null,
         com.luminaread.app.ui.glass.LocalGlassPureFrostMode provides true
     ) {
@@ -716,9 +758,9 @@ fun ReaderScreen(
             )
         }
 
-        // 阅读正文主画布（纯看书期 0 离屏捕获层直出 120Hz；弹出菜单/面板时按需单轨开启 AGSL 或 Haze）
+        // 阅读正文主画布：翻页模式全程 0 layerBackdrop 侵入（120Hz 原生直出、绝对零抖动）；仅滚动模式常驻 layerBackdrop
         val readerCaptureModifier = when {
-            enableAgslReaderBackdrop -> Modifier.layerBackdrop(readerBackdrop)
+            enableScrolledAgslBackdrop -> Modifier.layerBackdrop(scrolledLayerBackdrop)
             enableHazeReaderFallback -> Modifier.hazeSource(state = readerHazeState)
             else -> Modifier
         }
@@ -732,6 +774,12 @@ fun ReaderScreen(
                 .align(Alignment.TopStart)
                 .width(readerWidthDp)
                 .height(readerHeightDp)
+                .onGloballyPositioned { coords ->
+                    if (coords.isAttached) {
+                        val p = coords.positionInWindow()
+                        if (p != readerViewportOrigin) readerViewportOrigin = p
+                    }
+                }
         ) {
         when {
             state.isLoading -> {
@@ -914,6 +962,10 @@ fun ReaderScreen(
                             ttsPickSentenceMode = false
                         },
                         onInteraction = { viewModel.onUserInteraction() },
+                        onCurrentPageBitmapChanged = { bmp, ver ->
+                            currentPageBmp = bmp
+                            currentPageBmpVersion = ver
+                        },
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
@@ -1051,25 +1103,41 @@ fun ReaderScreen(
             )
         }
 
-        // 顶部液态玻璃轻量控制栏 + 多书秒切胶囊条
-        // v3.0.0：去掉随状态栏动画逐帧变化的 safeDrawing，恒定取 statusBarsIgnoringVisibility / displayCutout 消除拉起顶栏高度微跳
-        val safePadding = WindowInsets.safeDrawing.asPaddingValues()
+        // 顶部液态玻璃轻量控制栏 + 内嵌式多书秒切副栏
+        // 彻底移除随状态栏动画逐帧变化的 safeDrawing，仅读取稳定 IgnoringVisibility Insets，消除拉起菜单时的整页重组
+        val bottomBarInset = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
         val topBarInset = maxOf(
             WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
             WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
         )
+        val orderedRecent = remember(state.recentBooks, state.bookEntity, bookId) {
+            val current = state.bookEntity
+                ?: state.recentBooks.firstOrNull { it.bookId == bookId }
+            buildList {
+                if (current != null) add(current)
+                state.recentBooks.forEach { rb ->
+                    if (rb.bookId != bookId) add(rb)
+                }
+            }
+        }
+        val primaryBooks = remember(orderedRecent) { orderedRecent.take(4) }
+        val overflowBooks = remember(orderedRecent) { orderedRecent.drop(4) }
+        var showMoreBooksMenu by remember(showControls) { mutableStateOf(false) }
+        var showTopOverflowMenu by remember(showControls) { mutableStateOf(false) }
+        val isOnlineBook = state.bookEntity?.originType == com.luminaread.app.core.model.BookOriginType.ONLINE.name
+
         AnimatedVisibility(
-            visible = showControls && !showSettingsPanel && !showDrawer && !showTtsSheet && aiPanelMode != AiPanelMode.EXPANDED_CHAT,
+            visible = showControls && !showSettingsPanel && !showDrawer && !showTtsSheet && !showAmbientDialog && aiPanelMode != AiPanelMode.EXPANDED_CHAT,
             enter = slideInVertically { -it } + fadeIn(),
             exit = slideOutVertically { -it } + fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                GlassSurface(
-                    tier = GlassTier.CHROME,
-                    shape = RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+            GlassSurface(
+                tier = GlassTier.CHROME,
+                shape = RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1096,6 +1164,7 @@ fun ReaderScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                        // 高频直达：护眼暖光与沉浸声景（保留外显）
                         IconButton(onClick = {
                             showAmbientDialog = true
                             showControls = false
@@ -1107,6 +1176,7 @@ fun ReaderScreen(
                                 tint = if (activeAmb) palette.accent else palette.textPrimary
                             )
                         }
+                        // 高频直达：AI 伴读（保留外显）
                         IconButton(onClick = {
                             viewModel.refreshAiContextEstimate()
                             aiHasUnreadWhileMinimized = false
@@ -1116,109 +1186,180 @@ fun ReaderScreen(
                         }) {
                             Icon(Icons.Outlined.AutoAwesome, "AI 伴读", tint = palette.accent)
                         }
-                        if (state.bookEntity?.isInShelf == false) {
-                            TextButton(
-                                onClick = viewModel::promoteCurrentBookToShelf,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                modifier = Modifier
-                                    .padding(end = 2.dp)
-                                    .clip(RoundedCornerShape(50))
-                                    .background(palette.accent.copy(alpha = 0.14f))
-                                    .height(30.dp)
-                            ) {
-                                Text("+ 书架", style = MaterialTheme.typography.labelSmall, color = palette.accent)
-                            }
-                        }
-                        if (state.bookEntity?.originType == com.luminaread.app.core.model.BookOriginType.ONLINE.name) {
+                        // 高频直达：离线下载 / 导出 EPUB（在线书保留外显）
+                        if (isOnlineBook) {
                             IconButton(onClick = {
                                 showDownloadScopeDialog = true
                                 showControls = false
                             }) {
-                                Icon(androidx.compose.material.icons.Icons.Outlined.Download, "离线下载", tint = palette.textPrimary)
+                                Icon(Icons.Outlined.Download, "离线下载", tint = palette.textPrimary)
+                            }
+                        }
+
+                        if (!layout.isCompact) {
+                            // 平板宽屏：空间宽裕，保持展开直达
+                            if (state.bookEntity?.isInShelf == false) {
+                                TextButton(
+                                    onClick = viewModel::promoteCurrentBookToShelf,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier
+                                        .padding(end = 2.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(palette.accent.copy(alpha = 0.14f))
+                                        .height(30.dp)
+                                ) {
+                                    Text("+ 书架", style = MaterialTheme.typography.labelSmall, color = palette.accent)
+                                }
+                            }
+                            if (isOnlineBook) {
+                                IconButton(onClick = {
+                                    showSwitchSourceDialog = true
+                                    showControls = false
+                                }) {
+                                    Icon(Icons.Outlined.SwapHoriz, "切换书源", tint = palette.textPrimary)
+                                }
                             }
                             IconButton(onClick = {
-                                showSwitchSourceDialog = true
+                                drawerInitialTab = 3
+                                showDrawer = true
                                 showControls = false
                             }) {
-                                Icon(Icons.Outlined.SwapHoriz, "切换书源", tint = palette.textPrimary)
+                                Icon(Icons.Outlined.Search, "全书搜索", tint = palette.textPrimary)
                             }
-                        }
-                        IconButton(onClick = {
-                            drawerInitialTab = 3
-                            showDrawer = true
-                            showControls = false
-                        }) {
-                            Icon(Icons.Outlined.Search, "全书搜索", tint = palette.textPrimary)
-                        }
-                        IconButton(onClick = { viewModel.toggleBookmarkAtCurrentPage() }) {
-                            Icon(
-                                imageVector = if (isCurrentBookmarked) Icons.Outlined.BookmarkAdded else Icons.Outlined.BookmarkAdd,
-                                contentDescription = "书签",
-                                tint = if (isCurrentBookmarked) palette.accent else palette.textPrimary
-                            )
-                        }
-                    }
-                }
-
-                // 多书秒切液态玻璃胶囊条（优先最近阅读，最多直显 4 本，其余折叠进「更多 +N」菜单）
-                val orderedRecent = remember(state.recentBooks, state.bookEntity, bookId) {
-                    val current = state.bookEntity
-                        ?: state.recentBooks.firstOrNull { it.bookId == bookId }
-                    buildList {
-                        if (current != null) add(current)
-                        state.recentBooks.forEach { rb ->
-                            if (rb.bookId != bookId) add(rb)
-                        }
-                    }
-                }
-                val primaryBooks = remember(orderedRecent) { orderedRecent.take(4) }
-                val overflowBooks = remember(orderedRecent) { orderedRecent.drop(4) }
-                var showMoreBooksMenu by remember(showControls) { mutableStateOf(false) }
-
-                if (orderedRecent.size > 1) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        primaryBooks.forEach { rb ->
-                            val isCurrent = rb.bookId == bookId
-                            GlassPill(
-                                selected = isCurrent,
-                                backdrop = null,
-                                modifier = Modifier.luminaPressable {
-                                    if (!isCurrent) {
-                                        viewModel.saveProgressNow(force = true)
-                                        onSwitchBook(rb.bookId)
-                                    }
-                                }
-                            ) {
-                                Text(
-                                    text = rb.title,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (isCurrent) palette.accent else palette.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .widthIn(max = 128.dp)
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                            IconButton(onClick = { viewModel.toggleBookmarkAtCurrentPage() }) {
+                                Icon(
+                                    imageVector = if (isCurrentBookmarked) Icons.Outlined.BookmarkAdded else Icons.Outlined.BookmarkAdd,
+                                    contentDescription = "书签",
+                                    tint = if (isCurrentBookmarked) palette.accent else palette.textPrimary
                                 )
                             }
-                        }
-
-                        if (overflowBooks.isNotEmpty()) {
+                        } else {
+                            // 手机紧凑顶栏：书签 / 搜索 / 换源 / 加书架优雅收纳进「更多」液态玻璃菜单，书名宽敞不拥挤
                             Box {
-                                GlassPill(
-                                    selected = showMoreBooksMenu,
-                                    backdrop = null,
-                                    modifier = Modifier.luminaPressable { showMoreBooksMenu = true }
+                                IconButton(onClick = { showTopOverflowMenu = true }) {
+                                    Box {
+                                        Icon(Icons.Outlined.MoreVert, "更多操作", tint = palette.textPrimary)
+                                        if (isCurrentBookmarked) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(palette.accent)
+                                            )
+                                        }
+                                    }
+                                }
+                                LuminaDropdownMenu(
+                                    expanded = showTopOverflowMenu,
+                                    onDismissRequest = { showTopOverflowMenu = false }
                                 ) {
+                                    LuminaDropdownItem(
+                                        text = if (isCurrentBookmarked) "取消本页书签" else "添加书签",
+                                        leadingIcon = if (isCurrentBookmarked) Icons.Outlined.BookmarkAdded else Icons.Outlined.BookmarkAdd,
+                                        selected = isCurrentBookmarked,
+                                        onClick = {
+                                            showTopOverflowMenu = false
+                                            viewModel.toggleBookmarkAtCurrentPage()
+                                        }
+                                    )
+                                    LuminaDropdownItem(
+                                        text = "全书搜索",
+                                        leadingIcon = Icons.Outlined.Search,
+                                        onClick = {
+                                            showTopOverflowMenu = false
+                                            drawerInitialTab = 3
+                                            showDrawer = true
+                                            showControls = false
+                                        }
+                                    )
+                                    if (isOnlineBook) {
+                                        LuminaDropdownItem(
+                                            text = "切换书源",
+                                            leadingIcon = Icons.Outlined.SwapHoriz,
+                                            onClick = {
+                                                showTopOverflowMenu = false
+                                                showSwitchSourceDialog = true
+                                                showControls = false
+                                            }
+                                        )
+                                    }
+                                    if (state.bookEntity?.isInShelf == false) {
+                                        LuminaDropdownItem(
+                                            text = "加入书架",
+                                            leadingIcon = Icons.Outlined.LibraryAdd,
+                                            onClick = {
+                                                showTopOverflowMenu = false
+                                                viewModel.promoteCurrentBookToShelf()
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 内嵌式多书秒切副栏：与顶栏共享同一块真·液态玻璃，彻底告别悬空透明叠字！
+                    if (orderedRecent.size > 1) {
+                        HorizontalDivider(
+                            color = palette.divider.copy(alpha = if (palette.isDark) 0.32f else 0.45f),
+                            thickness = 0.5.dp,
+                            modifier = Modifier.padding(horizontal = 14.dp)
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            primaryBooks.forEach { rb ->
+                                val isCurrent = rb.bookId == bookId
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (isCurrent) {
+                                                palette.accent.copy(alpha = if (palette.isDark) 0.24f else 0.14f)
+                                            } else {
+                                                palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.46f else 0.62f)
+                                            }
+                                        )
+                                        .border(
+                                            width = 0.6.dp,
+                                            color = if (isCurrent) palette.accent.copy(alpha = 0.55f) else palette.divider.copy(alpha = 0.55f),
+                                            shape = CircleShape
+                                        )
+                                        .luminaPressable(pressedScale = 0.95f) {
+                                            if (!isCurrent) {
+                                                viewModel.saveProgressNow(force = true)
+                                                onSwitchBook(rb.bookId)
+                                            }
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        text = rb.title,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (isCurrent) palette.accent else palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 124.dp)
+                                    )
+                                }
+                            }
+
+                            if (overflowBooks.isNotEmpty()) {
+                                Box {
                                     Row(
-                                        modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.46f else 0.62f))
+                                            .border(0.6.dp, palette.divider.copy(alpha = 0.55f), CircleShape)
+                                            .luminaPressable(pressedScale = 0.95f) { showMoreBooksMenu = true }
+                                            .padding(start = 11.dp, end = 7.dp, top = 5.dp, bottom = 5.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
@@ -1236,33 +1377,33 @@ fun ReaderScreen(
                                             modifier = Modifier.size(16.dp)
                                         )
                                     }
-                                }
 
-                                LuminaDropdownMenu(
-                                    expanded = showMoreBooksMenu,
-                                    onDismissRequest = { showMoreBooksMenu = false }
-                                ) {
-                                    overflowBooks.forEach { rb ->
-                                        val progressPct = (rb.overallProgress * 100f).roundToInt().coerceIn(0, 100)
-                                        val subLabel = buildString {
-                                            if (rb.author.isNotBlank()) {
-                                                append(rb.author)
-                                                append(" · ")
+                                    LuminaDropdownMenu(
+                                        expanded = showMoreBooksMenu,
+                                        onDismissRequest = { showMoreBooksMenu = false }
+                                    ) {
+                                        overflowBooks.forEach { rb ->
+                                            val progressPct = (rb.overallProgress * 100f).roundToInt().coerceIn(0, 100)
+                                            val subLabel = buildString {
+                                                if (rb.author.isNotBlank()) {
+                                                    append(rb.author)
+                                                    append(" · ")
+                                                }
+                                                append("已读 ")
+                                                append(progressPct)
+                                                append('%')
                                             }
-                                            append("已读 ")
-                                            append(progressPct)
-                                            append('%')
+                                            LuminaDropdownItem(
+                                                text = rb.title,
+                                                subtitle = subLabel,
+                                                onClick = {
+                                                    showMoreBooksMenu = false
+                                                    viewModel.saveProgressNow(force = true)
+                                                    onSwitchBook(rb.bookId)
+                                                },
+                                                modifier = Modifier.widthIn(min = 180.dp, max = 280.dp)
+                                            )
                                         }
-                                        LuminaDropdownItem(
-                                            text = rb.title,
-                                            subtitle = subLabel,
-                                            onClick = {
-                                                showMoreBooksMenu = false
-                                                viewModel.saveProgressNow(force = true)
-                                                onSwitchBook(rb.bookId)
-                                            },
-                                            modifier = Modifier.widthIn(min = 180.dp, max = 280.dp)
-                                        )
                                     }
                                 }
                             }
@@ -1274,14 +1415,14 @@ fun ReaderScreen(
 
         // 底部液态玻璃轻量控制栏
         AnimatedVisibility(
-            visible = showControls && !showSettingsPanel && !showDrawer,
+            visible = showControls && !showSettingsPanel && !showDrawer && !showTtsSheet && !showAmbientDialog,
             enter = slideInVertically { it } + fadeIn(),
             exit = slideOutVertically { it } + fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
             GlassSurface(
                 tier = GlassTier.CHROME,
-                shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -1291,10 +1432,10 @@ fun ReaderScreen(
                             start = 16.dp,
                             end = 16.dp,
                             top = 10.dp,
-                            bottom = safePadding.calculateBottomPadding() + 8.dp
+                            bottom = bottomBarInset + 8.dp
                         )
                 ) {
-                    // 独立亮度条展开区
+                    // 独立亮度条展开区（统一纤细玻璃滑块）
                     AnimatedVisibility(visible = showBrightnessBar) {
                         val bVal = config.brightnessOverride ?: 0.5f
                         Row(
@@ -1303,7 +1444,7 @@ fun ReaderScreen(
                         ) {
                             Icon(Icons.Outlined.Brightness6, null, tint = palette.textSecondary, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Slider(
+                            LuminaThinSlider(
                                 value = bVal,
                                 onValueChange = { v ->
                                     viewModel.updateConfig(
@@ -1312,7 +1453,6 @@ fun ReaderScreen(
                                     )
                                 },
                                 valueRange = 0.05f..1.0f,
-                                colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent),
                                 modifier = Modifier.weight(1f)
                             )
                             TextButton(onClick = {
@@ -1384,7 +1524,7 @@ fun ReaderScreen(
                             enabled = state.currentChapterIndex > 0
                         ) { Text("上一章", style = MaterialTheme.typography.labelMedium) }
 
-                        Slider(
+                        LuminaThinSlider(
                             value = if (isScrubbingProgress) scrubbingProgress else state.overallProgress.coerceIn(0f, 1f),
                             onValueChange = { v ->
                                 if (!isScrubbingProgress) {
@@ -1403,11 +1543,6 @@ fun ReaderScreen(
                                     isScrubbingProgress = false
                                 }
                             },
-                            colors = SliderDefaults.colors(
-                                thumbColor = palette.accent,
-                                activeTrackColor = palette.accent,
-                                inactiveTrackColor = palette.divider
-                            ),
                             modifier = Modifier.weight(1f)
                         )
 
@@ -1709,7 +1844,7 @@ fun ReaderScreen(
                 fadeOut(if (hudAnimMs <= 0) snap() else tween(hudAnimMs, easing = LuminaMotion.StandardEasing)),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 18.dp, bottom = safePadding.calculateBottomPadding() + 74.dp)
+                .padding(end = 18.dp, bottom = bottomBarInset + 74.dp)
         ) {
             GlassSurface(
                 tier = GlassTier.CHROME,
@@ -1946,7 +2081,7 @@ fun ReaderScreen(
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 18.dp, bottom = safePadding.calculateBottomPadding() + 26.dp)
+                .padding(end = 18.dp, bottom = bottomBarInset + 26.dp)
         ) {
             GlassSurface(tier = GlassTier.PILL) {
                 Row(
@@ -1987,7 +2122,7 @@ fun ReaderScreen(
                 .align(Alignment.BottomStart)
                 .padding(
                     start = 16.dp,
-                    bottom = phoneActiveSplitHeightDp + safePadding.calculateBottomPadding() + 20.dp
+                    bottom = phoneActiveSplitHeightDp + bottomBarInset + 20.dp
                 )
         ) {
             val undoLabel = remember(undoTarget) {
@@ -2036,7 +2171,7 @@ fun ReaderScreen(
             exit = fadeOut() + slideOutVertically { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = phoneActiveSplitHeightDp + safePadding.calculateBottomPadding() + 20.dp)
+                .padding(bottom = phoneActiveSplitHeightDp + bottomBarInset + 20.dp)
         ) {
             activeConflict?.let { conflict ->
                 GlassSurface(tier = GlassTier.PILL) {
@@ -2076,44 +2211,9 @@ fun ReaderScreen(
             }
         }
 
-        // 无损护眼暖色温滤镜（纯零开销柔暖琥珀层，完全透传触控，不改变用户主题配色）
-        val effectiveWarmth = if (config.eyeCareWarmth > 0.01f && (!config.eyeCareNightOnly || palette.isDark)) {
-            config.eyeCareWarmth.coerceIn(0f, 0.60f)
-        } else 0f
-        if (effectiveWarmth > 0.01f) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xFFFFB74D).copy(alpha = effectiveWarmth * 0.28f))
-            )
-        }
-    }
-    } // end CompositionLocalProvider(LocalLuminaHazeState)
-
-    // 在线小说一键换源弹窗
-    if (showSwitchSourceDialog && state.bookEntity != null) {
-        val curBook = state.bookEntity!!
-        val scopeForSwitch = rememberCoroutineScope()
-        com.luminaread.app.ui.source.SourceSwitchDialog(
-            title = curBook.title,
-            author = curBook.author,
-            currentSourceUrl = curBook.sourceUrl,
-            mediaType = 0,
-            onSelectSource = { candidate ->
-                showSwitchSourceDialog = false
-                scopeForSwitch.launch {
-                    onShowMessage("正在切换至「${candidate.sourceName}」…")
-                    val res = viewModel.switchOnlineSource(candidate)
-                    res.onFailure { onShowMessage("换源失败：${it.message}") }
-                }
-            },
-            onDismiss = { showSwitchSourceDialog = false }
-        )
-    }
-
-    // v3.0.0 护眼暖光与纯本地 5 声景实时 DSP 白噪音控制台
-    if (showAmbientDialog) {
+        // 护眼暖光与纯本地 5 声景实时 DSP 液态玻璃滑出面板（同窗口共享真·AGSL 玻璃底板）
         AmbientAndEyeCareDialog(
+            visible = showAmbientDialog,
             config = config,
             ambientState = ambientState,
             onEyeCareWarmthChange = { v ->
@@ -2147,6 +2247,40 @@ fun ReaderScreen(
                 onShowMessage(if (mins == null) "已关闭声景定时" else "声景将在 $mins 分钟后渐弱停止")
             },
             onDismiss = { showAmbientDialog = false }
+        )
+
+        // 无损护眼暖色温滤镜（纯零开销柔暖琥珀层，完全透传触控，不改变用户主题配色）
+        val effectiveWarmth = if (config.eyeCareWarmth > 0.01f && (!config.eyeCareNightOnly || palette.isDark)) {
+            config.eyeCareWarmth.coerceIn(0f, 0.60f)
+        } else 0f
+        if (effectiveWarmth > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFFFFB74D).copy(alpha = effectiveWarmth * 0.28f))
+            )
+        }
+    }
+    } // end CompositionLocalProvider(LocalLuminaHazeState)
+
+    // 在线小说一键换源弹窗
+    if (showSwitchSourceDialog && state.bookEntity != null) {
+        val curBook = state.bookEntity!!
+        val scopeForSwitch = rememberCoroutineScope()
+        com.luminaread.app.ui.source.SourceSwitchDialog(
+            title = curBook.title,
+            author = curBook.author,
+            currentSourceUrl = curBook.sourceUrl,
+            mediaType = 0,
+            onSelectSource = { candidate ->
+                showSwitchSourceDialog = false
+                scopeForSwitch.launch {
+                    onShowMessage("正在切换至「${candidate.sourceName}」…")
+                    val res = viewModel.switchOnlineSource(candidate)
+                    res.onFailure { onShowMessage("换源失败：${it.message}") }
+                }
+            },
+            onDismiss = { showSwitchSourceDialog = false }
         )
     }
 
@@ -2846,20 +2980,90 @@ private fun ReaderDrawerPanel(
             }
         }
     } else {
-        if (!visible) return
-        @Suppress("DEPRECATION")
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = onDismiss,
-            sheetState = sheetState,
-            containerColor = palette.surface
-        ) {
-            CompositionLocalProvider(
-                LocalLuminaBackdrop provides null,
-                LocalLuminaHazeState provides null
+        // 手机端统一升级为同窗口真·液态玻璃底部滑出抽屉（支持下拉手势关闭）
+        val drawerScope = rememberCoroutineScope()
+        val sheetDragY = remember { androidx.compose.animation.core.Animatable(0f) }
+        val bottomInset = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
+        LaunchedEffect(visible) {
+            if (visible) sheetDragY.snapTo(0f)
+        }
+        Box(modifier = Modifier.fillMaxSize()) {
+            AnimatedVisibility(
+                visible = visible,
+                enter = fadeIn(if (drawerQuickMs <= 0) snap() else tween(drawerQuickMs, easing = LuminaMotion.StandardEasing)),
+                exit = fadeOut(if (drawerQuickMs <= 0) snap() else tween(drawerQuickMs, easing = LuminaMotion.StandardEasing))
             ) {
-                Box(modifier = Modifier.fillMaxHeight(0.84f).widthIn(max = 520.dp)) {
-                    body()
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.22f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onDismiss
+                        )
+                )
+            }
+            AnimatedVisibility(
+                visible = visible,
+                enter = slideInVertically(LuminaMotion.intOffsetSpring(state.effectiveConfig)) { it },
+                exit = slideOutVertically(if (drawerQuickMs <= 0) snap() else tween(drawerQuickMs, easing = LuminaMotion.StandardEasing)) { it },
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) {
+                GlassSurface(
+                    tier = GlassTier.SHEET,
+                    shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 560.dp)
+                        .fillMaxHeight(0.82f)
+                        .offset { IntOffset(0, sheetDragY.value.coerceAtLeast(0f).roundToInt()) }
+                        .pointerInput(Unit) {
+                            detectVerticalDragGestures(
+                                onDragCancel = {
+                                    drawerScope.launch {
+                                        sheetDragY.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 0.84f, stiffness = 420f))
+                                    }
+                                },
+                                onDragEnd = {
+                                    if (sheetDragY.value > 180f) {
+                                        onDismiss()
+                                    } else {
+                                        drawerScope.launch {
+                                            sheetDragY.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 0.84f, stiffness = 420f))
+                                        }
+                                    }
+                                },
+                                onVerticalDrag = { _, dragAmount ->
+                                    val next = (sheetDragY.value + dragAmount).coerceAtLeast(0f)
+                                    drawerScope.launch { sheetDragY.snapTo(next) }
+                                }
+                            )
+                        }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(bottom = bottomInset)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .padding(top = 10.dp, bottom = 2.dp)
+                                .width(38.dp)
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(palette.textSecondary.copy(alpha = 0.28f))
+                        )
+                        Box(modifier = Modifier.weight(1f)) {
+                            body()
+                        }
+                    }
                 }
             }
         }

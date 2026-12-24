@@ -26,8 +26,10 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -324,11 +326,11 @@ internal fun MainstreamRankPane(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(
+                    itemsIndexed(
                         items = books,
-                        key = { "${it.platformId}_${it.rank}_${it.title}" },
-                        contentType = { "rank_book_card" }
-                    ) { book ->
+                        key = { idx, it -> "${idx}_${it.platformId}_${it.rank}_${it.title}" },
+                        contentType = { _, _ -> "rank_book_card" }
+                    ) { _, book ->
                         MainstreamRankBookCard(
                             book = book,
                             onClick = { onSelectRankBook(book) }
@@ -711,20 +713,20 @@ internal fun RankBookSourceMatcherSheet(
                             contentPadding = PaddingValues(bottom = 24.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            items(
+                            itemsIndexed(
                                 items = verifiedList,
-                                key = { "v_${it.item.sourceUrl}_${it.item.bookUrl}" }
-                            ) { cand ->
+                                key = { idx, it -> "v_${idx}_${it.item.sourceUrl}_${it.item.bookUrl}" }
+                            ) { _, cand ->
                                 VerifiedSourceRow(
                                     candidate = cand,
                                     isComic = isComic,
                                     onClick = { cand.prefetchedDetail?.let(onOpenDetail) }
                                 )
                             }
-                            items(
+                            itemsIndexed(
                                 items = verifyingList,
-                                key = { "p_${it.item.sourceUrl}_${it.item.bookUrl}" }
-                            ) { cand ->
+                                key = { idx, it -> "p_${idx}_${it.item.sourceUrl}_${it.item.bookUrl}" }
+                            ) { _, cand ->
                                 VerifiedSourceRow(
                                     candidate = cand,
                                     isComic = isComic,
@@ -756,10 +758,10 @@ internal fun RankBookSourceMatcherSheet(
                                     }
                                 }
                                 if (showFailedList) {
-                                    items(
+                                    itemsIndexed(
                                         items = failedList,
-                                        key = { "f_${it.item.sourceUrl}_${it.item.bookUrl}" }
-                                    ) { cand ->
+                                        key = { idx, it -> "f_${idx}_${it.item.sourceUrl}_${it.item.bookUrl}" }
+                                    ) { _, cand ->
                                         VerifiedSourceRow(
                                             candidate = cand,
                                             isComic = isComic,
@@ -1317,11 +1319,11 @@ internal fun UnifiedMallPane(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(
+                    itemsIndexed(
                         items = books,
-                        key = { "${it.platformId}_${activeTabKey}_${it.rank}_${it.title}" },
-                        contentType = { "unified_mall_book_card" }
-                    ) { book ->
+                        key = { idx, it -> "${idx}_${it.platformId}_${activeTabKey}_${it.rank}_${it.title}" },
+                        contentType = { _, _ -> "unified_mall_book_card" }
+                    ) { _, book ->
                         MainstreamRankBookCard(
                             book = book,
                             onClick = { onSelectBook(book) }
@@ -1557,11 +1559,11 @@ internal fun MainstreamMetaSearchPane(
                         )
                     }
                 }
-                items(
+                itemsIndexed(
                     items = results,
-                    key = { "meta_${it.platformId}_${it.rank}_${it.title}_${it.author}" },
-                    contentType = { "meta_search_book_card" }
-                ) { book ->
+                    key = { idx, it -> "meta_${idx}_${it.platformId}_${it.rank}_${it.title}_${it.author}" },
+                    contentType = { _, _ -> "meta_search_book_card" }
+                ) { _, book ->
                     MainstreamRankBookCard(
                         book = book,
                         onClick = { onSelectMetaBook(book) }

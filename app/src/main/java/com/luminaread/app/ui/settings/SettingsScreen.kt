@@ -2986,17 +2986,23 @@ private fun LazyListScope.settingsAccordionGroup(
             animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.78f, stiffnessBase = 440f),
             label = "grp_chevron_$groupKey"
         )
+        val badgeColorSpec = tween<Color>(
+            durationMillis = LuminaMotion.durationMs(160, config).coerceAtLeast(1),
+            easing = LuminaMotion.StandardEasing
+        )
         val badgeBg by animateColorAsState(
             targetValue = if (expanded) {
                 palette.accent.copy(alpha = if (palette.isDark) 0.24f else 0.14f)
             } else {
                 palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.75f else 0.90f)
             },
-            animationSpec = tween(
-                durationMillis = LuminaMotion.durationMs(160, config).coerceAtLeast(1),
-                easing = LuminaMotion.StandardEasing
-            ),
+            animationSpec = badgeColorSpec,
             label = "grp_badge_$groupKey"
+        )
+        val accentOrSecondary by animateColorAsState(
+            targetValue = if (expanded) palette.accent else palette.textSecondary,
+            animationSpec = badgeColorSpec,
+            label = "grp_tint_$groupKey"
         )
 
         Column(
@@ -3004,13 +3010,17 @@ private fun LazyListScope.settingsAccordionGroup(
                 .fillMaxWidth()
                 .padding(top = if (first) 2.dp else 6.dp)
         ) {
-            GlassSurface(tier = GlassTier.CARD, modifier = Modifier.fillMaxWidth()) {
+            GlassSurface(
+                tier = GlassTier.CARD,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .luminaPressable(pressedScale = 0.985f) {
+                        if (canInteract()) onToggle()
+                    }
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .luminaPressable(pressedScale = 0.985f) {
-                            if (canInteract()) onToggle()
-                        }
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -3025,7 +3035,7 @@ private fun LazyListScope.settingsAccordionGroup(
                         Icon(
                             imageVector = icon,
                             contentDescription = null,
-                            tint = if (expanded) palette.accent else palette.textSecondary,
+                            tint = accentOrSecondary,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -3056,12 +3066,12 @@ private fun LazyListScope.settingsAccordionGroup(
                     Text(
                         text = if (expanded) "收起" else "展开",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (expanded) palette.accent else palette.textSecondary
+                        color = accentOrSecondary
                     )
                     Icon(
                         imageVector = Icons.Outlined.KeyboardArrowDown,
                         contentDescription = if (expanded) "收起" else "展开",
-                        tint = if (expanded) palette.accent else palette.textSecondary,
+                        tint = accentOrSecondary,
                         modifier = Modifier
                             .size(20.dp)
                             .graphicsLayer { rotationZ = chevronRotationState.value }

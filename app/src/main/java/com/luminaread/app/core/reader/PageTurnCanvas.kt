@@ -217,6 +217,7 @@ fun PageTurnCanvas(
     ttsTapToJumpEnabled: Boolean = false,
     onTapCharOffsetForTts: ((Int) -> Unit)? = null,
     onInteraction: () -> Unit = {},
+    onCurrentPageBitmapChanged: ((Bitmap?, Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -263,6 +264,11 @@ fun PageTurnCanvas(
     val latestFocusGuide by rememberUpdatedState(focusGuideEnabled)
     val latestSelection by rememberUpdatedState(selection)
     val latestLayoutEngine by rememberUpdatedState(layoutEngine)
+    val latestOnBitmapChanged by rememberUpdatedState(onCurrentPageBitmapChanged)
+
+    LaunchedEffect(currBmp, bmpRenderVersion) {
+        latestOnBitmapChanged?.invoke(currBmp, bmpRenderVersion)
+    }
     val latestOnSelectionRangeChanged by rememberUpdatedState(onSelectionRangeChanged)
     val latestOnSelectionDraggingChanged by rememberUpdatedState(onSelectionDraggingChanged)
     val latestOnClearSelection by rememberUpdatedState(onClearSelection)

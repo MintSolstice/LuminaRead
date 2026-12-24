@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -338,12 +339,57 @@ fun BookshelfScreen(
 
     val startPadding = if (layout.isCompact) 14.dp else 94.dp
     val endPadding = if (layout.isCompact) 14.dp else 24.dp
+    val studyHeroBook = if (config.shelfStudyHeroEnabled) state.recentHeroBook else null
+    var studyTopMood by remember(studyHeroBook?.bookId, studyHeroBook?.coverPath, palette.isDark) {
+        mutableStateOf<MorandiCoverMood?>(null)
+    }
+    LaunchedEffect(studyHeroBook?.bookId, studyHeroBook?.coverPath, palette.isDark) {
+        studyTopMood = if (studyHeroBook != null) {
+            CoverPaletteExtractor.extractMood(
+                bookId = studyHeroBook.bookId,
+                title = studyHeroBook.title,
+                coverPathOrUrl = studyHeroBook.coverPath,
+                isDark = palette.isDark
+            )
+        } else null
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Transparent)
     ) {
+    // 沉浸大书房全幅顶部莫兰迪氛围漫射柔光（随当前在读书封自动流转，与顶栏/状态栏浑然一体）
+    if (config.shelfStudyHeroEnabled && studyHeroBook != null) {
+        val moodAccent = studyTopMood?.accent ?: palette.accent
+        val moodPrimary = studyTopMood?.primaryGlow ?: palette.surface
+        Spacer(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (layout.isCompact) 360.dp else 320.dp)
+                .align(Alignment.TopCenter)
+                .drawWithCache {
+                    val topWash = Brush.verticalGradient(
+                        0f to moodPrimary.copy(alpha = if (palette.isDark) 0.62f else 0.72f),
+                        0.55f to moodPrimary.copy(alpha = if (palette.isDark) 0.24f else 0.30f),
+                        1f to Color.Transparent
+                    )
+                    val cornerAura = Brush.radialGradient(
+                        colors = listOf(
+                            moodAccent.copy(alpha = if (palette.isDark) 0.28f else 0.20f),
+                            moodAccent.copy(alpha = if (palette.isDark) 0.10f else 0.06f),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.22f, size.height * 0.24f),
+                        radius = size.width * 0.85f
+                    )
+                    onDrawBehind {
+                        drawRect(topWash)
+                        drawRect(cornerAura)
+                    }
+                }
+        )
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -883,11 +929,26 @@ fun BookshelfScreen(
                     .padding(start = startPadding, end = endPadding)
             )
         } else if (viewMode == 1) {
-            val minCover = layout.shelfMinCoverDp(config.shelfDensity)
-            val gap = layout.shelfHorizontalGapDp(config.shelfDensity)
+            val isStudyMode = config.shelfStudyHeroEnabled
+            val baseMinCover = layout.shelfMinCoverDp(config.shelfDensity)
+            val minCover = if (isStudyMode) {
+                if (layout.isCompact) maxOf(baseMinCover, 108.dp) else maxOf(baseMinCover, 134.dp)
+            } else {
+                baseMinCover
+            }
+            val gap = if (isStudyMode) {
+                if (layout.isCompact) 16.dp else 22.dp
+            } else {
+                layout.shelfHorizontalGapDp(config.shelfDensity)
+            }
+            val studyColumns = if (isStudyMode && layout.isCompact) {
+                GridCells.Fixed(3)
+            } else {
+                GridCells.Adaptive(minSize = minCover)
+            }
             LazyVerticalGrid(
                 state = gridState,
-                columns = GridCells.Adaptive(minSize = minCover),
+                columns = studyColumns,
                 contentPadding = PaddingValues(
                     start = startPadding,
                     end = endPadding,
@@ -895,13 +956,13 @@ fun BookshelfScreen(
                     bottom = if (isOrganizing) 136.dp else 108.dp
                 ),
                 horizontalArrangement = Arrangement.spacedBy(gap),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
+                verticalArrangement = Arrangement.spacedBy(if (isStudyMode) 22.dp else 18.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
                 if (showHero) {
                     val hero = state.recentHeroBook!!
                     item(span = { GridItemSpan(maxLineSpan) }, contentType = "hero_bar") {
-                        if (config.shelfStudyHeroEnabled) {
+                        if (isStudyMode) {
                             val recentOthers = remember(state.allBooks, hero.bookId) {
                                 state.allBooks
                                     .filter { it.bookId != hero.bookId && it.lastReadAt > 0L }
@@ -911,6 +972,8 @@ fun BookshelfScreen(
                             ImmersiveStudyHeroCard(
                                 book = hero,
                                 recentOthers = recentOthers,
+                                totalBookCount = state.allBooks.size,
+                                mood = studyTopMood,
                                 isWide = !layout.isCompact,
                                 onContinue = { handleOpenBook(hero) },
                                 onOpenOther = { handleOpenBook(it) }
@@ -920,6 +983,44 @@ fun BookshelfScreen(
                                 book = hero,
                                 onContinue = { handleOpenBook(hero) }
                             )
+                        }
+                    }
+                    if (isStudyMode && displayedBooks.isNotEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }, contentType = "study_section_header") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(3.dp)
+                                            .height(14.dp)
+                                            .clip(CircleShape)
+                                            .background(studyTopMood?.accent ?: palette.accent)
+                                    )
+                                    Text(
+                                        text = "书架典藏",
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            fontFamily = FontFamily.Serif,
+                                            fontWeight = FontWeight.SemiBold,
+                                            letterSpacing = 0.8.sp
+                                        ),
+                                        color = palette.textPrimary
+                                    )
+                                }
+                                Text(
+                                    text = "共 ${displayedBooks.size} 卷",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textSecondary
+                                )
+                            }
                         }
                     }
                 }
@@ -1067,6 +1168,8 @@ fun BookshelfScreen(
                             ImmersiveStudyHeroCard(
                                 book = hero,
                                 recentOthers = recentOthers,
+                                totalBookCount = state.allBooks.size,
+                                mood = studyTopMood,
                                 isWide = !layout.isCompact,
                                 onContinue = { handleOpenBook(hero) },
                                 onOpenOther = { handleOpenBook(it) }
@@ -1706,110 +1809,80 @@ fun BookshelfScreen(
 private fun ImmersiveStudyHeroCard(
     book: BookEntity,
     recentOthers: List<BookEntity>,
+    totalBookCount: Int,
+    mood: MorandiCoverMood?,
     isWide: Boolean,
     onContinue: () -> Unit,
     onOpenOther: (BookEntity) -> Unit
 ) {
     val palette = LocalReaderPalette.current
     val pct = (book.overallProgress * 100f).coerceIn(0f, 100f)
-    val onAccent = ReaderThemes.contrastTextOn(palette.accent)
-
-    var mood by remember(book.bookId, book.coverPath, palette.isDark) {
-        mutableStateOf<MorandiCoverMood?>(null)
-    }
-    LaunchedEffect(book.bookId, book.coverPath, palette.isDark) {
-        mood = CoverPaletteExtractor.extractMood(
-            bookId = book.bookId,
-            title = book.title,
-            coverPathOrUrl = book.coverPath,
-            isDark = palette.isDark
-        )
-    }
-
+    val moodAccent = mood?.accent ?: palette.accent
+    val onMoodAccent = ReaderThemes.contrastTextOn(moodAccent)
     val glow1 = mood?.primaryGlow ?: palette.surface
     val glow2 = mood?.secondaryGlow ?: palette.background
-    val moodAccent = mood?.accent ?: palette.accent
-    val cardShape = RoundedCornerShape(22.dp)
-    val borderCol = if (palette.isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.72f)
+    val cardShape = RoundedCornerShape(26.dp)
+    val borderCol = if (palette.isDark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.80f)
+    val readDurationLabel = remember(book.totalReadSeconds) {
+        val mins = (book.totalReadSeconds / 60L).toInt()
+        when {
+            mins >= 60 -> "已伴读 ${mins / 60}h ${mins % 60}m"
+            mins >= 1 -> "已伴读 ${mins} 分钟"
+            else -> "案头新启"
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .staggeredEntrance(0)
             .shadow(
-                elevation = if (palette.isDark) 10.dp else 8.dp,
+                elevation = if (palette.isDark) 14.dp else 10.dp,
                 shape = cardShape,
-                ambientColor = moodAccent.copy(alpha = 0.16f),
-                spotColor = moodAccent.copy(alpha = 0.18f)
+                ambientColor = moodAccent.copy(alpha = 0.22f),
+                spotColor = moodAccent.copy(alpha = 0.24f)
             )
             .clip(cardShape)
             .drawWithCache {
                 val baseGrad = Brush.linearGradient(
                     colors = listOf(
-                        glow1.copy(alpha = if (palette.isDark) 0.92f else 0.94f),
-                        glow2.copy(alpha = if (palette.isDark) 0.96f else 0.96f)
+                        glow1.copy(alpha = if (palette.isDark) 0.84f else 0.88f),
+                        glow2.copy(alpha = if (palette.isDark) 0.90f else 0.92f)
                     ),
                     start = Offset.Zero,
                     end = Offset(size.width, size.height)
                 )
                 val radialAura = Brush.radialGradient(
                     colors = listOf(
-                        moodAccent.copy(alpha = if (palette.isDark) 0.24f else 0.18f),
+                        moodAccent.copy(alpha = if (palette.isDark) 0.28f else 0.20f),
                         Color.Transparent
                     ),
-                    center = Offset(size.width * 0.18f, size.height * 0.25f),
-                    radius = size.width * 0.72f
+                    center = Offset(size.width * 0.16f, size.height * 0.22f),
+                    radius = size.width * 0.78f
+                )
+                val topSheen = Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = if (palette.isDark) 0.10f else 0.42f),
+                    0.35f to Color.Transparent
                 )
                 onDrawBehind {
                     drawRect(baseGrad)
                     drawRect(radialAura)
+                    drawRect(topSheen)
                 }
             }
-            .border(0.8.dp, borderCol, cardShape)
-            .luminaPressable(onClick = onContinue)
-            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .border(0.85.dp, borderCol, cardShape)
+            .luminaPressable(pressedScale = 0.988f, onClick = onContinue)
+            .padding(horizontal = 18.dp, vertical = 16.dp)
     ) {
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(15.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 立体实体纸边书封（右侧 4dp 分层纸页厚度 + 柔润阴影）
-            Box(modifier = Modifier.width(if (isWide) 82.dp else 72.dp)) {
-                // 纸页厚度叠边
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .width(6.dp)
-                        .height(if (isWide) 106.dp else 94.dp)
-                        .clip(RoundedCornerShape(topEnd = 6.dp, bottomEnd = 6.dp))
-                        .background(
-                            if (palette.isDark) Color(0xFFCBC4B8).copy(alpha = 0.42f)
-                            else Color(0xFFF3EFE6)
-                        )
-                        .border(
-                            0.5.dp,
-                            palette.divider.copy(alpha = 0.7f),
-                            RoundedCornerShape(topEnd = 6.dp, bottomEnd = 6.dp)
-                        )
-                )
-                BookCoverView(
-                    title = book.title,
-                    author = book.author,
-                    coverPathOrUrl = book.coverPath,
-                    referer = book.sourceUrl?.trimEnd('/')?.plus("/"),
-                    modifier = Modifier
-                        .padding(end = 3.5.dp)
-                        .fillMaxWidth(),
-                    cornerRadius = 8.dp,
-                    elevation = 6.dp
-                )
-            }
-
-            // 中间杂志排版信息区
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+            // 顶部书房栏眉：私人书房 · 正在研读 + 累计伴读时长
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1817,135 +1890,214 @@ private fun ImmersiveStudyHeroCard(
                 ) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(moodAccent.copy(alpha = if (palette.isDark) 0.24f else 0.14f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(moodAccent)
+                    )
+                    Text(
+                        text = "私人书房 · 正在研读",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Serif,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.8.sp
+                        ),
+                        color = moodAccent
+                    )
+                }
+                Text(
+                    text = "$readDurationLabel · $totalBookCount 册",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary
+                )
+            }
+
+            // 中部核心精装立体书台
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                // 更大气的精装立体实体纸边书封（书页厚度 + 书脊立体阴影）
+                Box(modifier = Modifier.width(if (isWide) 104.dp else 90.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .width(8.dp)
+                            .height(if (isWide) 136.dp else 118.dp)
+                            .clip(RoundedCornerShape(topEnd = 7.dp, bottomEnd = 7.dp))
+                            .background(
+                                if (palette.isDark) Color(0xFFD0C9BC).copy(alpha = 0.45f)
+                                else Color(0xFFF6F2E9)
+                            )
+                            .border(
+                                0.5.dp,
+                                palette.divider.copy(alpha = 0.72f),
+                                RoundedCornerShape(topEnd = 7.dp, bottomEnd = 7.dp)
+                            )
+                    )
+                    BookCoverView(
+                        title = book.title,
+                        author = book.author,
+                        coverPathOrUrl = book.coverPath,
+                        referer = book.sourceUrl?.trimEnd('/')?.plus("/"),
+                        modifier = Modifier
+                            .padding(end = 4.5.dp)
+                            .fillMaxWidth(),
+                        cornerRadius = 9.dp,
+                        elevation = 8.dp
+                    )
+                }
+
+                // 杂志排版信息区
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = book.title,
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontFamily = FontFamily.Serif,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = if (isWide) 21.sp else 18.sp,
+                            lineHeight = if (isWide) 27.sp else 24.sp
+                        ),
+                        color = palette.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        if (book.author.isNotBlank()) {
+                            Text(
+                                text = book.author,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text("·", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                        }
                         Text(
-                            text = "正在阅读",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                            text = if (book.chapterCount > 0) {
+                                "第 ${book.currentChapterIndex + 1} / ${book.chapterCount} 章"
+                            } else {
+                                String.format(Locale.US, "已读 %.1f%%", pct)
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        LinearProgressIndicator(
+                            progress = { book.overallProgress.coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                            color = moodAccent,
+                            trackColor = palette.divider.copy(alpha = 0.55f)
+                        )
+                        Text(
+                            text = String.format(Locale.US, "%.1f%%", pct),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = moodAccent
                         )
                     }
-                    Text(
-                        text = buildString {
-                            if (book.chapterCount > 0) {
-                                append("第 ").append(book.currentChapterIndex + 1).append(" / ").append(book.chapterCount).append(" 章")
-                            } else {
-                                append(String.format(Locale.US, "已读 %.1f%%", pct))
-                            }
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
 
-                Text(
-                    text = book.title,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontFamily = FontFamily.Serif,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = if (isWide) 19.sp else 17.sp
-                    ),
-                    color = palette.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                    Spacer(modifier = Modifier.height(2.dp))
 
-                if (book.author.isNotBlank()) {
-                    Text(
-                        text = book.author,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(2.dp))
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    LinearProgressIndicator(
-                        progress = { book.overallProgress.coerceIn(0f, 1f) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp)),
-                        color = moodAccent,
-                        trackColor = palette.divider.copy(alpha = 0.55f)
-                    )
-                    Text(
-                        text = String.format(Locale.US, "%.1f%%", pct),
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                        color = palette.textSecondary
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(3.dp))
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(palette.accent)
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                            .clip(CircleShape)
+                            .background(moodAccent)
+                            .border(0.6.dp, Color.White.copy(alpha = 0.30f), CircleShape)
+                            .padding(horizontal = 16.dp, vertical = 7.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(Icons.Rounded.PlayArrow, null, tint = onAccent, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Rounded.PlayArrow, null, tint = onMoodAccent, modifier = Modifier.size(16.dp))
                             Text(
-                                text = "继续阅读",
+                                text = "续读此卷",
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = onAccent
+                                color = onMoodAccent
                             )
                         }
                     }
-                    if (book.totalReadSeconds >= 60L) {
-                        val mins = (book.totalReadSeconds / 60L).toInt()
-                        val readStr = if (mins >= 60) "已伴读 ${mins / 60}h${mins % 60}m" else "已伴读 ${mins} 分钟"
+                }
+
+                // 宽屏平板右侧：最近翻阅微缩书架
+                if (isWide && recentOthers.isNotEmpty()) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalAlignment = Alignment.End
+                    ) {
                         Text(
-                            text = readStr,
+                            text = "案头近期",
                             style = MaterialTheme.typography.labelSmall,
-                            color = palette.textSecondary,
-                            maxLines = 1
+                            color = palette.textSecondary
                         )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            recentOthers.forEach { other ->
+                                BookCoverView(
+                                    title = other.title,
+                                    author = other.author,
+                                    coverPathOrUrl = other.coverPath,
+                                    referer = other.sourceUrl?.trimEnd('/')?.plus("/"),
+                                    modifier = Modifier
+                                        .width(50.dp)
+                                        .luminaPressable { onOpenOther(other) },
+                                    cornerRadius = 6.dp,
+                                    elevation = 4.dp
+                                )
+                            }
+                        }
                     }
                 }
             }
 
-            // 宽屏平板右侧：优雅展示最近翻阅的 2–3 本微缩书封快捷切换
-            if (isWide && recentOthers.isNotEmpty()) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    horizontalAlignment = Alignment.End
+            // 手机端案头近期快捷切换胶囊条（和经典书架彻底拉开大书房交互层次）
+            if (!isWide && recentOthers.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "最近翻阅",
-                        style = MaterialTheme.typography.labelSmall,
+                        text = "案头",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                         color = palette.textSecondary
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        recentOthers.forEach { other ->
-                            BookCoverView(
-                                title = other.title,
-                                author = other.author,
-                                coverPathOrUrl = other.coverPath,
-                                referer = other.sourceUrl?.trimEnd('/')?.plus("/"),
-                                modifier = Modifier
-                                    .width(48.dp)
-                                    .luminaPressable { onOpenOther(other) },
-                                cornerRadius = 6.dp,
-                                elevation = 3.dp
+                    recentOthers.forEach { other ->
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(palette.surface.copy(alpha = if (palette.isDark) 0.45f else 0.68f))
+                                .border(0.6.dp, borderCol.copy(alpha = 0.65f), CircleShape)
+                                .luminaPressable(pressedScale = 0.94f) { onOpenOther(other) }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = other.title,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 100.dp)
                             )
                         }
                     }

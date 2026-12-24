@@ -73,9 +73,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -115,6 +122,49 @@ enum class GlassTier {
     SHEET,
     CARD,
     PILL
+}
+
+/**
+ * 零抖动阅读器静态页快照 AGSL Backdrop：
+ * - 直接复刻 PageTurnCanvas 已渲染好的当前页 Bitmap 到玻璃组件对应屏幕坐标，
+ * - 底层正文画布永远无需挂载/卸载 `Modifier.layerBackdrop`，彻底根治拉起/收起菜单时的 1px 亚像素抖动与 FBO 切换闪烁，
+ * - 同时 100% 保留真·AGSL 实时高斯模糊与镜面高光的液态玻璃质感！
+ */
+class PageSnapshotBackdrop(
+    private val bitmapProvider: () -> Bitmap?,
+    private val versionProvider: () -> Int,
+    private val originProvider: () -> Offset,
+    private val fallbackColorProvider: () -> Color,
+    private val warmthOverlayProvider: () -> Color = { Color.Transparent }
+) : Backdrop {
+    override val isCoordinatesDependent: Boolean = true
+
+    override fun DrawScope.drawBackdrop(
+        density: Density,
+        coordinates: LayoutCoordinates?,
+        layerBlock: (androidx.compose.ui.graphics.GraphicsLayerScope.() -> Unit)?
+    ) {
+        // 读取版本号建立 Snapshot 观察关系，保证切换主题/纸纹/翻页时玻璃底板同帧刷新
+        @Suppress("UNUSED_VARIABLE")
+        val ver = versionProvider()
+        drawRect(fallbackColorProvider())
+        val bmp = bitmapProvider()
+        if (bmp != null && !bmp.isRecycled && coordinates != null && coordinates.isAttached) {
+            val myPos = coordinates.positionInWindow()
+            val origin = originProvider()
+            withTransform({
+                translate(left = origin.x - myPos.x, top = origin.y - myPos.y)
+            }) {
+                drawIntoCanvas { canvas ->
+                    canvas.nativeCanvas.drawBitmap(bmp, 0f, 0f, null)
+                }
+            }
+        }
+        val warmth = warmthOverlayProvider()
+        if (warmth.alpha > 0.001f) {
+            drawRect(warmth)
+        }
+    }
 }
 
 val LocalLuminaBackdrop = staticCompositionLocalOf<Backdrop?> { null }
@@ -345,6 +395,22 @@ fun GlassSurface(
         (tier == GlassTier.CHROME || tier == GlassTier.SHEET) &&
         hazeState != null
 
+    // 安全可读性兜底：当既无 AGSL 真模糊也无 Haze 模糊时，不能使用给真模糊准备的低 alpha（0.20~0.40）裸奔，
+    // 否则会像透明空心框一样与底层文字叠字；自动抬升为温润高可读柔雾底色，保留质感同时 0 叠字。
+    val effectiveNoBlurAlpha = when (tier) {
+        GlassTier.CHROME -> maxOf(computedAlpha, if (palette.isDark) 0.90f else 0.92f)
+        GlassTier.SHEET -> maxOf(computedAlpha, if (palette.isDark) 0.92f else 0.94f)
+        GlassTier.PILL -> maxOf(computedAlpha, if (palette.isDark) 0.86f else 0.90f)
+        GlassTier.CARD -> maxOf(computedAlpha, if (palette.isDark) 0.72f else 0.80f)
+    }.coerceIn(0.16f, 1f)
+
+    val resolvedFallbackSurfaceColor = when {
+        hasExplicitTranslucentTint -> tintOverride
+        isSolidTint -> tintOverride
+        useHazeFallback -> surfaceColor
+        else -> baseFillColor.copy(alpha = effectiveNoBlurAlpha)
+    }
+
     val outerBorder = borderColorOverride ?: remember(config.glassMode, palette.isDark, palette.divider, tier) {
         when {
             config.glassMode == GlassMode.PURE_PAPER -> palette.divider
@@ -456,7 +522,7 @@ fun GlassSurface(
             blurredEdgeTreatment = BlurredEdgeTreatment(effectiveShape)
         }
     } else {
-        Modifier.background(surfaceColor, effectiveShape)
+        Modifier.background(resolvedFallbackSurfaceColor, effectiveShape)
     }
 
     val fallbackSheenBrush = remember(palette.isDark) {
@@ -589,22 +655,46 @@ fun <T> GlassSegmentedControl(
                 )
             }
 
+            val isPureDarkAccent = !palette.isDark &&
+                (palette.accent.red * 0.299f + palette.accent.green * 0.587f + palette.accent.blue * 0.114f) < 0.28f
+            val indicatorFill = when {
+                isPureDarkAccent -> Color.White.copy(alpha = 0.94f)
+                palette.isDark -> lerp(palette.surface, palette.accent, 0.34f).copy(alpha = 0.92f)
+                else -> palette.accent.copy(alpha = 0.92f)
+            }
+            val indicatorBorder = when {
+                isPureDarkAccent -> palette.divider.copy(alpha = 0.75f)
+                palette.isDark -> Color.White.copy(alpha = 0.22f)
+                else -> Color.White.copy(alpha = 0.36f)
+            }
+            val selectedTextColor = when {
+                isPureDarkAccent -> palette.textPrimary
+                palette.isDark -> Color.White
+                else -> ReaderThemes.contrastTextOn(palette.accent)
+            }
+
             Box(
                 modifier = Modifier
                     .offset { IntOffset(offsetXState.value.roundToPx(), 0) }
                     .width(segmentWidth)
                     .fillMaxHeight()
+                    .shadow(
+                        elevation = if (isPureDarkAccent) 3.dp else 1.5.dp,
+                        shape = innerShape,
+                        ambientColor = Color.Black.copy(alpha = 0.12f),
+                        spotColor = Color.Black.copy(alpha = 0.14f)
+                    )
                     .clip(innerShape)
-                    .background(palette.accent)
+                    .background(indicatorFill)
                     .background(specularBrush)
-                    .border(0.6.dp, Color.White.copy(alpha = 0.34f), innerShape)
+                    .border(0.6.dp, indicatorBorder, innerShape)
             )
 
             Row(modifier = Modifier.fillMaxSize()) {
                 options.forEach { (value, label) ->
                     val isSelected = value == selected
                     val textColor by animateColorAsState(
-                        targetValue = if (isSelected) ReaderThemes.contrastTextOn(palette.accent) else palette.textSecondary,
+                        targetValue = if (isSelected) selectedTextColor else palette.textSecondary,
                         animationSpec = tween(LuminaMotion.durationMs(140, config), easing = LuminaMotion.StandardEasing),
                         label = "seg_text_color"
                     )

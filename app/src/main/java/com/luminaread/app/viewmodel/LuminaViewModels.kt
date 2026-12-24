@@ -1554,15 +1554,15 @@ class ReaderViewModel(
         )
         withContext(Dispatchers.IO) {
             metaFile.writeText(json.encodeToString(updatedMetas), Charsets.UTF_8)
-            val blocks = textToBlocks(article.plainText)
+            val (blocks, syncedPlain) = textToBlocksWithHeading(article.plainText, article.title)
             chapterCacheDao.upsert(
                 ChapterCacheEntity(
                     bookId = entity.bookId,
                     chapterIndex = newIdx,
                     title = article.title,
                     blocksJson = json.encodeToString(blocks),
-                    plainText = article.plainText,
-                    charCount = article.plainText.length
+                    plainText = syncedPlain,
+                    charCount = syncedPlain.length
                 )
             )
             bookDao.updateOnlineUpdateInfo(
@@ -1615,51 +1615,66 @@ class ReaderViewModel(
                         ).getOrNull()
                         if (healedRes != null && healedRes.content.isNotBlank()) {
                             healedFromName = healedRes.healedFromSourceName
-                            val blocks = textToBlocks(healedRes.content)
+                            val (blocks, syncedPlain) = textToBlocksWithHeading(healedRes.content, onlineCh.title)
                             ChapterContent(
                                 chapterIndex = chapterIndex,
                                 title = onlineCh.title,
                                 blocks = blocks,
-                                plainText = healedRes.content,
-                                charCount = healedRes.content.length
+                                plainText = syncedPlain,
+                                charCount = syncedPlain.length
                             )
                         } else if (cached != null && cached.plainText.isNotBlank()) {
-                            val blocks = runCatching {
+                            val decodedBlocks = runCatching {
                                 json.decodeFromString<List<ChapterBlock>>(cached.blocksJson)
-                            }.getOrElse { textToBlocks(cached.plainText) }
+                            }.getOrNull()
+                            val (blocks, syncedPlain) = if (decodedBlocks != null && decodedBlocks.firstOrNull() is ChapterBlock.Heading) {
+                                decodedBlocks to cached.plainText
+                            } else {
+                                textToBlocksWithHeading(cached.plainText, cached.title)
+                            }
                             ChapterContent(
                                 chapterIndex = chapterIndex,
                                 title = cached.title,
                                 blocks = blocks,
-                                plainText = cached.plainText,
-                                charCount = cached.charCount
+                                plainText = syncedPlain,
+                                charCount = syncedPlain.length
                             )
                         } else null
                     } else if (cached != null && cached.plainText.isNotBlank()) {
-                        val blocks = runCatching {
+                        val decodedBlocks = runCatching {
                             json.decodeFromString<List<ChapterBlock>>(cached.blocksJson)
-                        }.getOrElse { textToBlocks(cached.plainText) }
+                        }.getOrNull()
+                        val (blocks, syncedPlain) = if (decodedBlocks != null && decodedBlocks.firstOrNull() is ChapterBlock.Heading) {
+                            decodedBlocks to cached.plainText
+                        } else {
+                            textToBlocksWithHeading(cached.plainText, cached.title)
+                        }
                         ChapterContent(
                             chapterIndex = chapterIndex,
                             title = cached.title,
                             blocks = blocks,
-                            plainText = cached.plainText,
-                            charCount = cached.charCount
+                            plainText = syncedPlain,
+                            charCount = syncedPlain.length
                         )
                     } else null
                 }
                 BookOriginType.WEB_ARTICLE.name -> {
                     val cached = chapterCacheDao.getChapter(bookId, chapterIndex)
                     if (cached != null && cached.plainText.isNotBlank()) {
-                        val blocks = runCatching {
+                        val decodedBlocks = runCatching {
                             json.decodeFromString<List<ChapterBlock>>(cached.blocksJson)
-                        }.getOrElse { textToBlocks(cached.plainText) }
+                        }.getOrNull()
+                        val (blocks, syncedPlain) = if (decodedBlocks != null && decodedBlocks.firstOrNull() is ChapterBlock.Heading) {
+                            decodedBlocks to cached.plainText
+                        } else {
+                            textToBlocksWithHeading(cached.plainText, cached.title)
+                        }
                         ChapterContent(
                             chapterIndex = chapterIndex,
                             title = cached.title,
                             blocks = blocks,
-                            plainText = cached.plainText,
-                            charCount = cached.charCount
+                            plainText = syncedPlain,
+                            charCount = syncedPlain.length
                         )
                     } else {
                         val metaFile = File(entity.rootDir, "web_chapters.json")
@@ -1667,23 +1682,23 @@ class ReaderViewModel(
                             json.decodeFromString<List<WebArticleChapterMeta>>(metaFile.readText(Charsets.UTF_8))
                         }.getOrDefault(emptyList()).firstOrNull { it.index == chapterIndex } ?: return@withContext null
                         val article = services.onlineBookService.purifyWebArticle(meta.url).getOrNull() ?: return@withContext null
-                        val blocks = textToBlocks(article.plainText)
+                        val (blocks, syncedPlain) = textToBlocksWithHeading(article.plainText, meta.title)
                         chapterCacheDao.upsert(
                             ChapterCacheEntity(
                                 bookId = bookId,
                                 chapterIndex = chapterIndex,
                                 title = meta.title,
                                 blocksJson = json.encodeToString(blocks),
-                                plainText = article.plainText,
-                                charCount = article.plainText.length
+                                plainText = syncedPlain,
+                                charCount = syncedPlain.length
                             )
                         )
                         ChapterContent(
                             chapterIndex = chapterIndex,
                             title = meta.title,
                             blocks = blocks,
-                            plainText = article.plainText,
-                            charCount = article.plainText.length
+                            plainText = syncedPlain,
+                            charCount = syncedPlain.length
                         )
                     }
                 }
@@ -1763,25 +1778,50 @@ class ReaderViewModel(
             preset = cfg.textLayoutPreset,
             isOnline = isOnline
         )
-        val formattedBlocks = textToBlocks(res.text)
+        val (formattedBlocks, syncedPlain) = textToBlocksWithHeading(res.text, res.title)
         return raw.copy(
             title = res.title,
             blocks = formattedBlocks,
-            plainText = res.text,
-            charCount = res.text.length
+            plainText = syncedPlain,
+            charCount = syncedPlain.length
         )
     }
 
-    private fun textToBlocks(text: String): List<ChapterBlock> {
-        return text.lines()
+    /**
+     * 将纯文本转为排版块并在首块稳定注入 `ChapterBlock.Heading(level = 1)`，
+     * 使在线书、网页文章与净化后的 TXT/EPUB 均可 100% 展现「3 档章节开头主标题风格」；
+     * 同时自动去除正文首行与章名完全重复的冗余标题行，并同步生成对齐的 plainText。
+     */
+    private fun textToBlocksWithHeading(text: String, chapterTitle: String): Pair<List<ChapterBlock>, String> {
+        val cleanTitle = chapterTitle.trim()
+        val lines = text.lines()
             .map { it.trim().trim('\u3000') }
             .filter { it.isNotEmpty() }
-            .mapIndexed { idx, line ->
+            .toMutableList()
+        if (cleanTitle.isNotEmpty() && lines.isNotEmpty()) {
+            val normTitle = cleanTitle.replace(Regex("[\\s\\u3000:：\\-—·•\"“”'‘’《》【】()（）]"), "")
+            val normFirst = lines[0].replace(Regex("[\\s\\u3000:：\\-—·•\"“”'‘’《》【】()（）]"), "")
+            if (normTitle.isNotEmpty() && (normFirst == normTitle || (normFirst.length <= normTitle.length + 4 && normFirst.contains(normTitle)))) {
+                lines.removeAt(0)
+            }
+        }
+        val blocks = ArrayList<ChapterBlock>(lines.size + 1)
+        val plain = StringBuilder()
+        if (cleanTitle.isNotEmpty()) {
+            blocks.add(ChapterBlock.Heading(level = 1, text = cleanTitle))
+            plain.append(cleanTitle)
+        }
+        lines.forEachIndexed { idx, line ->
+            blocks.add(
                 ChapterBlock.Paragraph(
                     text = line,
                     isFirstInSection = idx == 0
                 )
-            }
+            )
+            if (plain.isNotEmpty()) plain.append('\n')
+            plain.append(line)
+        }
+        return blocks to plain.toString()
     }
 
     private fun scheduleRelayout(targetCharOffset: Int, debounceMs: Long) {

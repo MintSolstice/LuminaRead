@@ -303,19 +303,15 @@ fun TtsControlSheet(
                         tint = palette.textSecondary,
                         modifier = Modifier.size(16.dp)
                     )
-                    Slider(
+                    com.luminaread.app.ui.components.LuminaThinSlider(
                         value = mediaVolume.toFloat(),
                         onValueChange = { raw ->
-                            val next = raw.toInt().coerceIn(0, maxMediaVolume)
+                            val next = raw.roundToInt().coerceIn(0, maxMediaVolume)
                             mediaVolume = next
                             audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
                         },
                         valueRange = 0f..maxMediaVolume.toFloat(),
-                        colors = SliderDefaults.colors(
-                            thumbColor = palette.accent,
-                            activeTrackColor = palette.accent
-                        ),
-                        modifier = Modifier.weight(1f).height(26.dp)
+                        modifier = Modifier.weight(1f)
                     )
                     Text(
                         text = "${((mediaVolume * 100f) / maxMediaVolume).toInt()}%",
@@ -481,11 +477,11 @@ fun TtsControlSheet(
                                     color = palette.accent
                                 )
                             }
-                            Slider(
+                            com.luminaread.app.ui.components.LuminaThinSlider(
                                 value = pickedSentenceIdx.toFloat(),
-                                onValueChange = { pickedSentenceIdx = it.toInt().coerceIn(0, previewSentences.lastIndex) },
+                                onValueChange = { pickedSentenceIdx = it.roundToInt().coerceIn(0, previewSentences.lastIndex) },
                                 valueRange = 0f..previewSentences.lastIndex.coerceAtLeast(1).toFloat(),
-                                colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
+                                modifier = Modifier.fillMaxWidth()
                             )
                             val startIdx = (pickedSentenceIdx - 1).coerceAtLeast(0)
                             val endIdx = (pickedSentenceIdx + 2).coerceAtMost(previewSentences.lastIndex)

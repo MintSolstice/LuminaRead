@@ -259,3 +259,130 @@ fun SafeSettingsSlider(
         }
     }
 }
+
+/**
+ * 苹果级纤细液态玻璃风滑块（替代粗大黑竖线的原生 Material 3 Slider）：
+ * - 5dp 纤细圆角轨道（支持可选渐变色轨道如护眼暖光色带）+ 弹簧呼吸白芯圆拇指；
+ * - 支持轻触轨道直接定位与 120Hz 顺滑跟手拖拽，提供 `onValueChangeFinished` 回调便于延迟提交/隐藏预览泡。
+ */
+@Composable
+fun LuminaThinSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    enabled: Boolean = true,
+    accentColor: Color = LocalReaderPalette.current.accent,
+    trackGradient: List<Color>? = null,
+    onValueChangeFinished: (() -> Unit)? = null
+) {
+    val palette = LocalReaderPalette.current
+    val config = LocalLuminaConfig.current
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
+    val clampedValue = value.coerceIn(valueRange.start, valueRange.endInclusive)
+    val fraction = ((clampedValue - valueRange.start) / span).coerceIn(0f, 1f)
+
+    var isDragging by remember { mutableStateOf(false) }
+    var trackWidthPx by remember { mutableIntStateOf(1) }
+    val latestOnChange by rememberUpdatedState(onValueChange)
+    val latestOnFinished by rememberUpdatedState(onValueChangeFinished)
+    val latestRange by rememberUpdatedState(valueRange)
+
+    val thumbSize by animateDpAsState(
+        targetValue = if (isDragging) 20.dp else 15.dp,
+        animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.72f, stiffnessBase = 480f),
+        label = "thin_slider_thumb"
+    )
+    val haloRadius by animateDpAsState(
+        targetValue = if (isDragging) 13.dp else 0.dp,
+        animationSpec = LuminaMotion.spatialSpring(config, dampingFluid = 0.78f, stiffnessBase = 440f),
+        label = "thin_slider_halo"
+    )
+
+    Box(
+        modifier = modifier
+            .height(30.dp)
+            .onSizeChanged { trackWidthPx = it.width.coerceAtLeast(1) }
+            .pointerInput(enabled, valueRange) {
+                if (!enabled) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val r = latestRange
+                    val s = (r.endInclusive - r.start).coerceAtLeast(0.0001f)
+                    fun emitAtX(x: Float) {
+                        val f = (x / trackWidthPx.toFloat()).coerceIn(0f, 1f)
+                        latestOnChange((r.start + f * s).coerceIn(r.start, r.endInclusive))
+                    }
+                    isDragging = true
+                    down.consume()
+                    emitAtX(down.position.x)
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            break
+                        }
+                        change.consume()
+                        emitAtX(change.position.x)
+                    }
+                    isDragging = false
+                    latestOnFinished?.invoke()
+                }
+            },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        if (trackGradient != null && trackGradient.size >= 2) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(CircleShape)
+                    .background(androidx.compose.ui.graphics.Brush.horizontalGradient(trackGradient))
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.5.dp)
+                    .clip(CircleShape)
+                    .background(palette.divider.copy(alpha = if (palette.isDark) 0.55f else 0.72f))
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(fraction)
+                    .height(4.5.dp)
+                    .clip(CircleShape)
+                    .background(accentColor.copy(alpha = if (enabled) 0.92f else 0.45f))
+            )
+        }
+
+        Canvas(modifier = Modifier.fillMaxWidth().height(28.dp)) {
+            val rPx = thumbSize.toPx() / 2f
+            val cx = (size.width * fraction).coerceIn(rPx, (size.width - rPx).coerceAtLeast(rPx))
+            val cy = size.height / 2f
+            if (haloRadius.toPx() > 0.5f) {
+                drawCircle(
+                    color = accentColor.copy(alpha = 0.22f),
+                    radius = haloRadius.toPx(),
+                    center = Offset(cx, cy)
+                )
+            }
+            // 柔和外投影圈
+            drawCircle(
+                color = Color.Black.copy(alpha = if (palette.isDark) 0.32f else 0.14f),
+                radius = rPx + 1.dp.toPx(),
+                center = Offset(cx, cy + 0.8.dp.toPx())
+            )
+            drawCircle(
+                color = accentColor.copy(alpha = if (enabled) 1f else 0.5f),
+                radius = rPx,
+                center = Offset(cx, cy)
+            )
+            drawCircle(
+                color = Color.White.copy(alpha = 0.95f),
+                radius = (rPx - 2.dp.toPx()).coerceAtLeast(2f),
+                center = Offset(cx, cy)
+            )
+        }
+    }
+}

@@ -5,12 +5,26 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.IntOffset
+import kotlinx.coroutines.launch
 import com.luminaread.app.ui.glass.LuminaAnimatedExpand
 import com.luminaread.app.ui.glass.LuminaMotion
 import androidx.compose.foundation.background
@@ -142,10 +156,15 @@ fun ReaderSettingsPanel(
     val topBarInset = if (layout.isExpanded) {
         maxOf(
             WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
-            WindowInsets.displayCutout.asPaddingValues().calculateTopPadding(),
-            WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
+            WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
         )
     } else 0.dp
+    val bottomInset = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
+    val scope = rememberCoroutineScope()
+    val sheetDragY = remember { Animatable(0f) }
+    LaunchedEffect(visible) {
+        if (visible) sheetDragY.snapTo(0f)
+    }
 
     val content: @Composable () -> Unit = {
         ReaderSettingsBody(
@@ -154,6 +173,8 @@ fun ReaderSettingsPanel(
             settingsScope = settingsScope,
             hasBookOverride = hasBookOverride,
             topBarInset = topBarInset,
+            bottomInset = if (layout.isCompact) bottomInset else 0.dp,
+            showDragHandle = layout.isCompact,
             onScopeChange = onScopeChange,
             onUpdateConfig = onUpdateConfig,
             onClearBookOverrides = onClearBookOverrides,
@@ -252,19 +273,75 @@ fun ReaderSettingsPanel(
         }
 
         else -> {
-            if (!visible) return
-            @Suppress("DEPRECATION")
-            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-            ModalBottomSheet(
-                onDismissRequest = onDismiss,
-                sheetState = sheetState,
-                containerColor = palette.surface
-            ) {
-                CompositionLocalProvider(
-                    LocalLuminaBackdrop provides null,
-                    LocalLuminaHazeState provides null
+            // 手机端统一升级为同窗口真·液态玻璃底部滑出抽屉（与上下控制栏、听书、声景面板 100% 家族一致）
+            Box(modifier = Modifier.fillMaxSize()) {
+                AnimatedVisibility(
+                    visible = visible,
+                    enter = fadeIn(
+                        if (quickMs <= 0) snap()
+                        else tween(quickMs, easing = LuminaMotion.StandardEasing)
+                    ),
+                    exit = fadeOut(
+                        if (quickMs <= 0) snap()
+                        else tween(quickMs, easing = LuminaMotion.StandardEasing)
+                    )
                 ) {
-                    Box(modifier = Modifier.fillMaxHeight(0.82f)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.22f))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = onDismiss
+                            )
+                    )
+                }
+                AnimatedVisibility(
+                    visible = visible,
+                    enter = slideInVertically(LuminaMotion.intOffsetSpring(config)) { it },
+                    exit = slideOutVertically(
+                        if (quickMs <= 0) snap()
+                        else tween(quickMs, easing = LuminaMotion.StandardEasing)
+                    ) { it },
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                ) {
+                    GlassSurface(
+                        tier = GlassTier.SHEET,
+                        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 560.dp)
+                            .fillMaxHeight(0.78f)
+                            .offset { IntOffset(0, sheetDragY.value.coerceAtLeast(0f).roundToInt()) }
+                            .pointerInput(Unit) {
+                                detectVerticalDragGestures(
+                                    onDragCancel = {
+                                        scope.launch {
+                                            sheetDragY.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 420f))
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        if (sheetDragY.value > 180f) {
+                                            onDismiss()
+                                        } else {
+                                            scope.launch {
+                                                sheetDragY.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 420f))
+                                            }
+                                        }
+                                    },
+                                    onVerticalDrag = { _, dragAmount ->
+                                        val next = (sheetDragY.value + dragAmount).coerceAtLeast(0f)
+                                        scope.launch { sheetDragY.snapTo(next) }
+                                    }
+                                )
+                            }
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {}
+                            )
+                    ) {
                         content()
                     }
                 }
@@ -281,6 +358,8 @@ private fun ReaderSettingsBody(
     settingsScope: SettingsScope,
     hasBookOverride: Boolean,
     topBarInset: androidx.compose.ui.unit.Dp,
+    bottomInset: androidx.compose.ui.unit.Dp = 0.dp,
+    showDragHandle: Boolean = false,
     onScopeChange: (SettingsScope) -> Unit,
     onUpdateConfig: ((ReaderConfig) -> ReaderConfig, (BookReaderOverrides) -> BookReaderOverrides) -> Unit,
     onClearBookOverrides: () -> Unit,
@@ -292,68 +371,107 @@ private fun ReaderSettingsBody(
     var selectedTab by remember { mutableIntStateOf(0) }
     val tabs = listOf("主题纸面", "字体排版", "阅读方式")
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        // 顶栏标题 + 关闭按钮
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(bottom = bottomInset)
+    ) {
+        if (showDragHandle) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .padding(top = 10.dp, bottom = 2.dp)
+                    .width(38.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(palette.textSecondary.copy(alpha = 0.28f))
+            )
+        }
+
+        // 顶栏标题 + 精致作用域轻量切换胶囊 + 关闭按钮（彻底告别两排大黑杠的压迫感）
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 18.dp, end = 8.dp, top = topBarInset + 12.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(start = 18.dp, end = 8.dp, top = if (showDragHandle) 6.dp else topBarInset + 12.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
                 text = "阅读美化与排版",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = palette.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            IconButton(onClick = onDismiss) {
-                Icon(Icons.Outlined.Close, contentDescription = "关闭", tint = palette.textSecondary)
+            // 轻量单行作用域切换胶囊（全局 / 仅本书）
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.55f else 0.72f))
+                    .border(0.6.dp, palette.divider.copy(alpha = 0.72f), CircleShape)
+                    .padding(2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf(SettingsScope.GLOBAL to "全局", SettingsScope.BOOK to "仅本书").forEach { (sc, label) ->
+                    val active = settingsScope == sc
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(
+                                if (active) {
+                                    if (palette.isDark) palette.accent.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.94f)
+                                } else Color.Transparent
+                            )
+                            .luminaPressable(pressedScale = 0.94f) { onScopeChange(sc) }
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                            ),
+                            color = if (active) palette.textPrimary else palette.textSecondary
+                        )
+                    }
+                }
+            }
+            IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Outlined.Close, contentDescription = "关闭", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
             }
         }
 
-        // 显眼作用域切换：全局默认 vs 仅本书（Q 弹液态滑动）
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-            GlassSegmentedControl(
-                options = listOf(
-                    SettingsScope.GLOBAL to "全局默认",
-                    SettingsScope.BOOK to "仅本书"
-                ),
-                selected = settingsScope,
-                onSelect = onScopeChange,
-                height = 38.dp
-            )
-            if (hasBookOverride) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+        if (hasBookOverride) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "当前书籍已启用独立覆盖配置",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.accent
+                )
+                TextButton(
+                    onClick = onClearBookOverrides,
+                    modifier = Modifier.height(26.dp)
                 ) {
-                    Text(
-                        text = "当前书籍已启用独立覆盖配置",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.accent
-                    )
-                    TextButton(
-                        onClick = onClearBookOverrides,
-                        modifier = Modifier.height(28.dp)
-                    ) {
-                        Icon(Icons.Outlined.RestartAlt, null, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(2.dp))
-                        Text("恢复全局", style = MaterialTheme.typography.labelSmall)
-                    }
+                    Icon(Icons.Outlined.RestartAlt, null, modifier = Modifier.size(13.dp))
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Text("恢复全局", style = MaterialTheme.typography.labelSmall)
                 }
             }
         }
 
-        // Tab 栏（Q 弹液态分段滑块）
+        // 唯一一排轻盈 3-Tab 液态玻璃分段条
         Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
             GlassSegmentedControl(
                 options = tabs.mapIndexed { idx, title -> idx to title },
                 selected = selectedTab,
                 onSelect = { selectedTab = it },
-                height = 38.dp
+                height = 36.dp
             )
         }
 
@@ -418,14 +536,14 @@ private fun ThemeTabContent(
         }
     }
 
-    SectionTitle("精选纸墨主题（12 套）")
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        ReaderThemes.Presets.chunked(2).forEach { pair ->
+    SectionTitle("精选纸墨主题（${ReaderThemes.Presets.size} 套）")
+    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        ReaderThemes.Presets.chunked(3).forEach { rowThemes ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(9.dp)
             ) {
-                pair.forEach { theme ->
+                rowThemes.forEach { theme ->
                     val selected = config.themeId == theme.id
                     Surface(
                         shape = RoundedCornerShape(14.dp),
@@ -433,12 +551,12 @@ private fun ThemeTabContent(
                         modifier = Modifier
                             .weight(1f)
                             .border(
-                                width = if (selected) 2.dp else 1.dp,
-                                color = if (selected) theme.accent else palette.divider,
+                                width = if (selected) 1.8.dp else 0.7.dp,
+                                color = if (selected) theme.accent else palette.divider.copy(alpha = 0.85f),
                                 shape = RoundedCornerShape(14.dp)
                             )
                             .clip(RoundedCornerShape(14.dp))
-                            .clickable {
+                            .luminaPressable(pressedScale = 0.96f) {
                                 showCustomEditor = false
                                 onUpdateConfig(
                                     {
@@ -477,43 +595,54 @@ private fun ThemeTabContent(
                                 )
                             }
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clip(CircleShape)
-                                    .background(theme.accent),
-                                contentAlignment = Alignment.Center
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                if (selected) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Check,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(14.dp)
+                                Text(
+                                    text = "文",
+                                    color = theme.textPrimary,
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontFamily = FontFamily.Serif,
+                                        fontWeight = FontWeight.SemiBold
                                     )
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clip(CircleShape)
+                                        .background(theme.accent),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (selected) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Check,
+                                            contentDescription = null,
+                                            tint = ReaderThemes.contrastTextOn(theme.accent),
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                    }
                                 }
                             }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column {
-                                Text(
-                                    text = theme.name,
-                                    color = theme.textPrimary,
-                                    style = MaterialTheme.typography.labelLarge
-                                )
-                                Text(
-                                    text = theme.description,
-                                    color = theme.textSecondary,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            Text(
+                                text = theme.name,
+                                color = theme.textPrimary,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
+                }
+                repeat((3 - rowThemes.size).coerceAtLeast(0)) {
+                    Spacer(modifier = Modifier.weight(1f))
                 }
             }
         }
