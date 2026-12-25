@@ -20,13 +20,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -40,71 +37,34 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.AutoStories
-import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.FileOpen
-import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Link
-import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Speed
-import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -112,28 +72,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.luminaread.app.core.model.BookSourceSummary
 import com.luminaread.app.core.model.OnlineBookDetail
-import com.luminaread.app.core.model.OnlineBookItem
-import com.luminaread.app.core.model.SourceDiagStatus
-import com.luminaread.app.core.model.SourceDiagnosticReport
-import com.luminaread.app.core.source.ExploreCategory
-import com.luminaread.app.core.source.MainstreamRankBook
-import com.luminaread.app.core.source.SniffedSourceLink
-import com.luminaread.app.core.source.StandardExploreChannel
-import com.luminaread.app.core.source.StandardPrimaryGroup
-import com.luminaread.app.data.prefs.GlassMode
 import com.luminaread.app.ui.adaptive.LocalWindowLayoutState
-import com.luminaread.app.ui.components.BookCoverView
-import com.luminaread.app.ui.glass.AccentGlazeTokens
+import com.luminaread.app.ui.components.LuminaPrimaryButton
+import com.luminaread.app.ui.components.LuminaProgressBar
+import com.luminaread.app.ui.components.LuminaSubCard
+import com.luminaread.app.ui.components.LuminaTextField
 import com.luminaread.app.ui.glass.GlassSegmentedControl
-import com.luminaread.app.ui.glass.GlassSlidingPillRow
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
 import com.luminaread.app.ui.glass.LuminaAlertDialog
@@ -144,11 +94,11 @@ import com.luminaread.app.ui.glass.LocalIsActiveTab
 import com.luminaread.app.ui.glass.LocalLuminaConfig
 import com.luminaread.app.ui.glass.LuminaMotion
 import com.luminaread.app.ui.glass.glassCornerRadius
+import com.luminaread.app.ui.glass.luminaCapsuleShape
 import com.luminaread.app.ui.glass.luminaPressable
+import com.luminaread.app.ui.glass.luminaShape
 import com.luminaread.app.ui.theme.LocalReaderPalette
-import com.luminaread.app.ui.theme.ReaderThemes
-import com.luminaread.app.viewmodel.DownloadTaskState
-import com.luminaread.app.viewmodel.EXPLORE_ALL_KEY
+import com.luminaread.app.ui.theme.rememberSemanticColors
 import com.luminaread.app.viewmodel.SourceViewModel
 import kotlinx.coroutines.launch
 
@@ -216,13 +166,13 @@ fun BookSourceScreen(
 
     val startPadding = if (layout.isCompact) 16.dp else 94.dp
     val endPadding = if (layout.isCompact) 16.dp else 24.dp
-    val novelCount = remember(state.sources) { state.sources.count { it.bookSourceType == 0 } }
-    val comicCount = remember(state.sources) { state.sources.count { it.bookSourceType == 2 } }
+    val semanticColors = rememberSemanticColors(palette)
     val scopedSources = remember(state.sources, state.sourceMediaType) {
         state.sources.filter { it.bookSourceType == state.sourceMediaType }
     }
     val enabledCount = remember(scopedSources) { scopedSources.count { it.enabled } }
     val isComicMode = state.sourceMediaType == 2
+    val capsuleShape = remember { luminaCapsuleShape() }
 
     Box(
         modifier = modifier
@@ -235,54 +185,44 @@ fun BookSourceScreen(
                     .weight(1f)
                     .fillMaxHeight()
             ) {
-                // 极简单行顶栏（瘦身：小说/漫画切换 + 管理入口 + 导入，释放 ~120dp 列表视野）
+                // 第 1 层（Apple Books 规范大标题主栏）：大标题「书源」+ 轻巧小说/漫画切换 + 清爽管理与导入
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = startPadding, end = endPadding, top = 10.dp, bottom = 6.dp),
+                        .padding(start = startPadding, end = endPadding, top = 14.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (selectedTab == 0) {
+                        Text(
+                            text = "书源",
+                            style = MaterialTheme.typography.headlineMedium.copy(
+                                fontFamily = FontFamily.Serif,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.3).sp
+                            ),
+                            color = palette.textPrimary
+                        )
                         GlassSegmentedControl(
                             options = listOf(
                                 0 to "小说",
                                 2 to "漫画"
                             ),
                             selected = state.sourceMediaType,
-                            height = 34.dp,
+                            height = 30.dp,
                             onSelect = {
                                 setMallScrolledDown(false)
                                 viewModel.setSourceMediaType(it)
                             },
-                            modifier = Modifier.width(126.dp)
+                            modifier = Modifier.width(104.dp)
                         )
                         Spacer(modifier = Modifier.weight(1f))
-                        val managePillShape = remember(config.cornerRadiusStyle) {
-                            RoundedCornerShape(glassCornerRadius(GlassTier.PILL, config.cornerRadiusStyle))
-                        }
-                        val isPlainPill = config.eInkFastMode || config.glassMode == GlassMode.PURE_PAPER
-                        val manageSheen = remember(palette.isDark, isPlainPill) {
-                            if (isPlainPill) null
-                            else Brush.verticalGradient(
-                                0f to Color.White.copy(alpha = if (palette.isDark) 0.14f else 0.44f),
-                                0.55f to Color.Transparent
-                            )
-                        }
                         Row(
                             modifier = Modifier
-                                .clip(managePillShape)
+                                .clip(capsuleShape)
                                 .background(
-                                    palette.surface.copy(
-                                        alpha = if (isPlainPill) 1f else if (palette.isDark) 0.55f else 0.78f
-                                    ),
-                                    managePillShape
-                                )
-                                .then(if (manageSheen != null) Modifier.background(manageSheen, managePillShape) else Modifier)
-                                .border(
-                                    0.75.dp,
-                                    if (isPlainPill) palette.divider else Color.White.copy(alpha = if (palette.isDark) 0.22f else 0.68f),
-                                    managePillShape
+                                    palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.44f else 0.62f),
+                                    capsuleShape
                                 )
                                 .luminaPressable(pressedScale = 0.96f) { setSelectedTab(2) }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -292,12 +232,15 @@ fun BookSourceScreen(
                             Icon(
                                 imageVector = Icons.Outlined.Tune,
                                 contentDescription = "书源管理",
-                                tint = palette.textPrimary,
-                                modifier = Modifier.size(15.dp)
+                                tint = palette.textSecondary,
+                                modifier = Modifier.size(14.dp)
                             )
                             Text(
                                 text = "管理 · $enabledCount",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    fontFeatureSettings = "tnum"
+                                ),
                                 color = palette.textPrimary
                             )
                         }
@@ -325,7 +268,7 @@ fun BookSourceScreen(
                             if (selectedTab == 2) {
                                 Text(
                                     text = "已启用 $enabledCount / ${scopedSources.size}",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                     color = palette.textSecondary
                                 )
                             }
@@ -334,46 +277,30 @@ fun BookSourceScreen(
 
                     if (selectedTab != 1) {
                         Box {
-                            val importGlaze = remember(palette.accent, palette.isDark, config) {
-                                AccentGlazeTokens.saturated(palette.accent, palette.isDark, config)
-                            }
-                            val importPillShape = remember(config.cornerRadiusStyle) {
-                                RoundedCornerShape(glassCornerRadius(GlassTier.PILL, config.cornerRadiusStyle))
-                            }
-                            Box(
+                            Row(
                                 modifier = Modifier
-                                    .then(
-                                        if (importGlaze.shadowElevation > 0.dp) {
-                                            Modifier.shadow(
-                                                elevation = importGlaze.shadowElevation,
-                                                shape = importPillShape,
-                                                clip = false,
-                                                ambientColor = importGlaze.ambientShadowColor,
-                                                spotColor = importGlaze.spotShadowColor
-                                            )
-                                        } else {
-                                            Modifier
-                                        }
+                                    .clip(capsuleShape)
+                                    .background(
+                                        palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.11f),
+                                        capsuleShape
                                     )
-                                    .clip(importPillShape)
-                                    .background(importGlaze.fillBrush, importPillShape)
-                                    .background(importGlaze.specularBrush, importPillShape)
-                                    .border(0.85.dp, importGlaze.borderBrush, importPillShape)
+                                    .border(
+                                        0.6.dp,
+                                        palette.accent.copy(alpha = if (palette.isDark) 0.36f else 0.24f),
+                                        capsuleShape
+                                    )
                                     .luminaPressable(pressedScale = 0.96f) { showImportMenu = true }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(Icons.Outlined.Add, null, tint = importGlaze.contentColor, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(2.dp))
-                                    Text(
-                                        "导入",
-                                        color = importGlaze.contentColor,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
+                                Icon(Icons.Outlined.Add, null, tint = palette.accent, modifier = Modifier.size(15.dp))
+                                Text(
+                                    text = "导入",
+                                    color = palette.accent,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                             LuminaDropdownMenu(
                                 expanded = showImportMenu,
@@ -463,19 +390,19 @@ fun BookSourceScreen(
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                         modifier = Modifier.height(28.dp)
                                     ) {
-                                        Text("取消", style = MaterialTheme.typography.labelSmall, color = Color(0xFFB84C4C))
+                                        Text("取消", style = MaterialTheme.typography.labelSmall, color = semanticColors.danger)
                                     }
                                 }
                                 Spacer(modifier = Modifier.height(6.dp))
                                 val prog = if (dl.total > 0) dl.current.toFloat() / dl.total else 0f
-                                LinearProgressIndicator(
+                                LuminaProgressBar(
                                     progress = { prog.coerceIn(0f, 1f) },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(4.dp)
-                                        .clip(RoundedCornerShape(2.dp)),
+                                        .clip(capsuleShape),
                                     color = palette.accent,
-                                    trackColor = palette.divider
+                                    trackColor = palette.divider.copy(alpha = 0.55f)
                                 )
                             }
                         } else {
@@ -623,15 +550,13 @@ fun BookSourceScreen(
                                     height = 42.dp,
                                     modifier = Modifier.weight(1f)
                                 )
-                                Button(
+                                LuminaPrimaryButton(
                                     onClick = viewModel::searchMainstreamCatalog,
                                     enabled = state.searchKeyword.isNotBlank(),
-                                    shape = RoundedCornerShape(13.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                                    contentPadding = PaddingValues(horizontal = 14.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                                     modifier = Modifier.height(42.dp)
                                 ) {
-                                    Text(if (isComicMode) "搜漫" else "搜书", color = ReaderThemes.contrastTextOn(palette.accent))
+                                    Text(if (isComicMode) "搜漫" else "搜书")
                                 }
                             }
                             MainstreamMetaSearchPane(
@@ -949,22 +874,25 @@ fun BookSourceScreen(
             onDismissRequest = { showUrlDialog = false },
             title = { Text("订阅 URL 导入书源", color = palette.textPrimary) },
             text = {
-                OutlinedTextField(
+                LuminaTextField(
                     value = urlText,
                     onValueChange = { urlText = it },
-                    placeholder = { Text("https://.../bookSources.json") },
+                    placeholder = "https://.../bookSources.json",
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
             },
             confirmButton = {
-                Button(onClick = {
-                    viewModel.importSourcesFromUrl(urlText)
-                    showUrlDialog = false
-                }) { Text("拉取导入") }
+                LuminaPrimaryButton(
+                    enabled = urlText.isNotBlank(),
+                    onClick = {
+                        viewModel.importSourcesFromUrl(urlText)
+                        showUrlDialog = false
+                    }
+                ) { Text("拉取导入") }
             },
             dismissButton = {
-                TextButton(onClick = { showUrlDialog = false }) { Text("取消") }
+                TextButton(onClick = { showUrlDialog = false }) { Text("取消", color = palette.textSecondary) }
             }
         )
     }
@@ -987,17 +915,17 @@ fun BookSourceScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.textSecondary
                     )
-                    OutlinedTextField(
+                    LuminaTextField(
                         value = webUrlText,
                         onValueChange = { webUrlText = it },
-                        placeholder = { Text("https://...") },
+                        placeholder = "https://...",
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
             },
             confirmButton = {
-                Button(
+                LuminaPrimaryButton(
                     enabled = webUrlText.isNotBlank(),
                     onClick = {
                         val target = webUrlText
@@ -1007,7 +935,7 @@ fun BookSourceScreen(
                 ) { Text("净化开读") }
             },
             dismissButton = {
-                TextButton(onClick = { showWebArticleDialog = false }) { Text("取消") }
+                TextButton(onClick = { showWebArticleDialog = false }) { Text("取消", color = palette.textSecondary) }
             }
         )
     }
@@ -1049,23 +977,27 @@ fun BookSourceScreen(
             onDismissRequest = { showJsonDialog = false },
             title = { Text("粘贴书源 JSON", color = palette.textPrimary) },
             text = {
-                OutlinedTextField(
+                LuminaTextField(
                     value = jsonText,
                     onValueChange = { jsonText = it },
-                    placeholder = { Text("[{ \"bookSourceName\": ... }]") },
+                    placeholder = "[{ \"bookSourceName\": ... }]",
+                    singleLine = false,
                     minLines = 5,
                     maxLines = 10,
                     modifier = Modifier.fillMaxWidth()
                 )
             },
             confirmButton = {
-                Button(onClick = {
-                    viewModel.importSourcesFromJson(jsonText)
-                    showJsonDialog = false
-                }) { Text("导入") }
+                LuminaPrimaryButton(
+                    enabled = jsonText.isNotBlank(),
+                    onClick = {
+                        viewModel.importSourcesFromJson(jsonText)
+                        showJsonDialog = false
+                    }
+                ) { Text("导入") }
             },
             dismissButton = {
-                TextButton(onClick = { showJsonDialog = false }) { Text("取消") }
+                TextButton(onClick = { showJsonDialog = false }) { Text("取消", color = palette.textSecondary) }
             }
         )
     }
@@ -1087,6 +1019,7 @@ fun BookSourceScreen(
                 val linkKeys = remember(state.discoveredLinks) {
                     buildUniqueLazyKeys(state.discoveredLinks) { it.url }
                 }
+                val linkRowShape = remember { luminaShape(10.dp) }
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth().height(260.dp)
@@ -1097,38 +1030,43 @@ fun BookSourceScreen(
                         contentType = { _, _ -> "discovered_link_row" }
                     ) { _, link ->
                         val checked = link.url in selectedUrls
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(
-                                    if (checked) palette.accent.copy(alpha = 0.14f)
-                                    else palette.surfaceVariant.copy(alpha = 0.4f)
-                                )
-                                .clickable {
-                                    selectedUrls = if (checked) selectedUrls - link.url else selectedUrls + link.url
-                                }
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        LuminaSubCard(
+                            selected = checked,
+                            shape = linkRowShape,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            onClick = {
+                                selectedUrls = if (checked) selectedUrls - link.url else selectedUrls + link.url
+                            },
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(link.title, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(link.url, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(link.title, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(link.url, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (checked) "已选" else "未选",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (checked) palette.accent else palette.textSecondary
+                                )
                             }
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (checked) "已选" else "未选", style = MaterialTheme.typography.labelSmall, color = if (checked) palette.accent else palette.textSecondary)
                         }
                     }
                 }
             },
             confirmButton = {
-                Button(
+                LuminaPrimaryButton(
                     enabled = selectedUrls.isNotEmpty(),
                     onClick = { viewModel.importSelectedDiscoveredLinks(selectedUrls.toList()) }
                 ) { Text("导入 (${selectedUrls.size})") }
             },
             dismissButton = {
-                TextButton(onClick = viewModel::dismissDiscoveredLinks) { Text("取消") }
+                TextButton(onClick = viewModel::dismissDiscoveredLinks) { Text("取消", color = palette.textSecondary) }
             }
         )
     }

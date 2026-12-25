@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.width
@@ -49,6 +48,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -185,11 +185,17 @@ fun TtsControlSheet(
     val topBarInset = if (layout.isExpanded) {
         maxOf(
             WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
-            WindowInsets.displayCutout.asPaddingValues().calculateTopPadding(),
-            WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
+            WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
         )
     } else 0.dp
     val sheetCorner = glassCornerRadius(GlassTier.SHEET, config.cornerRadiusStyle)
+    val sheetShape = remember(layout.isExpanded, sheetCorner) {
+        if (layout.isExpanded) {
+            luminaShape(topStart = sheetCorner, topEnd = 0.dp, bottomEnd = 0.dp, bottomStart = sheetCorner)
+        } else {
+            luminaShape(topStart = sheetCorner, topEnd = sheetCorner, bottomEnd = 0.dp, bottomStart = 0.dp)
+        }
+    }
     val cardCorner = glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle)
     val islandShape = remember(config.cornerRadiusStyle) { luminaTierShape(GlassTier.CARD, config.cornerRadiusStyle) }
     val pickerBoxShape = remember(cardCorner) { luminaShape(cardCorner.coerceAtMost(12.dp)) }
@@ -198,9 +204,6 @@ fun TtsControlSheet(
     val roleTagShape = remember(cardCorner) { luminaShape((cardCorner * 0.42f).coerceIn(4.dp, 7.dp)) }
     val activeGlaze = remember(palette.accent, palette.isDark, config.glassMode, config.eInkFastMode) {
         AccentGlazeTokens.saturated(palette.accent, palette.isDark, config)
-    }
-    val selectedPillContent = remember(palette.accent) {
-        AccentGlazeTokens.saturatedContentColor(palette.accent)
     }
 
     val panelBody: @Composable () -> Unit = {
@@ -369,7 +372,7 @@ fun TtsControlSheet(
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
                                 ),
-                                color = if (active) selectedPillContent else palette.textPrimary,
+                                color = if (active) LocalContentColor.current else palette.textPrimary,
                                 modifier = Modifier
                                     .align(Alignment.Center)
                                     .padding(vertical = 5.dp)
@@ -476,7 +479,7 @@ fun TtsControlSheet(
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontWeight = if (showSentencePicker) FontWeight.SemiBold else FontWeight.Normal
                                 ),
-                                color = if (showSentencePicker) selectedPillContent else palette.textPrimary,
+                                color = if (showSentencePicker) LocalContentColor.current else palette.textPrimary,
                                 maxLines = 1,
                                 modifier = Modifier
                                     .align(Alignment.Center)
@@ -530,7 +533,7 @@ fun TtsControlSheet(
                                         .fillMaxWidth()
                                         .clip(rowChipShape)
                                         .background(if (isPlayingThis || isPicked) palette.accent.copy(alpha = 0.14f) else Color.Transparent)
-                                        .clickable {
+                                        .luminaPressable(pressedScale = 0.985f) {
                                             pickedSentenceIdx = i
                                             onStartFromSentenceIndex?.invoke(s.index)
                                         }
@@ -709,11 +712,7 @@ fun TtsControlSheet(
         ) {
             GlassSurface(
                 tier = GlassTier.SHEET,
-                shape = if (layout.isExpanded) {
-                    luminaShape(topStart = sheetCorner, topEnd = 0.dp, bottomEnd = 0.dp, bottomStart = sheetCorner)
-                } else {
-                    luminaShape(topStart = sheetCorner, topEnd = sheetCorner, bottomEnd = 0.dp, bottomStart = 0.dp)
-                },
+                shape = sheetShape,
                 modifier = (if (layout.isExpanded) {
                     Modifier
                         .width(380.dp)

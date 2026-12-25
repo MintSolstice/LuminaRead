@@ -2,6 +2,7 @@ package com.luminaread.app.ui.reader
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,16 +46,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.IntState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -66,8 +72,6 @@ import com.luminaread.app.data.db.BookEntity
 import com.luminaread.app.data.prefs.ReaderConfig
 import com.luminaread.app.ui.adaptive.LocalWindowLayoutState
 import com.luminaread.app.ui.components.LuminaThinSlider
-import com.luminaread.app.ui.glass.AccentGlazeTokens
-import com.luminaread.app.ui.glass.GlassPill
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
 import com.luminaread.app.ui.glass.LuminaAnimatedExpand
@@ -79,8 +83,12 @@ import com.luminaread.app.ui.theme.LocalReaderPalette
 import java.util.Locale
 import kotlin.math.roundToInt
 
+private val ToolbarButtonShape = RoundedCornerShape(10.dp)
+private val PromoteShelfPillShape = RoundedCornerShape(50)
+
 /**
- * 顶部液态玻璃轻量控制栏 + 独立悬浮「最近阅读」多书秒切胶囊条。
+ * 顶部液态玻璃轻量控制栏 + 下方 8.dp 独立漂浮「最近阅读」高通透轻盈胶囊行：
+ * - 独立漂浮胶囊行显式不套 GlassSurface / 不跑 AGSL drawBackdrop，0 离屏 Pass、0 文字抖动、0 掉帧。
  */
 @Composable
 internal fun ReaderTopControlBar(
@@ -122,6 +130,9 @@ internal fun ReaderTopControlBar(
     var showMoreBooksMenu by remember(visible) { mutableStateOf(false) }
     var showTopOverflowMenu by remember(visible) { mutableStateOf(false) }
     val isOnlineBook = bookEntity?.originType == BookOriginType.ONLINE.name
+    val topBarShape = remember(chromeCorner) {
+        RoundedCornerShape(bottomStart = chromeCorner, bottomEnd = chromeCorner)
+    }
 
     AnimatedVisibility(
         visible = visible,
@@ -132,7 +143,7 @@ internal fun ReaderTopControlBar(
         Column(modifier = Modifier.fillMaxWidth()) {
             GlassSurface(
                 tier = GlassTier.CHROME,
-                shape = RoundedCornerShape(bottomStart = chromeCorner, bottomEnd = chromeCorner),
+                shape = topBarShape,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -188,7 +199,7 @@ internal fun ReaderTopControlBar(
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                 modifier = Modifier
                                     .padding(end = 2.dp)
-                                    .clip(RoundedCornerShape(50))
+                                    .clip(PromoteShelfPillShape)
                                     .background(palette.accent.copy(alpha = 0.14f))
                                     .height(30.dp)
                             ) {
@@ -274,66 +285,121 @@ internal fun ReaderTopControlBar(
                 }
             }
 
-            // 独立悬浮液态玻璃「最近阅读」胶囊条：接入零抖动 PageSnapshotBackdrop 真·AGSL 背景模糊 + 立体阴影 + 清晰折边
+            // 顶栏下方 8.dp 独立漂浮「最近阅读」小胶囊行（纯原生硬件圆角 + 微影，严禁 AGSL drawBackdrop，0 抖动 0 掉帧）
             if (orderedRecent.size > 1) {
+                val baseSurface = remember(palette.surface, palette.isDark) {
+                    if (palette.isDark) {
+                        lerp(palette.surface, Color(0xFF1C1F26), 0.45f)
+                    } else {
+                        lerp(palette.surface, Color(0xFFFFFCF7), 0.40f)
+                    }
+                }
+                val idleBg = remember(baseSurface, palette.isDark, config.eInkFastMode) {
+                    baseSurface.copy(
+                        alpha = when {
+                            config.eInkFastMode -> 1f
+                            palette.isDark -> 0.86f
+                            else -> 0.90f
+                        }
+                    )
+                }
+                val activeBg = remember(baseSurface, palette.accent, palette.isDark, config.eInkFastMode) {
+                    val mixed = lerp(baseSurface, palette.accent, if (palette.isDark) 0.22f else 0.11f)
+                    mixed.copy(
+                        alpha = when {
+                            config.eInkFastMode -> 1f
+                            palette.isDark -> 0.92f
+                            else -> 0.94f
+                        }
+                    )
+                }
+                val idleBorder = remember(palette.divider, palette.isDark) {
+                    if (palette.isDark) Color.White.copy(alpha = 0.14f) else palette.divider.copy(alpha = 0.55f)
+                }
+                val activeBorder = remember(palette.accent, palette.isDark) {
+                    palette.accent.copy(alpha = if (palette.isDark) 0.42f else 0.30f)
+                }
+                val pillElevation = if (config.eInkFastMode) 0.dp else 2.5.dp
+                val shadowColor = remember(palette.isDark) {
+                    Color.Black.copy(alpha = if (palette.isDark) 0.28f else 0.10f)
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(start = 14.dp, end = 16.dp, top = 2.dp, bottom = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val currentTextColor = remember(palette.accent) {
-                        AccentGlazeTokens.saturatedContentColor(palette.accent)
-                    }
                     primaryBooks.forEach { rb ->
                         val isCurrent = rb.bookId == bookId
-                        GlassPill(
-                            selected = isCurrent,
-                            modifier = Modifier.luminaPressable(pressedScale = 0.95f) {
-                                if (!isCurrent) onSwitchBook(rb.bookId)
-                            }
+                        Box(
+                            modifier = Modifier
+                                .shadow(
+                                    elevation = pillElevation,
+                                    shape = CircleShape,
+                                    clip = false,
+                                    ambientColor = shadowColor,
+                                    spotColor = shadowColor
+                                )
+                                .clip(CircleShape)
+                                .background(if (isCurrent) activeBg else idleBg, CircleShape)
+                                .border(
+                                    width = if (isCurrent) 0.65.dp else 0.5.dp,
+                                    color = if (isCurrent) activeBorder else idleBorder,
+                                    shape = CircleShape
+                                )
+                                .luminaPressable(pressedScale = 0.95f) {
+                                    if (!isCurrent) onSwitchBook(rb.bookId)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 5.5.dp)
                         ) {
                             Text(
                                 text = rb.title,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (isCurrent) currentTextColor else palette.textPrimary,
+                                color = if (isCurrent) palette.accent else palette.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .widthIn(max = 124.dp)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                                modifier = Modifier.widthIn(max = 124.dp)
                             )
                         }
                     }
 
                     if (overflowBooks.isNotEmpty()) {
                         Box {
-                            GlassPill(
-                                selected = showMoreBooksMenu,
-                                modifier = Modifier.luminaPressable(pressedScale = 0.95f) { showMoreBooksMenu = true }
+                            Row(
+                                modifier = Modifier
+                                    .shadow(
+                                        elevation = pillElevation,
+                                        shape = CircleShape,
+                                        clip = false,
+                                        ambientColor = shadowColor,
+                                        spotColor = shadowColor
+                                    )
+                                    .clip(CircleShape)
+                                    .background(idleBg, CircleShape)
+                                    .border(0.5.dp, idleBorder, CircleShape)
+                                    .luminaPressable(pressedScale = 0.95f) { showMoreBooksMenu = true }
+                                    .padding(start = 11.dp, end = 7.dp, top = 5.5.dp, bottom = 5.5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(start = 11.dp, end = 7.dp, top = 6.dp, bottom = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    Text(
-                                        text = "更多 +${overflowBooks.size}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        color = if (showMoreBooksMenu) currentTextColor else palette.textPrimary,
-                                        maxLines = 1
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Outlined.KeyboardArrowDown,
-                                        contentDescription = "展开更多最近阅读书籍",
-                                        tint = if (showMoreBooksMenu) currentTextColor else palette.textSecondary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
+                                Text(
+                                    text = "更多 +${overflowBooks.size}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (showMoreBooksMenu) palette.accent else palette.textPrimary,
+                                    maxLines = 1
+                                )
+                                Icon(
+                                    imageVector = Icons.Outlined.KeyboardArrowDown,
+                                    contentDescription = "展开更多最近阅读书籍",
+                                    tint = if (showMoreBooksMenu) palette.accent else palette.textSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
                             }
 
                             LuminaDropdownMenu(
@@ -406,6 +472,9 @@ internal fun ReaderBottomControlBar(
     val layout = LocalWindowLayoutState.current
     val palette = LocalReaderPalette.current
     val lastChapterIdx = (chapterCount - 1).coerceAtLeast(0)
+    val bottomBarShape = remember(chromeCorner) {
+        RoundedCornerShape(topStart = chromeCorner, topEnd = chromeCorner)
+    }
 
     AnimatedVisibility(
         visible = visible,
@@ -415,7 +484,7 @@ internal fun ReaderBottomControlBar(
     ) {
         GlassSurface(
             tier = GlassTier.CHROME,
-            shape = RoundedCornerShape(topStart = chromeCorner, topEnd = chromeCorner),
+            shape = bottomBarShape,
             modifier = Modifier
                 .fillMaxWidth()
                 .onSizeChanged { onBottomBarHeightChanged(it.height) }
@@ -566,18 +635,21 @@ internal fun ReaderScrubPreviewCard(
     spine: List<ChapterMeta>,
     totalCharCount: Long,
     config: ReaderConfig,
+    bottomBarHeightPxState: IntState = remember { mutableIntStateOf(0) },
     currentChapterIndex: Int = 0,
     chapterEtaText: String = "",
     readingSpeedCpm: Int? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalReaderPalette.current
+    val density = LocalDensity.current
     AnimatedVisibility(
         visible = visible,
         enter = LuminaMotion.pillEnter(config),
         exit = LuminaMotion.pillExit(config),
         modifier = modifier
     ) {
+        val bottomBarOffsetDp = with(density) { bottomBarHeightPxState.intValue.toDp() }
         val targetIdx = if (spine.isNotEmpty()) {
             (scrubbingProgress * spine.lastIndex).roundToInt().coerceIn(0, spine.lastIndex)
         } else 0
@@ -605,7 +677,9 @@ internal fun ReaderScrubPreviewCard(
 
         GlassSurface(
             tier = GlassTier.PILL,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = bottomBarOffsetDp + 10.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -659,7 +733,7 @@ private fun ToolbarIconButton(
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(ToolbarButtonShape)
             .luminaPressable(pressedScale = 0.90f, onClick = onClick)
             .padding(horizontal = if (compact) 4.dp else 8.dp, vertical = 6.dp)
     ) {

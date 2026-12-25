@@ -35,9 +35,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.layout.findRootCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -129,8 +126,8 @@ class LuminaToastState(
 /**
  * 跟随当前主题纸色的悬浮轻提示胶囊（独立 Surface，绝不嵌套入 Backdrop DAG）：
  * - 缓存末帧消息防止退场动画瞬间变空闪灭；
- * - 自动根据展示位置（上半屏/下半屏）或显式 `slideFromBottom` 匹配上下滑入/滑出方向；
- * - 严格遵守 MotionStyle.OFF / eInkFastMode（自动 `snap()`），并带顶缘玻璃微高光与精细亮边。
+ * - 由调用方显式指定 `slideFromBottom` 匹配上下滑入/滑出方向（零 `onGloballyPositioned` 探测开销）；
+ * - 严格遵守 MotionStyle.OFF / eInkFastMode（自动 `snap()`），浅色使用极淡冷灰微边 + 顶缘微光。
  */
 @Composable
 fun LuminaToastOverlay(
@@ -143,8 +140,7 @@ fun LuminaToastOverlay(
     if (msg != null) {
         cachedMsg = msg
     }
-    var autoFromBottom by remember { mutableStateOf(false) }
-    val fromBottom = slideFromBottom ?: autoFromBottom
+    val fromBottom = slideFromBottom ?: false
 
     val palette = LocalReaderPalette.current
     val config = LocalLuminaConfig.current
@@ -162,19 +158,7 @@ fun LuminaToastOverlay(
     }
 
     Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .onGloballyPositioned { coords ->
-                if (slideFromBottom == null && coords.isAttached) {
-                    val rootHeight = coords.findRootCoordinates().size.height
-                    if (rootHeight > 0) {
-                        val nextFromBottom = coords.positionInWindow().y >= rootHeight * 0.5f
-                        if (autoFromBottom != nextFromBottom) {
-                            autoFromBottom = nextFromBottom
-                        }
-                    }
-                }
-            },
+        modifier = modifier.fillMaxWidth(),
         contentAlignment = Alignment.Center
     ) {
         AnimatedVisibility(
@@ -213,14 +197,14 @@ fun LuminaToastOverlay(
                     SolidColor(palette.divider)
                 } else if (palette.isDark) {
                     Brush.verticalGradient(
-                        0f to Color.White.copy(alpha = 0.32f),
-                        1f to Color.White.copy(alpha = 0.10f)
+                        0f to Color.White.copy(alpha = 0.28f),
+                        1f to Color.White.copy(alpha = 0.09f)
                     )
                 } else {
                     Brush.verticalGradient(
-                        0f to Color.White.copy(alpha = 0.94f),
-                        0.6f to Color.Black.copy(alpha = 0.08f),
-                        1f to Color.Black.copy(alpha = 0.12f)
+                        0f to Color.White.copy(alpha = 0.88f),
+                        0.5f to Color(0xFF0F172A).copy(alpha = 0.025f),
+                        1f to Color(0xFF0F172A).copy(alpha = 0.045f)
                     )
                 }
             }
@@ -229,8 +213,8 @@ fun LuminaToastOverlay(
                     null
                 } else {
                     Brush.verticalGradient(
-                        0f to Color.White.copy(alpha = if (palette.isDark) 0.14f else 0.36f),
-                        0.48f to Color.Transparent
+                        0f to Color.White.copy(alpha = if (palette.isDark) 0.10f else 0.18f),
+                        0.45f to Color.Transparent
                     )
                 }
             }
@@ -238,7 +222,7 @@ fun LuminaToastOverlay(
             Surface(
                 shape = toastShape,
                 color = bgColor,
-                shadowElevation = if (config.eInkFastMode) 0.dp else 10.dp,
+                shadowElevation = if (config.eInkFastMode) 0.dp else 8.dp,
                 border = BorderStroke(0.75.dp, borderBrush),
                 modifier = Modifier
                     .padding(horizontal = 24.dp)

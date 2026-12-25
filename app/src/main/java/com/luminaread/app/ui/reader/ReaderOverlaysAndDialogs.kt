@@ -39,10 +39,8 @@ import androidx.compose.material.icons.outlined.PauseCircle
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.RemoveRedEye
 import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -78,6 +76,8 @@ import com.luminaread.app.data.db.BookEntity
 import com.luminaread.app.data.prefs.BookReaderOverrides
 import com.luminaread.app.data.prefs.ReaderConfig
 import com.luminaread.app.ui.components.LuminaSubCard
+import com.luminaread.app.ui.components.LuminaPrimaryButton
+import com.luminaread.app.ui.components.LuminaProgressBar
 import com.luminaread.app.ui.components.LuminaSwitch
 import com.luminaread.app.ui.components.LuminaTextField
 import com.luminaread.app.ui.glass.AccentGlazeTokens
@@ -320,7 +320,7 @@ internal fun ReaderJumpBackCapsule(
             }
             GlassSurface(
                 tier = GlassTier.PILL,
-                modifier = Modifier.clickable {
+                modifier = Modifier.luminaPressable(pressedScale = 0.97f) {
                     onJumpBack(undoTarget ?: displayUndoTarget)
                 }
             ) {
@@ -338,7 +338,7 @@ internal fun ReaderJumpBackCapsule(
                         tint = palette.textSecondary,
                         modifier = Modifier
                             .size(15.dp)
-                            .clickable(onClick = onDismiss)
+                            .luminaPressable(pressedScale = 0.9f, onClick = onDismiss)
                     )
                 }
             }
@@ -390,7 +390,7 @@ internal fun ReaderSyncConflictBanner(
                         color = palette.accent,
                         modifier = Modifier
                             .clip(luminaShape(8.dp))
-                            .clickable {
+                            .luminaPressable(pressedScale = 0.95f) {
                                 onAcceptRemote(conflict.remoteChapterIndex, conflict.remoteCharOffset)
                                 syncEngine.clearActiveConflict()
                             }
@@ -402,7 +402,7 @@ internal fun ReaderSyncConflictBanner(
                         color = palette.textSecondary,
                         modifier = Modifier
                             .clip(luminaShape(8.dp))
-                            .clickable { syncEngine.clearActiveConflict() }
+                            .luminaPressable(pressedScale = 0.95f) { syncEngine.clearActiveConflict() }
                             .padding(horizontal = 4.dp, vertical = 2.dp)
                     )
                 }
@@ -668,14 +668,13 @@ internal fun ReaderFocusEyeBreakOverlay(
                                 ),
                                 color = palette.accent
                             )
-                            LinearProgressIndicator(
+                            LuminaProgressBar(
                                 progress = { restProgress },
                                 color = palette.accent,
                                 trackColor = palette.divider.copy(alpha = 0.45f),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(5.dp)
-                                    .clip(CircleShape)
                             )
                         }
                     }
@@ -845,7 +844,7 @@ internal fun ReaderPreviewExitDialog(
         title = { Text("加入书架吗？") },
         text = { Text("当前《$bookTitle》处于试读模式，尚未加入书架。下次还想接着看的话可以一键放入书架。") },
         confirmButton = {
-            Button(onClick = onPromoteAndExit) {
+            LuminaPrimaryButton(onClick = onPromoteAndExit) {
                 Text("加入书架并退出")
             }
         },
@@ -893,7 +892,7 @@ internal fun ReaderDownloadScopeDialog(
                     )
                 }
                 OfflineCacheScope.entries.forEach { sc ->
-                    Button(
+                    LuminaPrimaryButton(
                         onClick = {
                             onDismiss()
                             AppServices.get(context).globalDownloadManager.startOfflineCacheForBook(
@@ -903,8 +902,7 @@ internal fun ReaderDownloadScopeDialog(
                                 onMessage = onShowMessage
                             )
                         },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = luminaShape(12.dp)
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("离线缓存 · ${sc.label}")
                     }
@@ -1016,7 +1014,7 @@ internal fun ReaderNoteEditorDialog(
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(3.dp),
-                            modifier = Modifier.clickable { selectedColor = hex }
+                            modifier = Modifier.luminaPressable(pressedScale = 0.92f) { selectedColor = hex }
                         ) {
                             Box(
                                 modifier = Modifier
@@ -1092,15 +1090,14 @@ internal fun ReaderNoteEditorDialog(
             }
         },
         confirmButton = {
-            Button(
+            LuminaPrimaryButton(
                 onClick = {
                     if (onSaveWithStyle != null) {
                         onSaveWithStyle(selectedColor, noteText, selectedStyle)
                     } else {
                         onSave(selectedColor, noteText)
                     }
-                },
-                shape = luminaShape(10.dp)
+                }
             ) {
                 Text("保存")
             }

@@ -89,9 +89,8 @@ fun SourceSwitchDialog(
                     ) { _, item ->
                         val isCurrent = item.sourceUrl == currentSourceUrl
                         LuminaSubCard(
+                            selected = isCurrent,
                             modifier = Modifier.fillMaxWidth(),
-                            containerColor = if (isCurrent) palette.accent.copy(alpha = 0.14f) else null,
-                            borderColor = if (isCurrent) palette.accent.copy(alpha = 0.45f) else null,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             onClick = if (isCurrent) null else ({ onSelectSource(item) })
                         ) {

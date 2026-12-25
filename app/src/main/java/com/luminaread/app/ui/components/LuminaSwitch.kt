@@ -23,16 +23,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -51,11 +43,9 @@ import com.luminaread.app.ui.theme.LocalReaderPalette
 import com.luminaread.app.ui.theme.ReaderThemes
 
 /**
- * 全局统一高对比 Apple / 琉璃液态玻璃开关：
- * - 关闭态在浅色纸面与深色/OLED 主题下均有清晰轨道对比度与白玻璃珠圆钮；
- * - 开启态采用透光琉璃渐变轨 + 顶弧亮光 + 0.85dp 菲涅尔内亮边 + 同色微晕；
- * - 遇到雪白等高亮度强调色（lum > 0.72f）自动切换为深墨曜石玻璃珠，杜绝白球撞白轨；
- * - PURE_PAPER 去高光/彩影留清脆实色，eInkFastMode 零阴影零渐变零动画；
+ * 极简克制的苹果风胶囊开关（零多余反光/内凹/彩晕绘制层）：
+ * - 纯净双态轨道 + 按压丝滑微拉长圆钮 + 极轻羽化阴影；
+ * - 遇到雪白等高亮度强调色（lum > 0.72f）自动切换为深墨圆钮，杜绝白球撞白轨；
  * - 120Hz 零重组位移与透明度切换（State 直读于 layout / graphicsLayer 阶段）。
  */
 @Composable
@@ -72,7 +62,7 @@ fun LuminaSwitch(
     val isPressed by interactionSource.collectIsPressedAsState()
 
     val isInstant = config.eInkFastMode || config.motionStyle == MotionStyle.OFF
-    val showGlaze = !config.eInkFastMode && config.glassMode != GlassMode.PURE_PAPER
+    val showElevation = !config.eInkFastMode && config.glassMode != GlassMode.PURE_PAPER
     val isLightAccent = palette.accent.luminance() > 0.72f
 
     val progressSpec = if (isInstant) {
@@ -91,89 +81,27 @@ fun LuminaSwitch(
 
     val uncheckedTrack = remember(palette.surfaceVariant, palette.textPrimary, palette.isDark) {
         if (palette.isDark) {
-            Color.White.copy(alpha = 0.22f)
+            Color.White.copy(alpha = 0.20f)
         } else {
-            ReaderThemes.blendColor(palette.surfaceVariant, palette.textPrimary, 0.19f)
+            ReaderThemes.blendColor(palette.surfaceVariant, palette.textPrimary, 0.16f)
         }
     }
 
-    val checkedTrackBrush = remember(palette.accent, showGlaze) {
-        if (!showGlaze) {
-            SolidColor(palette.accent)
-        } else {
-            Brush.verticalGradient(
-                0f to lerp(palette.accent, Color.White, 0.20f).copy(alpha = 0.82f),
-                1f to palette.accent.copy(alpha = 0.92f)
-            )
-        }
-    }
-
-    val topArcSheenBrush = remember(checked, showGlaze) {
-        if (!showGlaze) {
-            null
-        } else {
-            Brush.verticalGradient(
-                0f to Color.White.copy(alpha = if (checked) 0.34f else 0.14f),
-                0.44f to Color.Transparent,
-                1f to Color.Black.copy(alpha = if (checked) 0.05f else 0.03f)
-            )
-        }
-    }
-
-    val trackBorderBrush = remember(checked, palette.accent, palette.textPrimary, palette.isDark, showGlaze, isLightAccent) {
+    val trackBorderColor = remember(checked, palette.isDark, isLightAccent) {
         when {
-            !showGlaze -> SolidColor(
-                when {
-                    checked && isLightAccent -> Color.Black.copy(alpha = 0.24f)
-                    checked -> lerp(palette.accent, Color.Black, 0.14f)
-                    palette.isDark -> Color.White.copy(alpha = 0.20f)
-                    else -> palette.textPrimary.copy(alpha = 0.18f)
-                }
-            )
-            checked -> Brush.verticalGradient(
-                0f to Color.White.copy(alpha = if (isLightAccent) 0.90f else 0.48f),
-                1f to if (isLightAccent) Color.Black.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.18f)
-            )
-            palette.isDark -> SolidColor(Color.White.copy(alpha = 0.18f))
-            else -> SolidColor(palette.textPrimary.copy(alpha = 0.14f))
+            checked && isLightAccent -> Color(0xFF0F172A).copy(alpha = 0.14f)
+            checked -> Color.Transparent
+            palette.isDark -> Color.White.copy(alpha = 0.12f)
+            else -> Color(0xFF0F172A).copy(alpha = 0.05f)
         }
     }
 
     val useObsidianThumb = checked && isLightAccent
-    val thumbBrush = remember(useObsidianThumb, palette.isDark, showGlaze) {
+    val thumbColor = remember(useObsidianThumb, palette.isDark) {
         when {
-            !showGlaze -> SolidColor(
-                when {
-                    useObsidianThumb -> Color(0xFF1C1C1E)
-                    palette.isDark -> Color(0xFFF3F4F6)
-                    else -> Color.White
-                }
-            )
-            useObsidianThumb -> Brush.verticalGradient(
-                0f to Color(0xFF2C2C30),
-                1f to Color(0xFF161618)
-            )
-            else -> Brush.verticalGradient(
-                0f to Color.White,
-                1f to Color(0xFFECEEF2)
-            )
-        }
-    }
-    val thumbSpecularBrush = remember(useObsidianThumb, showGlaze) {
-        if (!showGlaze) {
-            null
-        } else {
-            Brush.verticalGradient(
-                0f to Color.White.copy(alpha = if (useObsidianThumb) 0.22f else 0.65f),
-                0.5f to Color.Transparent
-            )
-        }
-    }
-    val thumbBorderColor = remember(useObsidianThumb, palette.isDark) {
-        when {
-            useObsidianThumb -> Color.White.copy(alpha = 0.22f)
-            palette.isDark -> Color.White.copy(alpha = 0.28f)
-            else -> Color.Black.copy(alpha = 0.11f)
+            useObsidianThumb -> Color(0xFF1C1C1E)
+            palette.isDark -> Color(0xFFF4F4F6)
+            else -> Color.White
         }
     }
 
@@ -186,7 +114,7 @@ fun LuminaSwitch(
 
     val thumbWidthState = animateDpAsState(
         targetValue = pressedThumbWidth,
-        animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.76f, stiffnessBase = 520f),
+        animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.78f, stiffnessBase = 520f),
         label = "lumina_switch_thumb_w"
     )
     val targetOffset = if (checked) {
@@ -196,23 +124,9 @@ fun LuminaSwitch(
     }
     val thumbOffsetState = animateDpAsState(
         targetValue = targetOffset,
-        animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.74f, stiffnessBase = 480f),
+        animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.76f, stiffnessBase = 480f),
         label = "lumina_switch_offset"
     )
-    // 按压微透光学反馈（120Hz 零重组直读于 graphicsLayer）
-    val thumbAlphaState = animateFloatAsState(
-        targetValue = if (enabled && isPressed && showGlaze && !isInstant) 0.84f else 1f,
-        animationSpec = LuminaMotion.alphaSpec(if (isPressed) 70 else 140, config),
-        label = "lumina_switch_thumb_alpha"
-    )
-    // 平滑彩晕投影高度（animateDpAsState + graphicsLayer 直读，0 重组）
-    val trackGlowElevationState = animateDpAsState(
-        targetValue = if (showGlaze && checked) 4.dp else 0.dp,
-        animationSpec = if (isInstant) snap() else LuminaMotion.spatialSpring(config, dampingFluid = 0.84f, stiffnessBase = 400f),
-        label = "lumina_switch_glow_elev"
-    )
-    val trackGlowColor = palette.accent.copy(alpha = 0.36f)
-    val recessedShadowAlpha = if (palette.isDark) 0.28f else 0.14f
 
     Box(
         modifier = modifier
@@ -240,121 +154,41 @@ fun LuminaSwitch(
             modifier = Modifier
                 .width(trackWidth)
                 .height(trackHeight)
-                .graphicsLayer {
-                    val elevPx = trackGlowElevationState.value.toPx()
-                    if (elevPx > 0.1f) {
-                        shadowElevation = elevPx
-                        shape = capsuleShape
-                        clip = false
-                        ambientShadowColor = trackGlowColor
-                        spotShadowColor = trackGlowColor
-                    }
-                }
                 .clip(capsuleShape)
-                .background(uncheckedTrack),
+                .background(uncheckedTrack)
+                .then(
+                    if (trackBorderColor.alpha > 0f) {
+                        Modifier.border(0.5.dp, trackBorderColor, capsuleShape)
+                    } else {
+                        Modifier
+                    }
+                ),
             contentAlignment = Alignment.CenterStart
         ) {
-            // 开启态透光琉璃渐变轨（graphicsLayer 直读进度，120Hz 零重组淡入淡出）
+            // 开启态纯净强调色轨道（graphicsLayer 直读进度，120Hz 零重组淡入淡出）
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer { alpha = checkedProgressState.value }
-                    .background(checkedTrackBrush)
+                    .background(palette.accent)
             )
-            if (topArcSheenBrush != null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(topArcSheenBrush)
-                )
-            }
-            // 轨道顶部 2.dp 微内凹暗影（drawWithCache 零每帧分配）
-            if (showGlaze) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .drawWithCache {
-                            val shadowH = 2.dp.toPx()
-                            val innerShadowBrush = Brush.verticalGradient(
-                                0f to Color.Black.copy(alpha = recessedShadowAlpha),
-                                1f to Color.Transparent,
-                                startY = 0f,
-                                endY = shadowH
-                            )
-                            onDrawBehind {
-                                drawRect(
-                                    brush = innerShadowBrush,
-                                    topLeft = Offset.Zero,
-                                    size = Size(size.width, shadowH)
-                                )
-                            }
-                        }
-                )
-            }
-            // 轨道内亮边
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .border(0.85.dp, trackBorderBrush, capsuleShape)
-            )
-            // 玻璃珠圆钮：按压微透 + 顶部偏心径向高光 + 底部反光弧
+            // 纯净胶囊圆钮（按压丝滑微拉长 + 极轻柔羽化阴影）
             Box(
                 modifier = Modifier
                     .padding(innerPad)
                     .offset { IntOffset(thumbOffsetState.value.roundToPx(), 0) }
                     .size(width = thumbWidthState.value, height = baseThumbSize)
                     .graphicsLayer {
-                        alpha = thumbAlphaState.value
-                        if (showGlaze) {
-                            shadowElevation = 2.6.dp.toPx()
+                        if (showElevation) {
+                            shadowElevation = 1.8.dp.toPx()
                             shape = capsuleShape
                             clip = false
-                            ambientShadowColor = Color.Black.copy(alpha = 0.24f)
-                            spotShadowColor = Color.Black.copy(alpha = 0.30f)
+                            ambientShadowColor = Color.Black.copy(alpha = 0.14f)
+                            spotShadowColor = Color.Black.copy(alpha = 0.18f)
                         }
                     }
                     .clip(capsuleShape)
-                    .background(thumbBrush)
-                    .then(if (thumbSpecularBrush != null) Modifier.background(thumbSpecularBrush) else Modifier)
-                    .then(
-                        if (showGlaze) {
-                            Modifier.drawWithCache {
-                                val radialCenter = Offset(size.width * 0.40f, size.height * 0.24f)
-                                val radialRadius = (size.maxDimension * 0.62f).coerceAtLeast(1f)
-                                val topRadialBrush = Brush.radialGradient(
-                                    0f to Color.White.copy(alpha = if (useObsidianThumb) 0.34f else 0.78f),
-                                    0.55f to Color.White.copy(alpha = if (useObsidianThumb) 0.08f else 0.22f),
-                                    1f to Color.Transparent,
-                                    center = radialCenter,
-                                    radius = radialRadius
-                                )
-                                val arcInset = 1.6.dp.toPx()
-                                val arcStroke = Stroke(width = 1.dp.toPx(), cap = StrokeCap.Round)
-                                val bottomBounceColor = if (useObsidianThumb) {
-                                    Color.White.copy(alpha = 0.24f)
-                                } else {
-                                    Color.White.copy(alpha = 0.85f)
-                                }
-                                onDrawBehind {
-                                    drawRect(brush = topRadialBrush)
-                                    val arcW = (size.width - arcInset * 2f).coerceAtLeast(1f)
-                                    val arcH = (size.height - arcInset * 2f).coerceAtLeast(1f)
-                                    drawArc(
-                                        color = bottomBounceColor,
-                                        startAngle = 24f,
-                                        sweepAngle = 132f,
-                                        useCenter = false,
-                                        topLeft = Offset(arcInset, arcInset),
-                                        size = Size(arcW, arcH),
-                                        style = arcStroke
-                                    )
-                                }
-                            }
-                        } else {
-                            Modifier
-                        }
-                    )
-                    .border(0.6.dp, thumbBorderColor, capsuleShape)
+                    .background(thumbColor)
             )
         }
     }

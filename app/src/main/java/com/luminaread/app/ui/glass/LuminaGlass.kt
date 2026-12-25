@@ -94,6 +94,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
@@ -102,8 +104,7 @@ import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.highlight.HighlightStyle
 import com.kyant.backdrop.shadow.Shadow
-import com.kyant.capsule.ContinuousCapsule
-import com.kyant.capsule.ContinuousRoundedRectangle
+import com.luminaread.app.data.prefs.ControlSurfaceStyle
 import com.luminaread.app.data.prefs.CornerRadiusStyle
 import com.luminaread.app.data.prefs.GlassMode
 import com.luminaread.app.data.prefs.MotionStyle
@@ -162,8 +163,10 @@ class PageSnapshotBackdrop(
         if (bmp != null && !bmp.isRecycled && coordinates != null && coordinates.isAttached) {
             val myPos = coordinates.positionInWindow()
             val origin = originProvider()
+            val dx = (origin.x - myPos.x).roundToInt().toFloat()
+            val dy = (origin.y - myPos.y).roundToInt().toFloat()
             withTransform({
-                translate(left = origin.x - myPos.x, top = origin.y - myPos.y)
+                translate(left = dx, top = dy)
             }) {
                 drawIntoCanvas { canvas ->
                     canvas.nativeCanvas.drawBitmap(bmp, 0f, 0f, null)
@@ -191,6 +194,11 @@ val LocalGlassPureFrostMode = staticCompositionLocalOf { false }
  * 内部嵌套的 `GlassTier.PILL` 跳过 0.86–0.90 死实底兜底，改走轻薄透光玻璃配方。
  */
 val LocalInsideGlassContainer = compositionLocalOf { false }
+
+/**
+ * 全站统一底部悬浮导航栏安全避让高度（手机端自动叠加底栏与手势条高度，平板侧栏为 24.dp）。
+ */
+val LocalBottomBarClearance = compositionLocalOf { 24.dp }
 
 /**
  * AGSL 液态玻璃 2.0 光学管线执行计划：
@@ -224,7 +232,7 @@ internal fun resolveGlassOpticalPlan(
         return GlassOpticalPlan(
             enableVibrancy = false,
             enableLens = false,
-            enableHighlight = true,
+            enableHighlight = false,
             effectiveBlurDp = tierBlur
         )
     }
@@ -239,9 +247,9 @@ internal fun resolveGlassOpticalPlan(
 }
 
 /**
- * 液态玻璃 2.0 去灰提透 Tint 透明度映射：
- * - 非阅读器 AGSL 默认档（glassOpacity ≈ 0.52f）：CHROME 0.28~0.34 / SHEET 0.36~0.44 / PILL 0.22~0.30；
- * - 阅读器 PureFrost 保持清透低雾冷霜底，既保正文对比又透出静态高斯模糊。
+ * 液态玻璃 2.1 克制通透 Tint 透明度映射（通透且压得住底字）：
+ * - 非阅读器 AGSL 默认档（glassOpacity ≈ 0.52f）：CHROME 0.42~0.48 / SHEET 0.48~0.56 / PILL 0.36~0.42；
+ * - 阅读器 PureFrost 保持清透且不透字的静态冷霜底，兼顾正文对比与柔和模糊质感。
  */
 internal fun resolveAgslTintAlpha(
     tier: GlassTier,
@@ -253,30 +261,30 @@ internal fun resolveAgslTintAlpha(
     val t = ((baseOpacity - 0.18f) / 0.72f).coerceIn(0f, 1f)
     val raw = if (pureFrostOnText) {
         when (tier) {
-            GlassTier.CHROME -> (if (isDark) 0.24f else 0.22f) + 0.46f * t
-            GlassTier.SHEET -> (if (isDark) 0.30f else 0.28f) + 0.48f * t
-            GlassTier.PILL -> (if (isDark) 0.20f else 0.18f) + 0.44f * t
-            GlassTier.CARD -> (if (isDark) 0.30f else 0.28f) + 0.50f * t
+            GlassTier.CHROME -> (if (isDark) 0.34f else 0.32f) + 0.36f * t
+            GlassTier.SHEET -> (if (isDark) 0.40f else 0.38f) + 0.36f * t
+            GlassTier.PILL -> (if (isDark) 0.30f else 0.28f) + 0.34f * t
+            GlassTier.CARD -> (if (isDark) 0.42f else 0.40f) + 0.36f * t
         }
     } else {
         when (tier) {
-            GlassTier.CHROME -> (if (isDark) 0.15f else 0.12f) + 0.38f * t
-            GlassTier.SHEET -> (if (isDark) 0.22f else 0.20f) + (if (isDark) 0.42f else 0.40f) * t
-            GlassTier.PILL -> (if (isDark) 0.10f else 0.08f) + (if (isDark) 0.36f else 0.34f) * t
-            GlassTier.CARD -> (if (isDark) 0.30f else 0.28f) + 0.64f * t
+            GlassTier.CHROME -> (if (isDark) 0.28f else 0.26f) + 0.38f * t
+            GlassTier.SHEET -> (if (isDark) 0.35f else 0.33f) + 0.38f * t
+            GlassTier.PILL -> (if (isDark) 0.22f else 0.21f) + 0.36f * t
+            GlassTier.CARD -> (if (isDark) 0.56f else 0.64f) + 0.32f * t
         }
     }
     return if (config.glassMode == GlassMode.LIQUID_BLUR && tier != GlassTier.CARD && config.glassBlurDp < 10f) {
         val lowBlurRatio = ((10f - config.glassBlurDp) / 6f).coerceIn(0f, 1f)
-        val gentleFloor = (if (tier == GlassTier.PILL) 0.24f else 0.22f) + 0.14f * lowBlurRatio
-        maxOf(raw, gentleFloor).coerceIn(0.08f, 0.92f)
+        val gentleFloor = (if (tier == GlassTier.PILL) 0.34f else 0.36f) + 0.14f * lowBlurRatio
+        maxOf(raw, gentleFloor).coerceIn(0.18f, 0.92f)
     } else {
-        raw.coerceIn(0.08f, 0.92f)
+        raw.coerceIn(0.18f, 0.92f)
     }
 }
 
 /**
- * 按明暗主题、层级与阅读器 PureFrost 模式定制菲涅尔高光（彻底取代 Highlight.Default 硬编码）。
+ * 按明暗主题、层级与阅读器 PureFrost 模式定制菲涅尔高光（零离屏 blurRadius 开销）。
  */
 internal fun resolveGlassHighlight(
     tier: GlassTier,
@@ -285,34 +293,24 @@ internal fun resolveGlassHighlight(
 ): Highlight {
     if (pureFrostOnText) {
         return if (isDark) {
-            // 深色 / OLED 阅读器：45° 冷白内亮边
             Highlight(
-                width = when (tier) {
-                    GlassTier.PILL -> 0.70.dp
-                    GlassTier.SHEET -> 0.75.dp
-                    else -> 0.80.dp
-                },
-                blurRadius = 0.40.dp,
-                alpha = when (tier) {
-                    GlassTier.SHEET -> 0.56f
-                    GlassTier.PILL -> 0.62f
-                    else -> 0.60f
-                },
+                width = 0.5.dp,
+                blurRadius = 0.dp,
+                alpha = 0.12f,
                 style = HighlightStyle.Default(
-                    color = Color(0xFFE6F0FF).copy(alpha = 0.58f),
-                    blendMode = BlendMode.Plus,
-                    angle = 45f,
-                    falloff = 1.2f
+                    color = Color.White.copy(alpha = 0.12f),
+                    blendMode = BlendMode.SrcOver,
+                    angle = 90f,
+                    falloff = 1.4f
                 )
             )
         } else {
-            // 浅色阅读器：内侧 0.75.dp 纯白顶亮边，干净通透
             Highlight(
                 width = 0.75.dp,
-                blurRadius = 0.35.dp,
-                alpha = 0.92f,
+                blurRadius = 0.dp,
+                alpha = 0.86f,
                 style = HighlightStyle.Default(
-                    color = Color.White.copy(alpha = 0.92f),
+                    color = Color.White.copy(alpha = 0.86f),
                     blendMode = BlendMode.SrcOver,
                     angle = 90f,
                     falloff = 1.35f
@@ -324,20 +322,20 @@ internal fun resolveGlassHighlight(
     return if (isDark) {
         Highlight(
             width = when (tier) {
-                GlassTier.PILL -> 0.70.dp
-                GlassTier.CHROME -> 0.82.dp
-                GlassTier.SHEET -> 0.75.dp
-                GlassTier.CARD -> 0.65.dp
+                GlassTier.PILL -> 0.65.dp
+                GlassTier.CHROME -> 0.75.dp
+                GlassTier.SHEET -> 0.70.dp
+                GlassTier.CARD -> 0.60.dp
             },
-            blurRadius = 0.42.dp,
+            blurRadius = 0.dp,
             alpha = when (tier) {
-                GlassTier.CHROME -> 0.66f
-                GlassTier.PILL -> 0.60f
-                GlassTier.SHEET -> 0.54f
-                GlassTier.CARD -> 0.48f
+                GlassTier.CHROME -> 0.56f
+                GlassTier.PILL -> 0.50f
+                GlassTier.SHEET -> 0.46f
+                GlassTier.CARD -> 0.42f
             },
             style = HighlightStyle.Default(
-                color = Color(0xFFEAF2FF).copy(alpha = 0.60f),
+                color = Color(0xFFEAF2FF).copy(alpha = 0.52f),
                 blendMode = BlendMode.Plus,
                 angle = 45f,
                 falloff = 1.15f
@@ -346,20 +344,20 @@ internal fun resolveGlassHighlight(
     } else {
         Highlight(
             width = when (tier) {
-                GlassTier.PILL -> 0.75.dp
-                GlassTier.CHROME -> 0.85.dp
-                GlassTier.SHEET -> 0.80.dp
-                GlassTier.CARD -> 0.70.dp
+                GlassTier.PILL -> 0.70.dp
+                GlassTier.CHROME -> 0.75.dp
+                GlassTier.SHEET -> 0.75.dp
+                GlassTier.CARD -> 0.65.dp
             },
-            blurRadius = 0.40.dp,
+            blurRadius = 0.dp,
             alpha = when (tier) {
-                GlassTier.CHROME -> 0.90f
-                GlassTier.PILL -> 0.86f
-                GlassTier.SHEET -> 0.82f
-                GlassTier.CARD -> 0.76f
+                GlassTier.CHROME -> 0.84f
+                GlassTier.PILL -> 0.78f
+                GlassTier.SHEET -> 0.76f
+                GlassTier.CARD -> 0.70f
             },
             style = HighlightStyle.Default(
-                color = Color.White.copy(alpha = 0.88f),
+                color = Color.White.copy(alpha = 0.82f),
                 blendMode = BlendMode.SrcOver,
                 angle = 45f,
                 falloff = 1.25f
@@ -369,7 +367,9 @@ internal fun resolveGlassHighlight(
 }
 
 /**
- * 弹窗 / 下拉菜单 / Toast 玻璃通透度（联动 glassOpacity，锁定高可读 0.78~0.86 区间；纯纸面/墨水屏回退 1.0）。
+ * 弹窗 / 下拉菜单 / Toast 高遮盖纯净材质不透明度（根治壁纸/正文/封面之上透字叠影）：
+ * - 浅色锁定 0.97f~0.985f，深色锁定 0.96f~0.98f；
+ * - 纯纸面 / 墨水屏回退 1.0f。
  */
 internal fun resolveOverlayGlassAlpha(
     config: ReaderConfig,
@@ -378,15 +378,17 @@ internal fun resolveOverlayGlassAlpha(
     if (config.eInkFastMode || config.glassMode == GlassMode.PURE_PAPER) return 1f
     val t = ((config.glassOpacity.coerceIn(0.18f, 0.90f) - 0.18f) / 0.72f).coerceIn(0f, 1f)
     return if (isDark) {
-        0.78f + 0.08f * t
+        0.96f + 0.02f * t
     } else {
-        0.80f + 0.06f * t
+        0.97f + 0.015f * t
     }
 }
 
 /**
- * 统一「通透强调色琉璃（Accent Glaze）」渲染令牌：
- * 让全站滑块、分段器、选中胶囊与导航指示器一眼联动 12+ 种强调色，同时具备水润玻璃折射质感与自动高对比文字保护。
+ * 统一 Apple 双流派与强调色光学渲染令牌（v3.2.2）：
+ * - 彻底去除 2010 年代“上半白下半黑”塑料反光渐变；
+ * - 全站分段器、选中胶囊、悬浮导航滑块统一联动 [ControlSurfaceStyle]（留白浮片 / 轻彩琉璃），
+ *   并内置 WCAG >= 4.5 对比度保护与极端同极性强调色兜底。
  */
 data class AccentGlazeStyle(
     val fillBrush: Brush,
@@ -401,7 +403,7 @@ data class AccentGlazeStyle(
 object AccentGlazeTokens {
 
     /**
-     * 饱和琉璃态高对比自动反色文字：
+     * 饱和态高对比自动反色文字：
      * 亮色强调色（含雪白，lum > 0.56f）自动切深墨黑，其余切纯净亮白。
      */
     fun saturatedContentColor(accent: Color): Color {
@@ -409,7 +411,56 @@ object AccentGlazeTokens {
     }
 
     /**
-     * 饱和琉璃态：用于分段器滑块、可滚动胶囊条、选中 `GlassPill` 与局部作用域滑块。
+     * 计算柔和浅底/轻彩琉璃底面上的高对比强调色前景色（确保 WCAG >= 4.5:1）。
+     */
+    internal fun highContrastAccentOn(
+        accent: Color,
+        estimatedBg: Color,
+        isDark: Boolean,
+        textPrimary: Color
+    ): Color {
+        val lum = accent.luminance()
+        val isLightAccent = lum > 0.72f
+        val isDarkAccent = lum < 0.08f
+        return if (isDark) {
+            when {
+                isDarkAccent -> Color(0xFFF5F7FA)
+                isLightAccent -> Color.White
+                ReaderThemes.contrastRatio(accent, estimatedBg) >= 4.5f -> accent
+                else -> {
+                    val lifted = lerp(accent, Color.White, 0.24f)
+                    if (ReaderThemes.contrastRatio(lifted, estimatedBg) >= 4.5f) {
+                        lifted
+                    } else {
+                        val liftedMore = lerp(accent, Color.White, 0.45f)
+                        if (ReaderThemes.contrastRatio(liftedMore, estimatedBg) >= 4.5f) liftedMore else Color.White
+                    }
+                }
+            }
+        } else {
+            when {
+                isLightAccent -> if (ReaderThemes.contrastRatio(textPrimary, estimatedBg) >= 4.5f) textPrimary else Color(0xFF18181B)
+                ReaderThemes.contrastRatio(accent, estimatedBg) >= 4.5f -> accent
+                else -> {
+                    val deepened = lerp(accent, Color.Black, 0.18f)
+                    if (ReaderThemes.contrastRatio(deepened, estimatedBg) >= 4.5f) {
+                        deepened
+                    } else {
+                        val deepenedMore = lerp(accent, Color.Black, 0.36f)
+                        when {
+                            ReaderThemes.contrastRatio(deepenedMore, estimatedBg) >= 4.5f -> deepenedMore
+                            ReaderThemes.contrastRatio(textPrimary, estimatedBg) >= 4.5f -> textPrimary
+                            else -> Color(0xFF18181B)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * 饱和强调态（主动作按钮/强高亮徽标）：
+     * 彻底清除老式塑料白顶反光，仅留极纯净哑光（≤3% 极微纵深）+ 0.5dp 极淡顶丝。
      */
     fun saturated(
         accent: Color,
@@ -441,9 +492,9 @@ object AccentGlazeTokens {
                 specularBrush = SolidColor(Color.Transparent),
                 borderBrush = SolidColor(
                     if (isLightAccent) {
-                        Color.Black.copy(alpha = 0.20f)
+                        Color.Black.copy(alpha = 0.18f)
                     } else {
-                        lerp(accent, Color.Black, 0.16f)
+                        lerp(accent, Color.Black, 0.12f)
                     }
                 ),
                 contentColor = contentColor,
@@ -455,69 +506,203 @@ object AccentGlazeTokens {
 
         val fillBrush = when {
             !isDark && isDarkAccent -> Brush.verticalGradient(
-                0f to Color(0xFF3A3A3E).copy(alpha = 0.82f),
-                0.5f to Color(0xFF1C1C1E).copy(alpha = 0.88f),
-                1f to Color(0xFF141416).copy(alpha = 0.92f)
+                0f to Color(0xFF232326),
+                1f to Color(0xFF1A1A1D)
             )
             !isDark && isLightAccent -> Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.92f),
-                0.5f to Color(0xFFEEEEF2).copy(alpha = 0.88f),
-                1f to Color(0xFFE2E2E8).copy(alpha = 0.92f)
+                0f to Color(0xFFFFFFFF),
+                1f to Color(0xFFF6F6F9)
             )
-            !isDark -> Brush.verticalGradient(
-                0f to lerp(accent, Color.White, 0.22f).copy(alpha = 0.78f),
-                0.48f to accent.copy(alpha = 0.84f),
-                1f to lerp(accent, Color.Black, 0.08f).copy(alpha = 0.88f)
-            )
-            isLightAccent -> Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.88f),
-                0.5f to Color(0xFFEBEBF0).copy(alpha = 0.76f),
-                1f to Color.White.copy(alpha = 0.84f)
+            isDark && isLightAccent -> Brush.verticalGradient(
+                0f to Color(0xFFF7F7FA),
+                1f to Color(0xFFEEEFF3)
             )
             else -> Brush.verticalGradient(
-                0f to lerp(accent, Color.White, 0.28f).copy(alpha = 0.72f),
-                0.5f to accent.copy(alpha = 0.62f),
-                1f to lerp(accent, Color.White, 0.08f).copy(alpha = 0.76f)
+                0f to lerp(accent, Color.White, 0.03f),
+                1f to lerp(accent, Color.Black, 0.03f)
             )
         }
-
-        val specularBrush = Brush.verticalGradient(
-            0f to Color.White.copy(alpha = if (isDark) 0.34f else 0.44f),
-            0.42f to Color.White.copy(alpha = if (isDark) 0.06f else 0.10f),
-            0.55f to Color.Transparent,
-            1f to Color.White.copy(alpha = if (isDark) 0.14f else 0.16f)
-        )
 
         val borderBrush = Brush.verticalGradient(
             0f to Color.White.copy(
                 alpha = when {
-                    isLightAccent -> 0.95f
-                    isDark -> 0.52f
-                    else -> 0.68f
+                    isLightAccent -> 0.55f
+                    isDark -> 0.16f
+                    else -> 0.20f
                 }
             ),
-            0.55f to lerp(accent, Color.White, 0.40f).copy(alpha = 0.36f),
+            0.35f to Color.Transparent,
             1f to if (isLightAccent) {
-                Color.Black.copy(alpha = 0.18f)
+                Color(0xFF0F172A).copy(alpha = 0.08f)
             } else {
-                lerp(accent, Color.Black, 0.20f).copy(alpha = 0.32f)
+                Color.Black.copy(alpha = 0.06f)
             }
         )
 
         return AccentGlazeStyle(
             fillBrush = fillBrush,
-            specularBrush = specularBrush,
+            specularBrush = SolidColor(Color.Transparent),
             borderBrush = borderBrush,
             contentColor = contentColor,
-            shadowElevation = 4.dp,
-            ambientShadowColor = accent.copy(alpha = if (isDark) 0.45f else 0.36f),
-            spotShadowColor = accent.copy(alpha = if (isDark) 0.50f else 0.28f)
+            shadowElevation = 1.dp,
+            ambientShadowColor = accent.copy(alpha = if (isDark) 0.14f else 0.10f),
+            spotShadowColor = accent.copy(alpha = if (isDark) 0.16f else 0.10f)
         )
     }
 
     /**
-     * 轻盈琉璃态：用于底部导航栏、平板侧栏与设置分类大滑块，内置 WCAG >= 4.5 对比度保护，
-     * 并补全「浅底浅强调色」与「深底深强调色」双端可见性兜底。
+     * 分段选择器滑块双流派令牌（`GlassSegmentedControl`）：
+     * - `FLOATING_WHITE`：晶莹纯白（暗夜柔炭 `#2C313A`）柔和微影浮片 + 深墨/纯白加粗字；
+     * - `TINTED_GLAZE`：18%~24% 清透强调色琉璃滑块 + 高对比强调色加粗字（零塑料白渐变）。
+     */
+    fun segmentedThumb(
+        accent: Color,
+        textPrimary: Color,
+        isDark: Boolean,
+        config: ReaderConfig,
+        surfaceColor: Color? = null
+    ): AccentGlazeStyle {
+        val lum = accent.luminance()
+        val isLightAccent = lum > 0.72f
+        val isDarkAccent = lum < 0.08f
+        val baseSurface = surfaceColor ?: if (isDark) Color(0xFF181B20) else Color(0xFFF6F5F2)
+        val flatSurface = config.eInkFastMode || config.glassMode == GlassMode.PURE_PAPER
+
+        if (config.controlSurfaceStyle == ControlSurfaceStyle.FLOATING_WHITE) {
+            val fillColor = if (isDark) Color(0xFF2C313A) else Color.White
+            val contentColor = if (isDark) Color(0xFFF5F7FA) else Color(0xFF18181B)
+            val borderBrush = when {
+                flatSurface -> SolidColor(
+                    if (isDark) Color.White.copy(alpha = 0.16f) else Color(0xFF0F172A).copy(alpha = 0.14f)
+                )
+                isDark -> Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = 0.14f),
+                    0.5f to Color.White.copy(alpha = 0.05f),
+                    1f to Color.Transparent
+                )
+                else -> Brush.verticalGradient(
+                    0f to Color.White,
+                    1f to Color(0xFF0F172A).copy(alpha = 0.06f)
+                )
+            }
+            return AccentGlazeStyle(
+                fillBrush = SolidColor(fillColor),
+                specularBrush = SolidColor(Color.Transparent),
+                borderBrush = borderBrush,
+                contentColor = contentColor,
+                shadowElevation = if (flatSurface) 0.dp else 2.dp,
+                ambientShadowColor = if (isDark) Color.Black.copy(alpha = 0.28f) else Color(0xFF0F172A).copy(alpha = 0.08f),
+                spotShadowColor = if (isDark) Color.Black.copy(alpha = 0.34f) else Color(0xFF0F172A).copy(alpha = 0.10f)
+            )
+        }
+
+        // TINTED_GLAZE：18%~24% 清透强调色琉璃（去塑料白渐变）
+        val fillColor = when {
+            isDark && isDarkAccent -> Color.White.copy(alpha = 0.18f)
+            !isDark && isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.11f)
+            isDark -> accent.copy(alpha = 0.24f)
+            else -> accent.copy(alpha = 0.19f)
+        }
+        val estimatedBg = lerp(baseSurface, fillColor.copy(alpha = 1f), fillColor.alpha)
+        val contentColor = highContrastAccentOn(accent, estimatedBg, isDark, textPrimary)
+        val borderColor = when {
+            isDark && isDarkAccent -> Color.White.copy(alpha = 0.22f)
+            !isDark && isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.18f)
+            else -> accent.copy(alpha = if (isDark) 0.34f else 0.26f)
+        }
+        return AccentGlazeStyle(
+            fillBrush = SolidColor(fillColor),
+            specularBrush = SolidColor(Color.Transparent),
+            borderBrush = SolidColor(borderColor),
+            contentColor = contentColor,
+            shadowElevation = if (flatSurface) 0.dp else 1.dp,
+            ambientShadowColor = if (isDark) Color.Black.copy(alpha = 0.18f) else accent.copy(alpha = 0.08f),
+            spotShadowColor = if (isDark) Color.Black.copy(alpha = 0.22f) else accent.copy(alpha = 0.08f)
+        )
+    }
+
+    /**
+     * 选中胶囊双流派令牌（`GlassPill` / `GlassSlidingPillRow`）：
+     * - `FLOATING_WHITE`：柔和浅色微底（浅色 `accent 11%` / 深色 `accent 18%`）+ 高对比强调色加粗字；
+     * - `TINTED_GLAZE`：20%~24% 清透强调色琉璃 + 柔和同色微边 + 清晰强调色字。
+     */
+    fun selectedPill(
+        accent: Color,
+        textPrimary: Color,
+        isDark: Boolean,
+        config: ReaderConfig,
+        surfaceColor: Color? = null
+    ): AccentGlazeStyle {
+        val lum = accent.luminance()
+        val isLightAccent = lum > 0.72f
+        val isDarkAccent = lum < 0.08f
+        val baseSurface = surfaceColor ?: if (isDark) Color(0xFF181B20) else Color(0xFFF6F5F2)
+        val flatSurface = config.eInkFastMode || config.glassMode == GlassMode.PURE_PAPER
+
+        if (config.controlSurfaceStyle == ControlSurfaceStyle.FLOATING_WHITE) {
+            if (!isDark && isLightAccent) {
+                return AccentGlazeStyle(
+                    fillBrush = SolidColor(Color.White),
+                    specularBrush = SolidColor(Color.Transparent),
+                    borderBrush = SolidColor(Color(0xFF0F172A).copy(alpha = if (flatSurface) 0.16f else 0.09f)),
+                    contentColor = Color(0xFF18181B),
+                    shadowElevation = if (flatSurface) 0.dp else 1.5.dp,
+                    ambientShadowColor = Color(0xFF0F172A).copy(alpha = 0.07f),
+                    spotShadowColor = Color(0xFF0F172A).copy(alpha = 0.09f)
+                )
+            }
+            val fillColor = when {
+                isDark && isDarkAccent -> Color.White.copy(alpha = 0.14f)
+                isDark -> accent.copy(alpha = 0.18f)
+                else -> accent.copy(alpha = 0.11f)
+            }
+            val estimatedBg = lerp(baseSurface, fillColor.copy(alpha = 1f), fillColor.alpha)
+            val contentColor = highContrastAccentOn(accent, estimatedBg, isDark, textPrimary)
+            val borderColor = when {
+                isDark && isDarkAccent -> Color.White.copy(alpha = 0.18f)
+                else -> accent.copy(alpha = if (isDark) 0.28f else 0.22f)
+            }
+            return AccentGlazeStyle(
+                fillBrush = SolidColor(fillColor),
+                specularBrush = SolidColor(Color.Transparent),
+                borderBrush = SolidColor(borderColor),
+                contentColor = contentColor,
+                shadowElevation = 0.dp,
+                ambientShadowColor = Color.Transparent,
+                spotShadowColor = Color.Transparent
+            )
+        }
+
+        // TINTED_GLAZE：20%~24% 清透强调色琉璃 + 柔和同色微边
+        val fillColor = when {
+            isDark && isDarkAccent -> Color.White.copy(alpha = 0.18f)
+            !isDark && isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.10f)
+            isDark -> accent.copy(alpha = 0.24f)
+            else -> accent.copy(alpha = 0.20f)
+        }
+        val estimatedBg = lerp(baseSurface, fillColor.copy(alpha = 1f), fillColor.alpha)
+        val contentColor = highContrastAccentOn(accent, estimatedBg, isDark, textPrimary)
+        val borderColor = when {
+            isDark && isDarkAccent -> Color.White.copy(alpha = 0.24f)
+            !isDark && isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.18f)
+            else -> accent.copy(alpha = if (isDark) 0.36f else 0.30f)
+        }
+        return AccentGlazeStyle(
+            fillBrush = SolidColor(fillColor),
+            specularBrush = SolidColor(Color.Transparent),
+            borderBrush = SolidColor(borderColor),
+            contentColor = contentColor,
+            shadowElevation = if (flatSurface) 0.dp else 1.dp,
+            ambientShadowColor = accent.copy(alpha = if (isDark) 0.14f else 0.08f),
+            spotShadowColor = accent.copy(alpha = if (isDark) 0.16f else 0.08f)
+        )
+    }
+
+    /**
+     * 底部悬浮导航栏、平板侧栏与设置分类大滑块双流派令牌（WCAG >= 4.5 对比度保护）：
+     * - `FLOATING_WHITE`：浅色为晶莹纯白柔影水滴（无外圈灰黑粗线，激活图标与文字用 `palette.accent`）；
+     *   深色为细腻微透深炭胶囊（`White 0.11f` + 仅 `0.5.dp` 极淡顶部冷光丝）；
+     * - `TINTED_GLAZE`：浅/深模式均为 14%~18% 透亮强调色水滴 + 极轻柔影 + 强调色激活图标。
      */
     fun navigation(
         accent: Color,
@@ -530,163 +715,124 @@ object AccentGlazeTokens {
         val isLightAccent = lum > 0.72f
         val isDarkAccent = lum < 0.08f
         val baseSurface = surfaceColor ?: if (isDark) Color(0xFF181B20) else Color(0xFFF6F5F2)
+        val flatSurface = config.eInkFastMode || config.glassMode == GlassMode.PURE_PAPER
 
-        val contentColor = if (isDark) {
-            if (isLightAccent || isDarkAccent) {
-                Color.White
+        if (config.controlSurfaceStyle == ControlSurfaceStyle.FLOATING_WHITE) {
+            if (!isDark) {
+                val fill = if (flatSurface) Color.White else Color.White.copy(alpha = 0.96f)
+                val contentColor = highContrastAccentOn(accent, Color.White, isDark = false, textPrimary = textPrimary)
+                return AccentGlazeStyle(
+                    fillBrush = SolidColor(fill),
+                    specularBrush = SolidColor(Color.Transparent),
+                    borderBrush = SolidColor(
+                        if (flatSurface) Color(0xFF0F172A).copy(alpha = 0.12f) else Color.Transparent
+                    ),
+                    contentColor = contentColor,
+                    shadowElevation = if (flatSurface) 0.dp else 2.5.dp,
+                    ambientShadowColor = Color(0xFF0F172A).copy(alpha = 0.07f),
+                    spotShadowColor = Color(0xFF0F172A).copy(alpha = 0.09f)
+                )
             } else {
-                val estimatedBg = lerp(baseSurface, accent, 0.30f)
-                val boosted = lerp(accent, Color.White, 0.22f)
-                if (ReaderThemes.contrastRatio(boosted, estimatedBg) >= 4.5f) {
-                    boosted
+                val fillAlpha = 0.11f
+                val fill = Color.White.copy(alpha = fillAlpha)
+                val estimatedBg = lerp(baseSurface, Color.White, fillAlpha)
+                val contentColor = highContrastAccentOn(accent, estimatedBg, isDark = true, textPrimary = textPrimary)
+                val borderBrush = if (flatSurface) {
+                    SolidColor(Color.White.copy(alpha = 0.16f))
                 } else {
-                    Color.White
+                    Brush.verticalGradient(
+                        0f to Color(0xFFEAF2FF).copy(alpha = 0.14f),
+                        0.38f to Color.Transparent,
+                        1f to Color.Transparent
+                    )
                 }
-            }
-        } else {
-            val estimatedBg = if (isLightAccent) {
-                lerp(baseSurface, Color(0xFF1F2328), 0.12f)
-            } else {
-                lerp(baseSurface, accent, 0.28f)
-            }
-            val deepened = lerp(accent, Color.Black, 0.15f)
-            when {
-                !isLightAccent && ReaderThemes.contrastRatio(deepened, estimatedBg) >= 4.5f -> deepened
-                ReaderThemes.contrastRatio(textPrimary, estimatedBg) >= 4.5f -> textPrimary
-                else -> Color(0xFF18181B)
+                return AccentGlazeStyle(
+                    fillBrush = SolidColor(fill),
+                    specularBrush = SolidColor(Color.Transparent),
+                    borderBrush = borderBrush,
+                    contentColor = contentColor,
+                    shadowElevation = 0.dp,
+                    ambientShadowColor = Color.Transparent,
+                    spotShadowColor = Color.Transparent
+                )
             }
         }
 
-        if (config.eInkFastMode) {
-            val fallbackFill = when {
-                isDark && isDarkAccent -> Color.White.copy(alpha = 0.20f)
-                !isDark && isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.12f)
-                else -> accent.copy(alpha = if (isDark) 0.28f else 0.18f)
-            }
-            val fallbackBorder = when {
-                isDark -> Color.White.copy(alpha = 0.45f)
-                isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.35f)
-                else -> accent.copy(alpha = 0.55f)
+        // TINTED_GLAZE：浅/深模式均为 14%~18% 透亮强调色水滴 + 极轻柔影 + 强调色激活图标
+        val fillColor = when {
+            isDark && isDarkAccent -> Color.White.copy(alpha = 0.145f)
+            !isDark && isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.10f)
+            isDark -> accent.copy(alpha = 0.175f)
+            else -> accent.copy(alpha = 0.15f)
+        }
+        val estimatedBg = lerp(baseSurface, fillColor.copy(alpha = 1f), fillColor.alpha)
+        val contentColor = highContrastAccentOn(accent, estimatedBg, isDark, textPrimary)
+
+        if (flatSurface) {
+            val flatBorder = when {
+                isDark && isDarkAccent -> Color.White.copy(alpha = 0.24f)
+                !isDark && isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.20f)
+                else -> accent.copy(alpha = if (isDark) 0.34f else 0.26f)
             }
             return AccentGlazeStyle(
-                fillBrush = SolidColor(fallbackFill),
+                fillBrush = SolidColor(fillColor),
                 specularBrush = SolidColor(Color.Transparent),
-                borderBrush = SolidColor(fallbackBorder),
+                borderBrush = SolidColor(flatBorder),
                 contentColor = contentColor,
                 shadowElevation = 0.dp,
                 ambientShadowColor = Color.Transparent,
                 spotShadowColor = Color.Transparent
             )
         }
-
-        if (config.glassMode == GlassMode.PURE_PAPER) {
-            val paperFill = when {
-                isDark && isDarkAccent -> Color.White.copy(alpha = 0.16f)
-                !isDark && isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.10f)
-                else -> accent.copy(alpha = if (isDark) 0.26f else 0.16f)
-            }
-            val paperBorder = when {
-                isDark && isDarkAccent -> Color.White.copy(alpha = 0.32f)
-                !isDark && isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.22f)
-                else -> accent.copy(alpha = if (isDark) 0.42f else 0.36f)
-            }
-            return AccentGlazeStyle(
-                fillBrush = SolidColor(paperFill),
-                specularBrush = SolidColor(Color.Transparent),
-                borderBrush = SolidColor(paperBorder),
-                contentColor = contentColor,
-                shadowElevation = 0.dp,
-                ambientShadowColor = Color.Transparent,
-                spotShadowColor = Color.Transparent
-            )
-        }
-
-        val fillBrush = when {
-            isDark && isLightAccent -> Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.30f),
-                0.5f to Color.White.copy(alpha = 0.22f),
-                1f to Color.White.copy(alpha = 0.26f)
-            )
-            isDark && isDarkAccent -> Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.20f),
-                0.5f to Color.White.copy(alpha = 0.12f),
-                1f to Color.White.copy(alpha = 0.16f)
-            )
-            !isDark && isLightAccent -> Brush.verticalGradient(
-                0f to Color(0xFF1F2328).copy(alpha = 0.12f),
-                0.5f to Color(0xFF1F2328).copy(alpha = 0.08f),
-                1f to Color(0xFF1F2328).copy(alpha = 0.11f)
-            )
-            isDark -> Brush.verticalGradient(
-                0f to lerp(accent, Color.White, 0.20f).copy(alpha = 0.36f),
-                0.5f to accent.copy(alpha = 0.26f),
-                1f to accent.copy(alpha = 0.34f)
-            )
-            else -> Brush.verticalGradient(
-                0f to lerp(accent, Color.White, 0.34f).copy(alpha = 0.32f),
-                0.5f to accent.copy(alpha = 0.24f),
-                1f to accent.copy(alpha = 0.30f)
-            )
-        }
-
-        val specularBrush = Brush.verticalGradient(
-            0f to Color.White.copy(alpha = if (isDark) 0.24f else 0.50f),
-            0.55f to Color.Transparent
-        )
 
         val borderBrush = when {
-            isDark && isDarkAccent -> Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.42f),
-                1f to Color.White.copy(alpha = 0.18f)
+            isDark -> Brush.verticalGradient(
+                0f to (if (isDarkAccent) Color.White else lerp(accent, Color.White, 0.32f)).copy(alpha = 0.20f),
+                0.55f to Color.Transparent,
+                1f to Color.Transparent
             )
-            !isDark && isLightAccent -> Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.90f),
-                1f to Color.Black.copy(alpha = 0.18f)
-            )
-            else -> Brush.verticalGradient(
-                0f to Color.White.copy(alpha = if (isDark) 0.46f else 0.88f),
-                1f to accent.copy(alpha = if (isDark) 0.58f else 0.50f)
-            )
+            isLightAccent -> SolidColor(Color(0xFF1F2328).copy(alpha = 0.12f))
+            else -> SolidColor(accent.copy(alpha = 0.22f))
         }
-
         val shadowTint = when {
-            isDark && isDarkAccent -> Color.White.copy(alpha = 0.14f)
-            !isDark && isLightAccent -> Color.Black.copy(alpha = 0.10f)
-            else -> accent.copy(alpha = if (isDark) 0.24f else 0.16f)
+            isDark && isDarkAccent -> Color.White.copy(alpha = 0.08f)
+            !isDark && isLightAccent -> Color(0xFF0F172A).copy(alpha = 0.05f)
+            else -> accent.copy(alpha = if (isDark) 0.12f else 0.08f)
         }
 
         return AccentGlazeStyle(
-            fillBrush = fillBrush,
-            specularBrush = specularBrush,
+            fillBrush = SolidColor(fillColor),
+            specularBrush = SolidColor(Color.Transparent),
             borderBrush = borderBrush,
             contentColor = contentColor,
-            shadowElevation = 2.dp,
+            shadowElevation = 1.dp,
             ambientShadowColor = shadowTint,
-            spotShadowColor = if (!isDark && isLightAccent) Color.Black.copy(alpha = 0.08f) else accent.copy(alpha = if (isDark) 0.28f else 0.12f)
+            spotShadowColor = shadowTint
         )
     }
 }
 
 /**
- * Apple G2 超椭圆连续曲率圆角体系（共享接口契约）：
- * 基于 `io.github.kyant0:capsule` 提供平滑无折点的连续曲率圆角与胶囊形状。
+ * 硬件加速 RRect 圆角体系（Outline.Rounded 快路径）：
+ * 使用 Compose 原生 RoundedCornerShape / CircleShape，彻底避免 Outline.Generic 的 CPU 边框位图与 Stencil 分配，
+ * 保障 120Hz 零掉帧与极低显存占用。
  */
 fun luminaShape(radius: Dp): Shape =
-    if (radius >= 900.dp) ContinuousCapsule else ContinuousRoundedRectangle(radius)
+    if (radius >= 900.dp) CircleShape else RoundedCornerShape(radius)
 
 fun luminaShape(topStart: Dp, topEnd: Dp, bottomEnd: Dp, bottomStart: Dp): Shape =
-    ContinuousRoundedRectangle(
+    RoundedCornerShape(
         topStart = topStart,
         topEnd = topEnd,
         bottomEnd = bottomEnd,
         bottomStart = bottomStart
     )
 
-fun luminaCapsuleShape(): Shape = ContinuousCapsule
+fun luminaCapsuleShape(): Shape = CircleShape
 
 fun luminaTierShape(tier: GlassTier, style: CornerRadiusStyle): Shape {
     if (tier == GlassTier.PILL && style != CornerRadiusStyle.SHARP) {
-        return ContinuousCapsule
+        return CircleShape
     }
     return luminaShape(glassCornerRadius(tier, style))
 }
@@ -911,8 +1057,9 @@ fun GlassSurface(
         else -> baseFillColor.copy(alpha = computedAlpha)
     }
 
+    // 仅真正悬浮在滚动内容之上的 CHROME / SHEET 走 AGSL；CARD 与 PILL 彻底分层零 Scratch RenderTarget
     val useAgslLens = !isSolidTint &&
-        tier != GlassTier.CARD &&
+        (tier == GlassTier.CHROME || tier == GlassTier.SHEET) &&
         agslLiquidGlassAvailable(backdrop, config)
 
     val useHazeFallback = !useAgslLens &&
@@ -925,24 +1072,24 @@ fun GlassSurface(
     // CARD 同样向下提供容器护栏，杜绝卡片内部再嵌套 GlassSurface/Haze/Backdrop
     val providesInsideGlass = tier == GlassTier.CHROME || tier == GlassTier.SHEET || tier == GlassTier.CARD
 
-    // 安全可读性兜底：
+    // 分层光学与纸面可读性配置：
     // - CHROME/SHEET 无模糊时抬升防叠字；
-    // - 嵌套在 CHROME/SHEET/CARD 内的 PILL 跳过 0.86–0.90 死实底，走轻薄透光配方；
-    // - CARD 底层为无正文干扰的 LuminaBackdrop，放宽映射至 0.42..0.86（深）/ 0.46..0.90（浅），仅 PURE_PAPER 锁 1.0。
+    // - PILL 脱离 AGSL 走轻量通透磨砂（容器内保持清透分层，外层保可读）；
+    // - CARD 回调干净纸面分层（浅色 0.86~0.92 / 深色 0.76~0.84），彻底告别半透发灰。
     val effectiveNoBlurAlpha = when (tier) {
         GlassTier.CHROME -> maxOf(computedAlpha, if (palette.isDark) 0.90f else 0.92f)
         GlassTier.SHEET -> maxOf(computedAlpha, if (palette.isDark) 0.92f else 0.94f)
         GlassTier.PILL -> when {
             config.glassMode == GlassMode.PURE_PAPER -> 1f
-            insideGlassContainer -> if (palette.isDark) 0.20f + 0.30f * t else 0.32f + 0.34f * t
-            else -> maxOf(computedAlpha, if (palette.isDark) 0.86f else 0.90f)
+            insideGlassContainer -> if (palette.isDark) 0.30f + 0.28f * t else 0.42f + 0.30f * t
+            else -> maxOf(computedAlpha, if (palette.isDark) 0.76f else 0.84f)
         }
         GlassTier.CARD -> if (config.glassMode == GlassMode.PURE_PAPER) {
             1f
         } else {
-            if (palette.isDark) 0.42f + 0.44f * t else 0.46f + 0.44f * t
+            if (palette.isDark) 0.76f + 0.08f * t else 0.86f + 0.06f * t
         }
-    }.coerceIn(0.16f, 1f)
+    }.coerceIn(0.20f, 1f)
 
     val resolvedFallbackSurfaceColor = when {
         hasExplicitTranslucentTint -> tintOverride
@@ -955,7 +1102,8 @@ fun GlassSurface(
     val outerBorder = borderColorOverride ?: remember(config.glassMode, palette.isDark, palette.divider, tier, pureFrostOnText) {
         when {
             config.glassMode == GlassMode.PURE_PAPER -> palette.divider
-            palette.isDark -> Color.White.copy(alpha = if (tier == GlassTier.CHROME || tier == GlassTier.SHEET) 0.22f else 0.15f)
+            palette.isDark && pureFrostOnText -> Color.White.copy(alpha = 0.12f)
+            palette.isDark -> Color.White.copy(alpha = if (tier == GlassTier.CHROME || tier == GlassTier.SHEET) 0.20f else 0.14f)
             pureFrostOnText -> Color.White.copy(alpha = if (tier == GlassTier.PILL) 0.82f else 0.74f)
             else -> Color.White.copy(alpha = 0.68f)
         }
@@ -963,9 +1111,10 @@ fun GlassSurface(
 
     val shadowColor = remember(palette.isDark, pureFrostOnText, tier) {
         when {
-            palette.isDark -> Color.Black.copy(alpha = if (pureFrostOnText) 0.44f else 0.36f)
-            pureFrostOnText -> Color(0xFF0F172A).copy(alpha = if (tier == GlassTier.PILL) 0.13f else 0.11f)
-            else -> Color(0xFF0F172A).copy(alpha = if (tier == GlassTier.CHROME) 0.11f else 0.09f)
+            palette.isDark -> Color.Black.copy(alpha = if (pureFrostOnText) 0.40f else if (tier == GlassTier.CARD) 0.22f else 0.32f)
+            pureFrostOnText -> Color(0xFF0F172A).copy(alpha = if (tier == GlassTier.PILL) 0.10f else 0.09f)
+            tier == GlassTier.CARD -> Color(0xFF0F172A).copy(alpha = 0.055f)
+            else -> Color(0xFF0F172A).copy(alpha = if (tier == GlassTier.CHROME) 0.09f else 0.075f)
         }
     }
 
@@ -975,30 +1124,29 @@ fun GlassSurface(
         val refractHeight = (if (tier == GlassTier.SHEET) 16f else if (tier == GlassTier.PILL) 12f else 14f) * strength
         val refractAmount = (if (tier == GlassTier.SHEET) 28f else if (tier == GlassTier.PILL) 22f else 26f) * strength
         val glassShadowRadius = elevation ?: when (tier) {
-            GlassTier.SHEET -> if (pureFrostOnText) 18.dp else 18.dp
-            GlassTier.CHROME -> if (pureFrostOnText) 15.dp else 15.dp
-            GlassTier.PILL -> if (pureFrostOnText) 8.dp else 6.dp
+            GlassTier.SHEET -> 16.dp
+            GlassTier.CHROME -> 14.dp
+            GlassTier.PILL -> 6.dp
             GlassTier.CARD -> 4.dp
         }
         val crystalFactor = (1f - t).coerceIn(0f, 1f)
         val sheenTopAlpha = if (palette.isDark) {
-            (0.05f + 0.07f * crystalFactor + (if (opticalPlan.enableHighlight) 0.04f * (strength / 1.6f) else 0f)).coerceIn(0.04f, 0.20f)
+            (0.04f + 0.05f * crystalFactor).coerceIn(0.04f, 0.12f)
         } else {
-            (0.14f + 0.16f * crystalFactor + (if (opticalPlan.enableHighlight) 0.08f * (strength / 1.6f) else 0f)).coerceIn(0.12f, 0.38f)
+            (0.10f + 0.12f * crystalFactor).coerceIn(0.08f, 0.24f)
         }
         val sheenBrush = remember(palette.isDark, sheenTopAlpha) {
-            Brush.linearGradient(
+            Brush.verticalGradient(
                 0f to Color.White.copy(alpha = sheenTopAlpha),
-                0.45f to Color.Transparent,
-                1f to Color.White.copy(alpha = sheenTopAlpha * 0.24f)
+                0.38f to Color.Transparent
             )
         }
-        // 深色/OLED 阅读器 PureFrost 顶缘极微强调色环境反光（0.06f）
+        // 深色/OLED 阅读器 PureFrost 顶缘极微强调色环境反光（0.05f）
         val pureFrostDarkAccentRim = remember(pureFrostOnText, palette.isDark, palette.accent) {
             if (pureFrostOnText && palette.isDark) {
                 Brush.verticalGradient(
-                    0f to palette.accent.copy(alpha = 0.06f),
-                    0.28f to Color.Transparent
+                    0f to palette.accent.copy(alpha = 0.05f),
+                    0.26f to Color.Transparent
                 )
             } else {
                 null
@@ -1011,20 +1159,41 @@ fun GlassSurface(
         val effectiveAgslSurfaceColor = when {
             isSolidTint || hasExplicitTranslucentTint -> surfaceColor
             pureFrostOnText && !palette.isDark && baseColorOverride == null ->
-                lerp(baseFillColor, Color.White, 0.50f).copy(alpha = computedAlpha)
+                lerp(baseFillColor, Color.White, 0.45f).copy(alpha = computedAlpha)
             !pureFrostOnText && !palette.isDark && baseColorOverride == null ->
-                lerp(baseFillColor, Color.White, 0.32f).copy(alpha = computedAlpha)
+                lerp(baseFillColor, Color.White, 0.28f).copy(alpha = computedAlpha)
             else -> surfaceColor
         }
-        // 浅色玻璃补 0.5.dp 极淡深外廓防白撞白；彻底删除 PureFrost 下重复的 0.6.dp 灰白脏边
+        // PureFrost 零离屏成本精细顶亮边；暗夜阅读器压柔至 White 0.12f 0.5dp 自然融入暗夜纸面
+        val noHighlightRimBrush = remember(palette.isDark, pureFrostOnText) {
+            if (palette.isDark && pureFrostOnText) {
+                Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = 0.12f),
+                    0.50f to Color.White.copy(alpha = 0.07f),
+                    1f to Color.White.copy(alpha = 0.12f)
+                )
+            } else if (palette.isDark) {
+                Brush.verticalGradient(
+                    0f to Color(0xFFE6F0FF).copy(alpha = 0.20f),
+                    0.55f to Color.White.copy(alpha = 0.10f),
+                    1f to Color.White.copy(alpha = 0.06f)
+                )
+            } else {
+                Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = 0.88f),
+                    0.55f to Color.White.copy(alpha = 0.36f),
+                    1f to Color(0xFF0F172A).copy(alpha = 0.045f)
+                )
+            }
+        }
         val agslBorderModifier = when {
-            borderColorOverride != null -> Modifier.border(0.85.dp, borderColorOverride, effectiveShape)
+            borderColorOverride != null -> Modifier.border(0.75.dp, borderColorOverride, effectiveShape)
             !opticalPlan.enableHighlight -> Modifier.border(
-                width = if (pureFrostOnText) 0.75.dp else 0.5.dp,
-                color = outerBorder,
+                width = if (pureFrostOnText && !palette.isDark) 0.75.dp else 0.5.dp,
+                brush = noHighlightRimBrush,
                 shape = effectiveShape
             )
-            !palette.isDark -> Modifier.border(0.5.dp, Color.Black.copy(alpha = 0.08f), effectiveShape)
+            !palette.isDark -> Modifier.border(0.5.dp, Color(0xFF0F172A).copy(alpha = 0.045f), effectiveShape)
             else -> Modifier
         }
 
@@ -1035,11 +1204,11 @@ fun GlassSurface(
                     shape = { effectiveShape },
                     effects = {
                         if (opticalPlan.enableVibrancy) {
-                            // 液态玻璃 2.0 精细色彩调谐（仅非阅读器启用，PureFrost 严禁调用）：去灰提透保可读
+                            // 克制苹果光学调色（饱和度收至 1.10~1.16，通透不艳俗；PureFrost 严禁调用）
                             if (palette.isDark) {
-                                colorControls(brightness = -0.04f, contrast = 1.06f, saturation = 1.38f)
+                                colorControls(brightness = -0.02f, contrast = 1.04f, saturation = 1.15f)
                             } else {
-                                colorControls(brightness = 0.05f, contrast = 0.94f, saturation = 1.30f)
+                                colorControls(brightness = 0.03f, contrast = 0.97f, saturation = 1.12f)
                             }
                         }
                         blur(blurRadius.toPx())
@@ -1085,9 +1254,9 @@ fun GlassSurface(
         config.eInkFastMode -> 0.dp
         config.glassMode == GlassMode.PURE_PAPER -> if (tier == GlassTier.SHEET) 6.dp else 1.dp
         else -> when (tier) {
-            GlassTier.CHROME -> if (palette.isDark) 12.dp else 10.dp
-            GlassTier.SHEET -> 16.dp
-            GlassTier.CARD -> if (palette.isDark) 2.dp else 3.dp
+            GlassTier.CHROME -> if (palette.isDark) 10.dp else 8.dp
+            GlassTier.SHEET -> 14.dp
+            GlassTier.CARD -> if (palette.isDark) 1.5.dp else 2.dp
             GlassTier.PILL -> 0.dp
         }
     }
@@ -1112,45 +1281,50 @@ fun GlassSurface(
 
     val fallbackTopGlowBrush = remember(palette.isDark, tier) {
         val topRimAlpha = if (palette.isDark) {
-            if (tier == GlassTier.CHROME || tier == GlassTier.SHEET) 0.14f else 0.08f
+            when (tier) {
+                GlassTier.CHROME, GlassTier.SHEET -> 0.10f
+                GlassTier.CARD -> 0.04f
+                GlassTier.PILL -> 0.06f
+            }
         } else {
-            if (tier == GlassTier.CHROME || tier == GlassTier.SHEET) 0.36f else 0.24f
+            when (tier) {
+                GlassTier.CHROME, GlassTier.SHEET -> 0.24f
+                GlassTier.CARD -> 0.14f
+                GlassTier.PILL -> 0.18f
+            }
         }
         Brush.verticalGradient(
             0f to Color.White.copy(alpha = topRimAlpha),
-            0.14f to Color.White.copy(alpha = topRimAlpha * 0.20f),
-            0.30f to Color.Transparent
+            0.18f to Color.Transparent
         )
     }
 
-    val fallbackSheenBrush = remember(palette.isDark) {
-        val sheenAlpha = if (palette.isDark) 0.06f else 0.14f
-        Brush.linearGradient(
-            0f to Color.White.copy(alpha = sheenAlpha),
-            0.38f to Color.Transparent,
-            1f to Color.White.copy(alpha = sheenAlpha * 0.16f)
-        )
-    }
-
-    val fallbackBorderBrush = remember(outerBorder, config.glassMode, palette.isDark, borderColorOverride) {
-        if (borderColorOverride != null || config.glassMode == GlassMode.PURE_PAPER) {
-            SolidColor(outerBorder)
-        } else if (palette.isDark) {
-            Brush.verticalGradient(
-                0f to outerBorder,
-                0.55f to outerBorder.copy(alpha = outerBorder.alpha * 0.55f),
-                1f to outerBorder.copy(alpha = outerBorder.alpha * 0.30f)
+    val fallbackBorderBrush = remember(outerBorder, config.glassMode, palette.isDark, borderColorOverride, tier, pureFrostOnText) {
+        when {
+            borderColorOverride != null || config.glassMode == GlassMode.PURE_PAPER -> SolidColor(outerBorder)
+            tier == GlassTier.CARD -> SolidColor(
+                if (palette.isDark) Color.White.copy(alpha = 0.11f) else Color(0xFF0F172A).copy(alpha = 0.045f)
             )
-        } else {
-            Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.88f),
-                0.55f to Color.Black.copy(alpha = 0.06f),
-                1f to Color.Black.copy(alpha = 0.10f)
+            palette.isDark && pureFrostOnText -> Brush.verticalGradient(
+                0f to Color.White.copy(alpha = 0.12f),
+                0.50f to Color.White.copy(alpha = 0.07f),
+                1f to Color.White.copy(alpha = 0.12f)
+            )
+            palette.isDark -> Brush.verticalGradient(
+                0f to outerBorder,
+                0.55f to outerBorder.copy(alpha = outerBorder.alpha * 0.50f),
+                1f to outerBorder.copy(alpha = outerBorder.alpha * 0.28f)
+            )
+            else -> Brush.verticalGradient(
+                0f to Color.White.copy(alpha = 0.86f),
+                0.55f to Color(0xFF0F172A).copy(alpha = 0.025f),
+                1f to Color(0xFF0F172A).copy(alpha = 0.045f)
             )
         }
     }
+    val fallbackBorderWidth = if (tier == GlassTier.CARD || (palette.isDark && pureFrostOnText)) 0.5.dp else 0.6.dp
 
-    // 根治 Fallback 白雾盖字：高光与斜光全部在 drawContent() 之前绘制，顶层仅极细 Stroke 描边
+    // 根治 Fallback 白雾盖字：克制顶高光在 drawContent() 之前绘制，浅色彻底移除脏黑边
     Box(
         modifier = modifier
             .shadow(
@@ -1165,11 +1339,10 @@ fun GlassSurface(
             .drawWithContent {
                 if (!config.eInkFastMode && config.glassMode != GlassMode.PURE_PAPER && tintOverride == null) {
                     drawRect(brush = fallbackTopGlowBrush)
-                    drawRect(brush = fallbackSheenBrush)
                 }
                 drawContent()
             }
-            .border(0.6.dp, fallbackBorderBrush, effectiveShape),
+            .border(fallbackBorderWidth, fallbackBorderBrush, effectiveShape),
     ) {
         if (useHazeFallback || providesInsideGlass || tier == GlassTier.PILL) {
             CompositionLocalProvider(
@@ -1198,7 +1371,7 @@ fun GlassSurface(
 internal fun readableAccentOnGlass(
     accent: Color,
     isDark: Boolean,
-    fallbackText: Color
+    fallbackText: Color = if (isDark) Color(0xFFF5F7FA) else Color(0xFF18181B)
 ): Color {
     val lum = accent.luminance()
     return if (isDark) {
@@ -1224,33 +1397,52 @@ fun GlassPill(
     }
 
     if (selected) {
-        val glaze = remember(palette.accent, palette.isDark, config.glassMode, config.eInkFastMode) {
-            AccentGlazeTokens.saturated(palette.accent, palette.isDark, config)
+        val pillGlaze = remember(
+            palette.accent,
+            palette.textPrimary,
+            palette.surface,
+            palette.isDark,
+            config.glassMode,
+            config.eInkFastMode,
+            config.controlSurfaceStyle
+        ) {
+            AccentGlazeTokens.selectedPill(
+                accent = palette.accent,
+                textPrimary = palette.textPrimary,
+                isDark = palette.isDark,
+                config = config,
+                surfaceColor = palette.surface
+            )
         }
         val resolvedElevation = if (config.eInkFastMode || config.glassMode == GlassMode.PURE_PAPER) {
             0.dp
         } else {
-            elevation ?: glaze.shadowElevation
+            elevation ?: pillGlaze.shadowElevation
         }
         Box(
             modifier = modifier
-                .shadow(
-                    elevation = resolvedElevation,
-                    shape = shape,
-                    clip = false,
-                    ambientColor = glaze.ambientShadowColor,
-                    spotColor = glaze.spotShadowColor
+                .then(
+                    if (resolvedElevation > 0.dp) {
+                        Modifier.shadow(
+                            elevation = resolvedElevation,
+                            shape = shape,
+                            clip = false,
+                            ambientColor = pillGlaze.ambientShadowColor,
+                            spotColor = pillGlaze.spotShadowColor
+                        )
+                    } else {
+                        Modifier
+                    }
                 )
                 .clip(shape)
-                .background(glaze.fillBrush)
-                .background(glaze.specularBrush)
-                .border(0.85.dp, glaze.borderBrush, shape),
+                .background(pillGlaze.fillBrush)
+                .border(0.5.dp, pillGlaze.borderBrush, shape),
             contentAlignment = Alignment.Center
         ) {
             CompositionLocalProvider(
                 LocalLuminaBackdrop provides null,
                 LocalLuminaHazeState provides null,
-                LocalContentColor provides glaze.contentColor
+                LocalContentColor provides pillGlaze.contentColor
             ) {
                 content()
             }
@@ -1293,8 +1485,22 @@ fun <T> GlassSegmentedControl(
             luminaShape((outerCorner - 3.dp).coerceAtLeast(7.dp))
         }
     }
-    val glaze = remember(palette.accent, palette.isDark, config.glassMode, config.eInkFastMode) {
-        AccentGlazeTokens.saturated(palette.accent, palette.isDark, config)
+    val glaze = remember(
+        palette.accent,
+        palette.textPrimary,
+        palette.surface,
+        palette.isDark,
+        config.glassMode,
+        config.eInkFastMode,
+        config.controlSurfaceStyle
+    ) {
+        AccentGlazeTokens.segmentedThumb(
+            accent = palette.accent,
+            textPrimary = palette.textPrimary,
+            isDark = palette.isDark,
+            config = config,
+            surfaceColor = palette.surface
+        )
     }
     val colorDur = LuminaMotion.durationMs(140, config)
 
@@ -1310,8 +1516,8 @@ fun <T> GlassSegmentedControl(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
-                    if (palette.isDark) Color.White.copy(alpha = 0.045f)
-                    else Color.Black.copy(alpha = 0.036f)
+                    if (palette.isDark) Color.White.copy(alpha = 0.065f)
+                    else Color(0xFF0F172A).copy(alpha = 0.052f)
                 )
                 .padding(3.dp)
         ) {
@@ -1339,17 +1545,22 @@ fun <T> GlassSegmentedControl(
                             }
                         }
                     }
-                    .shadow(
-                        elevation = glaze.shadowElevation,
-                        shape = innerShape,
-                        clip = false,
-                        ambientColor = glaze.ambientShadowColor,
-                        spotColor = glaze.spotShadowColor
+                    .then(
+                        if (glaze.shadowElevation > 0.dp) {
+                            Modifier.shadow(
+                                elevation = glaze.shadowElevation,
+                                shape = innerShape,
+                                clip = false,
+                                ambientColor = glaze.ambientShadowColor,
+                                spotColor = glaze.spotShadowColor
+                            )
+                        } else {
+                            Modifier
+                        }
                     )
                     .clip(innerShape)
                     .background(glaze.fillBrush)
-                    .background(glaze.specularBrush)
-                    .border(0.85.dp, glaze.borderBrush, innerShape)
+                    .border(0.5.dp, glaze.borderBrush, innerShape)
             )
 
             Row(modifier = Modifier.fillMaxSize()) {
@@ -1427,8 +1638,22 @@ fun <T> GlassSlidingPillRow(
         animationSpec = springSpec,
         label = "sliding_pill_w"
     )
-    val glaze = remember(palette.accent, palette.isDark, config.glassMode, config.eInkFastMode) {
-        AccentGlazeTokens.saturated(palette.accent, palette.isDark, config)
+    val glaze = remember(
+        palette.accent,
+        palette.textPrimary,
+        palette.surface,
+        palette.isDark,
+        config.glassMode,
+        config.eInkFastMode,
+        config.controlSurfaceStyle
+    ) {
+        AccentGlazeTokens.selectedPill(
+            accent = palette.accent,
+            textPrimary = palette.textPrimary,
+            isDark = palette.isDark,
+            config = config,
+            surfaceColor = palette.surface
+        )
     }
     val colorDur = LuminaMotion.durationMs(140, config)
 
@@ -1436,21 +1661,25 @@ fun <T> GlassSlidingPillRow(
         val fadeWidthPx = with(density) { 18.dp.toPx() }
         Modifier
             .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-            .drawWithContent {
-                drawContent()
+            .drawWithCache {
                 val w = size.width
-                if (w > 4f) {
+                val fadeBrush = if (w > 4f) {
                     val startFrac = if (canScrollStart) (fadeWidthPx / w).coerceIn(0.02f, 0.25f) else 0f
                     val endFrac = if (canScrollEnd) (1f - fadeWidthPx / w).coerceIn(0.75f, 0.98f) else 1f
-                    drawRect(
-                        brush = Brush.horizontalGradient(
-                            0f to if (canScrollStart) Color.Transparent else Color.Black,
-                            startFrac to Color.Black,
-                            endFrac to Color.Black,
-                            1f to if (canScrollEnd) Color.Transparent else Color.Black
-                        ),
-                        blendMode = BlendMode.DstIn
+                    Brush.horizontalGradient(
+                        0f to if (canScrollStart) Color.Transparent else Color.Black,
+                        startFrac to Color.Black,
+                        endFrac to Color.Black,
+                        1f to if (canScrollEnd) Color.Transparent else Color.Black
                     )
+                } else {
+                    null
+                }
+                onDrawWithContent {
+                    drawContent()
+                    if (fadeBrush != null) {
+                        drawRect(brush = fadeBrush, blendMode = BlendMode.DstIn)
+                    }
                 }
             }
     } else {
@@ -1469,17 +1698,22 @@ fun <T> GlassSlidingPillRow(
                         .offset { IntOffset(animXState.value.roundToPx(), 0) }
                         .width(animWState.value)
                         .height(if (rowHeightDp > 0.dp) rowHeightDp else (itemVerticalPadding * 2) + 18.dp)
-                        .shadow(
-                            elevation = glaze.shadowElevation,
-                            shape = pillShape,
-                            clip = false,
-                            ambientColor = glaze.ambientShadowColor,
-                            spotColor = glaze.spotShadowColor
+                        .then(
+                            if (glaze.shadowElevation > 0.dp) {
+                                Modifier.shadow(
+                                    elevation = glaze.shadowElevation,
+                                    shape = pillShape,
+                                    clip = false,
+                                    ambientColor = glaze.ambientShadowColor,
+                                    spotColor = glaze.spotShadowColor
+                                )
+                            } else {
+                                Modifier
+                            }
                         )
                         .clip(pillShape)
                         .background(glaze.fillBrush)
-                        .background(glaze.specularBrush)
-                        .border(0.85.dp, glaze.borderBrush, pillShape)
+                        .border(0.5.dp, glaze.borderBrush, pillShape)
                 )
             }
             Row(
@@ -1515,8 +1749,7 @@ fun <T> GlassSlidingPillRow(
                                 if (fallbackSelected) {
                                     Modifier
                                         .background(glaze.fillBrush, pillShape)
-                                        .background(glaze.specularBrush, pillShape)
-                                        .border(0.85.dp, glaze.borderBrush, pillShape)
+                                        .border(0.5.dp, glaze.borderBrush, pillShape)
                                 } else {
                                     Modifier
                                         .background(
@@ -1626,31 +1859,22 @@ fun LuminaDropdownMenu(
         if (!isGlassStyle) {
             SolidColor(palette.divider)
         } else if (palette.isDark) {
-            Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.28f),
-                0.5f to Color.White.copy(alpha = 0.14f),
-                1f to Color.White.copy(alpha = 0.08f)
-            )
+            SolidColor(Color.White.copy(alpha = 0.11f))
         } else {
-            Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.94f),
-                0.5f to Color.Black.copy(alpha = 0.08f),
-                1f to Color.Black.copy(alpha = 0.12f)
-            )
-        }
-    }
-    val topSheenBrush = remember(palette.isDark, isGlassStyle) {
-        if (!isGlassStyle) {
-            null
-        } else {
-            Brush.verticalGradient(
-                0f to Color.White.copy(alpha = if (palette.isDark) 0.10f else 0.36f),
-                0.28f to Color.Transparent
-            )
+            SolidColor(Color(0xFF0F172A).copy(alpha = 0.07f))
         }
     }
     val bgAlpha = resolveOverlayGlassAlpha(config, palette.isDark)
-    val bgColor = palette.surface.copy(alpha = bgAlpha)
+    val baseOverlayColor = remember(palette.surface, palette.isDark, isGlassStyle) {
+        if (!isGlassStyle) {
+            palette.surface
+        } else if (palette.isDark) {
+            lerp(palette.surface, Color(0xFF1A1D22), 0.35f)
+        } else {
+            lerp(palette.surface, Color(0xFFFCFBF8), 0.35f)
+        }
+    }
+    val bgColor = baseOverlayColor.copy(alpha = bgAlpha)
 
     DropdownMenu(
         expanded = expanded,
@@ -1659,11 +1883,9 @@ fun LuminaDropdownMenu(
         shape = shape,
         containerColor = bgColor,
         tonalElevation = 0.dp,
-        shadowElevation = if (config.eInkFastMode) 0.dp else 14.dp,
-        border = BorderStroke(0.75.dp, borderBrush),
-        modifier = modifier
-            .then(if (topSheenBrush != null) Modifier.background(topSheenBrush, shape) else Modifier)
-            .padding(vertical = 2.dp)
+        shadowElevation = if (config.eInkFastMode) 0.dp else 18.dp,
+        border = BorderStroke(0.5.dp, borderBrush),
+        modifier = modifier.padding(vertical = 2.dp)
     ) {
         ApplyWindowBackgroundBlur(
             enabled = isGlassStyle && config.glassMode == GlassMode.LIQUID_BLUR,
@@ -1709,7 +1931,7 @@ fun LuminaDropdownItem(
             .fillMaxWidth()
             .padding(horizontal = 6.dp, vertical = 2.dp)
             .clip(itemShape)
-            .background(if (selected) palette.accent.copy(alpha = if (palette.isDark) 0.20f else 0.13f) else Color.Transparent)
+            .background(if (selected) palette.accent.copy(alpha = if (palette.isDark) 0.10f else 0.07f) else Color.Transparent)
             .luminaPressable(enabled = enabled, pressedScale = 0.98f, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1774,33 +1996,24 @@ fun LuminaAlertDialog(
         if (!isGlassStyle) {
             SolidColor(palette.divider)
         } else if (palette.isDark) {
-            Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.28f),
-                0.45f to Color.White.copy(alpha = 0.14f),
-                1f to Color.White.copy(alpha = 0.08f)
-            )
+            SolidColor(Color.White.copy(alpha = 0.11f))
         } else {
-            Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.94f),
-                0.45f to Color.Black.copy(alpha = 0.08f),
-                1f to Color.Black.copy(alpha = 0.12f)
-            )
-        }
-    }
-    val topSheenBrush = remember(palette.isDark, isGlassStyle) {
-        if (!isGlassStyle) {
-            null
-        } else {
-            Brush.verticalGradient(
-                0f to Color.White.copy(alpha = if (palette.isDark) 0.10f else 0.34f),
-                0.24f to Color.Transparent
-            )
+            SolidColor(Color(0xFF0F172A).copy(alpha = 0.07f))
         }
     }
     val bgAlpha = resolveOverlayGlassAlpha(config, palette.isDark)
-    val dialogBgColor = palette.surface.copy(alpha = bgAlpha)
+    val baseOverlayColor = remember(palette.surface, palette.isDark, isGlassStyle) {
+        if (!isGlassStyle) {
+            palette.surface
+        } else if (palette.isDark) {
+            lerp(palette.surface, Color(0xFF1A1D22), 0.35f)
+        } else {
+            lerp(palette.surface, Color(0xFFFCFBF8), 0.35f)
+        }
+    }
+    val dialogBgColor = baseOverlayColor.copy(alpha = bgAlpha)
     val shadowColor = remember(palette.isDark) {
-        if (palette.isDark) Color.Black.copy(alpha = 0.45f) else Color(0xFF0F172A).copy(alpha = 0.14f)
+        if (palette.isDark) Color.Black.copy(alpha = 0.48f) else Color(0xFF0F172A).copy(alpha = 0.14f)
     }
     val animateEnter = !config.eInkFastMode && config.motionStyle != MotionStyle.OFF
     val enterScale = remember { Animatable(if (animateEnter) 0.93f else 1f) }
@@ -1813,7 +2026,6 @@ fun LuminaAlertDialog(
         }
     }
 
-    // 根治弹窗白雾盖字：透明 containerColor + 在 drawContent() 之前铺底色与顶缘高光，顶层仅保留极细 Stroke 描边
     AlertDialog(
         onDismissRequest = onDismissRequest,
         confirmButton = {
@@ -1839,7 +2051,7 @@ fun LuminaAlertDialog(
                 alpha = enterAlpha.value
             }
             .shadow(
-                elevation = if (config.eInkFastMode) 0.dp else 18.dp,
+                elevation = if (config.eInkFastMode) 0.dp else 20.dp,
                 shape = shape,
                 clip = false,
                 ambientColor = shadowColor,
@@ -1847,8 +2059,7 @@ fun LuminaAlertDialog(
             )
             .clip(shape)
             .background(dialogBgColor)
-            .then(if (topSheenBrush != null) Modifier.background(topSheenBrush) else Modifier)
-            .border(0.8.dp, borderBrush, shape)
+            .border(0.5.dp, borderBrush, shape)
     )
 }
 
@@ -1867,30 +2078,21 @@ fun LuminaDialogCard(
         if (!isGlassStyle) {
             SolidColor(palette.divider)
         } else if (palette.isDark) {
-            Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.28f),
-                0.45f to Color.White.copy(alpha = 0.14f),
-                1f to Color.White.copy(alpha = 0.08f)
-            )
+            SolidColor(Color.White.copy(alpha = 0.11f))
         } else {
-            Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.94f),
-                0.45f to Color.Black.copy(alpha = 0.08f),
-                1f to Color.Black.copy(alpha = 0.12f)
-            )
-        }
-    }
-    val topSheenBrush = remember(palette.isDark, isGlassStyle) {
-        if (!isGlassStyle) {
-            null
-        } else {
-            Brush.verticalGradient(
-                0f to Color.White.copy(alpha = if (palette.isDark) 0.10f else 0.34f),
-                0.24f to Color.Transparent
-            )
+            SolidColor(Color(0xFF0F172A).copy(alpha = 0.07f))
         }
     }
     val bgAlpha = resolveOverlayGlassAlpha(config, palette.isDark)
+    val baseOverlayColor = remember(palette.surface, palette.isDark, isGlassStyle) {
+        if (!isGlassStyle) {
+            palette.surface
+        } else if (palette.isDark) {
+            lerp(palette.surface, Color(0xFF1A1D22), 0.35f)
+        } else {
+            lerp(palette.surface, Color(0xFFFCFBF8), 0.35f)
+        }
+    }
     val animateEnter = !config.eInkFastMode && config.motionStyle != MotionStyle.OFF
     val enterScale = remember { Animatable(if (animateEnter) 0.93f else 1f) }
     val enterAlpha = remember { Animatable(if (animateEnter) 0f else 1f) }
@@ -1916,19 +2118,11 @@ fun LuminaDialogCard(
                 alpha = enterAlpha.value
             },
         shape = shape,
-        color = palette.surface.copy(alpha = bgAlpha),
+        color = baseOverlayColor.copy(alpha = bgAlpha),
         tonalElevation = 0.dp,
-        shadowElevation = if (config.eInkFastMode) 0.dp else 16.dp,
-        border = BorderStroke(0.8.dp, borderBrush)
+        shadowElevation = if (config.eInkFastMode) 0.dp else 18.dp,
+        border = BorderStroke(0.5.dp, borderBrush)
     ) {
-        Box(
-            modifier = if (topSheenBrush != null) {
-                Modifier.background(topSheenBrush)
-            } else {
-                Modifier
-            }
-        ) {
-            content()
-        }
+        content()
     }
 }

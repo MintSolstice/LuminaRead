@@ -1,7 +1,6 @@
 package com.luminaread.app.ui.source
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,13 +21,10 @@ import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.SwapHoriz
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -49,6 +45,9 @@ import com.luminaread.app.core.model.OnlineBookItem
 import com.luminaread.app.core.model.SourceDiagStatus
 import com.luminaread.app.core.model.SourceDiagnosticReport
 import com.luminaread.app.ui.components.BookCoverView
+import com.luminaread.app.ui.components.LuminaPrimaryButton
+import com.luminaread.app.ui.components.LuminaProgressBar
+import com.luminaread.app.ui.components.LuminaSecondaryButton
 import com.luminaread.app.ui.components.LuminaSubCard
 import com.luminaread.app.ui.glass.GlassTier
 import com.luminaread.app.ui.glass.LocalLuminaConfig
@@ -56,9 +55,9 @@ import com.luminaread.app.ui.glass.LuminaAlertDialog
 import com.luminaread.app.ui.glass.LuminaAnimatedExpand
 import com.luminaread.app.ui.glass.glassCornerRadius
 import com.luminaread.app.ui.glass.luminaCapsuleShape
+import com.luminaread.app.ui.glass.luminaPressable
 import com.luminaread.app.ui.glass.luminaShape
 import com.luminaread.app.ui.theme.LocalReaderPalette
-import com.luminaread.app.ui.theme.ReaderThemes
 import com.luminaread.app.ui.theme.rememberSemanticColors
 import com.luminaread.app.viewmodel.DownloadTaskState
 
@@ -82,8 +81,8 @@ internal fun BookDetailPane(
     val config = LocalLuminaConfig.current
     val semanticColors = rememberSemanticColors(palette)
     val cardCorner = glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle)
-    val buttonShape = remember(cardCorner) { luminaShape(cardCorner.coerceAtMost(12.dp)) }
     val badgeShape = remember(cardCorner) { luminaShape((cardCorner * 0.42f).coerceIn(4.dp, 7.dp)) }
+    val barShape = remember { luminaCapsuleShape() }
     val item = detail.item
     val thisBookKey = "${item.sourceUrl}::${item.bookUrl}"
     val isThisDownloading = downloadState.isDownloading && downloadState.bookKey == thisBookKey
@@ -197,44 +196,31 @@ internal fun BookDetailPane(
         val hasChapters = detail.chapters.isNotEmpty()
         Spacer(modifier = Modifier.height(14.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(
+            LuminaPrimaryButton(
                 onClick = onReadOnline,
                 enabled = isLoading || hasChapters,
-                shape = buttonShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = palette.accent,
-                    disabledContainerColor = palette.surfaceVariant.copy(alpha = 0.7f)
-                ),
                 modifier = Modifier.weight(1f)
             ) {
-                val onAccent = ReaderThemes.contrastTextOn(palette.accent)
-                val fg = if (isLoading || hasChapters) onAccent else palette.textSecondary
-                Icon(Icons.Outlined.AutoStories, null, tint = fg, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(if (isComicDetail) "在线看漫" else "在线阅读", color = fg)
+                Icon(Icons.Outlined.AutoStories, null, modifier = Modifier.size(16.dp))
+                Text(if (isComicDetail) "在线看漫" else "在线阅读", maxLines = 1)
             }
             if (isComicDetail) {
-                Button(
+                LuminaSecondaryButton(
                     onClick = if (!isLoading && !hasChapters) ({ showSwitchInDetail = true }) else onAddToShelfOnly,
-                    shape = buttonShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceVariant),
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(
                         imageVector = if (!isLoading && !hasChapters) Icons.Outlined.SwapHoriz else Icons.Outlined.Add,
                         contentDescription = null,
-                        tint = palette.textPrimary,
                         modifier = Modifier.size(16.dp)
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = if (!isLoading && !hasChapters) "换其他源" else "加入书架",
-                        color = palette.textPrimary,
                         maxLines = 1
                     )
                 }
             } else {
-                Button(
+                LuminaSecondaryButton(
                     onClick = {
                         if (isThisCompleted) {
                             onOpenDownloadedBook(requireNotNull(downloadState.completedBookId))
@@ -243,11 +229,6 @@ internal fun BookDetailPane(
                         }
                     },
                     enabled = isThisCompleted || (!downloadState.isDownloading && hasChapters),
-                    shape = buttonShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isThisCompleted) palette.accent.copy(alpha = 0.16f) else palette.surfaceVariant,
-                        disabledContainerColor = palette.surfaceVariant.copy(alpha = 0.7f)
-                    ),
                     modifier = Modifier.weight(1f)
                 ) {
                     when {
@@ -257,7 +238,6 @@ internal fun BookDetailPane(
                                 color = palette.accent,
                                 modifier = Modifier.size(15.dp)
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = "打包中 ${downloadState.current}/${downloadState.total.coerceAtLeast(1)}",
                                 color = palette.accent,
@@ -267,16 +247,14 @@ internal fun BookDetailPane(
                         }
                         isThisCompleted -> {
                             Icon(Icons.Outlined.AutoStories, null, tint = palette.accent, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
                             Text("已打包 · 去阅读", color = palette.accent, maxLines = 1)
                         }
                         isOtherDownloading -> {
-                            Text("另有任务打包中", color = palette.textSecondary, maxLines = 1)
+                            Text("另有任务打包中", maxLines = 1)
                         }
                         else -> {
-                            Icon(Icons.Outlined.Download, null, tint = palette.textPrimary, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("打包 EPUB", color = palette.textPrimary, maxLines = 1)
+                            Icon(Icons.Outlined.Download, null, modifier = Modifier.size(16.dp))
+                            Text("打包 EPUB", maxLines = 1)
                         }
                     }
                 }
@@ -325,14 +303,14 @@ internal fun BookDetailPane(
                         }
                     }
                     Spacer(modifier = Modifier.height(6.dp))
-                    LinearProgressIndicator(
+                    LuminaProgressBar(
                         progress = { prog },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(4.dp)
-                            .clip(luminaCapsuleShape()),
+                            .clip(barShape),
                         color = palette.accent,
-                        trackColor = palette.divider
+                        trackColor = palette.divider.copy(alpha = 0.55f)
                     )
                 }
             }
@@ -369,7 +347,9 @@ internal fun BookDetailPane(
                     text = "换源",
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.accent,
-                    modifier = Modifier.clickable { showSwitchInDetail = true }
+                    modifier = Modifier
+                        .luminaPressable(pressedScale = 0.95f) { showSwitchInDetail = true }
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
                 )
             }
         }
@@ -428,7 +408,7 @@ internal fun BookDetailPane(
                         modifier = Modifier
                             .fillMaxWidth()
                             .let { mod ->
-                                if (ch.isVolume) mod else mod.clickable { onOpenChapter(ch.index) }
+                                if (ch.isVolume) mod else mod.luminaPressable(pressedScale = 0.99f) { onOpenChapter(ch.index) }
                             }
                             .padding(vertical = 9.dp)
                     )
@@ -574,7 +554,7 @@ internal fun SourceDiagnosticDialog(
                 TextButton(onClick = onRetest, enabled = !isDiagnosing) {
                     Text("重新诊断")
                 }
-                Button(onClick = onDismiss) {
+                LuminaPrimaryButton(onClick = onDismiss) {
                     Text("关闭")
                 }
             }

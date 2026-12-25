@@ -1,7 +1,6 @@
 package com.luminaread.app.ui.source
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,7 +27,6 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.SwapHoriz
-import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,12 +48,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.luminaread.app.core.model.BookSourceSummary
 import com.luminaread.app.data.db.SourceSubscriptionEntity
+import com.luminaread.app.ui.components.LuminaPrimaryButton
 import com.luminaread.app.ui.components.LuminaSubCard
 import com.luminaread.app.ui.components.LuminaSwitch
 import com.luminaread.app.ui.glass.GlassPill
 import com.luminaread.app.ui.glass.GlassSlidingPillRow
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
+import com.luminaread.app.ui.glass.LocalBottomBarClearance
 import com.luminaread.app.ui.glass.LocalLuminaConfig
 import com.luminaread.app.ui.glass.LuminaAlertDialog
 import com.luminaread.app.ui.glass.LuminaDropdownItem
@@ -100,6 +100,7 @@ internal fun ManageSourcesTab(
     onDelete: (BookSourceSummary) -> Unit
 ) {
     val palette = LocalReaderPalette.current
+    val bottomClearance = LocalBottomBarClearance.current
     val semanticColors = rememberSemanticColors(palette)
     var showBatchMenu by remember { mutableStateOf(false) }
 
@@ -365,7 +366,7 @@ internal fun ManageSourcesTab(
                     start = startPadding,
                     end = endPadding,
                     top = 6.dp,
-                    bottom = 96.dp
+                    bottom = bottomClearance
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
@@ -473,7 +474,7 @@ private fun SourceManageCard(
                                     if (src.bookSourceType == 2) palette.accent.copy(alpha = 0.16f)
                                     else palette.surfaceVariant.copy(alpha = 0.6f)
                                 )
-                                .clickable { onToggleType(src) }
+                                .luminaPressable(pressedScale = 0.96f) { onToggleType(src) }
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Icon(
@@ -585,6 +586,7 @@ internal fun SourceSubscriptionsDialog(
     onDismiss: () -> Unit
 ) {
     val palette = LocalReaderPalette.current
+    val bottomClearance = LocalBottomBarClearance.current
     val semanticColors = rememberSemanticColors(palette)
     LuminaAlertDialog(
         onDismissRequest = onDismiss,
@@ -705,7 +707,7 @@ internal fun SourceSubscriptionsDialog(
             }
         },
         confirmButton = {
-            Button(onClick = onAddNew) { Text("新增订阅") }
+            LuminaPrimaryButton(onClick = onAddNew) { Text("新增订阅") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("关闭") }

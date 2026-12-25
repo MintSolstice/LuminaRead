@@ -40,7 +40,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
@@ -180,11 +179,14 @@ object LuminaMotion {
         )
     }
 
-    /** 顶/底控制栏入场：贴边位移走临界阻尼 1.0f 弹簧杜绝过冲露缝，透明度走 StandardEasing tween */
+    /** 顶/底控制栏入场：确定性 200ms StandardEasing，彻底消除弹簧末尾亚像素拖尾抖动 */
     fun chromeBarEnter(fromTop: Boolean, config: ReaderConfig): EnterTransition {
         if (isMotionDisabled(config)) return EnterTransition.None
+        val slideMs = durationMs(200, config)
+        val slideSpec: FiniteAnimationSpec<IntOffset> =
+            if (slideMs <= 0) snap() else tween(durationMillis = slideMs, easing = StandardEasing)
         return slideInVertically(
-            animationSpec = criticallyDampedOffsetSpring(config),
+            animationSpec = slideSpec,
             initialOffsetY = { if (fromTop) -it else it }
         ) + fadeIn(animationSpec = alphaSpec(QUICK_MS, config))
     }
@@ -337,7 +339,7 @@ fun Modifier.luminaSelectionPop(selected: Boolean): Modifier = composed {
 }
 
 /**
- * 统一按压回弹 + 可选轻触感反馈修饰符（缩放 `0.97f`）。
+ * 统一按压回弹 + 可选轻触感反馈修饰符（单动画状态，0 额外 drawWithContent 开销）。
  */
 fun Modifier.luminaPressable(
     enabled: Boolean = true,
@@ -349,40 +351,30 @@ fun Modifier.luminaPressable(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
 
-    val targetScale = if (enabled && config.pressScaleEnabled && !LuminaMotion.isMotionDisabled(config) && isPressed) {
-        pressedScale
-    } else {
-        1f
-    }
-    // 保持 State<Float> 在 graphicsLayer / draw 渲染阶段直读：点击动效全程 0 重组，120Hz 极度丝滑
-    val scaleState = animateFloatAsState(
-        targetValue = targetScale,
+    val useScale = enabled && config.pressScaleEnabled && !LuminaMotion.isMotionDisabled(config)
+    val useAlphaFallback = enabled && !useScale && !config.eInkFastMode
+    // 单一动画状态直读于 graphicsLayer 渲染阶段：点击动效全程 0 重组、0 额外绘制节点
+    val pressProgressState = animateFloatAsState(
+        targetValue = if (isPressed && (useScale || useAlphaFallback)) 1f else 0f,
         animationSpec = if (isPressed) {
             LuminaMotion.tweenSpec(65, config)
-        } else {
+        } else if (useScale) {
             LuminaMotion.transformSpring(config, dampingFluid = 0.76f, stiffness = 460f)
+        } else {
+            LuminaMotion.alphaSpec(120, config)
         },
-        label = "lumina_press_scale"
+        label = "lumina_press"
     )
-    // 极轻按压光学增亮兜底（关闭缩放动效或触控玻璃按键时仍有细腻反馈，墨水屏跳过）
-    val pressGlowState = animateFloatAsState(
-        targetValue = if (enabled && isPressed && !config.eInkFastMode) 1f else 0f,
-        animationSpec = LuminaMotion.alphaSpec(if (isPressed) 60 else 130, config),
-        label = "lumina_press_glow"
-    )
-    val glowMaxAlpha = if (config.pressScaleEnabled) 0.07f else 0.11f
 
     this
         .graphicsLayer {
-            val s = scaleState.value
-            scaleX = s
-            scaleY = s
-        }
-        .drawWithContent {
-            drawContent()
-            val g = pressGlowState.value
-            if (g > 0.005f) {
-                drawRect(Color.White.copy(alpha = glowMaxAlpha * g))
+            val p = pressProgressState.value
+            if (useScale) {
+                val s = 1f - (1f - pressedScale) * p
+                scaleX = s
+                scaleY = s
+            } else if (useAlphaFallback) {
+                alpha = 1f - 0.14f * p.coerceIn(0f, 1f)
             }
         }
         .clickable(

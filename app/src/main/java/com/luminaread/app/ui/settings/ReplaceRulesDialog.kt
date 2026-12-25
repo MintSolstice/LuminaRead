@@ -34,14 +34,11 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Upload
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -63,6 +60,8 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.luminaread.app.core.reader.TextPurifierAndFormatter
 import com.luminaread.app.data.db.ReplaceRuleEntity
+import com.luminaread.app.ui.components.LuminaPrimaryButton
+import com.luminaread.app.ui.components.LuminaSecondaryButton
 import com.luminaread.app.ui.components.LuminaSubCard
 import com.luminaread.app.ui.components.LuminaSwitch
 import com.luminaread.app.ui.components.LuminaTextField
@@ -75,7 +74,6 @@ import com.luminaread.app.ui.glass.glassCornerRadius
 import com.luminaread.app.ui.glass.luminaPressable
 import com.luminaread.app.ui.glass.luminaShape
 import com.luminaread.app.ui.theme.LocalReaderPalette
-import com.luminaread.app.ui.theme.ReaderThemes
 import com.luminaread.app.ui.theme.rememberSemanticColors
 import com.luminaread.app.viewmodel.AppServices
 import kotlinx.coroutines.Dispatchers
@@ -101,7 +99,6 @@ fun ReplaceRulesManagerDialog(
     val semanticColors = rememberSemanticColors(palette)
     val scope = rememberCoroutineScope()
     val cardCorner = glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle)
-    val buttonShape = remember(cardCorner) { luminaShape(cardCorner.coerceAtMost(12.dp)) }
     val tagShape = remember(cardCorner) { luminaShape((cardCorner * 0.45f).coerceIn(4.dp, 7.dp)) }
     val repo = remember(context) { AppServices.get(context).replaceRuleRepository }
     val allRules by repo.observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
@@ -202,7 +199,7 @@ fun ReplaceRulesManagerDialog(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Button(
+                LuminaPrimaryButton(
                     onClick = {
                         isCreatingNew = true
                         editingRule = ReplaceRuleEntity(
@@ -218,47 +215,42 @@ fun ReplaceRulesManagerDialog(
                             orderIndex = (allRules.maxOfOrNull { it.orderIndex } ?: 100) + 1
                         )
                     },
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    shape = buttonShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp)
                 ) {
-                    Icon(Icons.Outlined.Add, null, modifier = Modifier.size(16.dp), tint = ReaderThemes.contrastTextOn(palette.accent))
+                    Icon(Icons.Outlined.Add, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("新建规则", style = MaterialTheme.typography.labelMedium, color = ReaderThemes.contrastTextOn(palette.accent))
+                    Text("新建规则", style = MaterialTheme.typography.labelMedium)
                 }
-                OutlinedButton(
+                LuminaSecondaryButton(
                     onClick = { showImportJsonDialog = true },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    shape = buttonShape
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
                 ) {
                     Icon(Icons.Outlined.Upload, null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("粘贴 JSON", style = MaterialTheme.typography.labelMedium)
                 }
-                OutlinedButton(
+                LuminaSecondaryButton(
                     onClick = { jsonFileLauncher.launch(arrayOf("application/json", "text/*", "*/*")) },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    shape = buttonShape
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
                 ) {
                     Icon(Icons.Outlined.FileOpen, null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("文件导入", style = MaterialTheme.typography.labelMedium)
                 }
-                OutlinedButton(
+                LuminaSecondaryButton(
                     onClick = {
                         val exported = TextPurifierAndFormatter.exportLegadoReplaceRulesJson(allRules)
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         cm.setPrimaryClip(ClipData.newPlainText("LuminaReplaceRules", exported))
                         onShowMessage("已复制 ${allRules.size} 条规则为 Legado JSON")
                     },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    shape = buttonShape
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
                 ) {
                     Icon(Icons.Outlined.ContentCopy, null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("导出复制", style = MaterialTheme.typography.labelMedium)
                 }
-                OutlinedButton(
+                LuminaSecondaryButton(
                     onClick = {
                         scope.launch(Dispatchers.IO) {
                             repo.restoreBuiltInDefaults()
@@ -267,8 +259,7 @@ fun ReplaceRulesManagerDialog(
                             }
                         }
                     },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    shape = buttonShape
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
                 ) {
                     Icon(Icons.Outlined.Restore, null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
@@ -464,7 +455,7 @@ fun ReplaceRulesManagerDialog(
                 )
             },
             confirmButton = {
-                Button(onClick = {
+                LuminaPrimaryButton(onClick = {
                     TextPurifierAndFormatter.parseLegadoReplaceRulesJson(jsonText).fold(
                         onSuccess = { parsed ->
                             scope.launch(Dispatchers.IO) { repo.upsertAll(parsed) }
@@ -617,7 +608,7 @@ private fun ReplaceRuleEditorDialog(
             }
         },
         confirmButton = {
-            Button(
+            LuminaPrimaryButton(
                 enabled = pattern.isNotEmpty(),
                 onClick = {
                     onSave(

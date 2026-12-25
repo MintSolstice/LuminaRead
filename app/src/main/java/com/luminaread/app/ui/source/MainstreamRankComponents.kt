@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,11 +33,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -51,15 +52,11 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Verified
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -89,6 +86,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.luminaread.app.core.model.OnlineBookDetail
 import com.luminaread.app.core.source.MainstreamBookstoreService
@@ -100,10 +98,13 @@ import com.luminaread.app.core.source.VerifiedSourceCandidate
 import com.luminaread.app.core.source.VerifiedSourceMatchSnapshot
 import com.luminaread.app.core.source.VerifiedSourceStatus
 import com.luminaread.app.ui.components.BookCoverView
+import com.luminaread.app.ui.components.LuminaPrimaryButton
+import com.luminaread.app.ui.components.LuminaProgressBar
+import com.luminaread.app.ui.components.LuminaSecondaryButton
 import com.luminaread.app.ui.components.LuminaSubCard
-import com.luminaread.app.ui.glass.GlassSlidingPillRow
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
+import com.luminaread.app.ui.glass.LocalBottomBarClearance
 import com.luminaread.app.ui.glass.LocalIsActiveTab
 import com.luminaread.app.ui.glass.LocalLuminaConfig
 import com.luminaread.app.ui.glass.LuminaAnimatedExpand
@@ -116,12 +117,12 @@ import com.luminaread.app.ui.glass.luminaPressable
 import com.luminaread.app.ui.glass.luminaShape
 import com.luminaread.app.ui.theme.CoverPaletteExtractor
 import com.luminaread.app.ui.theme.LocalReaderPalette
-import com.luminaread.app.ui.theme.ReaderThemes
 import com.luminaread.app.ui.theme.rememberSemanticColors
 import kotlinx.coroutines.launch
 
 /**
- * 精致紧凑单行搜索栏：固定 44dp 高度、光标严格单行居中、占位符单行截断，彻底解决两行撑高问题。
+ * 精致紧凑单行搜索栏：固定高度、光标严格单行居中、占位符单行截断；
+ * 支持可选内嵌轻量「搜」触发胶囊，告别独立大黑块搜索按钮。
  */
 @Composable
 internal fun LuminaSingleLineSearchBar(
@@ -131,29 +132,39 @@ internal fun LuminaSingleLineSearchBar(
     modifier: Modifier = Modifier,
     height: Dp = 44.dp,
     cornerRadius: Dp = 13.dp,
+    showSearchActionChip: Boolean = false,
     onSearchAction: (() -> Unit)? = null
 ) {
     val palette = LocalReaderPalette.current
     var focused by remember { mutableStateOf(false) }
     val shape = remember(cornerRadius) { luminaShape(cornerRadius) }
-    val borderColor = if (focused) palette.accent else palette.divider
+    val actionChipShape = remember { luminaCapsuleShape() }
+    val borderColor = if (focused) palette.accent else palette.divider.copy(alpha = 0.72f)
 
     Row(
         modifier = modifier
             .height(height)
             .clip(shape)
-            .background(palette.surface)
-            .border(if (focused) 1.25.dp else 0.75.dp, borderColor, shape)
-            .padding(start = 12.dp, end = 6.dp),
+            .background(palette.surface.copy(alpha = if (palette.isDark) 0.76f else 0.90f), shape)
+            .border(if (focused) 1.15.dp else 0.65.dp, borderColor, shape)
+            .padding(start = 11.dp, end = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
             imageVector = Icons.Outlined.Search,
             contentDescription = null,
             tint = if (focused) palette.accent else palette.textSecondary,
-            modifier = Modifier.size(18.dp)
+            modifier = Modifier
+                .size(17.dp)
+                .then(
+                    if (onSearchAction != null) {
+                        Modifier.luminaPressable(pressedScale = 0.92f, onClick = onSearchAction)
+                    } else {
+                        Modifier
+                    }
+                )
         )
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.width(7.dp))
         Box(
             modifier = Modifier.weight(1f),
             contentAlignment = Alignment.CenterStart
@@ -162,7 +173,7 @@ internal fun LuminaSingleLineSearchBar(
                 Text(
                     text = placeholder,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = palette.textSecondary.copy(alpha = 0.85f),
+                    color = palette.textSecondary.copy(alpha = 0.80f),
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis
@@ -188,13 +199,143 @@ internal fun LuminaSingleLineSearchBar(
         if (value.isNotEmpty()) {
             IconButton(
                 onClick = { onValueChange("") },
-                modifier = Modifier.size(30.dp)
+                modifier = Modifier.size(26.dp)
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Close,
                     contentDescription = "清空",
                     tint = palette.textSecondary,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
+        if (showSearchActionChip && value.isNotBlank() && onSearchAction != null) {
+            Spacer(modifier = Modifier.width(2.dp))
+            Box(
+                modifier = Modifier
+                    .clip(actionChipShape)
+                    .background(
+                        palette.accent.copy(alpha = if (palette.isDark) 0.22f else 0.13f),
+                        actionChipShape
+                    )
+                    .luminaPressable(pressedScale = 0.94f, onClick = onSearchAction)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "搜",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.accent
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Apple Music / App Store 风格轻盈文字平台栏：
+ * 无重胶囊边框，选中以半粗主色 + 底部精致强调色短指示条点亮，视觉减重 60%+。
+ */
+@Composable
+private fun EditorialPlatformTabRow(
+    options: List<Pair<String, String>>,
+    selected: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalReaderPalette.current
+    val indicatorShape = remember { luminaCapsuleShape() }
+
+    Row(
+        modifier = modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(18.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        options.forEach { (id, label) ->
+            val isSelected = id == selected
+            Column(
+                modifier = Modifier
+                    .luminaPressable(pressedScale = 0.96f) { onSelect(id) }
+                    .padding(top = 3.dp, bottom = 2.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = label,
+                    style = if (isSelected) {
+                        MaterialTheme.typography.titleSmall.copy(
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    } else {
+                        MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Normal
+                        )
+                    },
+                    color = if (isSelected) palette.textPrimary else palette.textSecondary,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Box(
+                    modifier = Modifier
+                        .width(if (isSelected) 18.dp else 0.dp)
+                        .height(2.5.dp)
+                        .clip(indicatorShape)
+                        .background(
+                            if (isSelected) palette.accent else Color.Transparent,
+                            indicatorShape
+                        )
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 极轻盈次级榜单/分类文字条：
+ * 选中采用极淡强调色柔底 + 半粗强调字，未选中纯文字零框线，彻底告别药丸叠罗汉。
+ */
+@Composable
+private fun EditorialSubTabRow(
+    options: List<Pair<String, String>>,
+    selected: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalReaderPalette.current
+    val chipShape = remember { luminaCapsuleShape() }
+
+    Row(
+        modifier = modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        options.forEach { (key, label) ->
+            val isSelected = key == selected
+            Box(
+                modifier = Modifier
+                    .clip(chipShape)
+                    .background(
+                        if (isSelected) {
+                            palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.10f)
+                        } else {
+                            Color.Transparent
+                        },
+                        chipShape
+                    )
+                    .luminaPressable(pressedScale = 0.96f) { onSelect(key) }
+                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                    ),
+                    color = if (isSelected) palette.accent else palette.textSecondary,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
@@ -224,6 +365,7 @@ internal fun MainstreamRankPane(
     onSwitchToMySources: () -> Unit
 ) {
     val palette = LocalReaderPalette.current
+    val bottomClearance = LocalBottomBarClearance.current
     val platforms: List<MainstreamRankPlatform> = remember(isComicMode) {
         if (isComicMode) MainstreamRankService.COMIC_PLATFORMS else MainstreamRankService.NOVEL_PLATFORMS
     }
@@ -238,50 +380,56 @@ internal fun MainstreamRankPane(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // 第一行：一级大厂平台选项 + 刷新
+        // 轻盈文字平台栏 + 刷新
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = startPadding, end = endPadding, top = 2.dp, bottom = 4.dp),
+                .padding(start = startPadding, end = endPadding, top = 2.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(modifier = Modifier.weight(1f)) {
-                GlassSlidingPillRow(
-                    options = platformOptions,
-                    selected = activePlatform.id,
-                    onSelect = onSelectPlatform
-                )
-            }
-            Spacer(modifier = Modifier.width(4.dp))
+            EditorialPlatformTabRow(
+                options = platformOptions,
+                selected = activePlatform.id,
+                onSelect = onSelectPlatform,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
             IconButton(
                 onClick = onRefresh,
                 enabled = !isLoading,
-                modifier = Modifier.size(34.dp)
+                modifier = Modifier.size(32.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.Refresh,
-                    contentDescription = "刷新榜单",
-                    tint = palette.accent,
-                    modifier = Modifier.size(19.dp)
-                )
+                if (isLoading && books.isNotEmpty()) {
+                    CircularProgressIndicator(
+                        color = palette.accent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.Refresh,
+                        contentDescription = "刷新榜单",
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
+        HorizontalDivider(
+            color = palette.divider.copy(alpha = 0.45f),
+            thickness = 0.5.dp,
+            modifier = Modifier.padding(horizontal = startPadding)
+        )
 
-        // 第二行：二级精准子榜单
-        Row(
+        // 轻盈次级子榜单条
+        EditorialSubTabRow(
+            options = subBoardOptions,
+            selected = activeBoardId,
+            onSelect = onSelectSubBoard,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = startPadding, end = endPadding, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            GlassSlidingPillRow(
-                options = subBoardOptions,
-                selected = activeBoardId,
-                onSelect = onSelectSubBoard,
-                itemHorizontalPadding = 11.dp,
-                itemVerticalPadding = 5.dp
-            )
-        }
+                .padding(start = startPadding, end = endPadding, top = 6.dp, bottom = 6.dp)
+        )
 
         when {
             isLoading && books.isEmpty() -> {
@@ -323,16 +471,6 @@ internal fun MainstreamRankPane(
             }
 
             else -> {
-                if (isLoading) {
-                    LinearProgressIndicator(
-                        color = palette.accent,
-                        trackColor = Color.Transparent,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = startPadding, end = endPadding, bottom = 4.dp)
-                            .height(2.dp)
-                    )
-                }
                 val cols = if (isExpanded) 2 else 1
                 val heroBook = books.firstOrNull()
                 val podiumBooks = remember(books) { if (books.size > 1) books.subList(1, minOf(3, books.size)) else emptyList() }
@@ -344,7 +482,7 @@ internal fun MainstreamRankPane(
                         start = startPadding,
                         end = endPadding,
                         top = 2.dp,
-                        bottom = 96.dp
+                        bottom = bottomClearance
                     ),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -489,9 +627,8 @@ private fun RankHeroBookCard(
     }
     val glowPrimary = moodColors.first
     val glowSecondary = moodColors.second
-    val pillShape = remember { luminaCapsuleShape() }
-    val tagShape = remember { luminaShape(6.dp) }
-    val coverShape = remember { luminaShape(9.dp) }
+    val coverShape = remember { luminaShape(10.dp) }
+    val eyebrowGold = if (palette.isDark) Color(0xFFE3C484) else Color(0xFF946E2B)
 
     GlassSurface(
         tier = GlassTier.CARD,
@@ -504,8 +641,8 @@ private fun RankHeroBookCard(
                 .fillMaxWidth()
                 .background(
                     Brush.linearGradient(
-                        0f to glowPrimary,
-                        0.62f to glowSecondary,
+                        0f to glowPrimary.copy(alpha = glowPrimary.alpha * 0.85f),
+                        0.58f to glowSecondary.copy(alpha = glowSecondary.alpha * 0.75f),
                         1f to Color.Transparent
                     )
                 )
@@ -513,18 +650,18 @@ private fun RankHeroBookCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(14.dp),
+                    .padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 // 精致立体大书封 + 香槟金 No.1 徽标
                 Box(
                     modifier = Modifier.shadow(
-                        elevation = if (palette.isDark) 10.dp else 8.dp,
+                        elevation = if (palette.isDark) 8.dp else 6.dp,
                         shape = coverShape,
                         clip = false,
-                        ambientColor = Color.Black.copy(alpha = 0.28f),
-                        spotColor = Color.Black.copy(alpha = 0.34f)
+                        ambientColor = Color.Black.copy(alpha = 0.22f),
+                        spotColor = Color.Black.copy(alpha = 0.28f)
                     )
                 ) {
                     BookCoverView(
@@ -532,8 +669,8 @@ private fun RankHeroBookCard(
                         author = book.author,
                         coverPathOrUrl = book.coverUrl,
                         referer = null,
-                        modifier = Modifier.width(86.dp),
-                        cornerRadius = 9.dp
+                        modifier = Modifier.width(88.dp),
+                        cornerRadius = 10.dp
                     )
                     RankMedalBadge(
                         rank = book.rank.coerceAtLeast(1),
@@ -544,41 +681,32 @@ private fun RankHeroBookCard(
 
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    // 杂志眉标 + 实测可看徽章
+                    // 轻量化杂志眉标（去重框药丸，纯文字 + 微图标呼吸感）
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
-                            modifier = Modifier
-                                .clip(pillShape)
-                                .background(Color(0xFFC9A86A).copy(alpha = if (palette.isDark) 0.22f else 0.16f), pillShape)
-                                .border(0.5.dp, Color(0xFFC9A86A).copy(alpha = 0.48f), pillShape)
-                                .padding(horizontal = 7.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.AutoAwesome,
                                 contentDescription = null,
-                                tint = if (palette.isDark) Color(0xFFE3C484) else Color(0xFF8F6B2E),
-                                modifier = Modifier.size(11.dp)
+                                tint = eyebrowGold,
+                                modifier = Modifier.size(12.dp)
                             )
                             Text(
                                 text = "${book.platformName} · 榜首推荐",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (palette.isDark) Color(0xFFE3C484) else Color(0xFF8F6B2E),
+                                color = eyebrowGold,
                                 maxLines = 1
                             )
                         }
                         Row(
-                            modifier = Modifier
-                                .clip(pillShape)
-                                .background(semanticColors.success.copy(alpha = 0.13f), pillShape)
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
@@ -586,7 +714,7 @@ private fun RankHeroBookCard(
                                 imageVector = Icons.Outlined.Verified,
                                 contentDescription = null,
                                 tint = semanticColors.success,
-                                modifier = Modifier.size(11.dp)
+                                modifier = Modifier.size(12.dp)
                             )
                             Text(
                                 text = "实测找源",
@@ -608,51 +736,28 @@ private fun RankHeroBookCard(
                         overflow = TextOverflow.Ellipsis
                     )
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (book.author.isNotBlank()) {
-                            Text(
-                                text = book.author,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = palette.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                        }
-                        if (!book.category.isNullOrBlank()) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(tagShape)
-                                    .background(palette.accent.copy(alpha = 0.12f), tagShape)
-                                    .padding(horizontal = 6.dp, vertical = 1.5.dp)
-                            ) {
-                                Text(
-                                    text = book.category,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.accent,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                        if (!book.badge.isNullOrBlank()) {
-                            Text(
-                                text = book.badge,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                    val metaLine = remember(book.author, book.category, book.badge) {
+                        listOfNotNull(
+                            book.author.takeIf { it.isNotBlank() },
+                            book.category?.takeIf { it.isNotBlank() },
+                            book.badge?.takeIf { it.isNotBlank() }
+                        ).joinToString(" · ")
+                    }
+                    if (metaLine.isNotEmpty()) {
+                        Text(
+                            text = metaLine,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
                     if (!book.intro.isNullOrBlank()) {
                         Text(
                             text = book.intro,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.textSecondary,
+                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
+                            color = palette.textSecondary.copy(alpha = 0.90f),
                             maxLines = 3,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -664,7 +769,7 @@ private fun RankHeroBookCard(
 }
 
 /**
- * 榜单第 2–3 名双列精装卡：月银 / 古铜金属微渐变徽标 + 精装书封 + 紧凑元数据。
+ * 榜单第 2–3 名双列精装卡：月银 / 古铜金属微渐变徽标 + 对齐双列精装书封与文字排版。
  */
 @Composable
 private fun RankPodiumBookCard(
@@ -673,7 +778,7 @@ private fun RankPodiumBookCard(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalReaderPalette.current
-    val tagShape = remember { luminaShape(6.dp) }
+    val tagShape = remember { luminaShape(5.dp) }
 
     GlassSurface(
         tier = GlassTier.CARD,
@@ -682,7 +787,8 @@ private fun RankPodiumBookCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(11.dp),
+                .heightIn(min = 108.dp)
+                .padding(12.dp),
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -692,8 +798,8 @@ private fun RankPodiumBookCard(
                     author = book.author,
                     coverPathOrUrl = book.coverUrl,
                     referer = null,
-                    modifier = Modifier.width(58.dp),
-                    cornerRadius = 7.dp
+                    modifier = Modifier.width(56.dp),
+                    cornerRadius = 8.dp
                 )
                 RankMedalBadge(
                     rank = book.rank,
@@ -702,11 +808,14 @@ private fun RankPodiumBookCard(
             }
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
                     text = book.title,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        lineHeight = 18.sp
+                    ),
                     color = palette.textPrimary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
@@ -720,31 +829,26 @@ private fun RankPodiumBookCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                val label = book.category?.takeIf { it.isNotBlank() } ?: book.platformName
+                Box(
+                    modifier = Modifier
+                        .clip(tagShape)
+                        .background(palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.09f), tagShape)
+                        .padding(horizontal = 5.dp, vertical = 1.5.dp)
                 ) {
-                    val label = book.category?.takeIf { it.isNotBlank() } ?: book.platformName
-                    Box(
-                        modifier = Modifier
-                            .clip(tagShape)
-                            .background(palette.accent.copy(alpha = 0.11f), tagShape)
-                            .padding(horizontal = 5.dp, vertical = 1.dp)
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.accent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 if (!book.intro.isNullOrBlank()) {
                     Text(
                         text = book.intro,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.textSecondary,
+                        style = MaterialTheme.typography.labelSmall.copy(lineHeight = 16.sp),
+                        color = palette.textSecondary.copy(alpha = 0.88f),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -917,7 +1021,6 @@ internal fun RankBookSourceMatcherSheet(
     val sheetShape = remember(sheetCornerRadius) {
         luminaShape(topStart = sheetCornerRadius, topEnd = sheetCornerRadius, bottomEnd = 0.dp, bottomStart = 0.dp)
     }
-    val btnShape = remember { luminaShape(12.dp) }
     val smallBtnShape = remember { luminaShape(10.dp) }
     val handleShape = remember { luminaCapsuleShape() }
 
@@ -1087,17 +1190,15 @@ internal fun RankBookSourceMatcherSheet(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Button(
+                            LuminaPrimaryButton(
                                 onClick = { firstVerifiedDetail?.let(onReadNow) },
                                 enabled = firstVerifiedDetail != null,
-                                shape = btnShape,
-                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(44.dp)
                             ) {
                                 Icon(Icons.AutoMirrored.Outlined.MenuBook, null, modifier = Modifier.size(17.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = if (firstVerifiedDetail != null) {
                                         if (isComic) "立即看漫（已验货秒开）" else "立即阅读（已验货秒开）"
@@ -1106,20 +1207,19 @@ internal fun RankBookSourceMatcherSheet(
                                     } else {
                                         "暂未找到可用源"
                                     },
-                                    color = if (firstVerifiedDetail != null) ReaderThemes.contrastTextOn(palette.accent) else palette.textSecondary,
                                     maxLines = 1
                                 )
                             }
-                            OutlinedButton(
+                            LuminaSecondaryButton(
                                 onClick = {
                                     val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                     cm?.setPrimaryClip(ClipData.newPlainText("book_title", renderBook.title))
                                     onShowMessage("已复制书名「${renderBook.title}」")
                                 },
-                                shape = btnShape,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                                 modifier = Modifier.height(44.dp)
                             ) {
-                                Icon(Icons.Outlined.ContentCopy, "复制书名", tint = palette.textPrimary, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Outlined.ContentCopy, "复制书名", modifier = Modifier.size(16.dp))
                             }
                         }
 
@@ -1151,10 +1251,10 @@ internal fun RankBookSourceMatcherSheet(
                         }
                         if (isMatching && total > 0) {
                             Spacer(modifier = Modifier.height(4.dp))
-                            LinearProgressIndicator(
+                            LuminaProgressBar(
                                 progress = { (scanned.toFloat() / total.coerceAtLeast(1)).coerceIn(0f, 1f) },
                                 color = palette.accent,
-                                trackColor = palette.divider,
+                                trackColor = palette.divider.copy(alpha = 0.55f),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(3.dp)
@@ -1177,7 +1277,7 @@ internal fun RankBookSourceMatcherSheet(
                                             color = palette.textSecondary
                                         )
                                         Spacer(modifier = Modifier.height(10.dp))
-                                        Button(onClick = onGoImportSources, shape = btnShape) {
+                                        LuminaPrimaryButton(onClick = onGoImportSources) {
                                             Text("去导入书源")
                                         }
                                     }
@@ -1202,16 +1302,10 @@ internal fun RankBookSourceMatcherSheet(
                                             color = palette.textSecondary
                                         )
                                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            Button(
-                                                onClick = { onGoManualSearch(renderBook.title) },
-                                                shape = smallBtnShape
-                                            ) {
+                                            LuminaPrimaryButton(onClick = { onGoManualSearch(renderBook.title) }) {
                                                 Text("改关键词搜")
                                             }
-                                            OutlinedButton(
-                                                onClick = onGoImportSources,
-                                                shape = smallBtnShape
-                                            ) {
+                                            LuminaSecondaryButton(onClick = onGoImportSources) {
                                                 Text("管理 / 导入源")
                                             }
                                         }
@@ -1253,7 +1347,7 @@ internal fun RankBookSourceMatcherSheet(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .clip(smallBtnShape)
-                                                    .clickable { showFailedList = !showFailedList }
+                                                    .luminaPressable(pressedScale = 0.985f) { showFailedList = !showFailedList }
                                                     .padding(horizontal = 8.dp, vertical = 6.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.SpaceBetween
@@ -1422,7 +1516,7 @@ private fun CompactFilterDropdownPill(
                     color = if (accentHighlight) palette.accent.copy(alpha = 0.55f) else palette.divider,
                     shape = capsuleShape
                 )
-                .clickable { expanded = true }
+                .luminaPressable(pressedScale = 0.96f) { expanded = true }
                 .padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -1499,6 +1593,7 @@ internal fun UnifiedMallPane(
     onScrolledDownChanged: (Boolean) -> Unit
 ) {
     val palette = LocalReaderPalette.current
+    val bottomClearance = LocalBottomBarClearance.current
     val platforms: List<UnifiedMallPlatform> = remember(isComicMode) {
         if (isComicMode) MainstreamBookstoreService.COMIC_MALL_PLATFORMS else MainstreamBookstoreService.NOVEL_MALL_PLATFORMS
     }
@@ -1539,8 +1634,7 @@ internal fun UnifiedMallPane(
     val tabOptions = remember(visibleTabs) {
         visibleTabs.map { tab ->
             val key = "${if (tab.isRank) "R" else "C"}::${tab.id}"
-            val label = if (tab.isRank) "🔥 ${tab.title}" else tab.title
-            key to label
+            key to tab.title
         }
     }
     val activeTabKey = "${if (activeTab.isRank) "R" else "C"}::${activeTab.id}"
@@ -1575,110 +1669,132 @@ internal fun UnifiedMallPane(
     val showExpandBtn = visibleTabs.size > 4 || showFilters
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // 行 A：大厂书城全铺开横滑直选条（零留白浪费、一眼看全所有平台、一键直切）+ 刷新
+        // 第 3 层（平台与榜单去药丸减重）：Apple Music / App Store 风格轻盈文字平台栏 + 刷新
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = startPadding, end = endPadding, top = 2.dp, bottom = 4.dp),
+                .padding(start = startPadding, end = endPadding, top = 2.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Box(modifier = Modifier.weight(1f)) {
-                GlassSlidingPillRow(
-                    options = platformOptions,
-                    selected = activePlatform.id,
-                    onSelect = onSelectPlatform,
-                    itemHorizontalPadding = 11.dp,
-                    itemVerticalPadding = 5.dp
-                )
-            }
+            EditorialPlatformTabRow(
+                options = platformOptions,
+                selected = activePlatform.id,
+                onSelect = onSelectPlatform,
+                modifier = Modifier.weight(1f)
+            )
             IconButton(
                 onClick = onRefresh,
                 enabled = !isLoading,
                 modifier = Modifier.size(30.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.Refresh,
-                    contentDescription = "刷新",
-                    tint = palette.accent,
-                    modifier = Modifier.size(17.dp)
-                )
+                if (isLoading && books.isNotEmpty()) {
+                    CircularProgressIndicator(
+                        color = palette.accent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(15.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.Refresh,
+                        contentDescription = "刷新",
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
             }
         }
+        HorizontalDivider(
+            color = palette.divider.copy(alpha = 0.45f),
+            thickness = 0.5.dp,
+            modifier = Modifier.padding(horizontal = startPadding)
+        )
 
-        // 行 B：[ 热榜 | 分类 ] 前置秒切小胶囊 + 对应子榜/分类横滑条 + 右侧「全部/筛选 ▾」
+        // 轻盈次级条：内联「热榜 / 分类」文字切换 + 极轻柔底子榜文字条 + 轻量「全部/筛选 ▾」
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = startPadding, end = endPadding, bottom = 5.dp),
+                .padding(start = startPadding, end = endPadding, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (hasBothModes) {
-                val capsuleShape = remember { luminaCapsuleShape() }
+                val modeShape = remember { luminaCapsuleShape() }
                 Row(
                     modifier = Modifier
-                        .clip(capsuleShape)
-                        .background(palette.surface.copy(alpha = if (palette.isDark) 0.50f else 0.76f), capsuleShape)
-                        .border(0.65.dp, palette.divider, capsuleShape)
+                        .clip(modeShape)
+                        .background(
+                            palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.44f else 0.56f),
+                            modeShape
+                        )
                         .padding(2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val onAccent = ReaderThemes.contrastTextOn(palette.accent)
                     Box(
                         modifier = Modifier
-                            .clip(capsuleShape)
-                            .background(if (activeTab.isRank) palette.accent else Color.Transparent, capsuleShape)
-                            .clickable {
+                            .clip(modeShape)
+                            .background(
+                                if (activeTab.isRank) {
+                                    if (palette.isDark) Color(0xFF2C313A) else Color.White
+                                } else {
+                                    Color.Transparent
+                                },
+                                modeShape
+                            )
+                            .luminaPressable(pressedScale = 0.96f) {
                                 if (!activeTab.isRank) {
                                     activePlatform.rankTabs.firstOrNull()?.let { onSelectTab(it.id, true) }
                                 }
                             }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .padding(horizontal = 8.dp, vertical = 3.5.dp)
                     ) {
                         Text(
                             text = "热榜",
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (activeTab.isRank) FontWeight.SemiBold else FontWeight.Medium
+                                fontWeight = if (activeTab.isRank) FontWeight.SemiBold else FontWeight.Normal
                             ),
-                            color = if (activeTab.isRank) onAccent else palette.textSecondary
+                            color = if (activeTab.isRank) palette.textPrimary else palette.textSecondary
                         )
                     }
                     Box(
                         modifier = Modifier
-                            .clip(capsuleShape)
-                            .background(if (!activeTab.isRank) palette.accent else Color.Transparent, capsuleShape)
-                            .clickable {
+                            .clip(modeShape)
+                            .background(
+                                if (!activeTab.isRank) {
+                                    if (palette.isDark) Color(0xFF2C313A) else Color.White
+                                } else {
+                                    Color.Transparent
+                                },
+                                modeShape
+                            )
+                            .luminaPressable(pressedScale = 0.96f) {
                                 if (activeTab.isRank) {
                                     activePlatform.categoryTabs.firstOrNull()?.let { onSelectTab(it.id, false) }
                                 }
                             }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .padding(horizontal = 8.dp, vertical = 3.5.dp)
                     ) {
                         Text(
                             text = "分类",
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (!activeTab.isRank) FontWeight.SemiBold else FontWeight.Medium
+                                fontWeight = if (!activeTab.isRank) FontWeight.SemiBold else FontWeight.Normal
                             ),
-                            color = if (!activeTab.isRank) onAccent else palette.textSecondary
+                            color = if (!activeTab.isRank) palette.textPrimary else palette.textSecondary
                         )
                     }
                 }
             }
 
-            Box(modifier = Modifier.weight(1f)) {
-                GlassSlidingPillRow(
-                    options = tabOptions,
-                    selected = activeTabKey,
-                    onSelect = { key ->
-                        val isRank = key.startsWith("R::")
-                        val rawId = key.substringAfter("::")
-                        onSelectTab(rawId, isRank)
-                    },
-                    itemHorizontalPadding = 10.dp,
-                    itemVerticalPadding = 5.dp
-                )
-            }
+            EditorialSubTabRow(
+                options = tabOptions,
+                selected = activeTabKey,
+                onSelect = { key ->
+                    val isRank = key.startsWith("R::")
+                    val rawId = key.substringAfter("::")
+                    onSelectTab(rawId, isRank)
+                },
+                modifier = Modifier.weight(1f)
+            )
 
             if (showExpandBtn) {
                 val expandCapsule = remember { luminaCapsuleShape() }
@@ -1686,17 +1802,15 @@ internal fun UnifiedMallPane(
                     modifier = Modifier
                         .clip(expandCapsule)
                         .background(
-                            if (expandCatalogMatrix) palette.accent.copy(alpha = 0.14f)
-                            else palette.surfaceVariant.copy(alpha = 0.72f),
+                            if (expandCatalogMatrix) {
+                                palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.10f)
+                            } else {
+                                Color.Transparent
+                            },
                             expandCapsule
                         )
-                        .border(
-                            width = 0.6.dp,
-                            color = if (expandCatalogMatrix) palette.accent.copy(alpha = 0.55f) else palette.divider,
-                            shape = expandCapsule
-                        )
-                        .clickable { expandCatalogMatrix = !expandCatalogMatrix }
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                        .luminaPressable(pressedScale = 0.95f) { expandCatalogMatrix = !expandCatalogMatrix }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
@@ -1706,8 +1820,8 @@ internal fun UnifiedMallPane(
                             showFilters -> "筛选"
                             else -> "全部"
                         },
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (expandCatalogMatrix) palette.accent else palette.textPrimary
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = if (expandCatalogMatrix) palette.accent else palette.textSecondary
                     )
                     Icon(
                         imageVector = if (expandCatalogMatrix) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
@@ -1849,7 +1963,7 @@ internal fun UnifiedMallPane(
                         start = startPadding,
                         end = endPadding,
                         top = 2.dp,
-                        bottom = 96.dp
+                        bottom = bottomClearance
                     ),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1969,11 +2083,11 @@ private fun CatalogMatrixChip(
                 capsuleShape
             )
             .border(
-                width = if (selected) 0.85.dp else 0.5.dp,
-                color = if (selected) palette.accent.copy(alpha = 0.65f) else palette.divider,
+                width = if (selected) 0.75.dp else 0.5.dp,
+                color = if (selected) palette.accent.copy(alpha = 0.45f) else palette.divider.copy(alpha = 0.65f),
                 shape = capsuleShape
             )
-            .clickable(onClick = onClick)
+            .luminaPressable(pressedScale = 0.96f, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 5.dp)
     ) {
         Text(
@@ -2008,6 +2122,7 @@ internal fun MainstreamMetaSearchPane(
     onFallbackDirectSourceSearch: () -> Unit
 ) {
     val palette = LocalReaderPalette.current
+    val bottomClearance = LocalBottomBarClearance.current
     val platformHint = if (isComicMode) "快看 · 腾讯动漫 · 漫客栈 · 咚漫" else "微信读书 · 起点 · 纵横 · 菠萝包 · 晋江"
 
     when {
@@ -2091,15 +2206,8 @@ internal fun MainstreamMetaSearchPane(
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.textSecondary
                     )
-                    Button(
-                        onClick = onFallbackDirectSourceSearch,
-                        shape = luminaShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
-                    ) {
-                        Text(
-                            text = "直接搜我的 $enabledSourceCount 个书源",
-                            color = ReaderThemes.contrastTextOn(palette.accent)
-                        )
+                    LuminaPrimaryButton(onClick = onFallbackDirectSourceSearch) {
+                        Text(text = "直接搜我的 $enabledSourceCount 个书源")
                     }
                 }
             }
@@ -2113,7 +2221,7 @@ internal fun MainstreamMetaSearchPane(
                     start = startPadding,
                     end = endPadding,
                     top = 4.dp,
-                    bottom = 96.dp
+                    bottom = bottomClearance
                 ),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),

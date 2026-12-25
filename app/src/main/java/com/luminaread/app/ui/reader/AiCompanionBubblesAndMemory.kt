@@ -2,7 +2,6 @@ package com.luminaread.app.ui.reader
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,13 +27,11 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -59,6 +56,8 @@ import com.luminaread.app.core.ai.AiToolTraceItem
 import com.luminaread.app.core.ai.BookMemoryKind
 import com.luminaread.app.data.db.AiChatMessageEntity
 import com.luminaread.app.data.db.BookAiMemoryEntity
+import com.luminaread.app.ui.components.LuminaPrimaryButton
+import com.luminaread.app.ui.components.LuminaSecondaryButton
 import com.luminaread.app.ui.components.LuminaTextField
 import com.luminaread.app.ui.glass.AccentGlazeTokens
 import com.luminaread.app.ui.glass.GlassTier
@@ -69,7 +68,6 @@ import com.luminaread.app.ui.glass.glassCornerRadius
 import com.luminaread.app.ui.glass.luminaPressable
 import com.luminaread.app.ui.glass.luminaShape
 import com.luminaread.app.ui.theme.LocalReaderPalette
-import com.luminaread.app.ui.theme.ReaderThemes
 import com.luminaread.app.ui.theme.rememberSemanticColors
 import com.luminaread.app.viewmodel.ReaderUiState
 import java.io.File
@@ -309,7 +307,7 @@ internal fun ToolTraceBlock(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onToggle),
+                .luminaPressable(pressedScale = 0.985f, onClick = onToggle),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
@@ -410,8 +408,6 @@ internal fun BookAiMemoryDialog(
     val kindGlaze = remember(palette.accent, palette.isDark, config.glassMode, config.eInkFastMode) {
         AccentGlazeTokens.saturated(palette.accent, palette.isDark, config)
     }
-    val onAccent = remember(palette.accent) { ReaderThemes.contrastTextOn(palette.accent) }
-    val onDanger = remember(semanticColors.danger) { ReaderThemes.contrastTextOn(semanticColors.danger) }
     val memories = state.aiBookMemories
     val currentCh1 = state.currentChapterIndex + 1
     val isOnline = state.bookEntity?.originType == com.luminaread.app.core.model.BookOriginType.ONLINE.name
@@ -593,47 +589,41 @@ internal fun BookAiMemoryDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (state.aiIsSummarizing) {
-                        Button(
+                        LuminaPrimaryButton(
                             onClick = onStopSummarizing,
-                            shape = itemCardShape,
-                            colors = ButtonDefaults.buttonColors(containerColor = semanticColors.danger),
+                            containerColor = semanticColors.danger,
                             modifier = Modifier.weight(1f)
                         ) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(14.dp),
                                 strokeWidth = 1.8.dp,
-                                color = onDanger
+                                color = LocalContentColor.current
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = state.aiSummaryProgressText.ifBlank { "总结中…点此停止" },
-                                color = onDanger,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.labelMedium
                             )
                         }
                     } else {
-                        Button(
+                        LuminaPrimaryButton(
                             onClick = onSummarizeReadChapters,
-                            shape = itemCardShape,
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Outlined.AutoAwesome, null, tint = onAccent, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Outlined.AutoAwesome, null, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(5.dp))
                             Text(
                                 text = if (coveredMax > 0) "继续总结前文 (≤15章)" else "一键总结前文 (≤15章)",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = onAccent,
                                 maxLines = 1
                             )
                         }
                     }
-                    OutlinedButton(
+                    LuminaSecondaryButton(
                         onClick = { creatingNew = true },
-                        shape = itemCardShape,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                     ) {
                         Icon(Icons.Outlined.Add, null, modifier = Modifier.size(15.dp))
                     }
@@ -671,7 +661,7 @@ internal fun BookAiMemoryDialog(
                                         else palette.divider,
                                         itemCardShape
                                     )
-                                    .clickable { expandedId = if (isExp) null else mem.id }
+                                    .luminaPressable(pressedScale = 0.985f) { expandedId = if (isExp) null else mem.id }
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
@@ -765,7 +755,7 @@ private fun ReasoningBlock(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onToggle),
+                .luminaPressable(pressedScale = 0.985f, onClick = onToggle),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
@@ -807,7 +797,7 @@ private fun SmallBubbleAction(
     Row(
         modifier = Modifier
             .clip(actionShape)
-            .clickable(onClick = onClick)
+            .luminaPressable(pressedScale = 0.94f, onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp)

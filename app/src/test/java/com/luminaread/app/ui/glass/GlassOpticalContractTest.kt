@@ -1,13 +1,16 @@
 package com.luminaread.app.ui.glass
 
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.dp
-import com.kyant.capsule.ContinuousCapsule
-import com.kyant.capsule.ContinuousRoundedRectangle
+import com.luminaread.app.data.prefs.ControlSurfaceStyle
 import com.luminaread.app.data.prefs.CornerRadiusStyle
 import com.luminaread.app.data.prefs.GlassMode
 import com.luminaread.app.data.prefs.ReaderConfig
+import com.luminaread.app.ui.theme.AccentPresets
 import com.luminaread.app.ui.theme.ReaderThemes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -38,8 +41,8 @@ class GlassOpticalContractTest {
                         "lens refraction must be disabled over reader text to guarantee zero text jitter (mode=$mode, lens=$lensEnabled)",
                         plan.enableLens
                     )
-                    assertTrue(
-                        "highlight rim must stay enabled over reader text for crystal clarity (mode=$mode, lens=$lensEnabled)",
+                    assertFalse(
+                        "highlight AGSL pass must be disabled over reader text to guarantee zero jitter (mode=$mode, lens=$lensEnabled)",
                         plan.enableHighlight
                     )
                     val expectedBlur = maxOf(blurDp, 8f).coerceIn(4f, 32f)
@@ -178,7 +181,7 @@ class GlassOpticalContractTest {
             val purePlan = resolveGlassOpticalPlan(config, pureFrostOnText = true, tier = tier)
             assertFalse("PureFrost must forbid vibrancy for tier=$tier", purePlan.enableVibrancy)
             assertFalse("PureFrost must forbid lens for tier=$tier", purePlan.enableLens)
-            assertTrue("PureFrost must retain highlight for tier=$tier", purePlan.enableHighlight)
+            assertFalse("PureFrost must disable AGSL highlight for tier=$tier to guarantee zero jitter", purePlan.enableHighlight)
         }
     }
 
@@ -190,9 +193,9 @@ class GlassOpticalContractTest {
             val sheetAlpha = resolveAgslTintAlpha(GlassTier.SHEET, isDark, pureFrostOnText = false, config = defaultConfig)
             val pillAlpha = resolveAgslTintAlpha(GlassTier.PILL, isDark, pureFrostOnText = false, config = defaultConfig)
 
-            assertTrue("CHROME tint alpha=$chromeAlpha out of 0.28..0.34 (isDark=$isDark)", chromeAlpha in 0.28f..0.34f)
-            assertTrue("SHEET tint alpha=$sheetAlpha out of 0.36..0.44 (isDark=$isDark)", sheetAlpha in 0.36f..0.44f)
-            assertTrue("PILL tint alpha=$pillAlpha out of 0.22..0.30 (isDark=$isDark)", pillAlpha in 0.22f..0.30f)
+            assertTrue("CHROME tint alpha=$chromeAlpha out of 0.42..0.48 (isDark=$isDark)", chromeAlpha in 0.42f..0.48f)
+            assertTrue("SHEET tint alpha=$sheetAlpha out of 0.48..0.56 (isDark=$isDark)", sheetAlpha in 0.48f..0.56f)
+            assertTrue("PILL tint alpha=$pillAlpha out of 0.36..0.42 (isDark=$isDark)", pillAlpha in 0.36f..0.42f)
         }
     }
 
@@ -206,32 +209,45 @@ class GlassOpticalContractTest {
         assertNotEquals(lightChrome, darkChrome)
         assertNotEquals(lightPureFrost, darkPureFrost)
         assertEquals(0.75.dp, lightPureFrost.width)
+        assertEquals(0.5.dp, darkPureFrost.width)
+        assertTrue("Dark PureFrost highlight alpha must be softened <= 0.12f", darkPureFrost.alpha <= 0.12f)
+        assertEquals(0.dp, lightChrome.blurRadius)
+        assertEquals(0.dp, darkChrome.blurRadius)
+        assertEquals(0.dp, lightPureFrost.blurRadius)
+        assertEquals(0.dp, darkPureFrost.blurRadius)
     }
 
     @Test
-    fun resolveOverlayGlassAlpha_boundsGlassAndFallsBackToOpaqueOnPaperOrEInk() {
+    fun resolveOverlayGlassAlpha_boundsHighOpacityAntiBleedAndFallsBackToOpaqueOnPaperOrEInk() {
         val liquidMin = ReaderConfig(glassMode = GlassMode.LIQUID_BLUR, glassOpacity = 0.18f)
         val liquidMax = ReaderConfig(glassMode = GlassMode.LIQUID_BLUR, glassOpacity = 0.90f)
-        for (isDark in listOf(false, true)) {
-            val low = resolveOverlayGlassAlpha(liquidMin, isDark)
-            val high = resolveOverlayGlassAlpha(liquidMax, isDark)
-            assertTrue("low=$low should be in 0.78..0.86", low in 0.78f..0.86f)
-            assertTrue("high=$high should be in 0.78..0.86", high in 0.78f..0.86f)
-            assertTrue("higher glassOpacity should yield >= alpha", high >= low)
-        }
+        val lightLow = resolveOverlayGlassAlpha(liquidMin, isDark = false)
+        val lightHigh = resolveOverlayGlassAlpha(liquidMax, isDark = false)
+        assertTrue("Light overlay low=$lightLow should be >= 0.97f to prevent bleed-through", lightLow in 0.97f..0.99f)
+        assertTrue("Light overlay high=$lightHigh should be >= 0.97f to prevent bleed-through", lightHigh in 0.97f..0.99f)
+        assertTrue("higher glassOpacity should yield >= alpha", lightHigh >= lightLow)
+
+        val darkLow = resolveOverlayGlassAlpha(liquidMin, isDark = true)
+        val darkHigh = resolveOverlayGlassAlpha(liquidMax, isDark = true)
+        assertTrue("Dark overlay low=$darkLow should be >= 0.96f to prevent bleed-through", darkLow in 0.96f..0.99f)
+        assertTrue("Dark overlay high=$darkHigh should be >= 0.96f to prevent bleed-through", darkHigh in 0.96f..0.99f)
+        assertTrue("higher glassOpacity should yield >= alpha", darkHigh >= darkLow)
+
         assertEquals(1f, resolveOverlayGlassAlpha(ReaderConfig(glassMode = GlassMode.PURE_PAPER), isDark = false), 0.0001f)
         assertEquals(1f, resolveOverlayGlassAlpha(ReaderConfig(eInkFastMode = true), isDark = true), 0.0001f)
     }
 
     @Test
-    fun luminaShapeContract_returnsContinuousSuperellipseAndCapsuleShapes() {
-        assertTrue(luminaCapsuleShape() == ContinuousCapsule)
-        assertTrue(luminaShape(999.dp) == ContinuousCapsule)
-        assertTrue(luminaShape(16.dp) is ContinuousRoundedRectangle)
-        assertTrue(luminaShape(12.dp, 12.dp, 0.dp, 0.dp) is ContinuousRoundedRectangle)
-        assertEquals(ContinuousCapsule, luminaTierShape(GlassTier.PILL, CornerRadiusStyle.SOFT))
-        assertEquals(ContinuousCapsule, luminaTierShape(GlassTier.PILL, CornerRadiusStyle.STANDARD))
-        assertNotEquals(ContinuousCapsule, luminaTierShape(GlassTier.PILL, CornerRadiusStyle.SHARP))
+    fun luminaShapeContract_returnsHardwareRoundedAndCapsuleShapes() {
+        assertEquals(CircleShape, luminaCapsuleShape())
+        assertEquals(CircleShape, luminaShape(999.dp))
+        assertTrue(luminaShape(16.dp) is RoundedCornerShape)
+        assertTrue(luminaShape(12.dp, 12.dp, 0.dp, 0.dp) is RoundedCornerShape)
+        assertEquals(CircleShape, luminaTierShape(GlassTier.PILL, CornerRadiusStyle.SOFT))
+        assertEquals(CircleShape, luminaTierShape(GlassTier.PILL, CornerRadiusStyle.STANDARD))
+        val sharpPill = luminaTierShape(GlassTier.PILL, CornerRadiusStyle.SHARP)
+        assertNotEquals(CircleShape, sharpPill)
+        assertTrue(sharpPill is RoundedCornerShape)
     }
 
     @Test
@@ -263,5 +279,174 @@ class GlassOpticalContractTest {
             "Dark surface + pure black accent must use bright legible content color",
             ReaderThemes.contrastRatio(darkOnDark.contentColor, Color(0xFF0E0F11)) >= 4.5f
         )
+    }
+
+    @Test
+    fun readerConfig_defaultsToFloatingWhiteAndSmartCoverFramingFalse() {
+        val defaults = ReaderConfig()
+        assertEquals(ControlSurfaceStyle.FLOATING_WHITE, defaults.controlSurfaceStyle)
+        assertFalse("smartCoverFraming must default to false to avoid shrinking local book covers", defaults.smartCoverFraming)
+        assertEquals("留白浮片", ControlSurfaceStyle.FLOATING_WHITE.label)
+        assertEquals("轻彩琉璃", ControlSurfaceStyle.TINTED_GLAZE.label)
+    }
+
+    @Test
+    fun saturatedGlaze_eliminatesPlasticWhiteSpecularAcrossLightAndDarkModes() {
+        val config = ReaderConfig(glassMode = GlassMode.LIQUID_BLUR)
+        for (preset in AccentPresets.all) {
+            for (isDark in listOf(false, true)) {
+                val style = AccentGlazeTokens.saturated(preset.colorFor(isDark), isDark = isDark, config = config)
+                assertEquals(
+                    "Saturated glaze must not use legacy white plastic specular (preset=${preset.id}, isDark=$isDark)",
+                    SolidColor(Color.Transparent),
+                    style.specularBrush
+                )
+            }
+        }
+    }
+
+    @Test
+    fun dualControlSurfaceStyle_segmentedThumb_matchesFloatingWhiteAndTintedGlazeContracts() {
+        val floatingConfig = ReaderConfig(
+            glassMode = GlassMode.LIQUID_BLUR,
+            controlSurfaceStyle = ControlSurfaceStyle.FLOATING_WHITE
+        )
+        val glazedConfig = ReaderConfig(
+            glassMode = GlassMode.LIQUID_BLUR,
+            controlSurfaceStyle = ControlSurfaceStyle.TINTED_GLAZE
+        )
+
+        val lightFloating = AccentGlazeTokens.segmentedThumb(
+            accent = Color(0xFF1C1C1E),
+            textPrimary = Color(0xFF1F2328),
+            isDark = false,
+            config = floatingConfig,
+            surfaceColor = Color(0xFFF6F5F2)
+        )
+        assertEquals(SolidColor(Color.White), lightFloating.fillBrush)
+        assertEquals(SolidColor(Color.Transparent), lightFloating.specularBrush)
+        assertTrue(ReaderThemes.contrastRatio(lightFloating.contentColor, Color.White) >= 12.0f)
+
+        val darkFloating = AccentGlazeTokens.segmentedThumb(
+            accent = Color(0xFF6BC7AE),
+            textPrimary = Color(0xFFD3DCE6),
+            isDark = true,
+            config = floatingConfig,
+            surfaceColor = Color(0xFF181B20)
+        )
+        assertEquals(SolidColor(Color(0xFF2C313A)), darkFloating.fillBrush)
+        assertEquals(SolidColor(Color.Transparent), darkFloating.specularBrush)
+        assertTrue(ReaderThemes.contrastRatio(darkFloating.contentColor, Color(0xFF2C313A)) >= 10.0f)
+
+        for (preset in AccentPresets.all) {
+            val lightGlaze = AccentGlazeTokens.segmentedThumb(
+                accent = preset.lightColor,
+                textPrimary = Color(0xFF1F2328),
+                isDark = false,
+                config = glazedConfig,
+                surfaceColor = Color(0xFFF6F5F2)
+            )
+            assertEquals(SolidColor(Color.Transparent), lightGlaze.specularBrush)
+            val fillLight = (lightGlaze.fillBrush as SolidColor).value
+            val bgLight = lerp(Color(0xFFF6F5F2), fillLight.copy(alpha = 1f), fillLight.alpha)
+            assertTrue(
+                "Tinted glaze light segmented contrast too low for ${preset.id}",
+                ReaderThemes.contrastRatio(lightGlaze.contentColor, bgLight) >= 4.5f
+            )
+
+            val darkGlaze = AccentGlazeTokens.segmentedThumb(
+                accent = preset.darkColor,
+                textPrimary = Color(0xFFD3DCE6),
+                isDark = true,
+                config = glazedConfig,
+                surfaceColor = Color(0xFF181B20)
+            )
+            assertEquals(SolidColor(Color.Transparent), darkGlaze.specularBrush)
+            val fillDark = (darkGlaze.fillBrush as SolidColor).value
+            val bgDark = lerp(Color(0xFF181B20), fillDark.copy(alpha = 1f), fillDark.alpha)
+            assertTrue(
+                "Tinted glaze dark segmented contrast too low for ${preset.id}",
+                ReaderThemes.contrastRatio(darkGlaze.contentColor, bgDark) >= 4.5f
+            )
+        }
+    }
+
+    @Test
+    fun dualControlSurfaceStyle_selectedPillAndNavigation_protectContrastWithoutHarshBorders() {
+        val floatingConfig = ReaderConfig(
+            glassMode = GlassMode.LIQUID_BLUR,
+            controlSurfaceStyle = ControlSurfaceStyle.FLOATING_WHITE
+        )
+        val glazedConfig = ReaderConfig(
+            glassMode = GlassMode.LIQUID_BLUR,
+            controlSurfaceStyle = ControlSurfaceStyle.TINTED_GLAZE
+        )
+
+        // 浅色留白浮片底部导航水滴：纯白无外圈灰黑粗线，激活色保持高对比
+        val lightFloatingNav = AccentGlazeTokens.navigation(
+            accent = Color(0xFF2F6658),
+            textPrimary = Color(0xFF1F2328),
+            isDark = false,
+            config = floatingConfig,
+            surfaceColor = Color(0xFFF6F5F2)
+        )
+        assertEquals(SolidColor(Color.Transparent), lightFloatingNav.borderBrush)
+        assertTrue(ReaderThemes.contrastRatio(lightFloatingNav.contentColor, Color.White) >= 4.5f)
+
+        // 深色留白浮片底部导航水滴：White 0.11f 微透深炭胶囊
+        val darkFloatingNav = AccentGlazeTokens.navigation(
+            accent = Color(0xFF6BC7AE),
+            textPrimary = Color(0xFFD3DCE6),
+            isDark = true,
+            config = floatingConfig,
+            surfaceColor = Color(0xFF181B20)
+        )
+        val darkNavFill = (darkFloatingNav.fillBrush as SolidColor).value
+        assertEquals(0.11f, darkNavFill.alpha, 0.001f)
+        assertTrue(
+            ReaderThemes.contrastRatio(
+                darkFloatingNav.contentColor,
+                lerp(Color(0xFF181B20), Color.White, 0.11f)
+            ) >= 4.5f
+        )
+
+        // 轻彩琉璃底部导航水滴：14%~18% 透亮强调色水滴 + 清晰对比度
+        val lightGlazedNav = AccentGlazeTokens.navigation(
+            accent = Color(0xFF2F6658),
+            textPrimary = Color(0xFF1F2328),
+            isDark = false,
+            config = glazedConfig,
+            surfaceColor = Color(0xFFF6F5F2)
+        )
+        val lightGlazeAlpha = (lightGlazedNav.fillBrush as SolidColor).value.alpha
+        assertTrue("Light tinted nav alpha=$lightGlazeAlpha out of 0.14..0.18", lightGlazeAlpha in 0.14f..0.18f)
+
+        val darkGlazedNav = AccentGlazeTokens.navigation(
+            accent = Color(0xFF6BC7AE),
+            textPrimary = Color(0xFFD3DCE6),
+            isDark = true,
+            config = glazedConfig,
+            surfaceColor = Color(0xFF181B20)
+        )
+        val darkGlazeAlpha = (darkGlazedNav.fillBrush as SolidColor).value.alpha
+        assertTrue("Dark tinted nav alpha=$darkGlazeAlpha out of 0.14..0.18", darkGlazeAlpha in 0.14f..0.18f)
+
+        // 选中胶囊双流派均具备高对比与零塑料反光
+        for (style in ControlSurfaceStyle.entries) {
+            val cfg = ReaderConfig(glassMode = GlassMode.LIQUID_BLUR, controlSurfaceStyle = style)
+            for (preset in AccentPresets.all) {
+                val lp = AccentGlazeTokens.selectedPill(preset.lightColor, Color(0xFF1F2328), isDark = false, config = cfg, surfaceColor = Color(0xFFF6F5F2))
+                val lFill = (lp.fillBrush as SolidColor).value
+                val lBg = lerp(Color(0xFFF6F5F2), lFill.copy(alpha = 1f), lFill.alpha)
+                assertEquals(SolidColor(Color.Transparent), lp.specularBrush)
+                assertTrue("Selected pill light contrast failed for ${preset.id}/$style", ReaderThemes.contrastRatio(lp.contentColor, lBg) >= 4.5f)
+
+                val dp = AccentGlazeTokens.selectedPill(preset.darkColor, Color(0xFFD3DCE6), isDark = true, config = cfg, surfaceColor = Color(0xFF181B20))
+                val dFill = (dp.fillBrush as SolidColor).value
+                val dBg = lerp(Color(0xFF181B20), dFill.copy(alpha = 1f), dFill.alpha)
+                assertEquals(SolidColor(Color.Transparent), dp.specularBrush)
+                assertTrue("Selected pill dark contrast failed for ${preset.id}/$style", ReaderThemes.contrastRatio(dp.contentColor, dBg) >= 4.5f)
+            }
+        }
     }
 }

@@ -11,20 +11,29 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -41,12 +50,14 @@ import com.luminaread.app.ui.glass.LuminaMotion
 import com.luminaread.app.ui.glass.glassCornerRadius
 import com.luminaread.app.ui.glass.luminaPressable
 import com.luminaread.app.ui.glass.luminaShape
+import com.luminaread.app.ui.glass.luminaTierShape
 import com.luminaread.app.ui.theme.LocalReaderPalette
+import com.luminaread.app.ui.theme.ReaderThemes
 
 /**
  * 专为 `GlassTier.SHEET` / `GlassTier.CARD` / 弹窗内部打造的苹果轻透次级卡片：
  * - 严禁嵌套 `GlassSurface`，杜绝多重模糊套娃与 Backdrop 成环；
- * - 使用半透 `surfaceVariant` 底色 + 0.5dp 顶部微高光渐隐描边；
+ * - 支持 [selected] 柔和选中态：淡雅强调色微底 + 细腻半透微边，彻底告别生硬纯黑线框；
  * - 圆角自动联动全局 [com.luminaread.app.data.prefs.CornerRadiusStyle]。
  */
 @Composable
@@ -57,6 +68,7 @@ fun LuminaSubCard(
     borderColor: Color? = null,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     onClick: (() -> Unit)? = null,
+    selected: Boolean = false,
     content: @Composable BoxScope.() -> Unit
 ) {
     val palette = LocalReaderPalette.current
@@ -65,15 +77,16 @@ fun LuminaSubCard(
     val resolvedShape = shape ?: remember(cornerDp) { luminaShape(cornerDp) }
     val isGlassStyle = !config.eInkFastMode && config.glassMode != GlassMode.PURE_PAPER
 
-    val resolvedBg = containerColor ?: if (isGlassStyle) {
-        palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.42f else 0.54f)
-    } else {
-        palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.72f else 0.78f)
+    val resolvedBg = containerColor ?: when {
+        selected -> palette.accent.copy(alpha = if (palette.isDark) 0.14f else 0.07f)
+        isGlassStyle -> palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.42f else 0.54f)
+        else -> palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.72f else 0.78f)
     }
 
-    val resolvedBorderBrush = remember(borderColor, isGlassStyle, palette.isDark, palette.divider) {
+    val resolvedBorderBrush = remember(borderColor, selected, isGlassStyle, palette.isDark, palette.divider, palette.accent) {
         when {
             borderColor != null -> SolidColor(borderColor)
+            selected -> SolidColor(palette.accent.copy(alpha = if (palette.isDark) 0.34f else 0.24f))
             !isGlassStyle -> SolidColor(palette.divider.copy(alpha = 0.75f))
             palette.isDark -> Brush.verticalGradient(
                 0f to Color.White.copy(alpha = 0.14f),
@@ -98,11 +111,157 @@ fun LuminaSubCard(
         modifier = modifier
             .clip(resolvedShape)
             .background(resolvedBg, resolvedShape)
-            .border(0.5.dp, resolvedBorderBrush, resolvedShape)
+            .border(if (selected) 0.85.dp else 0.5.dp, resolvedBorderBrush, resolvedShape)
             .then(clickMod)
             .padding(contentPadding),
         content = content
     )
+}
+
+/**
+ * 苹果圆润细进度条（彻底消灭 Material 3 `LinearProgressIndicator` 末端蚂蚁黑点与断层缺口，
+ * 且在绘制阶段直接读取 [progress] 实现 120Hz 零重组更新）。
+ */
+@Composable
+fun LuminaProgressBar(
+    progress: () -> Float,
+    modifier: Modifier = Modifier,
+    color: Color = LocalReaderPalette.current.accent,
+    trackColor: Color = LocalReaderPalette.current.divider.copy(alpha = 0.55f)
+) {
+    Box(
+        modifier = modifier
+            .defaultMinSize(minHeight = 4.dp)
+            .clip(CircleShape)
+            .drawBehind {
+                drawRect(color = trackColor)
+                val fraction = progress().coerceIn(0f, 1f)
+                if (fraction > 0.001f && size.width > 0f && size.height > 0f) {
+                    val barWidth = (size.width * fraction).coerceAtLeast(size.height.coerceAtMost(size.width))
+                    drawRoundRect(
+                        color = color,
+                        size = Size(barWidth, size.height),
+                        cornerRadius = CornerRadius(size.height / 2f, size.height / 2f)
+                    )
+                }
+            }
+    )
+}
+
+/**
+ * Apple 级主操作胶囊按钮：
+ * - 自动按 [containerColor] 计算 WCAG 高对比文字色（`ReaderThemes.contrastTextOn`）；
+ * - 禁用态清晰低对比不隐身，按下接入 [luminaPressable] 绝无直角灰方框。
+ */
+@Composable
+fun LuminaPrimaryButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    containerColor: Color = LocalReaderPalette.current.accent,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 9.dp),
+    content: @Composable RowScope.() -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    val config = LocalLuminaConfig.current
+    val shape = remember(config.cornerRadiusStyle) {
+        luminaTierShape(GlassTier.PILL, config.cornerRadiusStyle)
+    }
+    val isGlassStyle = !config.eInkFastMode && config.glassMode != GlassMode.PURE_PAPER
+
+    val bgColor = if (enabled) {
+        containerColor
+    } else {
+        if (palette.isDark) Color.White.copy(alpha = 0.09f) else Color(0xFF0F172A).copy(alpha = 0.08f)
+    }
+    val fgColor = if (enabled) {
+        ReaderThemes.contrastTextOn(containerColor)
+    } else {
+        palette.textSecondary.copy(alpha = 0.52f)
+    }
+    val borderBrush = remember(enabled, isGlassStyle, palette.isDark, palette.divider) {
+        when {
+            !enabled -> SolidColor(palette.divider.copy(alpha = 0.35f))
+            !isGlassStyle -> SolidColor(Color.Transparent)
+            else -> Brush.verticalGradient(
+                0f to Color.White.copy(alpha = if (palette.isDark) 0.16f else 0.20f),
+                0.4f to Color.Transparent,
+                1f to Color.Black.copy(alpha = 0.06f)
+            )
+        }
+    }
+
+    Row(
+        modifier = modifier
+            .heightIn(min = 36.dp)
+            .clip(shape)
+            .background(bgColor, shape)
+            .border(0.5.dp, borderBrush, shape)
+            .luminaPressable(enabled = enabled, pressedScale = 0.96f, onClick = onClick)
+            .padding(contentPadding),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        CompositionLocalProvider(LocalContentColor provides fgColor) {
+            ProvideTextStyle(MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold, color = fgColor)) {
+                content()
+            }
+        }
+    }
+}
+
+/**
+ * Apple 级次级柔底胶囊按钮：
+ * - 统一浅灰/深炭柔底胶囊 + 清晰高对比主字色；
+ * - 禁用态使用 `textSecondary.copy(alpha = 0.45f)` 彻底杜绝灰底白字隐身；
+ * - 按下接入 [luminaPressable] 绝无直角灰方框。
+ */
+@Composable
+fun LuminaSecondaryButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
+    content: @Composable RowScope.() -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    val config = LocalLuminaConfig.current
+    val shape = remember(config.cornerRadiusStyle) {
+        luminaTierShape(GlassTier.PILL, config.cornerRadiusStyle)
+    }
+    val isGlassStyle = !config.eInkFastMode && config.glassMode != GlassMode.PURE_PAPER
+
+    val bgColor = when {
+        !enabled -> if (palette.isDark) Color.White.copy(alpha = 0.05f) else Color(0xFF0F172A).copy(alpha = 0.045f)
+        !isGlassStyle -> palette.surfaceVariant
+        palette.isDark -> Color.White.copy(alpha = 0.10f)
+        else -> Color(0xFF0F172A).copy(alpha = 0.065f)
+    }
+    val borderColor = when {
+        !enabled -> palette.divider.copy(alpha = 0.28f)
+        !isGlassStyle -> palette.divider.copy(alpha = 0.65f)
+        palette.isDark -> Color.White.copy(alpha = 0.10f)
+        else -> Color(0xFF0F172A).copy(alpha = 0.06f)
+    }
+    val fgColor = if (enabled) palette.textPrimary else palette.textSecondary.copy(alpha = 0.45f)
+
+    Row(
+        modifier = modifier
+            .heightIn(min = 36.dp)
+            .clip(shape)
+            .background(bgColor, shape)
+            .border(0.5.dp, borderColor, shape)
+            .luminaPressable(enabled = enabled, pressedScale = 0.96f, onClick = onClick)
+            .padding(contentPadding),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        CompositionLocalProvider(LocalContentColor provides fgColor) {
+            ProvideTextStyle(MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium, color = fgColor)) {
+                content()
+            }
+        }
+    }
 }
 
 /**

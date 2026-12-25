@@ -132,6 +132,14 @@ internal data class JumpBackAnchor(
     val chapterTitle: String
 )
 
+private class PageBmpRef(
+    var bmp: Bitmap? = null,
+    var ver: Int = 0,
+    var origin: Offset = Offset.Zero
+)
+
+private val PaginatingHintShape = RoundedCornerShape(12.dp)
+
 internal fun copyPlainText(context: Context, label: String, text: String) {
     val cm = context.getSystemService(ClipboardManager::class.java)
     cm?.setPrimaryClip(ClipData.newPlainText(label, text))
@@ -665,7 +673,8 @@ fun ReaderScreen(
     //   同时 100% 保留真·AGSL 实时高斯模糊与镜面高光的液态玻璃质感！
     // - 滚动模式（SCROLLED）：无单页 Bitmap，稳定常驻 layerBackdrop（不动态拆装），同样零热切换抖动。
     val chromeCorner = glassCornerRadius(GlassTier.CHROME, config.cornerRadiusStyle)
-    var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+    // 绝不在外层 BoxWithConstraints 读取 bottomBarHeightPxState.intValue，仅延后传入 ReaderScrubPreviewCard 内部读取
+    val bottomBarHeightPxState = remember { mutableIntStateOf(0) }
 
     val hasVisibleGlassOverlay = showControls ||
         showSettingsPanel ||
@@ -684,10 +693,15 @@ fun ReaderScreen(
         jumpBackTarget != null ||
         hasActiveConflict ||
         ttsPickSentenceMode
+    val latestHasVisibleGlassOverlay = rememberUpdatedState(hasVisibleGlassOverlay)
+    val pageBmpRef = remember { PageBmpRef() }
+    // 仅在 PageSnapshotBackdrop.drawBackdrop（DrawScope）内读取，绝不在 ReaderScreen 组合体读取
+    val backdropSnapshotVersion = remember { mutableIntStateOf(0) }
     var keepReaderBackdropAlive by remember { mutableStateOf(hasVisibleGlassOverlay) }
     LaunchedEffect(hasVisibleGlassOverlay) {
         if (hasVisibleGlassOverlay) {
             keepReaderBackdropAlive = true
+            backdropSnapshotVersion.intValue += 1
         } else {
             delay(280L)
             keepReaderBackdropAlive = false
@@ -704,9 +718,6 @@ fun ReaderScreen(
         !agslCapable &&
         config.glassMode == GlassMode.LIQUID_BLUR
 
-    var currentPageBmp by remember { mutableStateOf<Bitmap?>(null) }
-    var currentPageBmpVersion by remember { mutableIntStateOf(0) }
-    var readerViewportOrigin by remember { mutableStateOf(Offset.Zero) }
     val latestPaletteBg by rememberUpdatedState(palette.background)
     val effectiveWarmthAlpha = if (config.eyeCareWarmth > 0.01f && (!config.eyeCareNightOnly || palette.isDark)) {
         config.eyeCareWarmth.coerceIn(0f, 0.60f) * 0.28f
@@ -719,9 +730,9 @@ fun ReaderScreen(
     val scrolledLayerBackdrop = rememberLayerBackdrop()
     val pageSnapshotBackdrop = remember {
         PageSnapshotBackdrop(
-            bitmapProvider = { currentPageBmp },
-            versionProvider = { currentPageBmpVersion },
-            originProvider = { readerViewportOrigin },
+            bitmapProvider = { pageBmpRef.bmp },
+            versionProvider = { backdropSnapshotVersion.intValue },
+            originProvider = { pageBmpRef.origin },
             fallbackColorProvider = { latestPaletteBg },
             warmthOverlayProvider = { latestWarmthColor }
         )
@@ -805,7 +816,12 @@ fun ReaderScreen(
                         .onGloballyPositioned { coords ->
                             if (coords.isAttached) {
                                 val p = coords.positionInWindow()
-                                if (p != readerViewportOrigin) readerViewportOrigin = p
+                                if (p != pageBmpRef.origin) {
+                                    pageBmpRef.origin = p
+                                    if (latestHasVisibleGlassOverlay.value) {
+                                        backdropSnapshotVersion.intValue += 1
+                                    }
+                                }
                             }
                         }
                 ) {
@@ -965,8 +981,11 @@ fun ReaderScreen(
                                     },
                                     onInteraction = { viewModel.onUserInteraction() },
                                     onCurrentPageBitmapChanged = { bmp, ver ->
-                                        currentPageBmp = bmp
-                                        currentPageBmpVersion = ver
+                                        pageBmpRef.bmp = bmp
+                                        pageBmpRef.ver = ver
+                                        if (latestHasVisibleGlassOverlay.value) {
+                                            backdropSnapshotVersion.intValue += 1
+                                        }
                                     },
                                     modifier = Modifier.fillMaxSize()
                                 )
@@ -997,7 +1016,7 @@ fun ReaderScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(PaginatingHintShape)
                             .background(palette.surface.copy(alpha = 0.88f))
                             .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
@@ -1188,7 +1207,7 @@ fun ReaderScreen(
                 showBrightnessBar = showBrightnessBar,
                 bottomBarInset = bottomBarInset,
                 chromeCorner = chromeCorner,
-                onBottomBarHeightChanged = { bottomBarHeightPx = it },
+                onBottomBarHeightChanged = { bottomBarHeightPxState.intValue = it },
                 onBrightnessChange = { v ->
                     viewModel.updateConfig(
                         { it.copy(brightnessOverride = v) },
@@ -1261,21 +1280,20 @@ fun ReaderScreen(
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
 
-            // 解耦至底栏外层的拖动进度悬浮预览卡（悬浮在底栏上方 10.dp，消除底栏高度跳动并享真 AGSL 模糊）
-            val bottomBarOffsetDp = with(density) { bottomBarHeightPx.toDp() }
+            // 解耦至底栏外层的拖动进度悬浮预览卡（bottomBarHeightPxState 延后至卡片内读取，彻底消除外层二次全屏重组）
             ReaderScrubPreviewCard(
                 visible = bottomBarVisible && isScrubbingProgress,
                 scrubbingProgress = scrubbingProgress,
                 spine = state.parsedBook?.spine.orEmpty(),
                 totalCharCount = state.parsedBook?.totalCharCount ?: 0L,
                 config = config,
+                bottomBarHeightPxState = bottomBarHeightPxState,
                 currentChapterIndex = state.currentChapterIndex,
                 chapterEtaText = currentChapterEta.displayText,
                 readingSpeedCpm = userReadingSpeedCpm,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(horizontal = 16.dp)
-                    .padding(bottom = bottomBarOffsetDp + 10.dp)
             )
 
             // Readest 美化与排版面板（宽屏/中屏双层滑入滑出，手机原生液态玻璃抽屉）

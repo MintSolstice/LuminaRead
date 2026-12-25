@@ -49,6 +49,18 @@ data class NoteHubFilterResult(
 object NotesHubAggregator {
 
     private val dateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
+    private val orphanRawIdRegex = Regex("^(?:online|local)_[0-9a-fA-F]{8,}$")
+
+    private fun isOrphanRawEntry(entry: NoteHubEntry): Boolean {
+        val bookId = entry.highlight.bookId.trim()
+        if (bookId.isEmpty()) return true
+        val rawTitle = entry.bookTitle.trim()
+        return rawTitle.isNotEmpty() &&
+            (orphanRawIdRegex.matches(rawTitle) || (rawTitle == bookId && bookId.startsWith("online_")))
+    }
+
+    private fun sanitizeEntries(entries: List<NoteHubEntry>): List<NoteHubEntry> =
+        entries.filterNot(::isOrphanRawEntry)
 
     fun normalizeColorHex(hex: String?): String? {
         val cleaned = hex?.trim().orEmpty()
@@ -58,8 +70,9 @@ object NotesHubAggregator {
     }
 
     fun extractBookFacets(entries: List<NoteHubEntry>): List<NoteHubBookFacet> {
-        if (entries.isEmpty()) return emptyList()
-        return entries
+        val cleanEntries = sanitizeEntries(entries)
+        if (cleanEntries.isEmpty()) return emptyList()
+        return cleanEntries
             .groupBy { it.highlight.bookId }
             .map { (bookId, list) ->
                 val title = list.firstNotNullOfOrNull { it.bookTitle.trim().takeIf(String::isNotEmpty) }
@@ -79,9 +92,10 @@ object NotesHubAggregator {
     }
 
     fun extractColorFacets(entries: List<NoteHubEntry>): List<String> {
-        if (entries.isEmpty()) return emptyList()
+        val cleanEntries = sanitizeEntries(entries)
+        if (cleanEntries.isEmpty()) return emptyList()
         val seen = LinkedHashSet<String>()
-        entries.forEach { entry ->
+        cleanEntries.forEach { entry ->
             normalizeColorHex(entry.highlight.colorHex)?.let { seen.add(it) }
         }
         return seen.toList()
@@ -91,7 +105,8 @@ object NotesHubAggregator {
         entries: List<NoteHubEntry>,
         filter: NoteHubFilter = NoteHubFilter()
     ): NoteHubFilterResult {
-        if (entries.isEmpty()) {
+        val cleanEntries = sanitizeEntries(entries)
+        if (cleanEntries.isEmpty()) {
             return NoteHubFilterResult(
                 entries = emptyList(),
                 groupedByBook = emptyList(),
@@ -109,7 +124,7 @@ object NotesHubAggregator {
             .filter { it.isNotEmpty() }
             .map { it.lowercase(Locale.ROOT) }
 
-        val filtered = entries
+        val filtered = cleanEntries
             .asSequence()
             .filter { entry ->
                 val hl = entry.highlight
@@ -168,21 +183,22 @@ object NotesHubAggregator {
         exportedAtMs: Long = System.currentTimeMillis(),
         zoneId: ZoneId = ZoneId.systemDefault()
     ): String {
+        val cleanEntries = sanitizeEntries(entries)
         val formattedNow = Instant.ofEpochMilli(exportedAtMs).atZone(zoneId).format(dateFormatter)
-        val grouped = entries
+        val grouped = cleanEntries
             .sortedWith(
                 compareByDescending<NoteHubEntry> { it.highlight.createdAt }
                     .thenByDescending { it.highlight.id }
             )
             .groupBy { it.highlight.bookId }
-        val notesCount = entries.count { it.highlight.note.isNotBlank() }
+        val notesCount = cleanEntries.count { it.highlight.note.isNotBlank() }
 
         val sb = StringBuilder()
         sb.appendLine("---")
         sb.appendLine("title: \"LuminaRead 全书笔记与金句合集\"")
         sb.appendLine("exported_at: \"$formattedNow\"")
         sb.appendLine("books_count: ${grouped.size}")
-        sb.appendLine("highlights_count: ${entries.size}")
+        sb.appendLine("highlights_count: ${cleanEntries.size}")
         sb.appendLine("notes_count: $notesCount")
         sb.appendLine("tags: [LuminaRead, 读书笔记, 金句摘录]")
         sb.appendLine("---")
@@ -190,10 +206,10 @@ object NotesHubAggregator {
         sb.appendLine("# LuminaRead 全书笔记与金句合集")
         sb.appendLine()
         sb.appendLine("- 导出时间：$formattedNow")
-        sb.appendLine("- 涵盖书籍：${grouped.size} 本 · 书摘金句：${entries.size} 条 · 含批注：$notesCount 条")
+        sb.appendLine("- 涵盖书籍：${grouped.size} 本 · 书摘金句：${cleanEntries.size} 条 · 含批注：$notesCount 条")
         sb.appendLine()
 
-        if (entries.isEmpty()) {
+        if (cleanEntries.isEmpty()) {
             sb.appendLine("> 暂无可导出的书摘与批注。")
             return sb.toString().trimEnd() + "\n"
         }
@@ -252,7 +268,12 @@ object NotesHubAggregator {
 
     fun formatSingleEntryShareText(entry: NoteHubEntry): String {
         val hl = entry.highlight
-        val title = entry.bookTitle.trim().ifBlank { "未命名书籍" }
+        val rawTitle = entry.bookTitle.trim()
+        val title = when {
+            rawTitle.isBlank() -> "未命名书籍"
+            orphanRawIdRegex.matches(rawTitle) || (rawTitle == hl.bookId && hl.bookId.startsWith("online_")) -> "已移除书籍"
+            else -> rawTitle
+        }
         val chapter = hl.chapterTitle.trim().ifBlank { "第 ${hl.chapterIndex + 1} 章" }
         return buildString {
             append("“")

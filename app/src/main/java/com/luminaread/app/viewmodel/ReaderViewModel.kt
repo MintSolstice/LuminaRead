@@ -406,7 +406,8 @@ class ReaderViewModel(
                     prev.chineseConvertMode != effective.chineseConvertMode ||
                     prev.textPurifyEnabled != effective.textPurifyEnabled ||
                     prev.smartTypesettingEnabled != effective.smartTypesettingEnabled ||
-                    prev.textLayoutPreset != effective.textLayoutPreset
+                    prev.textLayoutPreset != effective.textLayoutPreset ||
+                    prev.chapterTitleStyle != effective.chapterTitleStyle
 
                 val contentReprocessNeeded = prev.chineseConvertMode != effective.chineseConvertMode ||
                     prev.textPurifyEnabled != effective.textPurifyEnabled ||

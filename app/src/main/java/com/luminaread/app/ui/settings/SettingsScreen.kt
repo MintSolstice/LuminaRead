@@ -55,7 +55,6 @@ import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.ViewCarousel
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -76,6 +75,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -108,6 +108,7 @@ import com.luminaread.app.ui.glass.AccentGlazeTokens
 import com.luminaread.app.ui.glass.GlassSegmentedControl
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
+import com.luminaread.app.ui.glass.LocalBottomBarClearance
 import com.luminaread.app.ui.glass.LocalLuminaConfig
 import com.luminaread.app.ui.glass.LuminaMotion
 import com.luminaread.app.ui.glass.glassCornerRadius
@@ -199,6 +200,7 @@ fun SettingsScreen(
 
     val startPad = if (layout.isCompact) 14.dp else 94.dp
     val endPad = if (layout.isCompact) 14.dp else 24.dp
+    val bottomClearance = LocalBottomBarClearance.current
     val animMs = LuminaMotion.durationMs(LuminaMotion.QUICK_MS, config)
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -332,7 +334,7 @@ fun SettingsScreen(
                         category = cat,
                         config = config,
                         customFonts = prefState.customFonts,
-                        contentPadding = PaddingValues(bottom = 36.dp),
+                        contentPadding = PaddingValues(bottom = bottomClearance.coerceAtLeast(36.dp)),
                         initialScroll = getCategoryScroll(cat.name),
                         onSaveScroll = { i, o -> saveCategoryScroll(cat.name, i, o) },
                         onUpdateGlobal = updateGlobal,
@@ -344,15 +346,41 @@ fun SettingsScreen(
             }
         } else {
             Column(modifier = Modifier.fillMaxSize()) {
+                // Apple 大标题双行顶栏：首行「设置」大标题，次行独享 5 大类分段条
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = startPad + 2.dp, end = endPad + 2.dp, top = 12.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "设置",
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontFamily = FontFamily.Serif,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 26.sp,
+                            lineHeight = 31.sp,
+                            letterSpacing = (-0.3).sp
+                        ),
+                        color = palette.textPrimary
+                    )
+                    Text(
+                        text = "v${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary.copy(alpha = 0.72f)
+                    )
+                }
+
                 val categoryOptions = remember { SettingsCategory.entries.map { it to it.title } }
                 GlassSegmentedControl(
                     options = categoryOptions,
                     selected = selectedCategory,
                     onSelect = { selectedCategory = it },
-                    height = 42.dp,
+                    height = 40.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = startPad, end = endPad, top = 12.dp, bottom = 10.dp)
+                        .padding(start = startPad, end = endPad, bottom = 10.dp)
                 )
 
                 AnimatedContent(
@@ -377,7 +405,7 @@ fun SettingsScreen(
                         category = cat,
                         config = config,
                         customFonts = prefState.customFonts,
-                        contentPadding = PaddingValues(start = startPad, end = endPad, bottom = 96.dp),
+                        contentPadding = PaddingValues(start = startPad, end = endPad, bottom = bottomClearance),
                         headerHorizontalPadding = startPad to endPad,
                         initialScroll = getCategoryScroll(cat.name),
                         onSaveScroll = { i, o -> saveCategoryScroll(cat.name, i, o) },
@@ -531,19 +559,6 @@ private fun SettingsCategoryPane(
         ) {
             when (category) {
                 SettingsCategory.APPEARANCE -> {
-                    item(key = "appearance_top_showcase", contentType = "appearance_showcase") {
-                        AppearanceTopShowcase(
-                            config = config,
-                            previewConfig = glassPreviewConfig,
-                            canInteract = canInteract,
-                            onApplyAtelierPreset = { preset ->
-                                glassPreviewConfig = preset.applyTo(glassPreviewConfig)
-                                onUpdateGlobal(preset.applyTo)
-                                onShowMessage("已应用「${preset.name}」风格")
-                            }
-                        )
-                    }
-
                     val themeName = if (config.themeId == ReaderThemes.CUSTOM_THEME_ID) "自定义" else ReaderThemes.byId(config.themeId).name
                     val currentPaletteIsDark = ReaderThemes.resolve(config).isDark
                     val effectiveAccentId = if (config.separateDayNightAccent) {
@@ -569,15 +584,19 @@ private fun SettingsCategoryPane(
                         summary = "$themeName · $accentName · $paperLabel",
                         icon = Icons.Outlined.Palette,
                         expanded = expAppearanceTheme,
-                        first = false,
+                        first = true,
                         canInteract = canInteract,
                         onToggle = { expAppearanceTheme = !expAppearanceTheme }
                     ) {
                         AppearanceSectionContent(
                             config = config,
-                            previewConfig = glassPreviewConfig,
                             isCompact = isCompact,
                             canInteract = canInteract,
+                            onApplyAtelierPreset = { preset ->
+                                glassPreviewConfig = preset.applyTo(glassPreviewConfig)
+                                onUpdateGlobal(preset.applyTo)
+                                onShowMessage("已应用「${preset.name}」风格")
+                            },
                             onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
                             onUpdateGlobal = onUpdateGlobal,
                             onPickWallpaper = { wallpaperPicker.launch(arrayOf("image/*")) }
@@ -607,6 +626,7 @@ private fun SettingsCategoryPane(
                         canInteract = canInteract,
                         onToggle = { expAppearanceGlass = !expAppearanceGlass }
                     ) {
+                        GlassRefractionPreviewCard(config = glassPreviewConfig)
                         LiquidGlassSectionContent(
                             config = config,
                             canInteract = canInteract,
@@ -628,7 +648,7 @@ private fun SettingsCategoryPane(
                     settingsAccordionGroup(
                         groupKey = "appearance_motion_shelf",
                         title = "动效与书架",
-                        summary = "$motionLabel ${String.format(Locale.US, "%.1fx", config.motionSpeedScale)} · $densityLabel · ${if (config.showHeroBanner) "横条开" else "横条关"}",
+                        summary = "$motionLabel · ${config.shelfLayoutStyle.label} · $densityLabel",
                         icon = Icons.Outlined.Animation,
                         expanded = expAppearanceMotion,
                         canInteract = canInteract,
@@ -1092,6 +1112,8 @@ private fun LazyListScope.settingsAccordionGroup(
             label = "grp_tint_$groupKey"
         )
 
+        val badgeShape = remember { luminaShape(10.dp) }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1115,7 +1137,7 @@ private fun LazyListScope.settingsAccordionGroup(
                     Box(
                         modifier = Modifier
                             .size(34.dp)
-                            .clip(luminaShape(10.dp))
+                            .clip(badgeShape)
                             .background(badgeBg),
                         contentAlignment = Alignment.Center
                     ) {
@@ -1191,7 +1213,7 @@ internal fun SettingsSectionCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 15.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
@@ -1220,7 +1242,6 @@ internal fun SettingsSectionCard(
                     trailing()
                 }
             }
-            HorizontalDivider(color = palette.divider.copy(alpha = 0.42f))
             content()
         }
     }

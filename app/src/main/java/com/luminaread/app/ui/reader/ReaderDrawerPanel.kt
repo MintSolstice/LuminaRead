@@ -34,7 +34,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.width
@@ -57,8 +56,6 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.UnfoldLess
 import androidx.compose.material.icons.outlined.UnfoldMore
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -95,6 +92,7 @@ import com.luminaread.app.data.db.BookmarkEntity
 import com.luminaread.app.data.db.HighlightEntity
 import com.luminaread.app.data.prefs.ReaderConfig
 import com.luminaread.app.ui.adaptive.LocalWindowLayoutState
+import com.luminaread.app.ui.components.LuminaPrimaryButton
 import com.luminaread.app.ui.components.LuminaSubCard
 import com.luminaread.app.ui.components.LuminaTextField
 import com.luminaread.app.ui.glass.AccentGlazeTokens
@@ -135,9 +133,6 @@ internal fun ReaderDrawerPanel(
     val layout = LocalWindowLayoutState.current
     val palette = LocalReaderPalette.current
     val drawerConfig = state.effectiveConfig
-    val searchBtnShape = remember(drawerConfig.cornerRadiusStyle) {
-        luminaShape(glassCornerRadius(GlassTier.CARD, drawerConfig.cornerRadiusStyle).coerceAtMost(12.dp))
-    }
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
     var searchText by remember { mutableStateOf("") }
     val tabOptions = remember { listOf("目录", "书签", "批注", "搜索").mapIndexed { idx, label -> idx to label } }
@@ -145,8 +140,7 @@ internal fun ReaderDrawerPanel(
     val topBarInset = if (layout.isExpanded) {
         maxOf(
             WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
-            WindowInsets.displayCutout.asPaddingValues().calculateTopPadding(),
-            WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
+            WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
         )
     } else 0.dp
 
@@ -344,13 +338,12 @@ internal fun ReaderDrawerPanel(
                                         singleLine = true,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    Button(
+                                    LuminaPrimaryButton(
                                         onClick = { onSearchInBook(searchText) },
-                                        shape = searchBtnShape,
-                                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 9.dp),
                                         modifier = Modifier.height(42.dp)
                                     ) {
-                                        Text("搜", color = ReaderThemes.contrastTextOn(palette.accent))
+                                        Text("搜", style = MaterialTheme.typography.labelLarge)
                                     }
                                 }
                                 Spacer(modifier = Modifier.height(10.dp))
@@ -368,7 +361,7 @@ internal fun ReaderDrawerPanel(
                                             Column(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .clickable { onJumpToChapter(hit.chapterIndex, hit.charOffset) }
+                                                    .luminaPressable(pressedScale = 0.99f) { onJumpToChapter(hit.chapterIndex, hit.charOffset) }
                                                     .padding(vertical = 10.dp)
                                             ) {
                                                 Text(hit.chapterTitle, style = MaterialTheme.typography.labelMedium, color = palette.accent)
@@ -387,6 +380,12 @@ internal fun ReaderDrawerPanel(
     }
 
     val drawerSheetCorner = glassCornerRadius(GlassTier.SHEET, drawerConfig.cornerRadiusStyle)
+    val expandedDrawerShape = remember(drawerSheetCorner) {
+        luminaShape(topStart = drawerSheetCorner, topEnd = 0.dp, bottomEnd = 0.dp, bottomStart = drawerSheetCorner)
+    }
+    val bottomDrawerShape = remember(drawerSheetCorner) {
+        luminaShape(topStart = drawerSheetCorner, topEnd = drawerSheetCorner, bottomEnd = 0.dp, bottomStart = 0.dp)
+    }
     if (layout.isExpanded) {
         Box(modifier = Modifier.fillMaxSize()) {
             AnimatedVisibility(
@@ -413,7 +412,7 @@ internal fun ReaderDrawerPanel(
             ) {
                 GlassSurface(
                     tier = GlassTier.SHEET,
-                    shape = luminaShape(topStart = drawerSheetCorner, topEnd = 0.dp, bottomEnd = 0.dp, bottomStart = drawerSheetCorner),
+                    shape = expandedDrawerShape,
                     modifier = Modifier
                         .fillMaxHeight()
                         .width(380.dp)
@@ -462,7 +461,7 @@ internal fun ReaderDrawerPanel(
             ) {
                 GlassSurface(
                     tier = GlassTier.SHEET,
-                    shape = luminaShape(topStart = drawerSheetCorner, topEnd = drawerSheetCorner, bottomEnd = 0.dp, bottomStart = 0.dp),
+                    shape = bottomDrawerShape,
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = 560.dp)
@@ -822,7 +821,7 @@ private fun CollapsibleTocTabContent(
                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                                 .clip(groupCardShape)
                                 .background(palette.surfaceVariant.copy(alpha = 0.65f))
-                                .clickable {
+                                .luminaPressable(pressedScale = 0.985f) {
                                     expandedKeys = if (expandedKeys.contains(row.key)) {
                                         expandedKeys - row.key
                                     } else {
@@ -865,7 +864,7 @@ private fun CollapsibleTocTabContent(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onJumpToChapter(row.item.chapterIndex, 0) }
+                                .luminaPressable(pressedScale = 0.99f) { onJumpToChapter(row.item.chapterIndex, 0) }
                                 .background(if (isCurrent) palette.accent.copy(alpha = 0.10f) else Color.Transparent)
                                 .padding(start = (18 + row.depth * 16).dp, end = 14.dp, top = 11.dp, bottom = 11.dp),
                             verticalAlignment = Alignment.CenterVertically,

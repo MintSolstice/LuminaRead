@@ -120,32 +120,51 @@ class BookshelfStyleContractTest {
             assertNull(onlineRes.statusBadge)
         }
 
-        // CLEAN 档：无状态角标，但独立置顶图钉与追更红点完整保留
+        // CLEAN 档：无状态角标与离线微圆点，但独立置顶图钉与追更红点完整保留
         val cleanPinned = resolveShelfBadge(pinnedOfflineOnlineBook, ShelfBadgeLevel.CLEAN)
         assertNull(cleanPinned.statusBadge)
+        assertFalse(cleanPinned.showOfflineDot)
+        assertFalse(cleanPinned.isFullOffline)
         assertTrue(cleanPinned.showPinBadge)
         assertEquals("+12", cleanPinned.unreadNewLabel)
 
-        // COMPACT 档：离线状态与置顶图钉共存不互斥；普通完结不打扰
+        // COMPACT 档：离线状态改为右下角微图标（不糊左上角封面书名），并与置顶图钉共存不互斥；普通完结不打扰
         val compactPinned = resolveShelfBadge(pinnedOfflineOnlineBook, ShelfBadgeLevel.COMPACT)
-        assertEquals("离线42章", compactPinned.statusBadge)
-        assertTrue("Pinned badge must not be swallowed by offline cache badge", compactPinned.showPinBadge)
+        assertNull(compactPinned.statusBadge)
+        assertTrue(compactPinned.showOfflineDot)
+        assertFalse(compactPinned.isFullOffline)
+        assertTrue("Pinned badge must not be swallowed by offline cache dot", compactPinned.showPinBadge)
 
         val compactFullOffline = resolveShelfBadge(pinnedFullOfflineBook, ShelfBadgeLevel.COMPACT)
-        assertEquals("全本离线", compactFullOffline.statusBadge)
+        assertNull(compactFullOffline.statusBadge)
+        assertTrue(compactFullOffline.showOfflineDot)
+        assertTrue(compactFullOffline.isFullOffline)
         assertTrue(compactFullOffline.showPinBadge)
 
         val compactCloud = resolveShelfBadge(cloudBook, ShelfBadgeLevel.COMPACT)
         assertEquals("云端", compactCloud.statusBadge)
+        assertFalse(compactCloud.showOfflineDot)
         assertTrue(compactCloud.showPinBadge)
 
         val compactFinished = resolveShelfBadge(finishedLocalBook, ShelfBadgeLevel.COMPACT)
         assertNull(compactFinished.statusBadge)
+        assertFalse(compactFinished.showOfflineDot)
         assertTrue(compactFinished.showPinBadge)
 
-        // FULL 档：展示完结与网页等扩展状态，仍不显示 "本地"/"在线"
+        // FULL 档：展示离线文字、完结与网页等扩展状态（不再重复画右下角微圆点），仍不显示 "本地"/"在线"
+        val fullPartialOffline = resolveShelfBadge(pinnedOfflineOnlineBook, ShelfBadgeLevel.FULL)
+        assertEquals("离线42章", fullPartialOffline.statusBadge)
+        assertFalse(fullPartialOffline.showOfflineDot)
+        assertTrue(fullPartialOffline.showPinBadge)
+
+        val fullAllOffline = resolveShelfBadge(pinnedFullOfflineBook, ShelfBadgeLevel.FULL)
+        assertEquals("全本离线", fullAllOffline.statusBadge)
+        assertFalse(fullAllOffline.showOfflineDot)
+        assertTrue(fullAllOffline.showPinBadge)
+
         val fullFinished = resolveShelfBadge(finishedLocalBook, ShelfBadgeLevel.FULL)
         assertEquals("完结", fullFinished.statusBadge)
+        assertFalse(fullFinished.showOfflineDot)
         assertTrue(fullFinished.showPinBadge)
 
         // 整理态隐藏追更红点，防止与多选圆框打架；追更 > 99 截断 "+99"

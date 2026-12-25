@@ -1,26 +1,21 @@
 package com.luminaread.app.ui.settings
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,7 +25,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.luminaread.app.data.prefs.ChineseConvertMode
@@ -42,18 +36,19 @@ import com.luminaread.app.data.prefs.ReadingMode
 import com.luminaread.app.data.prefs.StatusBarMode
 import com.luminaread.app.data.prefs.TapZoneScheme
 import com.luminaread.app.data.prefs.TextLayoutPreset
+import com.luminaread.app.ui.components.LuminaPrimaryButton
+import com.luminaread.app.ui.components.LuminaSecondaryButton
+import com.luminaread.app.ui.components.LuminaSubCard
 import com.luminaread.app.ui.components.SafeSettingsSlider
 import com.luminaread.app.ui.glass.GlassSegmentedControl
 import com.luminaread.app.ui.glass.GlassSlidingPillRow
 import com.luminaread.app.ui.glass.GlassTier
 import com.luminaread.app.ui.glass.glassCornerRadius
-import com.luminaread.app.ui.glass.luminaPressable
 import com.luminaread.app.ui.glass.luminaShape
 import com.luminaread.app.ui.reader.TapZoneGridEditorDialog
 import com.luminaread.app.ui.theme.FontCatalog
 import com.luminaread.app.ui.theme.FontSourceKind
 import com.luminaread.app.ui.theme.LocalReaderPalette
-import com.luminaread.app.ui.theme.ReaderThemes
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -173,43 +168,41 @@ internal fun TypographySectionContent(
                 fonts.forEach { font ->
                     val selected = config.fontId == font.id
                     val family = remember(font.id, font.filePath) { FontCatalog.resolveFontFamily(context, font) }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(fontItemShape)
-                            .background(if (selected) palette.accent.copy(alpha = 0.14f) else palette.surfaceVariant.copy(alpha = 0.45f))
-                            .border(
-                                if (selected) 1.25.dp else 0.5.dp,
-                                if (selected) palette.accent else palette.divider,
-                                fontItemShape
-                            )
-                            .luminaPressable {
-                                if (!canInteract()) return@luminaPressable
-                                onUpdateGlobal { it.copy(fontId = font.id) }
-                            }
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    LuminaSubCard(
+                        selected = selected,
+                        shape = fontItemShape,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+                        onClick = {
+                            if (!canInteract()) return@LuminaSubCard
+                            onUpdateGlobal { it.copy(fontId = font.id) }
+                        },
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("春风得意马蹄疾", fontFamily = family, fontSize = 16.sp, color = palette.textPrimary)
-                            Text(
-                                font.displayName,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (selected) palette.accent else palette.textSecondary
-                            )
-                        }
-                        if (font.sourceKind == FontSourceKind.CUSTOM) {
-                            val entry = customFonts.firstOrNull { it.id == font.id }
-                            if (entry != null) {
-                                IconButton(
-                                    onClick = { if (canInteract()) onRemoveFont(entry) },
-                                    modifier = Modifier.size(30.dp)
-                                ) {
-                                    Icon(Icons.Outlined.DeleteOutline, "删除", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
-                                }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("春风得意马蹄疾", fontFamily = family, fontSize = 16.sp, color = palette.textPrimary)
+                                Text(
+                                    font.displayName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) palette.accent else palette.textSecondary
+                                )
                             }
-                        } else if (selected) {
-                            Icon(Icons.Outlined.Check, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                            if (font.sourceKind == FontSourceKind.CUSTOM) {
+                                val entry = customFonts.firstOrNull { it.id == font.id }
+                                if (entry != null) {
+                                    IconButton(
+                                        onClick = { if (canInteract()) onRemoveFont(entry) },
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(Icons.Outlined.DeleteOutline, "删除", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            } else if (selected) {
+                                Icon(Icons.Outlined.Check, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
                 }
@@ -265,9 +258,6 @@ internal fun PurifyAndGestureSectionContent(
 ) {
     run {
         val palette = LocalReaderPalette.current
-        val buttonShape = remember(config.cornerRadiusStyle) {
-            luminaShape((glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle) - 2.dp).coerceIn(6.dp, 12.dp))
-        }
         var showReplaceRulesDialog by remember { mutableStateOf(false) }
         var showTapGridDialog by remember { mutableStateOf(false) }
         SettingsSectionCard(
@@ -308,20 +298,17 @@ internal fun PurifyAndGestureSectionContent(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Button(
+                LuminaPrimaryButton(
                     onClick = { if (canInteract()) showReplaceRulesDialog = true },
-                    shape = buttonShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("管理净化规则库", color = ReaderThemes.contrastTextOn(palette.accent))
+                    Text("管理净化规则库", style = MaterialTheme.typography.labelLarge)
                 }
-                OutlinedButton(
+                LuminaSecondaryButton(
                     onClick = { if (canInteract()) showTapGridDialog = true },
-                    shape = buttonShape,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("9 宫格触控热区")
+                    Text("9 宫格触控热区", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }

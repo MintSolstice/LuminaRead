@@ -21,12 +21,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -52,6 +49,8 @@ import com.luminaread.app.core.reader.QuotePosterFontScale
 import com.luminaread.app.core.reader.QuotePosterGenerator
 import com.luminaread.app.core.reader.QuotePosterInput
 import com.luminaread.app.core.reader.QuotePosterStyle
+import com.luminaread.app.ui.components.LuminaPrimaryButton
+import com.luminaread.app.ui.components.LuminaSecondaryButton
 import com.luminaread.app.ui.components.LuminaSubCard
 import com.luminaread.app.ui.glass.AccentGlazeTokens
 import com.luminaread.app.ui.glass.LocalLuminaConfig
@@ -60,7 +59,6 @@ import com.luminaread.app.ui.glass.luminaCapsuleShape
 import com.luminaread.app.ui.glass.luminaPressable
 import com.luminaread.app.ui.glass.luminaShape
 import com.luminaread.app.ui.theme.LocalReaderPalette
-import com.luminaread.app.ui.theme.ReaderThemes
 import kotlinx.coroutines.launch
 
 @Composable
@@ -77,12 +75,10 @@ fun QuotePosterDialog(
     val activeGlaze = remember(palette.accent, palette.isDark, config.glassMode, config.eInkFastMode) {
         AccentGlazeTokens.saturated(palette.accent, palette.isDark, config)
     }
-    val onAccent = remember(palette.accent) { ReaderThemes.contrastTextOn(palette.accent) }
     val chipShape = remember { luminaShape(10.dp) }
     val capsuleShape = remember { luminaCapsuleShape() }
     val previewBoxShape = remember { luminaShape(14.dp) }
     val previewImgShape = remember { luminaShape(10.dp) }
-    val btnShape = remember { luminaShape(12.dp) }
 
     var selectedStyle by remember { mutableStateOf(QuotePosterStyle.EDITORIAL) }
     var showDate by remember { mutableStateOf(input.showDate) }
@@ -333,11 +329,10 @@ fun QuotePosterDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedButton(
+                    LuminaSecondaryButton(
                         enabled = previewBmp != null && !isBusyExport,
-                        shape = btnShape,
                         onClick = {
-                            val bmp = previewBmp ?: return@OutlinedButton
+                            val bmp = previewBmp ?: return@LuminaSecondaryButton
                             isBusyExport = true
                             scope.launch {
                                 val res = QuotePosterGenerator.savePosterToGallery(context, bmp, input.bookTitle)
@@ -350,14 +345,12 @@ fun QuotePosterDialog(
                     ) {
                         Icon(Icons.Outlined.Download, null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(5.dp))
-                        Text("存相册")
+                        Text("存相册", style = MaterialTheme.typography.labelLarge)
                     }
-                    Button(
+                    LuminaPrimaryButton(
                         enabled = previewBmp != null && !isBusyExport,
-                        shape = btnShape,
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
                         onClick = {
-                            val bmp = previewBmp ?: return@Button
+                            val bmp = previewBmp ?: return@LuminaPrimaryButton
                             isBusyExport = true
                             scope.launch {
                                 val res = QuotePosterGenerator.sharePoster(context, bmp, input.bookTitle)
@@ -367,9 +360,9 @@ fun QuotePosterDialog(
                         },
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Outlined.Share, null, modifier = Modifier.size(16.dp), tint = onAccent)
+                        Icon(Icons.Outlined.Share, null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(5.dp))
-                        Text("去分享", color = onAccent)
+                        Text("去分享", style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }

@@ -71,6 +71,12 @@ enum class GlassMode {
 }
 
 @Serializable
+enum class ControlSurfaceStyle(val label: String) {
+    FLOATING_WHITE("留白浮片"),
+    TINTED_GLAZE("轻彩琉璃")
+}
+
+@Serializable
 enum class CornerRadiusStyle {
     SOFT,
     STANDARD,
@@ -241,7 +247,7 @@ data class ReaderConfig(
 
     // v0.3.0 创新功能与体验开关（向后兼容旧 DataStore JSON）
     val showHeroBanner: Boolean = true,
-    val smartCoverFraming: Boolean = true,
+    val smartCoverFraming: Boolean = false,
     val focusGuideEnabled: Boolean = false,
     val autoReadSpeedWpm: Int = 360,
 
@@ -372,7 +378,10 @@ data class ReaderConfig(
     val shelfBoardMaterial: ShelfBoardMaterial = ShelfBoardMaterial.WARM_WOOD,
     val shelfBadgeLevel: ShelfBadgeLevel = ShelfBadgeLevel.COMPACT,
     val shelfHeroStyle: ShelfHeroStyle = ShelfHeroStyle.COMPACT_ISLAND,
-    val ambientShelfCanvas: Boolean = false
+    val ambientShelfCanvas: Boolean = false,
+
+    // v3.2.2 Apple 双流派控件表面风格（留白浮片 / 轻彩琉璃，纯 DataStore 持久化，向后兼容旧 JSON）
+    val controlSurfaceStyle: ControlSurfaceStyle = ControlSurfaceStyle.FLOATING_WHITE
 )
 
 /**

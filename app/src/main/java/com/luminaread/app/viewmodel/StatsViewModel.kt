@@ -39,19 +39,32 @@ class StatsViewModel(
             _uiState.update { it.copy(isLoading = true) }
             val result = withContext(Dispatchers.IO) {
                 services.readingTimerController.flush()
-                val books = bookDao.getTopReadBooks(50)
+                val books = bookDao.getAll()
+                val bookMap = books.associateBy { it.bookId }
                 val titleMap = books.associate { it.bookId to it.title }
                 val authorMap = books.associate { it.bookId to it.author }
                 val coverMap = books.associate { it.bookId to it.coverPath }
                 val progressMap = books.associate { it.bookId to it.overallProgress }
-                val summary = services.readingTimerController.getStatsSummary(
+                val rawSummary = services.readingTimerController.getStatsSummary(
                     bookTitles = titleMap,
                     bookAuthors = authorMap,
                     bookCovers = coverMap,
                     bookProgress = progressMap
                 )
-                val bookMap = books.associateBy { it.bookId }
-                summary to bookMap
+                val cleanTopBooks = rawSummary.topBooks.mapNotNull { item ->
+                    val book = bookMap[item.bookId] ?: return@mapNotNull null
+                    val safeTitle = book.title.trim()
+                    if (safeTitle.isEmpty() || RAW_BOOK_ID_RE.matches(safeTitle)) {
+                        return@mapNotNull null
+                    }
+                    item.copy(
+                        title = safeTitle,
+                        author = book.author,
+                        coverPath = book.coverPath,
+                        progress = book.overallProgress
+                    )
+                }
+                rawSummary.copy(topBooks = cleanTopBooks) to bookMap
             }
             _uiState.update {
                 it.copy(
@@ -61,5 +74,9 @@ class StatsViewModel(
                 )
             }
         }
+    }
+
+    companion object {
+        private val RAW_BOOK_ID_RE = Regex("^(?:online|local)_[0-9a-fA-F]{8,}$")
     }
 }

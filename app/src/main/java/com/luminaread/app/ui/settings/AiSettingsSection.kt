@@ -9,7 +9,6 @@ import android.os.Build
 import java.nio.ByteBuffer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,14 +38,11 @@ import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -77,6 +73,9 @@ import com.luminaread.app.core.ai.AiProviderProfile
 import com.luminaread.app.core.ai.AiThinkingMode
 import com.luminaread.app.core.ai.OpenAiCompatibleClient
 import com.luminaread.app.data.prefs.ReaderConfig
+import com.luminaread.app.ui.components.LuminaPrimaryButton
+import com.luminaread.app.ui.components.LuminaSecondaryButton
+import com.luminaread.app.ui.components.LuminaSubCard
 import com.luminaread.app.ui.components.LuminaSwitch
 import com.luminaread.app.ui.components.LuminaTextField
 import com.luminaread.app.ui.components.SafeSettingsSlider
@@ -89,7 +88,6 @@ import com.luminaread.app.ui.glass.glassCornerRadius
 import com.luminaread.app.ui.glass.luminaPressable
 import com.luminaread.app.ui.glass.luminaShape
 import com.luminaread.app.ui.theme.LocalReaderPalette
-import com.luminaread.app.ui.theme.ReaderThemes
 import com.luminaread.app.ui.theme.rememberSemanticColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -288,15 +286,15 @@ fun AiProfileEditorDialog(
                                 modifier = Modifier
                                     .clip(chipShape)
                                     .background(
-                                        if (selected) palette.accent.copy(alpha = 0.16f)
+                                        if (selected) palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.09f)
                                         else palette.background.copy(alpha = 0.65f)
                                     )
                                     .border(
-                                        width = if (selected) 1.dp else 0.6.dp,
-                                        color = if (selected) palette.accent else palette.divider,
+                                        width = if (selected) 0.85.dp else 0.6.dp,
+                                        color = if (selected) palette.accent.copy(alpha = 0.38f) else palette.divider,
                                         shape = chipShape
                                     )
-                                    .clickable {
+                                    .luminaPressable(pressedScale = 0.96f) {
                                         presetId = preset.id
                                         name = preset.displayName
                                         baseUrl = preset.defaultBaseUrl
@@ -388,7 +386,7 @@ fun AiProfileEditorDialog(
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
-                        OutlinedButton(
+                        LuminaSecondaryButton(
                             onClick = {
                                 scope.launch {
                                     isFetchingModels = true
@@ -406,7 +404,6 @@ fun AiProfileEditorDialog(
                                 }
                             },
                             enabled = !isFetchingModels && baseUrl.isNotBlank(),
-                            shape = chipShape,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = Modifier.height(44.dp)
                         ) {
@@ -445,15 +442,15 @@ fun AiProfileEditorDialog(
                                     modifier = Modifier
                                         .clip(smallChipShape)
                                         .background(
-                                            if (selected) palette.accent.copy(alpha = 0.16f)
+                                            if (selected) palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.09f)
                                             else palette.background.copy(alpha = 0.6f)
                                         )
                                         .border(
-                                            0.6.dp,
-                                            if (selected) palette.accent else palette.divider,
+                                            0.65.dp,
+                                            if (selected) palette.accent.copy(alpha = 0.36f) else palette.divider,
                                             smallChipShape
                                         )
-                                        .clickable {
+                                        .luminaPressable(pressedScale = 0.96f) {
                                             model = m
                                             testResult = null
                                         }
@@ -488,15 +485,15 @@ fun AiProfileEditorDialog(
                                         .weight(1f)
                                         .clip(smallChipShape)
                                         .background(
-                                            if (selected) palette.accent.copy(alpha = 0.16f)
+                                            if (selected) palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.09f)
                                             else palette.background.copy(alpha = 0.6f)
                                         )
                                         .border(
-                                            width = if (selected) 1.dp else 0.6.dp,
-                                            color = if (selected) palette.accent else palette.divider,
+                                            width = if (selected) 0.85.dp else 0.6.dp,
+                                            color = if (selected) palette.accent.copy(alpha = 0.36f) else palette.divider,
                                             shape = smallChipShape
                                         )
-                                        .clickable {
+                                        .luminaPressable(pressedScale = 0.96f) {
                                             thinkingMode = mode
                                             testResult = null
                                         }
@@ -568,7 +565,7 @@ fun AiProfileEditorDialog(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedButton(
+                    LuminaSecondaryButton(
                         onClick = {
                             scope.launch {
                                 isTesting = true
@@ -593,13 +590,11 @@ fun AiProfileEditorDialog(
                         Text("取消", color = palette.textSecondary)
                     }
                     Spacer(modifier = Modifier.width(6.dp))
-                    Button(
+                    LuminaPrimaryButton(
                         onClick = { onSave(buildDraft()) },
-                        enabled = baseUrl.isNotBlank() && model.isNotBlank(),
-                        shape = chipShape,
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
+                        enabled = baseUrl.isNotBlank() && model.isNotBlank()
                     ) {
-                        Text("保存", color = ReaderThemes.contrastTextOn(palette.accent))
+                        Text("保存", style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
@@ -715,7 +710,7 @@ fun AiCompanionSettingsContent(
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
-                        Button(
+                        LuminaPrimaryButton(
                             onClick = {
                                 val trimmed = nameDraft.trim().ifBlank { "Lumina" }
                                 nameDraft = trimmed
@@ -723,15 +718,12 @@ fun AiCompanionSettingsContent(
                                 onShowMessage("已更新伴读昵称为「$trimmed」")
                             },
                             enabled = nameDraft.trim().ifBlank { "Lumina" } != config.aiCompanionName,
-                            shape = chipShape,
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
                             modifier = Modifier.height(42.dp)
                         ) {
                             Text(
                                 text = "保存",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = ReaderThemes.contrastTextOn(palette.accent)
+                                style = MaterialTheme.typography.labelMedium
                             )
                         }
                     }
@@ -764,9 +756,9 @@ fun AiCompanionSettingsContent(
                             color = palette.textSecondary
                         )
                     }
-                    OutlinedButton(
+                    LuminaSecondaryButton(
                         onClick = { if (canInteract()) onOpenAddProfile() },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 7.dp)
                     ) {
                         Icon(Icons.Outlined.Add, null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
@@ -775,14 +767,11 @@ fun AiCompanionSettingsContent(
                 }
 
                 if (profiles.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(itemCardShape)
-                            .background(palette.background.copy(alpha = 0.55f))
-                            .border(0.6.dp, palette.divider, itemCardShape)
-                            .clickable { if (canInteract()) onOpenAddProfile() }
-                            .padding(14.dp)
+                    LuminaSubCard(
+                        shape = itemCardShape,
+                        contentPadding = PaddingValues(14.dp),
+                        onClick = { if (canInteract()) onOpenAddProfile() },
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -807,71 +796,66 @@ fun AiCompanionSettingsContent(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         profiles.forEach { profile ->
                             val isSelected = activeProfile?.id == profile.id
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(itemCardShape)
-                                    .background(
-                                        if (isSelected) palette.accent.copy(alpha = 0.12f)
-                                        else palette.background.copy(alpha = 0.5f)
-                                    )
-                                    .border(
-                                        width = if (isSelected) 1.dp else 0.6.dp,
-                                        color = if (isSelected) palette.accent else palette.divider,
-                                        shape = itemCardShape
-                                    )
-                                    .luminaPressable {
-                                        if (canInteract()) {
-                                            onUpdateGlobal { it.copy(aiActiveProfileId = profile.id) }
-                                            onShowMessage("已切换 AI 方案：${profile.name}")
-                                        }
+                            LuminaSubCard(
+                                selected = isSelected,
+                                shape = itemCardShape,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                onClick = {
+                                    if (canInteract()) {
+                                        onUpdateGlobal { it.copy(aiActiveProfileId = profile.id) }
+                                        onShowMessage("已切换 AI 方案：${profile.name}")
                                     }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                },
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = profile.name,
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = if (isSelected) palette.accent else palette.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (isSelected) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(badgeShape)
+                                                        .background(palette.accent.copy(alpha = if (palette.isDark) 0.22f else 0.12f))
+                                                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                                                ) {
+                                                    Text("当前", style = MaterialTheme.typography.labelSmall, color = palette.accent)
+                                                }
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(2.dp))
                                         Text(
-                                            text = profile.name,
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = if (isSelected) palette.accent else palette.textPrimary,
+                                            text = "${profile.model.ifBlank { "未设模型" }} · ${maskKeyHint(profile)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.textSecondary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        if (isSelected) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(badgeShape)
-                                                    .background(palette.accent.copy(alpha = 0.18f))
-                                                    .padding(horizontal = 6.dp, vertical = 1.dp)
-                                            ) {
-                                                Text("当前", style = MaterialTheme.typography.labelSmall, color = palette.accent)
-                                            }
-                                        }
                                     }
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = "${profile.model.ifBlank { "未设模型" }} · ${maskKeyHint(profile)}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = palette.textSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { if (canInteract()) onOpenEditProfile(profile) },
-                                    modifier = Modifier.size(34.dp)
-                                ) {
-                                    Icon(Icons.Outlined.Edit, "编辑", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
-                                }
-                                IconButton(
-                                    onClick = { if (canInteract()) onDeleteProfile(profile) },
-                                    modifier = Modifier.size(34.dp)
-                                ) {
-                                    Icon(Icons.Outlined.DeleteOutline, "删除", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                                    IconButton(
+                                        onClick = { if (canInteract()) onOpenEditProfile(profile) },
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Icon(Icons.Outlined.Edit, "编辑", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                                    }
+                                    IconButton(
+                                        onClick = { if (canInteract()) onDeleteProfile(profile) },
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Icon(Icons.Outlined.DeleteOutline, "删除", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                                    }
                                 }
                             }
                         }
@@ -915,15 +899,15 @@ fun AiCompanionSettingsContent(
                             modifier = Modifier
                                 .clip(chipShape)
                                 .background(
-                                    if (selected) palette.accent.copy(alpha = 0.16f)
+                                    if (selected) palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.09f)
                                     else palette.background.copy(alpha = 0.55f)
                                 )
                                 .border(
-                                    width = if (selected) 1.dp else 0.6.dp,
-                                    color = if (selected) palette.accent else palette.divider,
+                                    width = if (selected) 0.85.dp else 0.6.dp,
+                                    color = if (selected) palette.accent.copy(alpha = 0.36f) else palette.divider,
                                     shape = chipShape
                                 )
-                                .clickable {
+                                .luminaPressable(pressedScale = 0.96f) {
                                     if (canInteract()) {
                                         onUpdateGlobal { it.copy(aiPersona = persona.name) }
                                     }
@@ -990,15 +974,15 @@ fun AiCompanionSettingsContent(
                                 .weight(1f)
                                 .clip(chipShape)
                                 .background(
-                                    if (selected) palette.accent.copy(alpha = 0.16f)
+                                    if (selected) palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.09f)
                                     else palette.background.copy(alpha = 0.55f)
                                 )
                                 .border(
-                                    width = if (selected) 1.dp else 0.6.dp,
-                                    color = if (selected) palette.accent else palette.divider,
+                                    width = if (selected) 0.85.dp else 0.6.dp,
+                                    color = if (selected) palette.accent.copy(alpha = 0.36f) else palette.divider,
                                     shape = chipShape
                                 )
-                                .clickable {
+                                .luminaPressable(pressedScale = 0.96f) {
                                     if (canInteract()) {
                                         onUpdateGlobal { it.copy(aiDefaultContextScope = scope.name) }
                                     }

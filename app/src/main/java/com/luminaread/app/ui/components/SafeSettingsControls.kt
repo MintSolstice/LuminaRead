@@ -1,7 +1,6 @@
 package com.luminaread.app.ui.components
 
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import com.luminaread.app.data.prefs.GlassMode
@@ -40,11 +39,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.luminance
@@ -119,29 +116,12 @@ fun SafeSettingsSlider(
         readableAccentOnGlass(palette.accent, palette.isDark, palette.textPrimary)
     }
     val capsuleShape = remember { luminaCapsuleShape() }
-    val stepButtonBorderBrush = remember(showGlaze, palette.isDark, palette.divider) {
-        if (!showGlaze) {
-            SolidColor(palette.divider)
-        } else if (palette.isDark) {
-            Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.34f),
-                0.5f to Color.White.copy(alpha = 0.12f),
-                1f to Color.White.copy(alpha = 0.06f)
-            )
-        } else {
-            Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.90f),
-                0.55f to palette.divider.copy(alpha = 0.55f),
-                1f to Color.Black.copy(alpha = 0.10f)
-            )
+    val stepButtonBorderColor = remember(showGlaze, palette.isDark, palette.divider) {
+        when {
+            !showGlaze -> palette.divider
+            palette.isDark -> Color.White.copy(alpha = 0.14f)
+            else -> Color(0xFF0F172A).copy(alpha = 0.05f)
         }
-    }
-    val stepButtonSheen = remember(showGlaze, palette.isDark) {
-        if (!showGlaze) null
-        else Brush.verticalGradient(
-            0f to Color.White.copy(alpha = if (palette.isDark) 0.12f else 0.36f),
-            0.5f to Color.Transparent
-        )
     }
 
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -163,9 +143,8 @@ fun SafeSettingsSlider(
                 modifier = Modifier
                     .size(30.dp)
                     .clip(capsuleShape)
-                    .background(palette.surfaceVariant.copy(alpha = 0.72f))
-                    .then(if (stepButtonSheen != null) Modifier.background(stepButtonSheen) else Modifier)
-                    .border(0.6.dp, stepButtonBorderBrush, capsuleShape)
+                    .background(palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.72f else 0.78f))
+                    .border(0.5.dp, stepButtonBorderColor, capsuleShape)
                     .luminaPressable(pressedScale = 0.88f) {
                         if (!canInteract()) return@luminaPressable
                         val next = snapToStep(draftValue - step)
@@ -247,38 +226,16 @@ fun SafeSettingsSlider(
                         .height(5.dp)
                         .clip(capsuleShape)
                         .background(palette.accent)
-                        .then(
-                            if (showGlaze) {
-                                Modifier.drawWithContent {
-                                    drawContent()
-                                    if (size.width > 1f) {
-                                        drawLine(
-                                            color = Color.White.copy(alpha = if (isLightAccent) 0.56f else 0.44f),
-                                            start = Offset(0f, 0.5f),
-                                            end = Offset(size.width, 0.5f),
-                                            strokeWidth = 1f
-                                        )
-                                    }
-                                }
-                            } else {
-                                Modifier
-                            }
-                        )
                 )
                 val thumbSizeState = animateDpAsState(
-                    targetValue = if (isDragging) 21.dp else 16.dp,
-                    animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.70f, stiffnessBase = 460f),
+                    targetValue = if (isDragging) 20.dp else 16.dp,
+                    animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.72f, stiffnessBase = 460f),
                     label = "slider_thumb_size"
                 )
                 val haloRadiusState = animateDpAsState(
-                    targetValue = if (isDragging && showGlaze) 16.dp else 0.dp,
-                    animationSpec = LuminaMotion.spatialSpring(config, dampingFluid = 0.78f, stiffnessBase = 420f),
+                    targetValue = if (isDragging && showGlaze) 15.dp else 0.dp,
+                    animationSpec = LuminaMotion.spatialSpring(config, dampingFluid = 0.80f, stiffnessBase = 420f),
                     label = "slider_halo_radius"
-                )
-                val thumbCoreAlphaState = animateFloatAsState(
-                    targetValue = if (isDragging && showGlaze) 0.74f else 0.94f,
-                    animationSpec = LuminaMotion.alphaSpec(110, config),
-                    label = "slider_thumb_core_alpha"
                 )
                 val accent = palette.accent
                 val isDark = palette.isDark
@@ -288,29 +245,23 @@ fun SafeSettingsSlider(
                         .height(28.dp)
                         .drawWithCache {
                             val haloBrush = Brush.radialGradient(
-                                0f to accent.copy(alpha = 0.34f),
-                                0.55f to accent.copy(alpha = 0.14f),
+                                0f to accent.copy(alpha = 0.22f),
+                                0.6f to accent.copy(alpha = 0.08f),
                                 1f to Color.Transparent,
                                 center = Offset.Zero,
                                 radius = 1f
                             )
-                            val shadowMaxAlpha = if (isDark) 0.34f else 0.18f
+                            val shadowMaxAlpha = if (isDark) 0.28f else 0.14f
                             val softShadowBrush = Brush.radialGradient(
                                 0f to Color.Black.copy(alpha = shadowMaxAlpha),
-                                0.62f to Color.Black.copy(alpha = shadowMaxAlpha * 0.40f),
+                                0.62f to Color.Black.copy(alpha = shadowMaxAlpha * 0.36f),
                                 1f to Color.Transparent,
                                 center = Offset.Zero,
                                 radius = 1f
-                            )
-                            val specularBrush = Brush.radialGradient(
-                                0f to Color.White.copy(alpha = 0.52f),
-                                1f to Color.Transparent,
-                                center = Offset(-0.22f, -0.28f),
-                                radius = 0.75f
                             )
                             val lightStroke = Stroke(width = 0.9.dp.toPx())
                             val innerInsetPx = 2.dp.toPx()
-                            val shadowOffsetYPx = 1.1.dp.toPx()
+                            val shadowOffsetYPx = 1.dp.toPx()
 
                             onDrawBehind {
                                 val rPx = thumbSizeState.value.toPx() / 2f
@@ -326,7 +277,7 @@ fun SafeSettingsSlider(
                                     }
                                 }
                                 if (showGlaze) {
-                                    val shadowR = rPx * 1.38f
+                                    val shadowR = rPx * 1.34f
                                     withTransform({
                                         translate(left = cx, top = cy + shadowOffsetYPx)
                                         scale(scaleX = shadowR, scaleY = shadowR, pivot = Offset.Zero)
@@ -334,38 +285,24 @@ fun SafeSettingsSlider(
                                         drawCircle(brush = softShadowBrush, radius = 1f, center = Offset.Zero)
                                     }
                                 }
-                                val coreAlpha = thumbCoreAlphaState.value
-                                val ringAlpha = if (isDragging && showGlaze) 0.90f else 1f
                                 drawCircle(
-                                    color = accent.copy(alpha = ringAlpha),
+                                    color = accent,
                                     radius = rPx,
                                     center = Offset(cx, cy)
                                 )
                                 if (isLightAccent) {
                                     drawCircle(
-                                        color = Color(0xFF18181B).copy(alpha = if (isDark) 0.46f else 0.54f),
+                                        color = Color(0xFF18181B).copy(alpha = if (isDark) 0.42f else 0.48f),
                                         radius = rPx,
                                         center = Offset(cx, cy),
                                         style = lightStroke
                                     )
                                 }
                                 drawCircle(
-                                    color = if (isLightAccent) {
-                                        Color(0xFF27272A).copy(alpha = (coreAlpha * 0.92f).coerceIn(0f, 1f))
-                                    } else {
-                                        Color.White.copy(alpha = coreAlpha)
-                                    },
+                                    color = if (isLightAccent) Color(0xFF27272A) else Color.White,
                                     radius = (rPx - innerInsetPx).coerceAtLeast(2f),
                                     center = Offset(cx, cy)
                                 )
-                                if (showGlaze) {
-                                    withTransform({
-                                        translate(left = cx, top = cy)
-                                        scale(scaleX = rPx, scaleY = rPx, pivot = Offset.Zero)
-                                    }) {
-                                        drawCircle(brush = specularBrush, radius = 1f, center = Offset.Zero)
-                                    }
-                                }
                             }
                         }
                 )
@@ -375,9 +312,8 @@ fun SafeSettingsSlider(
                 modifier = Modifier
                     .size(30.dp)
                     .clip(capsuleShape)
-                    .background(palette.surfaceVariant.copy(alpha = 0.72f))
-                    .then(if (stepButtonSheen != null) Modifier.background(stepButtonSheen) else Modifier)
-                    .border(0.6.dp, stepButtonBorderBrush, capsuleShape)
+                    .background(palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.72f else 0.78f))
+                    .border(0.5.dp, stepButtonBorderColor, capsuleShape)
                     .luminaPressable(pressedScale = 0.88f) {
                         if (!canInteract()) return@luminaPressable
                         val next = snapToStep(draftValue + step)
@@ -430,18 +366,9 @@ fun LuminaThinSlider(
         label = "thin_slider_thumb"
     )
     val haloRadiusState = animateDpAsState(
-        targetValue = if (isDragging && showGlaze) 15.dp else 0.dp,
-        animationSpec = LuminaMotion.spatialSpring(config, dampingFluid = 0.78f, stiffnessBase = 440f),
+        targetValue = if (isDragging && showGlaze) 14.dp else 0.dp,
+        animationSpec = LuminaMotion.spatialSpring(config, dampingFluid = 0.80f, stiffnessBase = 440f),
         label = "thin_slider_halo"
-    )
-    val thumbCoreAlphaState = animateFloatAsState(
-        targetValue = when {
-            !enabled -> 0.44f
-            isDragging && showGlaze -> 0.74f
-            else -> 0.95f
-        },
-        animationSpec = LuminaMotion.alphaSpec(110, config),
-        label = "thin_slider_core_alpha"
     )
 
     Box(
@@ -483,23 +410,6 @@ fun LuminaThinSlider(
                     .height(5.dp)
                     .clip(capsuleShape)
                     .background(Brush.horizontalGradient(trackGradient))
-                    .then(
-                        if (showGlaze) {
-                            Modifier.drawWithContent {
-                                drawContent()
-                                if (size.width > 1f) {
-                                    drawLine(
-                                        color = Color.White.copy(alpha = 0.34f),
-                                        start = Offset(0f, 0.5f),
-                                        end = Offset(size.width, 0.5f),
-                                        strokeWidth = 1f
-                                    )
-                                }
-                            }
-                        } else {
-                            Modifier
-                        }
-                    )
             )
         } else {
             Box(
@@ -515,23 +425,6 @@ fun LuminaThinSlider(
                     .height(4.5.dp)
                     .clip(capsuleShape)
                     .background(accentColor.copy(alpha = if (enabled) 0.92f else 0.45f))
-                    .then(
-                        if (showGlaze && enabled) {
-                            Modifier.drawWithContent {
-                                drawContent()
-                                if (size.width > 1f) {
-                                    drawLine(
-                                        color = Color.White.copy(alpha = if (isLightAccent) 0.56f else 0.44f),
-                                        start = Offset(0f, 0.5f),
-                                        end = Offset(size.width, 0.5f),
-                                        strokeWidth = 1f
-                                    )
-                                }
-                            }
-                        } else {
-                            Modifier
-                        }
-                    )
             )
         }
 
@@ -542,25 +435,19 @@ fun LuminaThinSlider(
                 .height(28.dp)
                 .drawWithCache {
                     val haloBrush = Brush.radialGradient(
-                        0f to accentColor.copy(alpha = 0.34f),
-                        0.55f to accentColor.copy(alpha = 0.14f),
+                        0f to accentColor.copy(alpha = 0.22f),
+                        0.6f to accentColor.copy(alpha = 0.08f),
                         1f to Color.Transparent,
                         center = Offset.Zero,
                         radius = 1f
                     )
-                    val shadowMaxAlpha = if (isDark) 0.34f else 0.18f
+                    val shadowMaxAlpha = if (isDark) 0.28f else 0.14f
                     val softShadowBrush = Brush.radialGradient(
                         0f to Color.Black.copy(alpha = shadowMaxAlpha),
-                        0.62f to Color.Black.copy(alpha = shadowMaxAlpha * 0.40f),
+                        0.62f to Color.Black.copy(alpha = shadowMaxAlpha * 0.36f),
                         1f to Color.Transparent,
                         center = Offset.Zero,
                         radius = 1f
-                    )
-                    val specularBrush = Brush.radialGradient(
-                        0f to Color.White.copy(alpha = 0.52f),
-                        1f to Color.Transparent,
-                        center = Offset(-0.22f, -0.28f),
-                        radius = 0.75f
                     )
                     val lightStroke = Stroke(width = 0.9.dp.toPx())
                     val innerInsetPx = 2.dp.toPx()
@@ -580,7 +467,7 @@ fun LuminaThinSlider(
                             }
                         }
                         if (showGlaze && enabled) {
-                            val shadowR = rPx * 1.38f
+                            val shadowR = rPx * 1.34f
                             withTransform({
                                 translate(left = cx, top = cy + shadowOffsetYPx)
                                 scale(scaleX = shadowR, scaleY = shadowR, pivot = Offset.Zero)
@@ -588,42 +475,29 @@ fun LuminaThinSlider(
                                 drawCircle(brush = softShadowBrush, radius = 1f, center = Offset.Zero)
                             }
                         }
-                        val ringAlpha = when {
-                            !enabled -> 0.50f
-                            isDragging && showGlaze -> 0.90f
-                            else -> 1f
-                        }
                         drawCircle(
-                            color = accentColor.copy(alpha = ringAlpha),
+                            color = accentColor.copy(alpha = if (enabled) 1f else 0.50f),
                             radius = rPx,
                             center = Offset(cx, cy)
                         )
                         if (isLightAccent) {
                             drawCircle(
-                                color = Color(0xFF18181B).copy(alpha = (if (isDark) 0.46f else 0.54f) * (if (enabled) 1f else 0.55f)),
+                                color = Color(0xFF18181B).copy(alpha = (if (isDark) 0.42f else 0.48f) * (if (enabled) 1f else 0.55f)),
                                 radius = rPx,
                                 center = Offset(cx, cy),
                                 style = lightStroke
                             )
                         }
-                        val coreAlpha = thumbCoreAlphaState.value
+                        val coreAlpha = if (enabled) 1f else 0.55f
                         drawCircle(
                             color = if (isLightAccent) {
-                                Color(0xFF27272A).copy(alpha = (coreAlpha * 0.90f).coerceIn(0f, 1f))
+                                Color(0xFF27272A).copy(alpha = coreAlpha)
                             } else {
                                 Color.White.copy(alpha = coreAlpha)
                             },
                             radius = (rPx - innerInsetPx).coerceAtLeast(2f),
                             center = Offset(cx, cy)
                         )
-                        if (showGlaze && enabled) {
-                            withTransform({
-                                translate(left = cx, top = cy)
-                                scale(scaleX = rPx, scaleY = rPx, pivot = Offset.Zero)
-                            }) {
-                                drawCircle(brush = specularBrush, radius = 1f, center = Offset.Zero)
-                            }
-                        }
                     }
                 }
         )

@@ -2,7 +2,6 @@ package com.luminaread.app.ui.source
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,12 +27,9 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -47,8 +43,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -58,11 +52,13 @@ import com.luminaread.app.core.source.ExploreCategory
 import com.luminaread.app.core.source.MainstreamRankBook
 import com.luminaread.app.core.source.StandardPrimaryGroup
 import com.luminaread.app.ui.components.BookCoverView
-import com.luminaread.app.ui.glass.AccentGlazeTokens
+import com.luminaread.app.ui.components.LuminaPrimaryButton
+import com.luminaread.app.ui.components.LuminaProgressBar
 import com.luminaread.app.ui.glass.GlassSegmentedControl
 import com.luminaread.app.ui.glass.GlassSlidingPillRow
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
+import com.luminaread.app.ui.glass.LocalBottomBarClearance
 import com.luminaread.app.ui.glass.LocalLuminaConfig
 import com.luminaread.app.ui.glass.LuminaAnimatedExpand
 import com.luminaread.app.ui.glass.glassCornerRadius
@@ -71,7 +67,6 @@ import com.luminaread.app.ui.glass.luminaPressable
 import com.luminaread.app.ui.glass.luminaShape
 import com.luminaread.app.ui.glass.luminaTierShape
 import com.luminaread.app.ui.theme.LocalReaderPalette
-import com.luminaread.app.ui.theme.ReaderThemes
 import com.luminaread.app.ui.theme.rememberSemanticColors
 import com.luminaread.app.viewmodel.EXPLORE_ALL_KEY
 
@@ -127,8 +122,8 @@ internal fun ExploreBooksTab(
 ) {
     val palette = LocalReaderPalette.current
     val config = LocalLuminaConfig.current
+    val bottomClearance = LocalBottomBarClearance.current
     val cardCorner = glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle)
-    val searchBtnShape = remember(cardCorner) { luminaShape(cardCorner.coerceAtMost(13.dp)) }
     val modeChipShape = remember(cardCorner) { luminaShape((cardCorner - 6.dp).coerceIn(6.dp, 10.dp)) }
     var showRawBySource by remember(isComicMode) { mutableStateOf(false) }
     var selectedRawSourceUrl by remember(isComicMode, showRawBySource) { mutableStateOf<String?>(null) }
@@ -173,7 +168,13 @@ internal fun ExploreBooksTab(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // 统一单行搜索栏：书城向下滑动时柔和自动收起，释放近 80% 屏幕视野；点搜索走大厂目录秒搜
+        // 第 2 层（搜索与视角合并紧凑区）：单行融合搜索框与「精选书城 / 我的书源」，下滑柔和收起释放全屏书单
+        val exploreFeedOptions = remember {
+            listOf(
+                0 to "精选书城",
+                1 to "我的书源"
+            )
+        }
         LuminaAnimatedExpand(visible = !mallScrolledDown || exploreFeedMode != 0) {
             Row(
                 modifier = Modifier
@@ -185,39 +186,22 @@ internal fun ExploreBooksTab(
                 LuminaSingleLineSearchBar(
                     value = keyword,
                     onValueChange = onKeywordChange,
-                    placeholder = if (isComicMode) "搜漫画名或作者（大厂秒搜）..." else "搜书名或作者（大厂秒搜）...",
+                    placeholder = if (isComicMode) "搜漫名或作者..." else "搜书名或作者...",
                     onSearchAction = onQuickSearch,
-                    height = 42.dp,
+                    showSearchActionChip = true,
+                    height = 38.dp,
+                    cornerRadius = 12.dp,
                     modifier = Modifier.weight(1f)
                 )
-                Button(
-                    onClick = onQuickSearch,
-                    shape = searchBtnShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                    contentPadding = PaddingValues(horizontal = 14.dp),
-                    modifier = Modifier.height(42.dp)
-                ) {
-                    Text(if (isComicMode) "搜漫" else "搜书", color = ReaderThemes.contrastTextOn(palette.accent))
-                }
+                GlassSegmentedControl(
+                    options = exploreFeedOptions,
+                    selected = exploreFeedMode,
+                    onSelect = onSetExploreFeedMode,
+                    height = 38.dp,
+                    modifier = Modifier.width(if (isExpanded) 172.dp else 142.dp)
+                )
             }
         }
-
-        // 精简双视角切换：精选书城（榜+全分类合一） | 我的书源
-        val exploreFeedOptions = remember {
-            listOf(
-                0 to "精选书城",
-                1 to "我的书源"
-            )
-        }
-        GlassSegmentedControl(
-            options = exploreFeedOptions,
-            selected = exploreFeedMode,
-            onSelect = onSetExploreFeedMode,
-            height = 34.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = startPadding, end = endPadding, bottom = 5.dp)
-        )
 
         if (exploreFeedMode == 0) {
             UnifiedMallPane(
@@ -301,7 +285,7 @@ internal fun ExploreBooksTab(
                             modifier = Modifier
                                 .clip(modeChipShape)
                                 .background(palette.surfaceVariant.copy(alpha = 0.5f))
-                                .clickable {
+                                .luminaPressable(pressedScale = 0.96f) {
                                     showRawBySource = !showRawBySource
                                     if (showRawBySource) {
                                         val firstBucket = rawSourceBuckets.firstOrNull()
@@ -323,12 +307,20 @@ internal fun ExploreBooksTab(
                         enabled = !isLoading,
                         modifier = Modifier.size(34.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Refresh,
-                            contentDescription = "换一批",
-                            tint = palette.accent,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        if (isLoading && books.isNotEmpty()) {
+                            CircularProgressIndicator(
+                                color = palette.accent,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = "换一批",
+                                tint = palette.accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -369,12 +361,9 @@ internal fun ExploreBooksTab(
                         }
                     }
 
-                    // 展开的全量二级细分芯片矩阵（使用外层 GlassSurface + 内层饱和琉璃胶囊，严禁嵌套玻璃）
+                    // 展开的全量二级细分芯片矩阵（轻透柔和胶囊，严禁嵌套玻璃）
                     LuminaAnimatedExpand(visible = expandSubMatrix) {
                         val subConfig = LocalLuminaConfig.current
-                        val subGlaze = remember(palette.accent, palette.isDark, subConfig) {
-                            AccentGlazeTokens.saturated(palette.accent, palette.isDark, subConfig)
-                        }
                         val subChipShape = remember(subConfig.cornerRadiusStyle) {
                             luminaTierShape(GlassTier.PILL, subConfig.cornerRadiusStyle)
                         }
@@ -395,31 +384,23 @@ internal fun ExploreBooksTab(
                                     val selected = key == selectedSecondaryKey
                                     Box(
                                         modifier = Modifier
-                                            .then(
-                                                if (selected && subGlaze.shadowElevation > 0.dp) {
-                                                    Modifier.shadow(
-                                                        elevation = subGlaze.shadowElevation,
-                                                        shape = subChipShape,
-                                                        clip = false,
-                                                        ambientColor = subGlaze.ambientShadowColor,
-                                                        spotColor = subGlaze.spotShadowColor
-                                                    )
-                                                } else {
-                                                    Modifier
-                                                }
-                                            )
                                             .clip(subChipShape)
-                                            .then(
+                                            .background(
                                                 if (selected) {
-                                                    Modifier
-                                                        .background(subGlaze.fillBrush, subChipShape)
-                                                        .background(subGlaze.specularBrush, subChipShape)
-                                                        .border(0.85.dp, subGlaze.borderBrush, subChipShape)
+                                                    palette.accent.copy(alpha = if (palette.isDark) 0.20f else 0.12f)
                                                 } else {
-                                                    Modifier
-                                                        .background(palette.surfaceVariant.copy(alpha = 0.60f), subChipShape)
-                                                        .border(0.6.dp, palette.divider.copy(alpha = 0.65f), subChipShape)
-                                                }
+                                                    palette.surfaceVariant.copy(alpha = 0.52f)
+                                                },
+                                                subChipShape
+                                            )
+                                            .border(
+                                                width = if (selected) 0.7.dp else 0.5.dp,
+                                                color = if (selected) {
+                                                    palette.accent.copy(alpha = if (palette.isDark) 0.42f else 0.30f)
+                                                } else {
+                                                    palette.divider.copy(alpha = 0.6f)
+                                                },
+                                                shape = subChipShape
                                             )
                                             .luminaPressable(pressedScale = 0.96f) {
                                                 expandSubMatrix = false
@@ -432,7 +413,7 @@ internal fun ExploreBooksTab(
                                             style = MaterialTheme.typography.labelSmall.copy(
                                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
                                             ),
-                                            color = if (selected) subGlaze.contentColor else palette.textPrimary
+                                            color = if (selected) palette.accent else palette.textPrimary
                                         )
                                     }
                                 }
@@ -513,16 +494,6 @@ internal fun ExploreBooksTab(
             }
 
             else -> {
-                if (isLoading) {
-                    LinearProgressIndicator(
-                        color = palette.accent,
-                        trackColor = Color.Transparent,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = startPadding, end = endPadding, bottom = 4.dp)
-                            .height(2.dp)
-                    )
-                }
                 val bookKeys = remember(books) {
                     buildUniqueLazyKeys(books) { "${it.sourceUrl}::${it.bookUrl}" }
                 }
@@ -532,7 +503,7 @@ internal fun ExploreBooksTab(
                         start = startPadding,
                         end = endPadding,
                         top = 4.dp,
-                        bottom = 96.dp
+                        bottom = bottomClearance
                     ),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -585,10 +556,9 @@ internal fun SearchBooksTab(
 ) {
     val palette = LocalReaderPalette.current
     val config = LocalLuminaConfig.current
+    val bottomClearance = LocalBottomBarClearance.current
     val semanticColors = rememberSemanticColors(palette)
-    val searchBtnShape = remember(config.cornerRadiusStyle) {
-        luminaShape(glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle).coerceAtMost(13.dp))
-    }
+    val capsuleShape = remember { luminaCapsuleShape() }
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = initialScrollIndex,
         initialFirstVisibleItemScrollOffset = initialScrollOffset
@@ -634,28 +604,23 @@ internal fun SearchBooksTab(
                 modifier = Modifier.weight(1f)
             )
             if (isSearching) {
-                val onDanger = ReaderThemes.contrastTextOn(semanticColors.danger)
-                Button(
+                LuminaPrimaryButton(
                     onClick = onStopSearch,
-                    shape = searchBtnShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = semanticColors.danger),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    containerColor = semanticColors.danger,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                     modifier = Modifier.height(44.dp)
                 ) {
-                    Icon(Icons.Outlined.Stop, null, tint = onDanger, modifier = Modifier.size(17.dp))
-                    Spacer(modifier = Modifier.width(3.dp))
-                    Text("停止", color = onDanger)
+                    Icon(Icons.Outlined.Stop, null, modifier = Modifier.size(17.dp))
+                    Text("停止")
                 }
             } else {
-                Button(
+                LuminaPrimaryButton(
                     onClick = onSearch,
                     enabled = keyword.isNotBlank(),
-                    shape = searchBtnShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                    contentPadding = PaddingValues(horizontal = 14.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                     modifier = Modifier.height(44.dp)
                 ) {
-                    Text("搜索", color = ReaderThemes.contrastTextOn(palette.accent))
+                    Text("搜索")
                 }
             }
         }
@@ -668,40 +633,28 @@ internal fun SearchBooksTab(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val exactConfig = LocalLuminaConfig.current
-            val exactGlaze = remember(palette.accent, palette.isDark, exactConfig) {
-                AccentGlazeTokens.saturated(palette.accent, palette.isDark, exactConfig)
-            }
-            val exactShape = remember(exactConfig.cornerRadiusStyle) {
-                luminaTierShape(GlassTier.PILL, exactConfig.cornerRadiusStyle)
+            val exactShape = remember(config.cornerRadiusStyle) {
+                luminaTierShape(GlassTier.PILL, config.cornerRadiusStyle)
             }
             Box(
                 modifier = Modifier
-                    .then(
-                        if (exactMatchOnly && exactGlaze.shadowElevation > 0.dp) {
-                            Modifier.shadow(
-                                elevation = exactGlaze.shadowElevation,
-                                shape = exactShape,
-                                clip = false,
-                                ambientColor = exactGlaze.ambientShadowColor,
-                                spotColor = exactGlaze.spotShadowColor
-                            )
-                        } else {
-                            Modifier
-                        }
-                    )
                     .clip(exactShape)
-                    .then(
+                    .background(
                         if (exactMatchOnly) {
-                            Modifier
-                                .background(exactGlaze.fillBrush, exactShape)
-                                .background(exactGlaze.specularBrush, exactShape)
-                                .border(0.85.dp, exactGlaze.borderBrush, exactShape)
+                            palette.accent.copy(alpha = if (palette.isDark) 0.20f else 0.12f)
                         } else {
-                            Modifier
-                                .background(palette.surfaceVariant.copy(alpha = 0.45f), exactShape)
-                                .border(0.6.dp, palette.divider.copy(alpha = 0.6f), exactShape)
-                        }
+                            palette.surfaceVariant.copy(alpha = 0.45f)
+                        },
+                        exactShape
+                    )
+                    .border(
+                        width = if (exactMatchOnly) 0.7.dp else 0.5.dp,
+                        color = if (exactMatchOnly) {
+                            palette.accent.copy(alpha = if (palette.isDark) 0.42f else 0.30f)
+                        } else {
+                            palette.divider.copy(alpha = 0.6f)
+                        },
+                        shape = exactShape
                     )
                     .luminaPressable(pressedScale = 0.96f) { onToggleExactMatch(!exactMatchOnly) }
                     .padding(horizontal = 10.dp, vertical = 5.dp)
@@ -710,7 +663,7 @@ internal fun SearchBooksTab(
                     text = if (exactMatchOnly) "✓ 精准模式" else "精准模式",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = if (exactMatchOnly) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (exactMatchOnly) exactGlaze.contentColor else palette.textSecondary
+                    color = if (exactMatchOnly) palette.accent else palette.textSecondary
                 )
             }
             if (availableGroups.isNotEmpty()) {
@@ -745,7 +698,9 @@ internal fun SearchBooksTab(
                         text = "清空",
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.accent,
-                        modifier = Modifier.clickable(onClick = onClearHistory)
+                        modifier = Modifier
+                            .luminaPressable(pressedScale = 0.95f, onClick = onClearHistory)
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
                     )
                 }
                 val historyOptions = remember(searchHistory) { searchHistory.map { it to it } }
@@ -796,14 +751,14 @@ internal fun SearchBooksTab(
                 }
                 if (isSearching && totalSources > 0) {
                     Spacer(modifier = Modifier.height(4.dp))
-                    LinearProgressIndicator(
+                    LuminaProgressBar(
                         progress = { (finishedSources.toFloat() / totalSources).coerceIn(0f, 1f) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(3.dp)
-                            .clip(luminaCapsuleShape()),
+                            .clip(capsuleShape),
                         color = palette.accent,
-                        trackColor = palette.divider
+                        trackColor = palette.divider.copy(alpha = 0.55f)
                     )
                 }
             }
@@ -829,7 +784,7 @@ internal fun SearchBooksTab(
                     start = startPadding,
                     end = endPadding,
                     top = 4.dp,
-                    bottom = 96.dp
+                    bottom = bottomClearance
                 ),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxSize()
@@ -914,13 +869,16 @@ internal fun OnlineBookCard(
                             Box(
                                 modifier = Modifier
                                     .clip(badgeShape)
-                                    .background(palette.accent)
+                                    .background(palette.accent.copy(alpha = if (palette.isDark) 0.22f else 0.14f))
                                     .padding(horizontal = 5.dp, vertical = 2.dp)
                             ) {
                                 Text(
                                     text = "${totalSrcCount}源",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = ReaderThemes.contrastTextOn(palette.accent),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = palette.accent,
                                     maxLines = 1
                                 )
                             }

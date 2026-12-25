@@ -172,7 +172,7 @@ fun TextSelectionActionBar(
                         tint = palette.textSecondary,
                         modifier = Modifier
                             .size(18.dp)
-                            .clickable(onClick = onDismiss)
+                            .luminaPressable(pressedScale = 0.90f, onClick = onDismiss)
                     )
                 }
                 Spacer(modifier = Modifier.height(6.dp))

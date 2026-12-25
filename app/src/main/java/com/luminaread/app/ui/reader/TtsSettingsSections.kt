@@ -2,10 +2,10 @@ package com.luminaread.app.ui.reader
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,17 +20,13 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -57,14 +53,15 @@ import com.luminaread.app.core.tts.SystemTtsVoiceInfo
 import com.luminaread.app.core.tts.TtsPlaybackManager
 import com.luminaread.app.data.prefs.ReaderConfig
 import com.luminaread.app.data.prefs.TtsEngineType
+import com.luminaread.app.ui.components.LuminaPrimaryButton
+import com.luminaread.app.ui.components.LuminaSubCard
 import com.luminaread.app.ui.components.SafeSettingsSlider
-import com.luminaread.app.ui.glass.AccentGlazeTokens
 import com.luminaread.app.ui.glass.GlassPill
 import com.luminaread.app.ui.glass.GlassSegmentedControl
 import com.luminaread.app.ui.glass.LuminaAlertDialog
 import com.luminaread.app.ui.glass.luminaPressable
+import com.luminaread.app.ui.glass.readableAccentOnGlass
 import com.luminaread.app.ui.theme.LocalReaderPalette
-import com.luminaread.app.ui.theme.ReaderThemes
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -116,8 +113,8 @@ fun TtsEdgeConfigSection(
     val palette = LocalReaderPalette.current
     val scope = rememberCoroutineScope()
     var showCustomRoleVoices by remember { mutableStateOf(false) }
-    val selectedContent = remember(palette.accent) {
-        AccentGlazeTokens.saturatedContentColor(palette.accent)
+    val activeAccent = remember(palette.accent, palette.isDark) {
+        readableAccentOnGlass(palette.accent, palette.isDark)
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -143,45 +140,43 @@ fun TtsEdgeConfigSection(
                 EdgeRolePresets.forEach { preset ->
                     val selected = config.ttsRolePresetId == preset.id
                     val pKey = "role:${preset.id}"
-                    GlassPill(
+                    LuminaSubCard(
                         selected = selected,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .luminaPressable {
-                                if (!canInteract()) return@luminaPressable
-                                onApplyConfig(
-                                    config.copy(
-                                        ttsRolePresetId = preset.id,
-                                        ttsNarrationVoice = preset.narrationVoice,
-                                        ttsMaleVoice = preset.maleVoice,
-                                        ttsFemaleVoice = preset.femaleVoice
-                                    )
+                        contentPadding = PaddingValues(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                        onClick = {
+                            if (!canInteract()) return@LuminaSubCard
+                            onApplyConfig(
+                                config.copy(
+                                    ttsRolePresetId = preset.id,
+                                    ttsNarrationVoice = preset.narrationVoice,
+                                    ttsMaleVoice = preset.maleVoice,
+                                    ttsFemaleVoice = preset.femaleVoice
                                 )
-                            }
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = preset.name,
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = if (selected) selectedContent else palette.textPrimary,
+                                    color = if (selected) activeAccent else palette.textPrimary,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
                                     text = preset.subtitle,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (selected) selectedContent.copy(alpha = 0.80f) else palette.textSecondary
+                                    color = palette.textSecondary
                                 )
                             }
                             PreviewVoiceIconButton(
                                 isLoading = previewingKey == pKey,
                                 enabled = previewingKey == null,
-                                tint = if (selected) selectedContent else palette.accent,
+                                tint = activeAccent,
                                 onClick = {
                                     if (!canInteract()) return@PreviewVoiceIconButton
                                     scope.launch {
@@ -244,7 +239,9 @@ fun TtsEdgeConfigSection(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
-                    .clickable { if (canInteract()) showCustomRoleVoices = !showCustomRoleVoices }
+                    .luminaPressable(pressedScale = 0.985f) {
+                        if (canInteract()) showCustomRoleVoices = !showCustomRoleVoices
+                    }
                     .padding(horizontal = 4.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -278,40 +275,39 @@ fun TtsEdgeConfigSection(
                 )
             }
         } else {
-            EdgeVoiceCategory.entries.forEach { category ->
+            EdgeVoiceCategory.entries.forEachIndexed { catIdx, category ->
                 val group = EdgeVoicePresets.filter { it.category == category }
                 if (group.isNotEmpty()) {
                     Text(
                         text = category.label,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.textSecondary
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.textSecondary,
+                        modifier = Modifier.padding(top = if (catIdx == 0) 2.dp else 6.dp, start = 2.dp)
                     )
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         group.chunked(2).forEach { pair ->
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 pair.forEach { preset ->
                                     val selected = config.ttsEdgeVoice == preset.shortName
                                     val pKey = "edge:${preset.shortName}"
-                                    GlassPill(
+                                    LuminaSubCard(
                                         selected = selected,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .luminaPressable {
-                                                if (!canInteract()) return@luminaPressable
-                                                onApplyConfig(config.copy(ttsEdgeVoice = preset.shortName))
-                                            }
+                                        contentPadding = PaddingValues(start = 11.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
+                                        onClick = {
+                                            if (!canInteract()) return@LuminaSubCard
+                                            onApplyConfig(config.copy(ttsEdgeVoice = preset.shortName))
+                                        },
+                                        modifier = Modifier.weight(1f)
                                     ) {
                                         Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                                            modifier = Modifier.fillMaxWidth(),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
                                                     text = preset.displayName,
                                                     style = MaterialTheme.typography.labelLarge,
-                                                    color = if (selected) selectedContent else palette.textPrimary,
+                                                    color = if (selected) activeAccent else palette.textPrimary,
                                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
@@ -319,7 +315,7 @@ fun TtsEdgeConfigSection(
                                                 Text(
                                                     text = preset.styleHint,
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = if (selected) selectedContent.copy(alpha = 0.80f) else palette.textSecondary,
+                                                    color = palette.textSecondary,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
@@ -327,7 +323,7 @@ fun TtsEdgeConfigSection(
                                             PreviewVoiceIconButton(
                                                 isLoading = previewingKey == pKey,
                                                 enabled = previewingKey == null,
-                                                tint = if (selected) selectedContent else palette.accent,
+                                                tint = activeAccent,
                                                 onClick = {
                                                     if (!canInteract()) return@PreviewVoiceIconButton
                                                     scope.launch {
@@ -404,9 +400,6 @@ fun TtsSystemConfigSection(
     canInteract: () -> Boolean = { true }
 ) {
     val palette = LocalReaderPalette.current
-    val selectedContent = remember(palette.accent) {
-        AccentGlazeTokens.saturatedContentColor(palette.accent)
-    }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("已安装引擎", style = MaterialTheme.typography.labelLarge, color = palette.textPrimary)
         if (systemEngines.isEmpty()) {
@@ -427,7 +420,7 @@ fun TtsSystemConfigSection(
                     ) {
                         Text(
                             text = eng.label,
-                            color = if (selected) selectedContent else palette.textPrimary,
+                            color = if (selected) LocalContentColor.current else palette.textPrimary,
                             style = MaterialTheme.typography.labelLarge.copy(
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
                             ),
@@ -454,7 +447,7 @@ fun TtsSystemConfigSection(
                     ) {
                         Text(
                             text = "${v.locale} · ${v.name.takeLast(10)}",
-                            color = if (selected) selectedContent else palette.textPrimary,
+                            color = if (selected) LocalContentColor.current else palette.textPrimary,
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
                             ),
@@ -541,35 +534,30 @@ fun TtsCustomHttpConfigSection(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 customProfiles.forEach { profile ->
                     val selected = config.ttsActiveCustomProfileId == profile.id
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (selected) palette.accent.copy(alpha = 0.14f) else palette.surfaceVariant.copy(alpha = 0.45f))
-                            .border(
-                                if (selected) 1.dp else 0.5.dp,
-                                if (selected) palette.accent else palette.divider,
-                                RoundedCornerShape(12.dp)
-                            )
-                            .luminaPressable {
-                                if (canInteract()) onSelectProfile(profile.id)
-                            }
-                            .padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    LuminaSubCard(
+                        selected = selected,
+                        contentPadding = PaddingValues(10.dp),
+                        onClick = { if (canInteract()) onSelectProfile(profile.id) },
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(profile.name, style = MaterialTheme.typography.labelLarge, color = if (selected) palette.accent else palette.textPrimary)
-                            Text(profile.endpointUrl, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        TextButton(
-                            enabled = !isTestingProfile,
-                            onClick = { if (canInteract()) onTestProfile(profile) }
-                        ) { Text("试听") }
-                        IconButton(
-                            onClick = { if (canInteract()) onDeleteProfile(profile.id) },
-                            modifier = Modifier.size(28.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Outlined.DeleteOutline, "删除", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(profile.name, style = MaterialTheme.typography.labelLarge, color = if (selected) palette.accent else palette.textPrimary)
+                                Text(profile.endpointUrl, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            TextButton(
+                                enabled = !isTestingProfile,
+                                onClick = { if (canInteract()) onTestProfile(profile) }
+                            ) { Text("试听") }
+                            IconButton(
+                                onClick = { if (canInteract()) onDeleteProfile(profile.id) },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(Icons.Outlined.DeleteOutline, "删除", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
+                            }
                         }
                     }
                 }
@@ -669,7 +657,7 @@ fun TtsCustomProfileDialogs(
                 )
             },
             confirmButton = {
-                Button(onClick = {
+                LuminaPrimaryButton(onClick = {
                     val parsed = CustomTtsProfile.parseLegadoHttpTtsJson(jsonInput)
                     if (parsed.isEmpty()) {
                         onShowMessage("未解析出有效接口")
@@ -728,9 +716,6 @@ private fun RoleVoicePickerRow(
     onSelectVoice: (String) -> Unit
 ) {
     val palette = LocalReaderPalette.current
-    val selectedContent = remember(palette.accent) {
-        AccentGlazeTokens.saturatedContentColor(palette.accent)
-    }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
         Row(
@@ -748,7 +733,7 @@ private fun RoleVoicePickerRow(
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
                         ),
-                        color = if (selected) selectedContent else palette.textPrimary,
+                        color = if (selected) LocalContentColor.current else palette.textPrimary,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
@@ -792,8 +777,7 @@ private fun AddCustomTtsDialog(
             }
         },
         confirmButton = {
-            Button(
-                colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+            LuminaPrimaryButton(
                 onClick = {
                     val profile = CustomTtsProfile.openAiTemplate(
                         id = "tts_${UUID.randomUUID().toString().take(8)}",
@@ -805,7 +789,7 @@ private fun AddCustomTtsDialog(
                     )
                     onSave(profile)
                 }
-            ) { Text("保存", color = ReaderThemes.contrastTextOn(palette.accent)) }
+            ) { Text("保存") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
     )

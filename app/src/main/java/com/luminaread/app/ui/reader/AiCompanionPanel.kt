@@ -62,8 +62,6 @@ import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.StopCircle
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -105,6 +103,7 @@ import com.luminaread.app.core.ai.AiProfileCodec
 import com.luminaread.app.core.ai.AiQuickAction
 import com.luminaread.app.data.db.AiChatMessageEntity
 import com.luminaread.app.data.prefs.ReaderConfig
+import com.luminaread.app.ui.components.LuminaPrimaryButton
 import com.luminaread.app.ui.glass.AccentGlazeTokens
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
@@ -565,7 +564,7 @@ fun AiCompanionPanel(
                                 Row(
                                     modifier = Modifier
                                         .clip(headerPillShape)
-                                        .clickable { showCompanionMenu = true }
+                                        .luminaPressable(pressedScale = 0.96f) { showCompanionMenu = true }
                                         .padding(end = 6.dp, top = 2.dp, bottom = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -816,7 +815,7 @@ fun AiCompanionPanel(
                                     else palette.divider,
                                     chipShape
                                 )
-                                .clickable { showMemoryDialog = true }
+                                .luminaPressable(pressedScale = 0.95f) { showMemoryDialog = true }
                                 .padding(horizontal = 7.dp, vertical = 3.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
@@ -1001,7 +1000,7 @@ fun AiCompanionPanel(
                                             .clip(chipShape)
                                             .background(palette.surface.copy(alpha = 0.72f))
                                             .border(0.6.dp, palette.accent.copy(alpha = 0.45f), chipShape)
-                                            .clickable(enabled = !state.aiIsStreaming) {
+                                            .luminaPressable(enabled = !state.aiIsStreaming, pressedScale = 0.96f) {
                                                 onSendMessage("", action)
                                             }
                                             .padding(horizontal = 10.dp, vertical = 4.dp)
@@ -1068,7 +1067,7 @@ fun AiCompanionPanel(
                                         else -> palette.divider.copy(alpha = 0.5f)
                                     }
                                 )
-                                .clickable(enabled = state.aiIsStreaming || canSend) {
+                                .luminaPressable(enabled = state.aiIsStreaming || canSend, pressedScale = 0.92f) {
                                     if (state.aiIsStreaming) {
                                         onStopStreaming()
                                     } else {
@@ -1469,11 +1468,10 @@ private fun AiOnboardingCard(
             style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
             color = palette.textSecondary
         )
-        Button(
-            onClick = onOpenConfig,
-            colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
+        LuminaPrimaryButton(
+            onClick = onOpenConfig
         ) {
-            Text("快速添加 API Key", color = ReaderThemes.contrastTextOn(palette.accent))
+            Text("快速添加 API Key", style = MaterialTheme.typography.labelLarge)
         }
     }
 }
@@ -1530,7 +1528,7 @@ private fun AiEmptyPromptHints(
                     .clip(hintShape)
                     .background(palette.background.copy(alpha = 0.56f))
                     .border(0.6.dp, palette.divider, hintShape)
-                    .clickable { onPickPrompt(h) }
+                    .luminaPressable(pressedScale = 0.98f) { onPickPrompt(h) }
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
                 Text(h, style = MaterialTheme.typography.bodySmall, color = palette.textPrimary)

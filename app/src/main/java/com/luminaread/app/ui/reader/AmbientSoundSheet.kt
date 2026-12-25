@@ -486,7 +486,7 @@ fun AmbientAndEyeCareDialog(
                                             if (active) palette.accent.copy(alpha = 0.44f) else subtleBorder,
                                             sceneRowShape
                                         )
-                                        .clickable { onToggleScene(scene) }
+                                        .luminaPressable(pressedScale = 0.98f) { onToggleScene(scene) }
                                         .padding(horizontal = 12.dp, vertical = 9.dp)
                                 ) {
                                     Row(

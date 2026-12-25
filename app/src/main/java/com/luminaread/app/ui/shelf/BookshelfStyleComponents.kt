@@ -6,10 +6,9 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -39,7 +38,6 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -68,6 +66,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -84,6 +83,8 @@ import com.luminaread.app.data.prefs.ShelfDensity
 import com.luminaread.app.data.prefs.ShelfHeroStyle
 import com.luminaread.app.data.prefs.ShelfLayoutStyle
 import com.luminaread.app.ui.components.BookCoverView
+import com.luminaread.app.ui.components.LuminaPrimaryButton
+import com.luminaread.app.ui.components.LuminaProgressBar
 import com.luminaread.app.ui.components.LuminaSubCard
 import com.luminaread.app.ui.components.LuminaSwitch
 import com.luminaread.app.ui.glass.GlassSlidingPillRow
@@ -112,10 +113,13 @@ import kotlin.math.roundToInt
 /**
  * 书架角标解析结果：
  * - 彻底取消普通 `"本地"` / `"在线"` 噪点黑块；
+ * - `COMPACT` 默认精简档位下，在线书离线状态收敛为封面右下角 `18.dp` 半透磨砂微圆标（`showOfflineDot`），不再在左上角糊封面书名；
  * - `showPinBadge` 永远独立于 `statusBadge`，置顶图钉绝不被离线/云端/漫画角标吞噬。
  */
 data class ShelfBadgePresentation(
     val statusBadge: String? = null,
+    val showOfflineDot: Boolean = false,
+    val isFullOffline: Boolean = false,
     val showPinBadge: Boolean = false,
     val unreadNewLabel: String? = null
 )
@@ -134,16 +138,17 @@ fun resolveShelfBadge(
         null
     }
 
+    val isOnlineCached = (book.originType == BookOriginType.ONLINE.name ||
+        book.originType == BookOriginType.ONLINE_COMIC.name) && book.cachedChapterCount > 0
+    val fullCached = isOnlineCached && book.chapterCount > 0 && book.cachedChapterCount >= book.chapterCount
+
+    val showOfflineDot = level == ShelfBadgeLevel.COMPACT && isOnlineCached
+
     val statusBadge = when (level) {
         ShelfBadgeLevel.CLEAN -> null
         ShelfBadgeLevel.COMPACT -> when {
             book.originType == SyncEngine.ORIGIN_CLOUD_PENDING -> "云端"
-            book.originType == BookOriginType.ONLINE_COMIC.name && book.cachedChapterCount > 0 ->
-                if (book.chapterCount > 0 && book.cachedChapterCount >= book.chapterCount) "全漫离线"
-                else "离线${book.cachedChapterCount}话"
-            book.originType == BookOriginType.ONLINE.name && book.cachedChapterCount > 0 ->
-                if (book.chapterCount > 0 && book.cachedChapterCount >= book.chapterCount) "全本离线"
-                else "离线${book.cachedChapterCount}章"
+            isOnlineCached -> null
             book.originType == BookOriginType.LOCAL_COMIC.name ||
                 book.originType == BookOriginType.ONLINE_COMIC.name -> "漫画"
             else -> null
@@ -151,13 +156,13 @@ fun resolveShelfBadge(
         ShelfBadgeLevel.FULL -> when {
             book.originType == SyncEngine.ORIGIN_CLOUD_PENDING -> "云端"
             book.originType == BookOriginType.ONLINE_COMIC.name && book.cachedChapterCount > 0 ->
-                if (book.chapterCount > 0 && book.cachedChapterCount >= book.chapterCount) "全漫离线"
+                if (fullCached) "全漫离线"
                 else "离线${book.cachedChapterCount}话"
             book.originType == BookOriginType.LOCAL_COMIC.name -> "本地漫"
             book.originType == BookOriginType.ONLINE_COMIC.name -> "漫画"
             book.originType == BookOriginType.WEB_ARTICLE.name -> "网页"
             book.originType == BookOriginType.ONLINE.name && book.cachedChapterCount > 0 ->
-                if (book.chapterCount > 0 && book.cachedChapterCount >= book.chapterCount) "全本离线"
+                if (fullCached) "全本离线"
                 else "离线${book.cachedChapterCount}章"
             book.isFinished -> "完结"
             else -> null
@@ -166,6 +171,8 @@ fun resolveShelfBadge(
 
     return ShelfBadgePresentation(
         statusBadge = statusBadge,
+        showOfflineDot = showOfflineDot,
+        isFullOffline = showOfflineDot && fullCached,
         showPinBadge = book.isPinned,
         unreadNewLabel = unread
     )
@@ -447,12 +454,12 @@ private fun StudyHeroPagerCard(
                     Box(
                         modifier = Modifier
                             .padding(horizontal = 3.dp)
-                            .height(4.dp)
-                            .width(if (selected) 16.dp else 5.dp)
+                            .height(3.5.dp)
+                            .width(if (selected) 14.dp else 4.dp)
                             .clip(luminaCapsuleShape())
                             .background(
-                                if (selected) palette.accent
-                                else palette.textSecondary.copy(alpha = 0.28f)
+                                if (selected) palette.accent.copy(alpha = 0.78f)
+                                else palette.textSecondary.copy(alpha = 0.20f)
                             )
                     )
                 }
@@ -470,7 +477,6 @@ private fun StudyHeroSingleCard(
     val palette = LocalReaderPalette.current
     val config = LocalLuminaConfig.current
     val isDark = palette.isDark
-    val onAccent = ReaderThemes.contrastTextOn(palette.accent)
     val showCoverGlow = config.shelfStudyHeroEnabled && !config.eInkFastMode
     val coverMood = rememberBookCoverMood(book = book, isDark = isDark, enabled = showCoverGlow)
     val pct = (book.overallProgress * 100f).coerceIn(0f, 100f)
@@ -585,7 +591,8 @@ private fun StudyHeroSingleCard(
                                 fontFamily = FontFamily.Serif,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 16.5.sp,
-                                lineHeight = 21.sp
+                                lineHeight = 21.sp,
+                                lineBreak = LineBreak.Heading
                             ),
                             color = palette.textPrimary,
                             maxLines = 2,
@@ -630,26 +637,20 @@ private fun StudyHeroSingleCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            LinearProgressIndicator(
+                            LuminaProgressBar(
                                 progress = { book.overallProgress.coerceIn(0f, 1f) },
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(3.5.dp)
-                                    .clip(luminaCapsuleShape()),
+                                    .height(3.5.dp),
                                 color = palette.accent,
-                                trackColor = palette.divider.copy(alpha = 0.62f)
+                                trackColor = palette.divider.copy(alpha = 0.56f)
                             )
-                            Box(
-                                modifier = Modifier
-                                    .clip(luminaCapsuleShape())
-                                    .background(palette.accent)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            LuminaPrimaryButton(
+                                onClick = onContinue,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Rounded.PlayArrow, null, tint = onAccent, modifier = Modifier.size(14.dp))
-                                    Spacer(modifier = Modifier.width(2.dp))
-                                    Text("续读", color = onAccent, style = MaterialTheme.typography.labelMedium)
-                                }
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Text("续读", style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     }
@@ -823,9 +824,9 @@ private fun ExpandedRecentSecondaryCard(
 }
 
 /**
- * 物理质感通长层板（供「层板书柜」与「书脊典藏」共用）：
- * - `WARM_WOOD`：多层温润木纹渐变 + 极细横向木纹丝线 + 1dp 顶缘受光 + 柔和底投射影；
- * - `FROSTED_GLASS`：半透磨砂玻璃层板 + 1dp 顶部菲涅尔亮边 + 柔和冷投射影 + 极淡书封微倒影。
+ * 建筑级纤薄物理层板（供「层板书柜」与「书脊典藏」共用）：
+ * - `FROSTED_GLASS`：6dp 利落纤薄透亮玻璃台面（微圆角 3dp）+ 顶部 1dp 清晰菲涅尔折射亮丝 + 12dp 柔和衰减环境投影；
+ * - `WARM_WOOD`：8dp 精致建筑感实木台面（微圆角 2.5dp）+ 顶部受光丝线 + 极细木纹 + 12dp 自然落影。
  */
 @Composable
 internal fun ShelfBoardPlank(
@@ -837,63 +838,77 @@ internal fun ShelfBoardPlank(
     val config = LocalLuminaConfig.current
     val isDark = palette.isDark
     val eInk = config.eInkFastMode
+    val isWood = material == ShelfBoardMaterial.WARM_WOOD
+    val totalHeightDp = if (isWood) 20.dp else 18.dp
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(22.dp)
+            .height(totalHeightDp)
             .drawWithCache {
-                val plankH = 12.dp.toPx()
-                val cr = 4.dp.toPx()
-                val shadowH = (size.height - plankH).coerceAtLeast(4f)
+                val plankH = if (isWood) 8.dp.toPx() else 6.dp.toPx()
+                val cr = if (isWood) 2.5.dp.toPx() else 3.dp.toPx()
+                val shadowH = 12.dp.toPx().coerceAtMost((size.height - plankH).coerceAtLeast(4f))
                 val highlightStroke = 1.dp.toPx()
 
                 val woodBodyBrush = Brush.verticalGradient(
                     colors = if (isDark) {
-                        listOf(Color(0xFF534033), Color(0xFF3E2F25), Color(0xFF2B2019))
+                        listOf(Color(0xFF564235), Color(0xFF3F3026), Color(0xFF2C211A))
                     } else {
-                        listOf(Color(0xFFE5D2B7), Color(0xFFCFA87E), Color(0xFFB48C64))
+                        listOf(Color(0xFFEBDAC2), Color(0xFFD5B38B), Color(0xFFBC956C))
                     },
                     startY = 0f,
                     endY = plankH
                 )
                 val woodGrainColor = if (isDark) {
-                    Color.Black.copy(alpha = 0.16f)
+                    Color.Black.copy(alpha = 0.14f)
                 } else {
-                    Color(0xFF6B4828).copy(alpha = 0.12f)
+                    Color(0xFF6B4828).copy(alpha = 0.10f)
                 }
                 val woodTopHighlight = if (isDark) {
-                    Color(0xFFFFE6C9).copy(alpha = 0.16f)
+                    Color(0xFFFFE8CE).copy(alpha = 0.18f)
                 } else {
-                    Color.White.copy(alpha = 0.52f)
+                    Color.White.copy(alpha = 0.58f)
                 }
+                val woodBottomEdge = if (isDark) {
+                    Color.Black.copy(alpha = 0.28f)
+                } else {
+                    Color(0xFF7B5734).copy(alpha = 0.22f)
+                }
+
                 val glassBodyBrush = Brush.verticalGradient(
                     colors = if (isDark) {
                         listOf(
-                            Color.White.copy(alpha = 0.17f),
+                            Color.White.copy(alpha = 0.16f),
                             Color.White.copy(alpha = 0.08f),
-                            Color.White.copy(alpha = 0.04f)
+                            Color.White.copy(alpha = 0.03f)
                         )
                     } else {
                         listOf(
-                            Color.White.copy(alpha = 0.78f),
-                            Color(0xFFEAF0F6).copy(alpha = 0.56f),
-                            Color(0xFFD8E1EC).copy(alpha = 0.42f)
+                            Color.White.copy(alpha = 0.88f),
+                            Color(0xFFF3F6FA).copy(alpha = 0.68f),
+                            Color(0xFFE7EDF4).copy(alpha = 0.50f)
                         )
                     },
                     startY = 0f,
                     endY = plankH
                 )
-                val glassFresnelTop = Color.White.copy(alpha = if (isDark) 0.36f else 0.92f)
+                val glassFresnelTop = Color.White.copy(alpha = if (isDark) 0.36f else 0.96f)
                 val glassBorder = if (isDark) {
-                    Color.White.copy(alpha = 0.16f)
+                    Color.White.copy(alpha = 0.12f)
                 } else {
-                    Color(0xFF64768C).copy(alpha = 0.22f)
+                    Color(0xFF8C9BAE).copy(alpha = 0.16f)
                 }
                 val dropShadowBrush = Brush.verticalGradient(
                     colors = listOf(
-                        Color.Black.copy(alpha = if (isDark) 0.42f else if (material == ShelfBoardMaterial.WARM_WOOD) 0.20f else 0.12f),
-                        Color.Black.copy(alpha = if (isDark) 0.14f else 0.04f),
+                        Color.Black.copy(
+                            alpha = when {
+                                isDark -> if (isWood) 0.40f else 0.34f
+                                isWood -> 0.16f
+                                else -> 0.10f
+                            }
+                        ),
+                        Color.Black.copy(alpha = if (isDark) 0.12f else 0.035f),
                         Color.Transparent
                     ),
                     startY = plankH,
@@ -906,49 +921,51 @@ internal fun ShelfBoardPlank(
                         drawRoundRect(
                             color = eInkLine,
                             topLeft = Offset.Zero,
-                            size = Size(size.width, 3.dp.toPx()),
-                            cornerRadius = CornerRadius(2f, 2f)
+                            size = Size(size.width, 2.dp.toPx()),
+                            cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx())
                         )
                         return@onDrawBehind
                     }
 
-                    // 底部投射影
+                    // 下方 12dp 柔和衰减环境投影
+                    val shadowInsetX = 8.dp.toPx()
                     drawRoundRect(
                         brush = dropShadowBrush,
-                        topLeft = Offset(6.dp.toPx(), plankH - 1f),
-                        size = Size((size.width - 12.dp.toPx()).coerceAtLeast(4f), shadowH + 1f),
+                        topLeft = Offset(shadowInsetX, plankH - 0.5f),
+                        size = Size((size.width - shadowInsetX * 2f).coerceAtLeast(4f), shadowH + 0.5f),
                         cornerRadius = CornerRadius(cr, cr)
                     )
 
-                    if (material == ShelfBoardMaterial.WARM_WOOD) {
+                    if (isWood) {
                         drawRoundRect(
                             brush = woodBodyBrush,
                             topLeft = Offset.Zero,
                             size = Size(size.width, plankH),
                             cornerRadius = CornerRadius(cr, cr)
                         )
-                        // 细腻木纹水平纹理
+                        // 极细建筑实木纹理
                         drawLine(
                             color = woodGrainColor,
-                            start = Offset(10.dp.toPx(), plankH * 0.42f),
-                            end = Offset(size.width - 14.dp.toPx(), plankH * 0.42f),
-                            strokeWidth = 0.8f
-                        )
-                        drawLine(
-                            color = woodGrainColor,
-                            start = Offset(22.dp.toPx(), plankH * 0.72f),
-                            end = Offset(size.width - 8.dp.toPx(), plankH * 0.72f),
+                            start = Offset(12.dp.toPx(), plankH * 0.52f),
+                            end = Offset(size.width - 16.dp.toPx(), plankH * 0.52f),
                             strokeWidth = 0.7f
                         )
-                        // 1dp 顶缘受光亮边
+                        // 顶部受光丝线
                         drawLine(
                             color = woodTopHighlight,
                             start = Offset(cr, highlightStroke * 0.5f),
                             end = Offset(size.width - cr, highlightStroke * 0.5f),
                             strokeWidth = highlightStroke
                         )
+                        // 底部收口微暗线
+                        drawLine(
+                            color = woodBottomEdge,
+                            start = Offset(cr, plankH - 0.5f),
+                            end = Offset(size.width - cr, plankH - 0.5f),
+                            strokeWidth = 0.7f
+                        )
                     } else {
-                        // 磨砂玻璃层板 + 菲涅尔顶亮边 + 极淡封面微倒影
+                        // 6dp 利落纤薄透亮玻璃台面 + 1dp 顶部清晰菲涅尔折射亮丝
                         drawRoundRect(
                             brush = glassBodyBrush,
                             topLeft = Offset.Zero,
@@ -959,10 +976,10 @@ internal fun ShelfBoardPlank(
                             val slotW = size.width / reflectionColors.size.coerceAtLeast(1)
                             reflectionColors.forEachIndexed { idx, reflColor ->
                                 val cx = slotW * idx + slotW * 0.5f
-                                val reflW = (slotW * 0.62f).coerceAtLeast(24f)
+                                val reflW = (slotW * 0.58f).coerceAtLeast(24f)
                                 val reflBrush = Brush.verticalGradient(
                                     colors = listOf(
-                                        reflColor.copy(alpha = if (isDark) 0.14f else 0.11f),
+                                        reflColor.copy(alpha = if (isDark) 0.11f else 0.07f),
                                         Color.Transparent
                                     ),
                                     startY = 0f,
@@ -987,7 +1004,7 @@ internal fun ShelfBoardPlank(
                             topLeft = Offset.Zero,
                             size = Size(size.width, plankH),
                             cornerRadius = CornerRadius(cr, cr),
-                            style = Stroke(width = 0.7.dp.toPx())
+                            style = Stroke(width = 0.5.dp.toPx())
                         )
                     }
                 }
@@ -1076,7 +1093,8 @@ internal fun ShelfBoardRowItem(
                         style = MaterialTheme.typography.bodySmall.copy(
                             fontWeight = FontWeight.Medium,
                             fontSize = 12.sp,
-                            lineHeight = 15.5.sp
+                            lineHeight = 15.5.sp,
+                            lineBreak = LineBreak.Heading
                         ),
                         color = palette.textPrimary,
                         maxLines = 2,
@@ -1381,10 +1399,7 @@ internal fun BoxScope.BookshelfAestheticsSheet(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = if (palette.isDark) 0.54f else 0.32f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) { onDismiss() }
+                .pointerInput(Unit) { detectTapGestures { onDismiss() } }
         )
     }
 
@@ -1405,10 +1420,7 @@ internal fun BoxScope.BookshelfAestheticsSheet(
                 .graphicsLayer {
                     translationY = dragOffsetY.value.coerceAtLeast(0f)
                 }
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {}
+                .pointerInput(Unit) { detectTapGestures {} }
         ) {
             Column(
                 modifier = Modifier
@@ -1506,10 +1518,7 @@ internal fun BoxScope.BookshelfAestheticsSheet(
                             val selected = config.shelfLayoutStyle == style
                             LuminaSubCard(
                                 onClick = { onSelectLayoutStyle(style) },
-                                borderColor = if (selected) palette.accent else null,
-                                containerColor = if (selected) {
-                                    palette.accent.copy(alpha = if (palette.isDark) 0.20f else 0.12f)
-                                } else null,
+                                selected = selected,
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                 modifier = Modifier.width(88.dp)
                             ) {

@@ -8,6 +8,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -1228,9 +1229,10 @@ fun LuminaTheme(
     palette: ReaderThemePalette = ReaderThemes.FrostWhite,
     content: @Composable () -> Unit
 ) {
+    val colorScheme = remember(palette) { buildColorScheme(palette) }
     CompositionLocalProvider(LocalReaderPalette provides palette) {
         MaterialTheme(
-            colorScheme = buildColorScheme(palette),
+            colorScheme = colorScheme,
             typography = LuminaTypography,
             content = content
         )

@@ -10,7 +10,12 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -19,6 +24,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,6 +48,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.outlined.Sort
@@ -68,10 +75,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -82,19 +87,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.luminaread.app.core.source.OfflineCacheScope
@@ -102,12 +106,14 @@ import com.luminaread.app.core.sync.SyncEngine
 import com.luminaread.app.data.db.BookEntity
 import com.luminaread.app.data.prefs.ShelfLayoutStyle
 import com.luminaread.app.ui.adaptive.LocalWindowLayoutState
+import com.luminaread.app.ui.components.LuminaPrimaryButton
+import com.luminaread.app.ui.components.LuminaProgressBar
 import com.luminaread.app.ui.components.LuminaTextField
-import com.luminaread.app.ui.glass.AccentGlazeTokens
 import com.luminaread.app.ui.glass.GlassPill
 import com.luminaread.app.ui.glass.GlassSlidingPillRow
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
+import com.luminaread.app.ui.glass.LocalBottomBarClearance
 import com.luminaread.app.ui.glass.LocalIsActiveTab
 import com.luminaread.app.ui.glass.LocalLuminaConfig
 import com.luminaread.app.ui.glass.LuminaAnimatedExpand
@@ -117,7 +123,6 @@ import com.luminaread.app.ui.glass.LuminaMotion
 import com.luminaread.app.ui.glass.luminaCapsuleShape
 import com.luminaread.app.ui.glass.luminaPressable
 import com.luminaread.app.ui.theme.LocalReaderPalette
-import com.luminaread.app.ui.theme.ReaderThemes
 import com.luminaread.app.ui.theme.rememberSemanticColors
 import com.luminaread.app.viewmodel.AppServices
 import com.luminaread.app.viewmodel.BookshelfViewModel
@@ -398,8 +403,9 @@ fun BookshelfScreen(
                         ) {
                             Text(
                                 text = if (allSelected) "取消全选" else "全选 (${selectedBookIds.size})",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (allSelected) AccentGlazeTokens.saturatedContentColor(palette.accent) else palette.textPrimary,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (allSelected) FontWeight.SemiBold else FontWeight.Medium
+                                ),
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                             )
                         }
@@ -414,27 +420,338 @@ fun BookshelfScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        GlassSurface(
-                            tier = GlassTier.PILL,
-                            tintOverride = palette.accent,
-                            modifier = Modifier.luminaPressable { exitOrganizeMode() }
+                        LuminaPrimaryButton(
+                            onClick = { exitOrganizeMode() },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                         ) {
                             Text(
                                 text = "完成",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = ReaderThemes.contrastTextOn(palette.accent),
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                style = MaterialTheme.typography.labelLarge
                             )
                         }
                     }
                 } else {
-                    // 极简单行顶栏：左侧分组条（右端柔和渐隐遮罩）+ 右侧美学浮层入口与工具按钮
-                    Row(
+                    // Apple Books 风格双行顶栏：第一行大号衬线主标题 + 清爽工具图标；第二行独享整屏通栏分组筛选条
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = startPadding, end = endPadding, top = 12.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(top = 10.dp, bottom = 4.dp)
                     ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = startPadding, end = endPadding, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.Bottom
+                            ) {
+                                Text(
+                                    text = "书架",
+                                    style = MaterialTheme.typography.headlineMedium.copy(
+                                        fontFamily = FontFamily.Serif,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = if (layout.isCompact) 26.sp else 28.sp,
+                                        lineHeight = if (layout.isCompact) 31.sp else 34.sp,
+                                        letterSpacing = (-0.3).sp
+                                    ),
+                                    color = palette.textPrimary,
+                                    maxLines = 1
+                                )
+                                if (state.allBooks.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    val countText = if (state.filteredBooks.size != state.allBooks.size) {
+                                        "${state.filteredBooks.size}/${state.allBooks.size} 册"
+                                    } else {
+                                        "${state.allBooks.size} 册"
+                                    }
+                                    Text(
+                                        text = countText,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium
+                                        ),
+                                        color = palette.textSecondary.copy(alpha = 0.72f),
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(bottom = 4.dp)
+                                    )
+                                }
+                            }
+
+                            if (layout.isCompact) {
+                                if (state.isRefreshingUpdates) {
+                                    CircularProgressIndicator(
+                                        color = palette.accent,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier
+                                            .padding(horizontal = 4.dp)
+                                            .size(16.dp)
+                                    )
+                                }
+                            } else if (state.hasOnlineBooks) {
+                                IconButton(
+                                    onClick = { viewModel.refreshOnlineBooksUpdates() },
+                                    enabled = !state.isRefreshingUpdates,
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    if (state.isRefreshingUpdates) {
+                                        CircularProgressIndicator(
+                                            color = palette.accent,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Refresh,
+                                            contentDescription = "刷新追更",
+                                            tint = palette.accent,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    showSearchBar = !showSearchBar
+                                    if (!showSearchBar) viewModel.setSearchQuery("")
+                                },
+                                modifier = Modifier.size(if (layout.isCompact) 36.dp else 38.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (showSearchBar) Icons.Outlined.Close else Icons.Outlined.Search,
+                                    contentDescription = "搜索",
+                                    tint = palette.textPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
+                            // 一键弹出「书架陈列美学」玻璃浮层
+                            val styleIcon = when (config.shelfLayoutStyle) {
+                                ShelfLayoutStyle.CLASSIC_GRID -> Icons.Outlined.GridView
+                                ShelfLayoutStyle.EDITORIAL_LIST -> Icons.Outlined.ViewAgenda
+                                else -> Icons.AutoMirrored.Outlined.ViewQuilt
+                            }
+                            IconButton(
+                                onClick = { showAestheticsSheet = true },
+                                modifier = Modifier.size(if (layout.isCompact) 36.dp else 38.dp)
+                            ) {
+                                Icon(
+                                    imageVector = styleIcon,
+                                    contentDescription = "书架陈列美学",
+                                    tint = if (showAestheticsSheet) palette.accent else palette.textPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
+                            if (layout.isCompact) {
+                                Box {
+                                    IconButton(onClick = { showMoreActionsMenu = true }, modifier = Modifier.size(36.dp)) {
+                                        Icon(Icons.Outlined.MoreVert, "更多操作", tint = palette.textPrimary, modifier = Modifier.size(20.dp))
+                                    }
+                                    LuminaDropdownMenu(
+                                        expanded = showMoreActionsMenu,
+                                        onDismissRequest = { showMoreActionsMenu = false }
+                                    ) {
+                                        LuminaDropdownItem(
+                                            text = "书架陈列美学（${config.shelfLayoutStyle.label}）",
+                                            leadingIcon = Icons.AutoMirrored.Outlined.ViewQuilt,
+                                            onClick = {
+                                                showMoreActionsMenu = false
+                                                showAestheticsSheet = true
+                                            }
+                                        )
+                                        LuminaDropdownItem(
+                                            text = "全书笔记与金句",
+                                            leadingIcon = Icons.Outlined.FormatQuote,
+                                            onClick = {
+                                                showMoreActionsMenu = false
+                                                onOpenNotesHub()
+                                            }
+                                        )
+                                        LuminaDropdownItem(
+                                            text = "整理书架与拖拽排位",
+                                            leadingIcon = Icons.Outlined.Reorder,
+                                            onClick = {
+                                                showMoreActionsMenu = false
+                                                enterOrganizeMode(null)
+                                            }
+                                        )
+                                        if (state.hasOnlineBooks) {
+                                            LuminaDropdownItem(
+                                                text = if (state.isRefreshingUpdates) "正在刷新追更..." else "刷新在线追更",
+                                                leadingIcon = Icons.Outlined.Refresh,
+                                                enabled = !state.isRefreshingUpdates,
+                                                onClick = {
+                                                    showMoreActionsMenu = false
+                                                    viewModel.refreshOnlineBooksUpdates()
+                                                }
+                                            )
+                                        }
+                                        LuminaDropdownItem(
+                                            text = "外观与设置",
+                                            leadingIcon = Icons.Outlined.Palette,
+                                            onClick = {
+                                                showMoreActionsMenu = false
+                                                onGoToSettings()
+                                            }
+                                        )
+                                        HorizontalDivider(
+                                            thickness = 0.5.dp,
+                                            color = palette.divider.copy(alpha = 0.55f),
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                        )
+                                        Text(
+                                            text = "排序方式",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                letterSpacing = 0.4.sp
+                                            ),
+                                            color = palette.textSecondary.copy(alpha = 0.78f),
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                                        )
+                                        ShelfSort.entries.forEach { sort ->
+                                            LuminaDropdownItem(
+                                                text = sort.label,
+                                                selected = state.selectedSort == sort,
+                                                onClick = {
+                                                    showMoreActionsMenu = false
+                                                    viewModel.setSort(sort)
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                Box {
+                                    IconButton(onClick = { showSortMenu = true }, modifier = Modifier.size(38.dp)) {
+                                        Icon(Icons.AutoMirrored.Outlined.Sort, "排序", tint = palette.textPrimary, modifier = Modifier.size(20.dp))
+                                    }
+                                    LuminaDropdownMenu(
+                                        expanded = showSortMenu,
+                                        onDismissRequest = { showSortMenu = false }
+                                    ) {
+                                        Text(
+                                            text = "排序方式",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                letterSpacing = 0.4.sp
+                                            ),
+                                            color = palette.textSecondary.copy(alpha = 0.78f),
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                                        )
+                                        ShelfSort.entries.forEach { sort ->
+                                            LuminaDropdownItem(
+                                                text = sort.label,
+                                                selected = state.selectedSort == sort,
+                                                onClick = {
+                                                    viewModel.setSort(sort)
+                                                    showSortMenu = false
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                IconButton(onClick = { enterOrganizeMode(null) }, modifier = Modifier.size(38.dp)) {
+                                    Icon(Icons.Outlined.Reorder, "整理排位", tint = palette.textPrimary, modifier = Modifier.size(20.dp))
+                                }
+
+                                IconButton(onClick = onOpenNotesHub, modifier = Modifier.size(38.dp)) {
+                                    Icon(Icons.Outlined.FormatQuote, "全书笔记与金句", tint = palette.textPrimary, modifier = Modifier.size(20.dp))
+                                }
+
+                                IconButton(onClick = onGoToSettings, modifier = Modifier.size(38.dp)) {
+                                    Icon(Icons.Outlined.Palette, "外观", tint = palette.accent, modifier = Modifier.size(20.dp))
+                                }
+                            }
+
+                            // 极简微强调导入圆钮（告别厚重黑药丸）
+                            Box {
+                                val importTintBg = palette.accent.copy(alpha = if (palette.isDark) 0.20f else 0.11f)
+                                val importBorder = palette.accent.copy(alpha = if (palette.isDark) 0.34f else 0.22f)
+                                val importShape = if (layout.isCompact) CircleShape else remember { luminaCapsuleShape() }
+                                Box(
+                                    modifier = Modifier
+                                        .padding(start = 4.dp)
+                                        .let { if (layout.isCompact) it.size(34.dp) else it }
+                                        .clip(importShape)
+                                        .background(importTintBg, importShape)
+                                        .border(0.5.dp, importBorder, importShape)
+                                        .luminaPressable { showImportMenu = true },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (layout.isCompact) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Add,
+                                            contentDescription = "导入",
+                                            tint = palette.accent,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    } else {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Add,
+                                                contentDescription = "导入",
+                                                tint = palette.accent,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(3.dp))
+                                            Text(
+                                                text = "导入",
+                                                color = palette.accent,
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                                            )
+                                        }
+                                    }
+                                }
+                                LuminaDropdownMenu(
+                                    expanded = showImportMenu,
+                                    onDismissRequest = { showImportMenu = false }
+                                ) {
+                                    LuminaDropdownItem(
+                                        text = "导入 EPUB / TXT / CBZ",
+                                        leadingIcon = Icons.Outlined.AutoStories,
+                                        onClick = {
+                                            showImportMenu = false
+                                            openDocLauncher.launch(arrayOf("*/*"))
+                                        }
+                                    )
+                                    LuminaDropdownItem(
+                                        text = "导入漫画文件夹",
+                                        leadingIcon = Icons.Outlined.Image,
+                                        onClick = {
+                                            showImportMenu = false
+                                            openComicFolderLauncher.launch(null)
+                                        }
+                                    )
+                                    LuminaDropdownItem(
+                                        text = "扫描书库文件夹批量导入",
+                                        leadingIcon = Icons.Outlined.FolderOpen,
+                                        onClick = {
+                                            showImportMenu = false
+                                            openFolderLauncher.launch(null)
+                                        }
+                                    )
+                                    LuminaDropdownItem(
+                                        text = "网址净化阅读（免书源）",
+                                        leadingIcon = Icons.Outlined.Link,
+                                        onClick = {
+                                            showImportMenu = false
+                                            showWebArticleDialog = true
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        // 第二行：独享整屏宽度的通栏分组筛选条，彻底根治手机端「漫画」被切半个字
                         val filterOptions = remember(state.customGroups) {
                             buildList {
                                 ShelfFilter.entries.forEach { add("f:${it.name}" to it.label) }
@@ -443,273 +760,25 @@ fun BookshelfScreen(
                         }
                         val selectedKey = if (state.selectedGroup != null) "g:${state.selectedGroup}" else "f:${state.selectedFilter.name}"
 
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                                .drawWithContent {
-                                    drawContent()
-                                    val w = size.width
-                                    if (w > 24f) {
-                                        val fadeStart = (1f - 18.dp.toPx() / w).coerceIn(0.76f, 0.98f)
-                                        drawRect(
-                                            brush = Brush.horizontalGradient(
-                                                0f to Color.Black,
-                                                fadeStart to Color.Black,
-                                                1f to Color.Transparent
-                                            ),
-                                            blendMode = BlendMode.DstIn
-                                        )
-                                    }
-                                }
-                        ) {
-                            GlassSlidingPillRow(
-                                options = filterOptions,
-                                selected = selectedKey,
-                                onSelect = { key ->
-                                    if (key.startsWith("f:")) {
-                                        val f = ShelfFilter.entries.firstOrNull { "f:${it.name}" == key } ?: ShelfFilter.ALL
-                                        viewModel.setFilter(f)
-                                    } else {
-                                        val g = key.removePrefix("g:")
-                                        viewModel.setGroup(if (state.selectedGroup == g) null else g)
-                                    }
-                                },
-                                itemHorizontalPadding = if (layout.isCompact) 10.dp else 12.dp,
-                                itemVerticalPadding = 6.dp,
-                                itemSpacing = if (layout.isCompact) 4.dp else 6.dp,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.width(if (layout.isCompact) 2.dp else 6.dp))
-
-                        if (layout.isCompact) {
-                            if (state.isRefreshingUpdates) {
-                                CircularProgressIndicator(
-                                    color = palette.accent,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier
-                                        .padding(horizontal = 4.dp)
-                                        .size(16.dp)
-                                )
-                            }
-                        } else if (state.hasOnlineBooks) {
-                            IconButton(
-                                onClick = { viewModel.refreshOnlineBooksUpdates() },
-                                enabled = !state.isRefreshingUpdates,
-                                modifier = Modifier.size(36.dp)
-                            ) {
-                                if (state.isRefreshingUpdates) {
-                                    CircularProgressIndicator(
-                                        color = palette.accent,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(16.dp)
-                                    )
+                        GlassSlidingPillRow(
+                            options = filterOptions,
+                            selected = selectedKey,
+                            onSelect = { key ->
+                                if (key.startsWith("f:")) {
+                                    val f = ShelfFilter.entries.firstOrNull { "f:${it.name}" == key } ?: ShelfFilter.ALL
+                                    viewModel.setFilter(f)
                                 } else {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Refresh,
-                                        contentDescription = "刷新追更",
-                                        tint = palette.accent,
-                                        modifier = Modifier.size(20.dp)
-                                    )
+                                    val g = key.removePrefix("g:")
+                                    viewModel.setGroup(if (state.selectedGroup == g) null else g)
                                 }
-                            }
-                        }
-
-                        IconButton(
-                            onClick = {
-                                showSearchBar = !showSearchBar
-                                if (!showSearchBar) viewModel.setSearchQuery("")
                             },
-                            modifier = Modifier.size(if (layout.isCompact) 34.dp else 36.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (showSearchBar) Icons.Outlined.Close else Icons.Outlined.Search,
-                                contentDescription = "搜索",
-                                tint = palette.textPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-
-                        // 一键弹出「书架陈列美学」玻璃浮层（手机 & 平板顶栏直达）
-                        val styleIcon = when (config.shelfLayoutStyle) {
-                            ShelfLayoutStyle.CLASSIC_GRID -> Icons.Outlined.GridView
-                            ShelfLayoutStyle.EDITORIAL_LIST -> Icons.Outlined.ViewAgenda
-                            else -> Icons.AutoMirrored.Outlined.ViewQuilt
-                        }
-                        IconButton(
-                            onClick = { showAestheticsSheet = true },
-                            modifier = Modifier.size(if (layout.isCompact) 34.dp else 36.dp)
-                        ) {
-                            Icon(
-                                imageVector = styleIcon,
-                                contentDescription = "书架陈列美学",
-                                tint = if (showAestheticsSheet) palette.accent else palette.textPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-
-                        if (layout.isCompact) {
-                            Box {
-                                IconButton(onClick = { showMoreActionsMenu = true }, modifier = Modifier.size(34.dp)) {
-                                    Icon(Icons.Outlined.MoreVert, "更多操作", tint = palette.textPrimary, modifier = Modifier.size(20.dp))
-                                }
-                                LuminaDropdownMenu(
-                                    expanded = showMoreActionsMenu,
-                                    onDismissRequest = { showMoreActionsMenu = false }
-                                ) {
-                                    LuminaDropdownItem(
-                                        text = "书架陈列美学（${config.shelfLayoutStyle.label}）",
-                                        leadingIcon = Icons.AutoMirrored.Outlined.ViewQuilt,
-                                        onClick = {
-                                            showMoreActionsMenu = false
-                                            showAestheticsSheet = true
-                                        }
-                                    )
-                                    LuminaDropdownItem(
-                                        text = "全书笔记与金句",
-                                        leadingIcon = Icons.Outlined.FormatQuote,
-                                        onClick = {
-                                            showMoreActionsMenu = false
-                                            onOpenNotesHub()
-                                        }
-                                    )
-                                    LuminaDropdownItem(
-                                        text = "整理书架与拖拽排位",
-                                        leadingIcon = Icons.Outlined.Reorder,
-                                        onClick = {
-                                            showMoreActionsMenu = false
-                                            enterOrganizeMode(null)
-                                        }
-                                    )
-                                    if (state.hasOnlineBooks) {
-                                        LuminaDropdownItem(
-                                            text = if (state.isRefreshingUpdates) "正在刷新追更..." else "刷新在线追更",
-                                            leadingIcon = Icons.Outlined.Refresh,
-                                            enabled = !state.isRefreshingUpdates,
-                                            onClick = {
-                                                showMoreActionsMenu = false
-                                                viewModel.refreshOnlineBooksUpdates()
-                                            }
-                                        )
-                                    }
-                                    LuminaDropdownItem(
-                                        text = "外观与设置",
-                                        leadingIcon = Icons.Outlined.Palette,
-                                        onClick = {
-                                            showMoreActionsMenu = false
-                                            onGoToSettings()
-                                        }
-                                    )
-                                    HorizontalDivider(color = palette.divider.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 4.dp))
-                                    ShelfSort.entries.forEach { sort ->
-                                        LuminaDropdownItem(
-                                            text = "排序：${sort.label}",
-                                            selected = state.selectedSort == sort,
-                                            onClick = {
-                                                showMoreActionsMenu = false
-                                                viewModel.setSort(sort)
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        } else {
-                            Box {
-                                IconButton(onClick = { showSortMenu = true }, modifier = Modifier.size(36.dp)) {
-                                    Icon(Icons.AutoMirrored.Outlined.Sort, "排序", tint = palette.textPrimary, modifier = Modifier.size(20.dp))
-                                }
-                                LuminaDropdownMenu(
-                                    expanded = showSortMenu,
-                                    onDismissRequest = { showSortMenu = false }
-                                ) {
-                                    ShelfSort.entries.forEach { sort ->
-                                        LuminaDropdownItem(
-                                            text = sort.label,
-                                            selected = state.selectedSort == sort,
-                                            onClick = {
-                                                viewModel.setSort(sort)
-                                                showSortMenu = false
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-
-                            IconButton(onClick = { enterOrganizeMode(null) }, modifier = Modifier.size(36.dp)) {
-                                Icon(Icons.Outlined.Reorder, "整理排位", tint = palette.textPrimary, modifier = Modifier.size(20.dp))
-                            }
-
-                            IconButton(onClick = onOpenNotesHub, modifier = Modifier.size(36.dp)) {
-                                Icon(Icons.Outlined.FormatQuote, "全书笔记与金句", tint = palette.textPrimary, modifier = Modifier.size(20.dp))
-                            }
-
-                            IconButton(onClick = onGoToSettings, modifier = Modifier.size(36.dp)) {
-                                Icon(Icons.Outlined.Palette, "外观", tint = palette.accent, modifier = Modifier.size(20.dp))
-                            }
-                        }
-
-                        Box {
-                            val onAccent = ReaderThemes.contrastTextOn(palette.accent)
-                            GlassSurface(
-                                tier = GlassTier.PILL,
-                                tintOverride = palette.accent,
-                                borderColorOverride = Color.White.copy(alpha = 0.25f),
-                                elevation = 4.dp,
-                                modifier = Modifier
-                                    .padding(start = 4.dp)
-                                    .luminaPressable { showImportMenu = true }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = if (layout.isCompact) 10.dp else 11.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(Icons.Outlined.Add, "导入", tint = onAccent, modifier = Modifier.size(16.dp))
-                                    if (!layout.isCompact) {
-                                        Spacer(modifier = Modifier.width(3.dp))
-                                        Text("导入", color = onAccent, style = MaterialTheme.typography.labelLarge)
-                                    }
-                                }
-                            }
-                            LuminaDropdownMenu(
-                                expanded = showImportMenu,
-                                onDismissRequest = { showImportMenu = false }
-                            ) {
-                                LuminaDropdownItem(
-                                    text = "导入 EPUB / TXT / CBZ",
-                                    leadingIcon = Icons.Outlined.AutoStories,
-                                    onClick = {
-                                        showImportMenu = false
-                                        openDocLauncher.launch(arrayOf("*/*"))
-                                    }
-                                )
-                                LuminaDropdownItem(
-                                    text = "导入漫画文件夹",
-                                    leadingIcon = Icons.Outlined.Image,
-                                    onClick = {
-                                        showImportMenu = false
-                                        openComicFolderLauncher.launch(null)
-                                    }
-                                )
-                                LuminaDropdownItem(
-                                    text = "扫描书库文件夹批量导入",
-                                    leadingIcon = Icons.Outlined.FolderOpen,
-                                    onClick = {
-                                        showImportMenu = false
-                                        openFolderLauncher.launch(null)
-                                    }
-                                )
-                                LuminaDropdownItem(
-                                    text = "网址净化阅读（免书源）",
-                                    leadingIcon = Icons.Outlined.Link,
-                                    onClick = {
-                                        showImportMenu = false
-                                        showWebArticleDialog = true
-                                    }
-                                )
-                            }
-                        }
+                            itemHorizontalPadding = if (layout.isCompact) 12.dp else 14.dp,
+                            itemVerticalPadding = 6.dp,
+                            itemSpacing = if (layout.isCompact) 6.dp else 8.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = startPadding, end = endPadding, top = 2.dp, bottom = 2.dp)
+                        )
                     }
                 }
             }
@@ -790,24 +859,25 @@ fun BookshelfScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = palette.accent
                                 )
-                                TextButton(
-                                    onClick = { services.globalDownloadManager.cancel() },
-                                    contentPadding = PaddingValues(horizontal = 6.dp),
-                                    modifier = Modifier.height(26.dp)
-                                ) {
-                                    Text("取消", style = MaterialTheme.typography.labelSmall, color = semantic.danger)
-                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "取消",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = semantic.danger,
+                                    modifier = Modifier
+                                        .luminaPressable { services.globalDownloadManager.cancel() }
+                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                )
                             }
-                            Spacer(modifier = Modifier.height(4.dp))
+                            Spacer(modifier = Modifier.height(6.dp))
                             val prog = if (globalDlState.total > 0) globalDlState.current.toFloat() / globalDlState.total else 0f
-                            LinearProgressIndicator(
+                            LuminaProgressBar(
                                 progress = { prog.coerceIn(0f, 1f) },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(3.dp)
-                                    .clip(luminaCapsuleShape()),
+                                    .height(3.dp),
                                 color = palette.accent,
-                                trackColor = palette.divider
+                                trackColor = palette.divider.copy(alpha = 0.56f)
                             )
                         }
                     } else if (globalDlState.completedBookId != null) {
@@ -826,19 +896,23 @@ fun BookshelfScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             if (globalDlState.canRetryFailed) {
-                                TextButton(onClick = {
-                                    services.globalDownloadManager.retryFailedChapters(onShowMessage)
-                                }) {
-                                    Text(
-                                        "重试失败(${globalDlState.failedChapterCount})",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = semantic.warning
-                                    )
-                                }
+                                Text(
+                                    text = "重试失败(${globalDlState.failedChapterCount})",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = semantic.warning,
+                                    modifier = Modifier
+                                        .luminaPressable { services.globalDownloadManager.retryFailedChapters(onShowMessage) }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
                             }
-                            TextButton(onClick = { services.globalDownloadManager.clearCompleted() }) {
-                                Text("知道了", style = MaterialTheme.typography.labelSmall, color = palette.accent)
-                            }
+                            Text(
+                                text = "知道了",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = palette.accent,
+                                modifier = Modifier
+                                    .luminaPressable { services.globalDownloadManager.clearCompleted() }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
                         }
                     }
                 }
@@ -858,13 +932,23 @@ fun BookshelfScreen(
                             color = palette.textPrimary
                         )
                         Spacer(modifier = Modifier.height(6.dp))
-                        LinearProgressIndicator(
+                        val pulseTransition = rememberInfiniteTransition(label = "import_progress_pulse")
+                        val pulseProgress by pulseTransition.animateFloat(
+                            initialValue = 0.18f,
+                            targetValue = 0.92f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(durationMillis = 1200, easing = LinearEasing),
+                                repeatMode = RepeatMode.Reverse
+                            ),
+                            label = "import_progress_val"
+                        )
+                        LuminaProgressBar(
+                            progress = { if (config.eInkFastMode) 0.5f else pulseProgress },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(3.dp)
-                                .clip(luminaCapsuleShape()),
+                                .height(3.dp),
                             color = palette.accent,
-                            trackColor = palette.divider
+                            trackColor = palette.divider.copy(alpha = 0.56f)
                         )
                     }
                 }
@@ -878,7 +962,8 @@ fun BookshelfScreen(
                 state.selectedGroup == null
 
             val displayedBooks = if (isOrganizing) organizeOrderList else state.filteredBooks
-            val bottomContentPadding = if (isOrganizing) 136.dp else 108.dp
+            val bottomBarClearance = LocalBottomBarClearance.current
+            val bottomContentPadding = if (isOrganizing) bottomBarClearance + 76.dp else bottomBarClearance
             val viewSwitchMs = LuminaMotion.durationMs(200, config)
 
             AnimatedContent(
@@ -916,7 +1001,11 @@ fun BookshelfScreen(
                             onGoToSource = onGoToSource,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(start = startPadding, end = endPadding)
+                                .padding(
+                                    start = startPadding,
+                                    end = endPadding,
+                                    bottom = bottomBarClearance * 0.45f
+                                )
                         )
                     }
 
@@ -1471,7 +1560,12 @@ fun BookshelfScreen(
             }
         }
 
-        // 整理态底部液态玻璃批量操作栏（4 按钮全部显式绑定 palette 色值与禁用透明度）
+        // 整理态底部液态玻璃批量操作栏（4 按钮全部显式绑定 palette 色值、禁用透明度与无灰框按压）
+        val organizeBarBottomPadding = if (layout.isCompact) {
+            (LocalBottomBarClearance.current - 22.dp).coerceAtLeast(86.dp)
+        } else {
+            20.dp
+        }
         AnimatedVisibility(
             visible = isOrganizing,
             enter = LuminaMotion.chromeBarEnter(fromTop = false, config = config),
@@ -1481,7 +1575,7 @@ fun BookshelfScreen(
                 .padding(
                     start = startPadding,
                     end = endPadding,
-                    bottom = if (layout.isCompact) 84.dp else 20.dp
+                    bottom = organizeBarBottomPadding
                 )
         ) {
             val selectedBooks = remember(organizeOrderList, selectedBookIds) {
@@ -1504,43 +1598,51 @@ fun BookshelfScreen(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(
-                        enabled = hasSel,
-                        onClick = { showBatchGroupDialog = true }
+                    Row(
+                        modifier = Modifier
+                            .luminaPressable(enabled = hasSel) { showBatchGroupDialog = true }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(Icons.AutoMirrored.Outlined.DriveFileMove, null, tint = normalTint, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("分组", color = normalTint, style = MaterialTheme.typography.labelMedium)
                     }
-                    TextButton(
-                        enabled = hasSel,
-                        onClick = {
-                            services.globalDownloadManager.enqueueBatchOfflineCache(
-                                books = selectedBooks,
-                                cacheScope = OfflineCacheScope.ALL,
-                                onMessage = onShowMessage
-                            )
-                            exitOrganizeMode()
-                        }
+                    Row(
+                        modifier = Modifier
+                            .luminaPressable(enabled = hasSel) {
+                                services.globalDownloadManager.enqueueBatchOfflineCache(
+                                    books = selectedBooks,
+                                    cacheScope = OfflineCacheScope.ALL,
+                                    onMessage = onShowMessage
+                                )
+                                exitOrganizeMode()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(Icons.Outlined.Download, null, tint = accentTint, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("离线", color = accentTint, style = MaterialTheme.typography.labelMedium)
                     }
-                    TextButton(
-                        enabled = hasSel,
-                        onClick = {
-                            val shouldPin = selectedBooks.any { !it.isPinned }
-                            viewModel.batchTogglePin(selectedBooks, shouldPin)
-                        }
+                    Row(
+                        modifier = Modifier
+                            .luminaPressable(enabled = hasSel) {
+                                val shouldPin = selectedBooks.any { !it.isPinned }
+                                viewModel.batchTogglePin(selectedBooks, shouldPin)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(Icons.Outlined.PushPin, null, tint = normalTint, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("置顶", color = normalTint, style = MaterialTheme.typography.labelMedium)
                     }
-                    TextButton(
-                        enabled = hasSel,
-                        onClick = { showBatchDeleteConfirm = true }
+                    Row(
+                        modifier = Modifier
+                            .luminaPressable(enabled = hasSel) { showBatchDeleteConfirm = true }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(Icons.Outlined.DeleteOutline, null, tint = dangerTint, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))

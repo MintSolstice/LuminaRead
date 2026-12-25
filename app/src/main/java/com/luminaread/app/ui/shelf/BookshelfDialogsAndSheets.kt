@@ -4,10 +4,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -37,13 +36,10 @@ import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Reorder
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.SaveAlt
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -72,10 +68,11 @@ import com.luminaread.app.core.source.WebArticlePurifier
 import com.luminaread.app.core.sync.SyncEngine
 import com.luminaread.app.data.db.BookEntity
 import com.luminaread.app.ui.components.BookCoverView
+import com.luminaread.app.ui.components.LuminaPrimaryButton
+import com.luminaread.app.ui.components.LuminaSecondaryButton
 import com.luminaread.app.ui.components.LuminaSubCard
 import com.luminaread.app.ui.components.LuminaSwitch
 import com.luminaread.app.ui.components.LuminaTextField
-import com.luminaread.app.ui.glass.AccentGlazeTokens
 import com.luminaread.app.ui.glass.GlassPill
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
@@ -88,7 +85,6 @@ import com.luminaread.app.ui.glass.luminaCapsuleShape
 import com.luminaread.app.ui.glass.luminaPressable
 import com.luminaread.app.ui.glass.luminaShape
 import com.luminaread.app.ui.theme.LocalReaderPalette
-import com.luminaread.app.ui.theme.ReaderThemes
 import com.luminaread.app.ui.theme.rememberSemanticColors
 import com.luminaread.app.viewmodel.AppServices
 import com.luminaread.app.viewmodel.BookshelfViewModel
@@ -160,10 +156,7 @@ internal fun BoxScope.BookshelfBookActionGlassSheet(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = if (palette.isDark) 0.56f else 0.36f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) { onDismiss() }
+                .pointerInput(Unit) { detectTapGestures { onDismiss() } }
         )
     }
 
@@ -193,10 +186,7 @@ internal fun BoxScope.BookshelfBookActionGlassSheet(
                     .graphicsLayer {
                         translationY = menuDragOffsetY.value.coerceAtLeast(0f)
                     }
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {}
+                    .pointerInput(Unit) { detectTapGestures {} }
             ) {
                 Column(
                     modifier = Modifier
@@ -461,10 +451,7 @@ private fun SheetQuickActionTile(
     val tint = if (highlighted) palette.accent else palette.textPrimary
     LuminaSubCard(
         onClick = onClick,
-        borderColor = if (highlighted) palette.accent.copy(alpha = 0.65f) else null,
-        containerColor = if (highlighted) {
-            palette.accent.copy(alpha = if (palette.isDark) 0.20f else 0.12f)
-        } else null,
+        selected = highlighted,
         contentPadding = PaddingValues(vertical = 11.dp, horizontal = 6.dp),
         modifier = modifier
     ) {
@@ -494,7 +481,6 @@ internal fun BookshelfWebArticleDialog(
 ) {
     val context = LocalContext.current
     val palette = LocalReaderPalette.current
-    val btnShape = remember { luminaShape(12.dp) }
     var webUrlText by remember {
         val cm = context.getSystemService(android.content.ClipboardManager::class.java)
         val clip = cm?.primaryClip?.takeIf { it.itemCount > 0 }
@@ -522,14 +508,13 @@ internal fun BookshelfWebArticleDialog(
             }
         },
         confirmButton = {
-            Button(
+            LuminaPrimaryButton(
                 enabled = webUrlText.isNotBlank(),
-                shape = btnShape,
                 onClick = { onConfirm(webUrlText) }
             ) { Text("净化开读") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            LuminaSecondaryButton(onClick = onDismiss) { Text("取消") }
         }
     )
 }
@@ -563,7 +548,6 @@ internal fun BookshelfDialogsHost(
 ) {
     val palette = LocalReaderPalette.current
     val semantic = rememberSemanticColors(palette)
-    val btnShape = remember { luminaShape(12.dp) }
 
     offlineCacheTargetBook?.let { book ->
         val isComic = book.originType == BookOriginType.ONLINE_COMIC.name
@@ -597,7 +581,7 @@ internal fun BookshelfDialogsHost(
                         val label = if (isComic && sc == OfflineCacheScope.NEXT_50) {
                             "后 10 话"
                         } else sc.label
-                        Button(
+                        LuminaPrimaryButton(
                             onClick = {
                                 onDismissOfflineCache()
                                 services.globalDownloadManager.startOfflineCacheForBook(
@@ -607,14 +591,13 @@ internal fun BookshelfDialogsHost(
                                     onMessage = onShowMessage
                                 )
                             },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = btnShape
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Text("离线缓存 · $label")
                         }
                     }
                     if (!isComic) {
-                        TextButton(
+                        LuminaSecondaryButton(
                             onClick = {
                                 onDismissOfflineCache()
                                 services.globalDownloadManager.startEpubDownloadForShelfBook(book, onShowMessage)
@@ -628,7 +611,7 @@ internal fun BookshelfDialogsHost(
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = onDismissOfflineCache) { Text("取消") }
+                LuminaSecondaryButton(onClick = onDismissOfflineCache) { Text("取消") }
             }
         )
     }
@@ -644,32 +627,29 @@ internal fun BookshelfDialogsHost(
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.textSecondary
                     )
-                    Button(
+                    LuminaPrimaryButton(
                         onClick = {
                             onDismissExport()
                             viewModel.exportBookToPublicDownloads(book, asTxt = false)
                         },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = btnShape
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("导出为标准 EPUB")
                     }
-                    Button(
+                    LuminaSecondaryButton(
                         onClick = {
                             onDismissExport()
                             viewModel.exportBookToPublicDownloads(book, asTxt = true)
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceVariant),
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = btnShape
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("导出为净化排版 TXT", color = palette.textPrimary)
+                        Text("导出为净化排版 TXT")
                     }
                 }
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = onDismissExport) { Text("取消") }
+                LuminaSecondaryButton(onClick = onDismissExport) { Text("取消") }
             }
         )
     }
@@ -701,8 +681,9 @@ internal fun BookshelfDialogsHost(
                                 ) {
                                     Text(
                                         text = g,
-                                        color = if (batchGroupText == g) AccentGlazeTokens.saturatedContentColor(palette.accent) else palette.textPrimary,
-                                        style = MaterialTheme.typography.labelMedium,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (batchGroupText == g) FontWeight.SemiBold else FontWeight.Medium
+                                        ),
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                     )
                                 }
@@ -712,8 +693,7 @@ internal fun BookshelfDialogsHost(
                 }
             },
             confirmButton = {
-                Button(
-                    shape = btnShape,
+                LuminaPrimaryButton(
                     onClick = {
                         viewModel.batchMoveGroup(selectedBookIds, batchGroupText)
                         onDismissBatchGroup()
@@ -722,7 +702,7 @@ internal fun BookshelfDialogsHost(
                 ) { Text("确定") }
             },
             dismissButton = {
-                TextButton(onClick = onDismissBatchGroup) { Text("取消") }
+                LuminaSecondaryButton(onClick = onDismissBatchGroup) { Text("取消") }
             }
         )
     }
@@ -734,18 +714,17 @@ internal fun BookshelfDialogsHost(
             title = { Text("批量删除 ${targets.size} 本书？") },
             text = { Text("将移除选中书籍及其书签与批注，此操作不可撤销。", color = palette.textSecondary) },
             confirmButton = {
-                Button(
-                    shape = btnShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = semantic.danger),
+                LuminaPrimaryButton(
+                    containerColor = semantic.danger,
                     onClick = {
                         viewModel.batchDeleteBooks(targets)
                         onDismissBatchDelete()
                         onExitOrganizeMode()
                     }
-                ) { Text("确认删除", color = ReaderThemes.contrastTextOn(semantic.danger)) }
+                ) { Text("确认删除") }
             },
             dismissButton = {
-                TextButton(onClick = onDismissBatchDelete) { Text("取消") }
+                LuminaSecondaryButton(onClick = onDismissBatchDelete) { Text("取消") }
             }
         )
     }
@@ -777,8 +756,9 @@ internal fun BookshelfDialogsHost(
                                 ) {
                                     Text(
                                         text = g,
-                                        color = if (text == g) AccentGlazeTokens.saturatedContentColor(palette.accent) else palette.textPrimary,
-                                        style = MaterialTheme.typography.labelMedium,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (text == g) FontWeight.SemiBold else FontWeight.Medium
+                                        ),
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                     )
                                 }
@@ -788,8 +768,7 @@ internal fun BookshelfDialogsHost(
                 }
             },
             confirmButton = {
-                Button(
-                    shape = btnShape,
+                LuminaPrimaryButton(
                     onClick = {
                         viewModel.updateBookGroup(book, text)
                         onDismissGroupEdit()
@@ -797,7 +776,7 @@ internal fun BookshelfDialogsHost(
                 ) { Text("确定") }
             },
             dismissButton = {
-                TextButton(onClick = onDismissGroupEdit) { Text("取消") }
+                LuminaSecondaryButton(onClick = onDismissGroupEdit) { Text("取消") }
             }
         )
     }
@@ -835,7 +814,7 @@ internal fun BookshelfDialogsHost(
                 }
             },
             confirmButton = {
-                TextButton(onClick = onDismissInfo) { Text("关闭") }
+                LuminaSecondaryButton(onClick = onDismissInfo) { Text("关闭") }
             }
         )
     }
@@ -846,17 +825,16 @@ internal fun BookshelfDialogsHost(
             title = { Text("确认删除？", color = palette.textPrimary) },
             text = { Text("将移除《${book.title}》与相关书签批注。", color = palette.textSecondary) },
             confirmButton = {
-                Button(
-                    shape = btnShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = semantic.danger),
+                LuminaPrimaryButton(
+                    containerColor = semantic.danger,
                     onClick = {
                         viewModel.deleteBook(book)
                         onDismissDeleteConfirm()
                     }
-                ) { Text("删除", color = ReaderThemes.contrastTextOn(semantic.danger)) }
+                ) { Text("删除") }
             },
             dismissButton = {
-                TextButton(onClick = onDismissDeleteConfirm) { Text("取消") }
+                LuminaSecondaryButton(onClick = onDismissDeleteConfirm) { Text("取消") }
             }
         )
     }
@@ -871,7 +849,7 @@ internal fun BookshelfDialogsHost(
                 }
             },
             confirmButton = {
-                TextButton(onClick = onDismissImportError) { Text("知道了") }
+                LuminaPrimaryButton(onClick = onDismissImportError) { Text("知道了") }
             }
         )
     }
@@ -889,7 +867,7 @@ private fun SheetActionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .luminaPressable(pressedScale = 0.985f, onClick = onClick)
             .padding(vertical = 12.dp, horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

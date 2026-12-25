@@ -4,7 +4,6 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,13 +22,11 @@ import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Sync
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -52,17 +49,18 @@ import com.luminaread.app.BuildConfig
 import com.luminaread.app.core.sync.SyncProviderType
 import com.luminaread.app.core.sync.WebDavPreset
 import com.luminaread.app.data.prefs.ReaderConfig
+import com.luminaread.app.ui.components.LuminaPrimaryButton
+import com.luminaread.app.ui.components.LuminaSecondaryButton
 import com.luminaread.app.ui.components.LuminaSwitch
 import com.luminaread.app.ui.components.LuminaTextField
 import com.luminaread.app.ui.glass.GlassSegmentedControl
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
-import com.luminaread.app.ui.glass.LocalLuminaConfig
 import com.luminaread.app.ui.glass.LuminaAnimatedExpand
 import com.luminaread.app.ui.glass.glassCornerRadius
+import com.luminaread.app.ui.glass.luminaPressable
 import com.luminaread.app.ui.glass.luminaShape
 import com.luminaread.app.ui.theme.LocalReaderPalette
-import com.luminaread.app.ui.theme.ReaderThemes
 import com.luminaread.app.ui.theme.rememberSemanticColors
 import com.luminaread.app.viewmodel.AppServices
 import kotlinx.coroutines.Dispatchers
@@ -269,44 +267,41 @@ private fun CloudProviderConfigCard(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Button(
+                        LuminaPrimaryButton(
                             onClick = {
-                                if (!canInteract()) return@Button
+                                if (!canInteract()) return@LuminaPrimaryButton
                                 val res = baiduAuth.startBrowserAuth(config.baiduCustomAppKey)
                                 res.onFailure { onShowMessage(it.message ?: "启动授权失败") }
                             },
                             enabled = !authState.isWaitingForBrowser,
-                            shape = controlShape,
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
                             modifier = Modifier.weight(1f)
                         ) {
                             if (authState.isWaitingForBrowser) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(16.dp),
                                     strokeWidth = 2.dp,
-                                    color = ReaderThemes.contrastTextOn(palette.accent)
+                                    color = LocalContentColor.current
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("等待浏览器授权…", color = ReaderThemes.contrastTextOn(palette.accent))
+                                Text("等待浏览器授权…", style = MaterialTheme.typography.labelLarge)
                             } else {
                                 Text(
                                     text = if (hasToken) "重新授权续签" else "一键登录百度网盘",
-                                    color = ReaderThemes.contrastTextOn(palette.accent)
+                                    style = MaterialTheme.typography.labelLarge
                                 )
                             }
                         }
                         if (hasToken) {
-                            OutlinedButton(
+                            LuminaSecondaryButton(
                                 onClick = {
-                                    if (!canInteract()) return@OutlinedButton
+                                    if (!canInteract()) return@LuminaSecondaryButton
                                     scope.launch {
                                         baiduAuth.logout()
                                         onShowMessage("已退出百度网盘授权")
                                     }
-                                },
-                                shape = controlShape
+                                }
                             ) {
-                                Text("退出", color = palette.textPrimary)
+                                Text("退出", style = MaterialTheme.typography.labelLarge)
                             }
                         }
                     }
@@ -327,7 +322,7 @@ private fun CloudProviderConfigCard(
                             color = palette.textSecondary,
                             modifier = Modifier
                                 .clip(subtleShape)
-                                .clickable { showCustomAppKey = true }
+                                .luminaPressable(pressedScale = 0.985f) { showCustomAppKey = true }
                                 .padding(vertical = 2.dp)
                         )
                     }
@@ -366,7 +361,7 @@ private fun CloudProviderConfigCard(
                             .fillMaxWidth()
                             .clip(subtleShape)
                             .background(palette.surfaceVariant.copy(alpha = 0.42f))
-                            .clickable { showGuide = !showGuide }
+                            .luminaPressable(pressedScale = 0.985f) { showGuide = !showGuide }
                             .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -444,9 +439,9 @@ private fun CloudProviderConfigCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedButton(
+                    LuminaSecondaryButton(
                         onClick = {
-                            if (!canInteract()) return@OutlinedButton
+                            if (!canInteract()) return@LuminaSecondaryButton
                             isTesting = true
                             testResultMsg = null
                             scope.launch {
@@ -465,18 +460,17 @@ private fun CloudProviderConfigCard(
                             }
                         },
                         enabled = !isTesting && !syncState.isSyncing,
-                        shape = controlShape,
                         modifier = Modifier.weight(1f)
                     ) {
                         if (isTesting) {
                             CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
                         } else {
-                            Text("测试连接", color = palette.textPrimary)
+                            Text("测试连接", style = MaterialTheme.typography.labelLarge)
                         }
                     }
-                    Button(
+                    LuminaPrimaryButton(
                         onClick = {
-                            if (!canInteract()) return@Button
+                            if (!canInteract()) return@LuminaPrimaryButton
                             scope.launch {
                                 val res = syncEngine.syncNow(activeBookId = null, silent = false)
                                 res.fold(
@@ -486,23 +480,21 @@ private fun CloudProviderConfigCard(
                             }
                         },
                         enabled = !syncState.isSyncing && !isTesting,
-                        shape = controlShape,
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
                         modifier = Modifier.weight(1f)
                     ) {
                         if (syncState.isSyncing) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(15.dp),
                                 strokeWidth = 2.dp,
-                                color = ReaderThemes.contrastTextOn(palette.accent)
+                                color = LocalContentColor.current
                             )
                         } else {
-                            Icon(Icons.Outlined.Sync, null, tint = ReaderThemes.contrastTextOn(palette.accent), modifier = Modifier.size(16.dp))
+                            Icon(Icons.Outlined.Sync, null, modifier = Modifier.size(16.dp))
                         }
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = if (syncState.isSyncing) "同步中…" else "立即同步",
-                            color = ReaderThemes.contrastTextOn(palette.accent)
+                            style = MaterialTheme.typography.labelLarge
                         )
                     }
                 }
@@ -591,10 +583,6 @@ private fun LocalBackupCard(
 ) {
     val context = LocalContext.current
     val palette = LocalReaderPalette.current
-    val config = LocalLuminaConfig.current
-    val buttonShape = remember(config.cornerRadiusStyle) {
-        luminaShape(glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle).coerceAtMost(12.dp))
-    }
     val scope = rememberCoroutineScope()
     val syncEngine = remember(context) { AppServices.get(context).syncEngine }
     var isBusy by remember { mutableStateOf(false) }
@@ -662,33 +650,30 @@ private fun LocalBackupCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                OutlinedButton(
+                LuminaSecondaryButton(
                     onClick = {
-                        if (!canInteract()) return@OutlinedButton
+                        if (!canInteract()) return@LuminaSecondaryButton
                         val stamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
                         exportLauncher.launch("LuminaRead-backup-$stamp.zip")
                     },
                     enabled = !isBusy,
-                    shape = buttonShape,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Outlined.CloudUpload, null, tint = palette.textPrimary, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Outlined.CloudUpload, null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("导出 .zip", color = palette.textPrimary)
+                    Text("导出 .zip", style = MaterialTheme.typography.labelLarge)
                 }
-                Button(
+                LuminaPrimaryButton(
                     onClick = {
-                        if (!canInteract()) return@Button
+                        if (!canInteract()) return@LuminaPrimaryButton
                         importLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
                     },
                     enabled = !isBusy,
-                    shape = buttonShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Outlined.CloudDownload, null, tint = ReaderThemes.contrastTextOn(palette.accent), modifier = Modifier.size(16.dp))
+                    Icon(Icons.Outlined.CloudDownload, null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("导入恢复", color = ReaderThemes.contrastTextOn(palette.accent))
+                    Text("导入恢复", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }

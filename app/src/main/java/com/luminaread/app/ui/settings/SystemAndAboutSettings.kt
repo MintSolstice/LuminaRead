@@ -9,7 +9,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,12 +27,10 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -59,6 +56,8 @@ import com.luminaread.app.core.update.AppReleaseInfo
 import com.luminaread.app.core.update.UpdateCheckResult
 import com.luminaread.app.data.prefs.ReaderConfig
 import com.luminaread.app.data.prefs.TtsEngineType
+import com.luminaread.app.ui.components.LuminaPrimaryButton
+import com.luminaread.app.ui.components.LuminaSecondaryButton
 import com.luminaread.app.ui.components.LuminaTextField
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
@@ -66,6 +65,7 @@ import com.luminaread.app.ui.glass.LocalLuminaConfig
 import com.luminaread.app.ui.glass.LuminaMotion
 import com.luminaread.app.ui.glass.glassCornerRadius
 import com.luminaread.app.ui.glass.luminaCapsuleShape
+import com.luminaread.app.ui.glass.luminaPressable
 import com.luminaread.app.ui.glass.luminaShape
 import com.luminaread.app.ui.reader.TtsCustomHttpConfigSection
 import com.luminaread.app.ui.reader.TtsEdgeConfigSection
@@ -74,7 +74,6 @@ import com.luminaread.app.ui.reader.TtsPlaybackParamsSection
 import com.luminaread.app.ui.reader.TtsSystemConfigSection
 import com.luminaread.app.ui.reader.encodeCustomTtsProfiles
 import com.luminaread.app.ui.theme.LocalReaderPalette
-import com.luminaread.app.ui.theme.ReaderThemes
 import com.luminaread.app.ui.theme.rememberSemanticColors
 import com.luminaread.app.viewmodel.AppServices
 import kotlinx.coroutines.launch
@@ -236,13 +235,9 @@ internal fun SystemDictAndLogsSectionContent(
         val palette = LocalReaderPalette.current
         val config = LocalLuminaConfig.current
         val semanticColors = rememberSemanticColors(palette)
-        val controlShape = remember(config.cornerRadiusStyle) {
-            luminaShape(glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle).coerceAtMost(12.dp))
-        }
         val subtleShape = remember(config.cornerRadiusStyle) {
             luminaShape((glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle) - 4.dp).coerceIn(6.dp, 12.dp))
         }
-        val onAccent = ReaderThemes.contrastTextOn(palette.accent)
         CollapsibleSettingsCard(
             title = "离线双词典",
             summary = if (dictReady) "已就绪 · 点击展开测试查词" else "按需解压 · 点击展开测试",
@@ -272,21 +267,20 @@ internal fun SystemDictAndLogsSectionContent(
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
-                Button(
+                LuminaPrimaryButton(
                     onClick = { if (canInteract()) onRunDictTest() },
                     enabled = !isTestingDict && testQuery.isNotBlank(),
-                    shape = controlShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 9.dp),
                     modifier = Modifier.height(42.dp)
                 ) {
                     if (isTestingDict) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(16.dp),
                             strokeWidth = 2.dp,
-                            color = onAccent
+                            color = LocalContentColor.current
                         )
                     } else {
-                        Text("查词", color = onAccent)
+                        Text("查词", style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
@@ -348,9 +342,6 @@ internal fun SystemStorageAndAboutSectionContent(
     run {
         val palette = LocalReaderPalette.current
         val semanticColors = rememberSemanticColors(palette)
-        val buttonShape = remember(config.cornerRadiusStyle) {
-            luminaShape((glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle) - 2.dp).coerceIn(6.dp, 12.dp))
-        }
         val summary = if (legacyVoiceBytes > 0L) {
             "书库 ${formatBytes(booksBytes)} · 缓存 ${formatBytes(cacheBytes)} · 旧语音残留 ${formatBytes(legacyVoiceBytes)}"
         } else {
@@ -411,22 +402,19 @@ internal fun SystemStorageAndAboutSectionContent(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
+                    LuminaSecondaryButton(
                         onClick = { if (canInteract()) onVacuumDatabase() },
-                        shape = buttonShape,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                     ) {
-                        Text("整理库", color = palette.textPrimary, style = MaterialTheme.typography.labelMedium)
+                        Text("整理库", style = MaterialTheme.typography.labelMedium)
                     }
-                    Button(
+                    LuminaSecondaryButton(
                         onClick = { if (canInteract()) onClearCache() },
-                        shape = buttonShape,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceVariant)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                     ) {
-                        Icon(Icons.Outlined.CleaningServices, null, tint = palette.textPrimary, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Outlined.CleaningServices, null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("清理", color = palette.textPrimary)
+                        Text("清理", style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
@@ -436,9 +424,6 @@ internal fun SystemStorageAndAboutSectionContent(
     run {
         val context = LocalContext.current
         val palette = LocalReaderPalette.current
-        val buttonShape = remember(config.cornerRadiusStyle) {
-            luminaShape((glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle) - 2.dp).coerceIn(6.dp, 12.dp))
-        }
         val scope = rememberCoroutineScope()
         val updateManager = remember(context) { AppServices.get(context).appUpdateManager }
         var isChecking by remember { mutableStateOf(false) }
@@ -484,9 +469,9 @@ internal fun SystemStorageAndAboutSectionContent(
                             color = palette.textSecondary
                         )
                     }
-                    Button(
+                    LuminaPrimaryButton(
                         onClick = {
-                            if (!canInteract() || isChecking) return@Button
+                            if (!canInteract() || isChecking) return@LuminaPrimaryButton
                             isChecking = true
                             statusNote = null
                             scope.launch {
@@ -515,17 +500,16 @@ internal fun SystemStorageAndAboutSectionContent(
                             }
                         },
                         enabled = !isChecking && downloadPct == null,
-                        shape = buttonShape,
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                     ) {
                         if (isChecking) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(14.dp),
                                 strokeWidth = 2.dp,
-                                color = ReaderThemes.contrastTextOn(palette.accent)
+                                color = LocalContentColor.current
                             )
                         } else {
-                            Text("检查更新", color = ReaderThemes.contrastTextOn(palette.accent))
+                            Text("检查更新", style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
@@ -625,7 +609,7 @@ private fun ImportLogRow(entry: ImportLogEntry, timeFmt: SimpleDateFormat, canIn
             .clip(rowShape)
             .background(color.copy(alpha = 0.08f))
             .border(0.5.dp, color.copy(alpha = 0.25f), rowShape)
-            .clickable { if (canInteract() && entry.detail.isNotBlank()) expanded = !expanded }
+            .luminaPressable(pressedScale = 0.985f) { if (canInteract() && entry.detail.isNotBlank()) expanded = !expanded }
             .padding(10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {

@@ -6,10 +6,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -17,16 +19,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.DownloadDone
 import androidx.compose.material.icons.outlined.DragHandle
 import androidx.compose.material.icons.outlined.FilterAltOff
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -45,6 +47,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -53,11 +56,12 @@ import com.luminaread.app.data.db.BookEntity
 import com.luminaread.app.data.prefs.GlassMode
 import com.luminaread.app.data.prefs.ShelfBadgeLevel
 import com.luminaread.app.ui.components.BookCoverView
-import com.luminaread.app.ui.glass.GlassPill
+import com.luminaread.app.ui.components.LuminaPrimaryButton
+import com.luminaread.app.ui.components.LuminaProgressBar
+import com.luminaread.app.ui.components.LuminaSecondaryButton
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
 import com.luminaread.app.ui.glass.LocalLuminaConfig
-import com.luminaread.app.ui.glass.luminaCapsuleShape
 import com.luminaread.app.ui.glass.luminaCombinedPressable
 import com.luminaread.app.ui.glass.luminaPressable
 import com.luminaread.app.ui.glass.luminaShape
@@ -81,7 +85,6 @@ internal fun CompactContinueBar(
     val palette = LocalReaderPalette.current
     val config = LocalLuminaConfig.current
     val pct = (book.overallProgress * 100f).coerceIn(0f, 100f)
-    val onAccent = ReaderThemes.contrastTextOn(palette.accent)
     val showCoverGlow = config.shelfStudyHeroEnabled && !config.eInkFastMode
     val isDark = palette.isDark
 
@@ -159,8 +162,8 @@ internal fun CompactContinueBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(88.dp)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .heightIn(min = 90.dp)
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 BookCoverView(
@@ -169,17 +172,19 @@ internal fun CompactContinueBar(
                     coverPathOrUrl = book.coverPath,
                     referer = book.sourceUrl?.trimEnd('/')?.plus("/"),
                     chapterCount = book.chapterCount,
-                    modifier = Modifier.width(47.dp),
+                    modifier = Modifier.width(50.dp),
                     cornerRadius = 6.dp,
                     elevation = 3.dp
                 )
-                Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(13.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = book.title,
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontFamily = FontFamily.Serif,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.5.sp,
+                            lineBreak = LineBreak.Heading
                         ),
                         color = palette.textPrimary,
                         maxLines = 1,
@@ -193,29 +198,23 @@ internal fun CompactContinueBar(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    LinearProgressIndicator(
+                    Spacer(modifier = Modifier.height(7.dp))
+                    LuminaProgressBar(
                         progress = { book.overallProgress.coerceIn(0f, 1f) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(3.dp)
-                            .clip(luminaCapsuleShape()),
+                            .height(3.dp),
                         color = palette.accent,
-                        trackColor = palette.divider.copy(alpha = 0.65f)
+                        trackColor = palette.divider.copy(alpha = 0.58f)
                     )
                 }
                 Spacer(modifier = Modifier.width(12.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(luminaCapsuleShape())
-                        .background(palette.accent)
-                        .padding(horizontal = 13.dp, vertical = 7.dp)
+                LuminaPrimaryButton(
+                    onClick = onContinue,
+                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 7.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.PlayArrow, null, tint = onAccent, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(2.dp))
-                        Text("继续", color = onAccent, style = MaterialTheme.typography.labelLarge)
-                    }
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Text("继续", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -307,6 +306,30 @@ internal fun ShelfBookCoverSlot(
             }
         }
 
+        // COMPACT 精简档离线微标：落封面右下角 18dp 半透磨砂圆点微图标，彻底不糊左上角封面书名
+        if (badges.showOfflineDot && !isOrganizing) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(
+                        end = 5.dp,
+                        bottom = if (book.overallProgress > 0.005f) 6.dp else 5.dp
+                    )
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF1A1E26).copy(alpha = if (palette.isDark) 0.66f else 0.52f))
+                    .border(0.5.dp, Color.White.copy(alpha = 0.36f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (badges.isFullOffline) Icons.Outlined.DownloadDone else Icons.Outlined.Download,
+                    contentDescription = if (badges.isFullOffline) "全本已离线" else "已离线缓存",
+                    tint = Color.White.copy(alpha = 0.94f),
+                    modifier = Modifier.size(10.5.dp)
+                )
+            }
+        }
+
         if (isOrganizing) {
             Box(
                 modifier = Modifier
@@ -390,7 +413,8 @@ internal fun ShelfGridItem(
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontWeight = FontWeight.Medium,
                         fontSize = 12.5.sp,
-                        lineHeight = 16.sp
+                        lineHeight = 16.sp,
+                        lineBreak = LineBreak.Heading
                     ),
                     color = palette.textPrimary,
                     maxLines = 2,
@@ -567,14 +591,13 @@ internal fun ShelfListItem(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    LinearProgressIndicator(
+                    LuminaProgressBar(
                         progress = { book.overallProgress.coerceIn(0f, 1f) },
                         modifier = Modifier
                             .weight(1f)
-                            .height(2.5.dp)
-                            .clip(luminaCapsuleShape()),
+                            .height(2.5.dp),
                         color = palette.accent,
-                        trackColor = palette.divider.copy(alpha = 0.58f)
+                        trackColor = palette.divider.copy(alpha = 0.56f)
                     )
                     Text(
                         text = "${(book.overallProgress * 100f).roundToInt()}%",
@@ -607,7 +630,6 @@ internal fun EmptyShelfView(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalReaderPalette.current
-    val onAccent = ReaderThemes.contrastTextOn(palette.accent)
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.Center,
@@ -735,37 +757,30 @@ internal fun EmptyShelfView(
         )
         Spacer(modifier = Modifier.height(18.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            GlassSurface(
-                tier = GlassTier.PILL,
-                tintOverride = palette.accent,
-                borderColorOverride = Color.White.copy(alpha = 0.24f),
-                elevation = 4.dp,
-                modifier = Modifier.luminaPressable(onClick = onImportFile)
+            LuminaPrimaryButton(
+                onClick = onImportFile,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Outlined.Add, null, tint = onAccent, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text("导入书籍", color = onAccent, style = MaterialTheme.typography.labelLarge)
-                }
+                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Text("导入书籍", style = MaterialTheme.typography.labelLarge)
             }
-            GlassPill(modifier = Modifier.luminaPressable(onClick = onImportFolder)) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Outlined.FolderOpen, null, tint = palette.textPrimary, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("扫描目录", color = palette.textPrimary, style = MaterialTheme.typography.labelLarge)
-                }
+            LuminaSecondaryButton(
+                onClick = onImportFolder,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                Text("扫描目录", style = MaterialTheme.typography.labelLarge)
             }
         }
-        Spacer(modifier = Modifier.height(8.dp))
-        TextButton(onClick = onGoToSource) {
-            Text("前往在线书源 →", color = palette.accent)
-        }
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = "前往在线书源 →",
+            style = MaterialTheme.typography.labelLarge,
+            color = palette.accent,
+            modifier = Modifier
+                .luminaPressable(onClick = onGoToSource)
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+        )
     }
 }
 
@@ -799,12 +814,14 @@ internal fun EmptyFilterShelfView(
             color = palette.textSecondary
         )
         Spacer(modifier = Modifier.height(14.dp))
-        GlassPill(modifier = Modifier.luminaPressable(onClick = onClearFilters)) {
+        LuminaSecondaryButton(
+            onClick = onClearFilters,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+        ) {
             Text(
                 text = "清除筛选",
                 style = MaterialTheme.typography.labelLarge,
-                color = palette.accent,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                color = palette.accent
             )
         }
     }

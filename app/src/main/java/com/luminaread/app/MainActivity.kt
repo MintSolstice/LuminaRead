@@ -30,28 +30,31 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.TextButton
 import com.luminaread.app.core.model.BookOriginType
 import com.luminaread.app.core.sync.SyncProviderType
 import com.luminaread.app.core.update.AppReleaseInfo
 import com.luminaread.app.core.update.UpdateCheckResult
 import com.luminaread.app.ui.comic.ComicReaderScreen
+import com.luminaread.app.ui.components.LuminaPrimaryButton
+import com.luminaread.app.ui.components.LuminaProgressBar
 import com.luminaread.app.ui.glass.LuminaAlertDialog
 import com.luminaread.app.viewmodel.AppServices
 import kotlinx.coroutines.Dispatchers
@@ -122,6 +125,7 @@ import com.luminaread.app.ui.glass.AccentGlazeTokens
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
 import com.luminaread.app.ui.glass.glassCornerRadius
+import com.luminaread.app.ui.glass.LocalBottomBarClearance
 import com.luminaread.app.ui.glass.LocalLuminaBackdrop
 import com.luminaread.app.ui.glass.LocalLuminaConfig
 import com.luminaread.app.ui.glass.LocalLuminaHazeState
@@ -587,15 +591,12 @@ class MainActivity : ComponentActivity() {
                                                     val tabShift = remember(tab) {
                                                         Animatable(if (isInitialShelf || motionDisabled) 0f else tabDirection * tabShiftDistancePx)
                                                     }
-                                                    var isAnimatingOut by remember(tab) { mutableStateOf(false) }
 
                                                     LaunchedEffect(isSelected, motionDisabled) {
                                                         if (motionDisabled) {
-                                                            isAnimatingOut = false
                                                             tabAlpha.snapTo(if (isSelected) 1f else 0f)
                                                             tabShift.snapTo(0f)
                                                         } else if (isSelected) {
-                                                            isAnimatingOut = false
                                                             if (tabAlpha.value < 0.99f) {
                                                                 tabShift.snapTo(tabDirection * tabShiftDistancePx)
                                                             }
@@ -614,7 +615,6 @@ class MainActivity : ComponentActivity() {
                                                                 }
                                                             }
                                                         } else {
-                                                            isAnimatingOut = true
                                                             coroutineScope {
                                                                 launch {
                                                                     tabAlpha.animateTo(
@@ -629,17 +629,16 @@ class MainActivity : ComponentActivity() {
                                                                     )
                                                                 }
                                                             }
-                                                            isAnimatingOut = false
                                                         }
                                                     }
 
-                                                    val shouldPlace = isSelected || isAnimatingOut
                                                     Box(
                                                         modifier = Modifier
                                                             .fillMaxSize()
                                                             .zIndex(if (isSelected) 1f else 0f)
                                                             .layout { measurable, constraints ->
-                                                                if (!shouldPlace) {
+                                                                // 基于 tabAlpha.value > 0.005f 同步决策摆放，彻底消除首帧卸载→次帧重载的双次 Relayout
+                                                                if (!isSelected && tabAlpha.value <= 0.005f) {
                                                                     layout(0, 0) {}
                                                                 } else {
                                                                     val placeable = measurable.measure(constraints)
@@ -725,19 +724,13 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
 
-                            val toastSafeTop = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
-                            val toastSafeBottom = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()
-                            LuminaToastOverlay(
+                            MainToastOverlayHost(
                                 toastState = toastState,
-                                modifier = if (openingBookId != null) {
-                                    Modifier
-                                        .align(Alignment.TopCenter)
-                                        .padding(top = toastSafeTop + 58.dp)
-                                } else {
-                                    Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .padding(bottom = toastSafeBottom + if (layout.isCompact) 92.dp else 36.dp)
-                                }
+                                isInReader = openingBookId != null,
+                                isCompact = layout.isCompact,
+                                modifier = Modifier.align(
+                                    if (openingBookId != null) Alignment.TopCenter else Alignment.BottomCenter
+                                )
                             )
 
                             val releaseToPrompt = availableRelease
@@ -766,16 +759,18 @@ class MainActivity : ComponentActivity() {
                                                 )
                                             }
                                             updateDownloadPct?.let { pct ->
-                                                LinearProgressIndicator(
+                                                LuminaProgressBar(
                                                     progress = { pct / 100f },
-                                                    modifier = Modifier.fillMaxWidth()
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(4.dp)
                                                 )
                                                 Text("正在下载安装包… $pct%", style = MaterialTheme.typography.labelSmall, color = palette.accent)
                                             }
                                         }
                                     },
                                     confirmButton = {
-                                        Button(
+                                        LuminaPrimaryButton(
                                             enabled = updateDownloadPct == null && releaseToPrompt.apkDownloadUrl.isNotBlank(),
                                             onClick = {
                                                 val readyApk = services.appUpdateManager.findCachedApk(releaseToPrompt)
@@ -788,7 +783,7 @@ class MainActivity : ComponentActivity() {
                                                     } else {
                                                         startActivity(services.appUpdateManager.buildInstallApkIntent(readyApk))
                                                     }
-                                                    return@Button
+                                                    return@LuminaPrimaryButton
                                                 }
                                                 scope.launch {
                                                     updateDownloadPct = 0
@@ -815,16 +810,14 @@ class MainActivity : ComponentActivity() {
                                                         onFailure = { showMessage("下载失败：${it.message}") }
                                                     )
                                                 }
-                                            },
-                                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
+                                            }
                                         ) {
                                             Text(
                                                 when {
                                                     updateDownloadPct != null -> "下载中"
                                                     cachedApk != null -> "已下载 · 立即安装"
                                                     else -> "立即更新"
-                                                },
-                                                color = ReaderThemes.contrastTextOn(palette.accent)
+                                                }
                                             )
                                         }
                                     },
@@ -947,6 +940,8 @@ class MainActivity : ComponentActivity() {
                 window.isNavigationBarContrastEnforced = false
             }
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            // navigationBars 仅首帧初始化一次，避免后续菜单开合反复打断 InsetsAnimationCtrlImpl
+            controller.show(WindowInsetsCompat.Type.navigationBars())
             appliedSystemBarsInitialized = true
         }
 
@@ -972,15 +967,12 @@ class MainActivity : ComponentActivity() {
             appliedEffectiveDarkSurface = effectiveDarkSurface
         }
 
-        // 状态栏显隐严格去重：未翻转时不重复发起 InsetsController 动画，减少 HyperOS 3.0 QueueBuffer 掉帧
+        // 仅对 statusBars() 做显隐切换并严格去重，彻底消除导航栏扰动与 InsetsAnimationCtrlImpl 异常日志
         if (appliedShouldHideStatusBar != shouldHide || (forceSyncVisibility && shouldHide)) {
             if (shouldHide) {
                 controller.hide(WindowInsetsCompat.Type.statusBars())
-                if (appliedShouldHideStatusBar == null) {
-                    controller.show(WindowInsetsCompat.Type.navigationBars())
-                }
             } else {
-                controller.show(WindowInsetsCompat.Type.systemBars())
+                controller.show(WindowInsetsCompat.Type.statusBars())
             }
             appliedShouldHideStatusBar = shouldHide
         }
@@ -1031,6 +1023,32 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MainToastOverlayHost(
+    toastState: LuminaToastState,
+    isInReader: Boolean,
+    isCompact: Boolean,
+    modifier: Modifier = Modifier
+) {
+    // 使用稳定的 IgnoringVisibility + displayCutout，彻底隔离状态栏动画不触发根作用域重组雪崩
+    val stableInsets = WindowInsets.statusBarsIgnoringVisibility
+        .union(WindowInsets.navigationBarsIgnoringVisibility)
+        .union(WindowInsets.displayCutout)
+        .asPaddingValues()
+    val paddingMod = if (isInReader) {
+        modifier.padding(top = stableInsets.calculateTopPadding() + 58.dp)
+    } else {
+        modifier.padding(bottom = stableInsets.calculateBottomPadding() + if (isCompact) 92.dp else 36.dp)
+    }
+    LuminaToastOverlay(
+        toastState = toastState,
+        slideFromBottom = !isInReader,
+        modifier = paddingMod
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MainAdaptiveGlassShell(
     isCompact: Boolean,
@@ -1049,16 +1067,19 @@ private fun MainAdaptiveGlassShell(
         !useAgslBackdrop &&
         config.glassMode == com.luminaread.app.data.prefs.GlassMode.LIQUID_BLUR
     val hazeState = rememberHazeState()
-    val bgBackdrop = rememberLayerBackdrop()
+    // 仅给悬浮导航栏保留单张 mainBackdrop，彻底移除冗余全屏 bgBackdrop（立省 13.23MB 显存与页内全部离屏 Pass）
     val mainBackdrop = rememberLayerBackdrop()
-    val safePadding = WindowInsets.safeDrawing.asPaddingValues()
+    val safePadding = WindowInsets.statusBarsIgnoringVisibility
+        .union(WindowInsets.navigationBarsIgnoringVisibility)
+        .union(WindowInsets.displayCutout)
+        .asPaddingValues()
 
     Scaffold(
         containerColor = Color.Transparent
     ) { _ ->
-        // 单轨互斥离屏捕获：API 33+ 仅挂载 AGSL Backdrop（绝不双开 Haze 浪费全屏显存）；纯纸面/墨水屏 0 离屏层
+        // 单轨互斥离屏捕获：API 33+ 仅挂载单张 mainBackdrop；纯纸面/墨水屏 0 离屏层
         Box(modifier = Modifier.fillMaxSize()) {
-            // (a) 内容采样容器（bgBackdrop 纯背景叶节点 + 页面内容节点，内容绝不可访问 mainBackdrop / hazeState）
+            // (a) 内容采样容器（页面内容不走 AGSL 离屏采样，绝不访问 mainBackdrop / hazeState）
             val contentCaptureMod = when {
                 useAgslBackdrop -> Modifier.layerBackdrop(mainBackdrop)
                 useHazeFallback -> Modifier.hazeSource(state = hazeState)
@@ -1071,14 +1092,19 @@ private fun MainAdaptiveGlassShell(
             ) {
                 LuminaBackdrop(
                     config = config,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .then(if (useAgslBackdrop) Modifier.layerBackdrop(bgBackdrop) else Modifier)
+                    modifier = Modifier.fillMaxSize()
                 )
 
+                val bottomBarClearance = if (isCompact) {
+                    116.dp + safePadding.calculateBottomPadding()
+                } else {
+                    24.dp
+                }
+
                 CompositionLocalProvider(
-                    LocalLuminaBackdrop provides if (useAgslBackdrop) bgBackdrop else null,
-                    LocalLuminaHazeState provides null
+                    LocalLuminaBackdrop provides null,
+                    LocalLuminaHazeState provides null,
+                    LocalBottomBarClearance provides bottomBarClearance
                 ) {
                     Box(
                         modifier = Modifier
@@ -1170,8 +1196,7 @@ private fun MainAdaptiveGlassShell(
                                     )
                                     .clip(bottomSliderShape)
                                     .background(navGlaze.fillBrush, bottomSliderShape)
-                                    .background(navGlaze.specularBrush, bottomSliderShape)
-                                    .border(0.8.dp, navGlaze.borderBrush, bottomSliderShape)
+                                    .border(0.5.dp, navGlaze.borderBrush, bottomSliderShape)
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1307,8 +1332,7 @@ private fun MainAdaptiveGlassShell(
                                         )
                                         .clip(railSliderShape)
                                         .background(railGlaze.fillBrush, railSliderShape)
-                                        .background(railGlaze.specularBrush, railSliderShape)
-                                        .border(0.8.dp, railGlaze.borderBrush, railSliderShape)
+                                        .border(0.5.dp, railGlaze.borderBrush, railSliderShape)
                                 )
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,

@@ -1,7 +1,6 @@
 package com.luminaread.app.ui.components
 
 import android.graphics.BitmapFactory
-import android.os.Build
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,8 +25,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
@@ -40,8 +37,10 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -130,27 +129,6 @@ fun computeBookPageThicknessDp(chapterCount: Int): Float {
     return (2.5f + normalized * 2.0f).coerceIn(2.5f, 4.5f)
 }
 
-/**
- * 精装实体书脊压痕与受光微折光（静态文件级缓存，120Hz 滚动零分配）：
- * 左侧外缘轻暗 -> 书脊压痕凹沟 -> 紧邻银白折光高光线 -> 柔和消隐 -> 右缘轻收边。
- */
-private val COVER_SPINE_SHEEN_BRUSH = Brush.horizontalGradient(
-    0.00f to Color.Black.copy(alpha = 0.22f),
-    0.032f to Color.Black.copy(alpha = 0.08f),
-    0.048f to Color.Black.copy(alpha = 0.20f),
-    0.068f to Color.White.copy(alpha = 0.24f),
-    0.115f to Color.Transparent,
-    0.955f to Color.Transparent,
-    1.00f to Color.Black.copy(alpha = 0.07f)
-)
-
-private val COVER_TOP_SPECULAR_BRUSH = Brush.verticalGradient(
-    0.00f to Color.White.copy(alpha = 0.14f),
-    0.12f to Color.Transparent,
-    0.88f to Color.Transparent,
-    1.00f to Color.Black.copy(alpha = 0.08f)
-)
-
 private val lowResCoverCache = ConcurrentHashMap<String, Boolean>()
 private val localCoverStateCache = ConcurrentHashMap<String, CoverModelState>()
 
@@ -160,11 +138,13 @@ private data class CoverModelState(
 )
 
 /**
- * LuminaRead 实体非对称精装书封组件：
- * - 非对称真书超椭圆圆角（左脊 2.5dp / 右口 8~9dp）；
- * - 按 `chapterCount` 映射右侧纸页切口厚度（2.5~4.5dp）与底部柔和接触影；
- * - 书脊折光严格归入 `showHardcover` 门控（`eInkFastMode` 零灰条干扰）；
- * - 智慧低清图在 Android 12+ 走模糊氛围底，Android < 12 走莫兰迪柔和渐变底告别重影画中画；
+ * LuminaRead Apple Books 级精装书封组件：
+ * - 零外突白纸条贴片，封面完整铺满 0.70 黄金书封比例；
+ * - Apple Books 质感三件套：
+ *   1) 柔和双层环境投影 + 贴底接触影，把书轻轻托离纸面；
+ *   2) 封面内部 0.5dp 极淡通透内描边（亮 Black 7% / 暗 White 10%），专治白底书封融进背景；
+ *   3) `showHardcover` 开启时，仅在封面最左侧内部压一条克制 1px 书脊折痕暗线 + 紧邻 1px 受光丝线；
+ * - 即使用户开启 `smartCoverFraming`，也绝不缩成大相框，仅施以极克制 3% 中性画册微边铺满；
  * - 无封面时生成 4 版式高级出版缺省封面（浅色宣纸/米白布纹与暗夜典藏双色板，小图自动藏装饰）。
  */
 @Composable
@@ -173,7 +153,7 @@ fun BookCoverView(
     author: String,
     coverPathOrUrl: String?,
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 9.dp,
+    cornerRadius: Dp = 8.dp,
     elevation: Dp = 3.dp,
     badge: String? = null,
     progress: Float = 0f,
@@ -183,11 +163,13 @@ fun BookCoverView(
     hardcoverDepth: Boolean = true,
     chapterCount: Int = 0
 ) {
+    @Suppress("UNUSED_VARIABLE")
+    val ignoredChapterCount = chapterCount
     val context = LocalContext.current
     val config = LocalLuminaConfig.current
     val palette = LocalReaderPalette.current
     val spineCorner = remember(cornerRadius) {
-        if (cornerRadius <= 6.dp) (cornerRadius * 0.35f).coerceIn(1.5.dp, 2.5.dp) else 2.5.dp
+        if (cornerRadius <= 6.dp) (cornerRadius * 0.42f).coerceIn(1.5.dp, 2.5.dp) else 3.dp
     }
     val shape = remember(spineCorner, cornerRadius) {
         luminaShape(
@@ -273,7 +255,6 @@ fun BookCoverView(
     val effectiveElevation = if (config.eInkFastMode) 0.dp else elevation
     val showHardcover = hardcoverDepth && !config.eInkFastMode
     val isDark = palette.isDark
-    val pageThicknessDp = if (showHardcover) computeBookPageThicknessDp(chapterCount).dp else 0.dp
     val progressHighlightColor = remember(palette.accent, palette.isDark) {
         lerp(palette.accent, Color.White, if (palette.isDark) 0.24f else 0.34f)
     }
@@ -282,68 +263,27 @@ fun BookCoverView(
         modifier = modifier
             .aspectRatio(0.70f)
             .let { mod ->
-                if (showHardcover) {
+                // 第 1 层影：柔和底部接触影，把书轻轻托离纸面（零外突白纸条）
+                if (effectiveElevation > 0.dp) {
                     mod.drawWithCache {
-                        val edgeW = pageThicknessDp.toPx()
-                        val insetY = 1.6.dp.toPx()
-                        val cr = (cornerRadius.toPx() * 0.55f).coerceAtLeast(2f)
-                        val pageLeft = (size.width - edgeW - 2.dp.toPx()).coerceAtLeast(0f)
-                        val pageW = edgeW + 2.dp.toPx()
-                        val pageH = (size.height - insetY * 2f).coerceAtLeast(1f)
-                        val pageBrush = Brush.horizontalGradient(
-                            colors = if (isDark) {
-                                listOf(Color(0xFF2B313A), Color(0xFF46505D), Color(0xFF343B45))
-                            } else {
-                                listOf(Color(0xFFE7E1D6), Color(0xFFFAF7F1), Color(0xFFE9E3D8))
-                            },
-                            startX = pageLeft,
-                            endX = size.width
-                        )
-                        val lineColor = if (isDark) Color.White.copy(alpha = 0.11f) else Color(0xFF2B2620).copy(alpha = 0.12f)
-                        val rimColor = if (isDark) Color.White.copy(alpha = 0.15f) else Color(0xFF2B2620).copy(alpha = 0.16f)
-                        // 底部柔和接触影（紧贴书底缘，营造落在纸面/层板上的物理重量）
-                        val contactH = 5.dp.toPx()
+                        val contactH = 5.5.dp.toPx()
                         val contactTop = size.height - 1.5.dp.toPx()
+                        val insetX = 3.dp.toPx()
                         val contactBrush = Brush.verticalGradient(
                             colors = listOf(
-                                Color.Black.copy(alpha = if (isDark) 0.36f else 0.16f),
-                                Color.Black.copy(alpha = if (isDark) 0.14f else 0.05f),
+                                Color.Black.copy(alpha = if (isDark) 0.32f else 0.11f),
+                                Color.Black.copy(alpha = if (isDark) 0.11f else 0.035f),
                                 Color.Transparent
                             ),
                             startY = contactTop,
                             endY = contactTop + contactH
                         )
-                        val lineCount = if (edgeW >= 3.6.dp.toPx()) 3 else 2
                         onDrawBehind {
                             drawRoundRect(
                                 brush = contactBrush,
-                                topLeft = Offset(3.dp.toPx(), contactTop),
-                                size = Size((size.width - 5.dp.toPx()).coerceAtLeast(4f), contactH),
+                                topLeft = Offset(insetX, contactTop),
+                                size = Size((size.width - insetX * 2f).coerceAtLeast(4f), contactH),
                                 cornerRadius = CornerRadius(contactH * 0.5f, contactH * 0.5f)
-                            )
-                            // 右侧精细纸页切口厚度（上下微内缩模拟硬壳精装护边）
-                            drawRoundRect(
-                                brush = pageBrush,
-                                topLeft = Offset(pageLeft, insetY),
-                                size = Size(pageW, pageH),
-                                cornerRadius = CornerRadius(cr, cr)
-                            )
-                            for (i in 1..lineCount) {
-                                val frac = i.toFloat() / (lineCount + 1).toFloat()
-                                val lx = size.width - edgeW * frac
-                                drawLine(
-                                    color = lineColor,
-                                    start = Offset(lx, insetY + 2f),
-                                    end = Offset(lx, size.height - insetY - 2f),
-                                    strokeWidth = 0.7f
-                                )
-                            }
-                            drawRoundRect(
-                                color = rimColor,
-                                topLeft = Offset(pageLeft, insetY),
-                                size = Size(pageW, pageH),
-                                cornerRadius = CornerRadius(cr, cr),
-                                style = Stroke(width = 0.7f)
                             )
                         }
                     }
@@ -351,151 +291,154 @@ fun BookCoverView(
                     mod
                 }
             }
+            .let { mod ->
+                // 第 2 层影：柔和广域环境投影
+                if (effectiveElevation > 0.dp) {
+                    mod.shadow(
+                        elevation = effectiveElevation + if (showHardcover) 2.dp else 0.dp,
+                        shape = shape,
+                        clip = false,
+                        ambientColor = Color.Black.copy(alpha = if (isDark) 0.42f else 0.14f),
+                        spotColor = Color.Black.copy(alpha = if (isDark) 0.48f else 0.18f)
+                    )
+                } else {
+                    mod
+                }
+            }
+            .clip(shape)
     ) {
+        when {
+            model != null && isLowResLocal -> {
+                // 即使用户手动开启 smartCoverFraming，也绝不缩进粉/褐大相框：仅留极克制 3% 中性画册微边铺满
+                val galleryFrameBg = if (isDark) Color(0xFF23272E) else Color(0xFFF6F4EF)
+                val innerShape = remember(cornerRadius) {
+                    luminaShape((cornerRadius - 2.dp).coerceAtLeast(3.dp))
+                }
+                var coverLoaded by remember(model) { mutableStateOf(false) }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(galleryFrameBg)
+                        .padding(3.dp)
+                        .clip(innerShape)
+                ) {
+                    if (!coverLoaded) {
+                        FallbackPaperCover(title = title, author = author, isDark = isDark)
+                    }
+                    AsyncImage(
+                        model = model,
+                        contentDescription = title,
+                        contentScale = ContentScale.Crop,
+                        onSuccess = { coverLoaded = true },
+                        onError = { coverLoaded = false },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+
+            model != null -> {
+                var coverLoaded by remember(model) { mutableStateOf(false) }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (!coverLoaded) {
+                        FallbackPaperCover(title = title, author = author, isDark = isDark)
+                    }
+                    AsyncImage(
+                        model = model,
+                        contentDescription = title,
+                        contentScale = ContentScale.Crop,
+                        onSuccess = { coverLoaded = true },
+                        onError = { coverLoaded = false },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+
+            else -> FallbackPaperCover(title = title, author = author, isDark = isDark)
+        }
+
+        // Apple Books 极克制书脊折痕：仅在封面最左侧内部压 1px 暗折痕 + 紧邻 1px 受光丝线（完全融在封面内）
+        if (showHardcover) {
+            Spacer(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val creaseX = (size.width * 0.044f).coerceIn(2.5.dp.toPx(), 5.5.dp.toPx())
+                        val spineShadowBrush = Brush.horizontalGradient(
+                            0.0f to Color.Black.copy(alpha = if (isDark) 0.14f else 0.07f),
+                            1.0f to Color.Transparent,
+                            startX = 0f,
+                            endX = creaseX
+                        )
+                        val creaseDark = Color.Black.copy(alpha = if (isDark) 0.28f else 0.16f)
+                        val creaseLight = Color.White.copy(alpha = if (isDark) 0.14f else 0.28f)
+                        onDrawBehind {
+                            drawRect(
+                                brush = spineShadowBrush,
+                                topLeft = Offset.Zero,
+                                size = Size(creaseX, size.height)
+                            )
+                            drawLine(
+                                color = creaseDark,
+                                start = Offset(creaseX, 0f),
+                                end = Offset(creaseX, size.height),
+                                strokeWidth = 1f
+                            )
+                            drawLine(
+                                color = creaseLight,
+                                start = Offset(creaseX + 1f, 0f),
+                                end = Offset(creaseX + 1f, size.height),
+                                strokeWidth = 1f
+                            )
+                        }
+                    }
+            )
+        }
+
+        // 0.5dp 极淡通透内描边（亮 Black 7% / 暗 White 10%），专治白底书封融进背景
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(end = pageThicknessDp)
-                .let { mod ->
-                    if (effectiveElevation > 0.dp) {
-                        mod.shadow(
-                            elevation = effectiveElevation + if (showHardcover) 1.5.dp else 0.dp,
-                            shape = shape,
-                            clip = false,
-                            ambientColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.16f),
-                            spotColor = Color.Black.copy(alpha = if (isDark) 0.52f else 0.22f)
-                        )
-                    } else mod
-                }
-                .clip(shape)
-        ) {
-            when {
-                model != null && isLowResLocal -> {
-                    val frameShape = remember { luminaShape(6.dp) }
-                    val morandiBg = remember(title, isDark) {
-                        val list = if (isDark) DarkPaperCoverPalettes else LightPaperCoverPalettes
-                        val cp = list[abs(title.hashCode()) % list.size]
-                        Brush.linearGradient(listOf(cp.start, cp.end))
-                    }
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            AsyncImage(
-                                model = model,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .blur(18.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(Color.Black.copy(alpha = 0.22f))
-                            )
-                        } else {
-                            // Android < 12：使用莫兰迪柔和渐变底替代重影画中画
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(morandiBg)
-                            )
-                        }
-                        AsyncImage(
-                            model = model,
-                            contentDescription = title,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(10.dp)
-                                .clip(frameShape)
-                                .border(
-                                    0.75.dp,
-                                    Color.White.copy(alpha = if (isDark) 0.30f else 0.55f),
-                                    frameShape
-                                )
-                        )
-                    }
-                }
-
-                model != null -> {
-                    var coverLoaded by remember(model) { mutableStateOf(false) }
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        if (!coverLoaded) {
-                            FallbackPaperCover(title = title, author = author, isDark = isDark)
-                        }
-                        AsyncImage(
-                            model = model,
-                            contentDescription = title,
-                            contentScale = ContentScale.Crop,
-                            onSuccess = { coverLoaded = true },
-                            onError = { coverLoaded = false },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                }
-
-                else -> FallbackPaperCover(title = title, author = author, isDark = isDark)
-            }
-
-            // 精装书脊压痕高光与顶缘受光严格归入 showHardcover 门控（eInkFastMode 不叠加灰条）
-            if (showHardcover) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(COVER_SPINE_SHEEN_BRUSH)
+                .border(
+                    0.5.dp,
+                    if (isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.07f),
+                    shape
                 )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(COVER_TOP_SPECULAR_BRUSH)
-                )
-            }
+        )
 
+        if (!badge.isNullOrBlank()) {
+            val badgeShape = remember { luminaShape(5.dp) }
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .border(
-                        0.55.dp,
-                        if (isDark) Color.White.copy(alpha = 0.18f) else Color.Black.copy(alpha = 0.08f),
-                        shape
-                    )
-            )
-
-            if (!badge.isNullOrBlank()) {
-                val badgeShape = remember { luminaShape(5.dp) }
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(5.dp)
-                        .clip(badgeShape)
-                        .background(Color.Black.copy(alpha = 0.56f))
-                        .padding(horizontal = 5.dp, vertical = 1.5.dp)
-                ) {
-                    Text(
-                        text = badge,
-                        color = Color.White,
-                        fontSize = 8.5.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
+                    .align(Alignment.TopStart)
+                    .padding(5.dp)
+                    .clip(badgeShape)
+                    .background(Color.Black.copy(alpha = 0.52f))
+                    .padding(horizontal = 5.dp, vertical = 1.5.dp)
+            ) {
+                Text(
+                    text = badge,
+                    color = Color.White,
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Medium
+                )
             }
+        }
 
-            // 底部贴合 2dp 细进度条（联动当前强调色）
-            if (progress > 0.005f) {
+        // 底部贴合 2dp 细进度条（联动当前强调色）
+        if (progress > 0.005f) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .background(Color.Black.copy(alpha = 0.24f))
+            ) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
+                        .fillMaxWidth(progress.coerceIn(0f, 1f))
                         .height(2.dp)
-                        .background(Color.Black.copy(alpha = 0.28f))
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(progress.coerceIn(0f, 1f))
-                            .height(2.dp)
-                            .background(progressHighlightColor.copy(alpha = 0.94f))
-                    )
-                }
+                        .background(progressHighlightColor.copy(alpha = 0.94f))
+                )
             }
         }
     }
@@ -544,6 +487,7 @@ private fun FallbackPaperCover(
                     fontWeight = FontWeight.SemiBold,
                     fontSize = titleSizeSp.sp,
                     lineHeight = (titleSizeSp * 1.25f).sp,
+                    style = TextStyle(lineBreak = LineBreak.Heading),
                     textAlign = TextAlign.Center,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis
@@ -577,16 +521,17 @@ private fun FallbackPaperCover(
                 val verticalChars = remember(displayTitle) {
                     displayTitle.take(7).toCharArray().joinToString("\n")
                 }
+                val verticalLabelShape = remember { luminaShape(3.dp) }
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(top = 12.dp, end = 12.dp)
                         .width((24f + scale * 12f).dp)
-                        .clip(luminaShape(3.dp))
+                        .clip(verticalLabelShape)
                         .background(
                             if (isDark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.56f)
                         )
-                        .border(0.8.dp, coverPalette.accent.copy(alpha = 0.50f), luminaShape(3.dp))
+                        .border(0.8.dp, coverPalette.accent.copy(alpha = 0.50f), verticalLabelShape)
                         .padding(vertical = 7.dp, horizontal = 3.dp),
                     contentAlignment = Alignment.Center
                 ) {
