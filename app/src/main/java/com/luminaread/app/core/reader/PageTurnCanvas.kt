@@ -200,7 +200,7 @@ fun PageTurnCanvas(
     highlights: List<PageHighlightOverlay> = emptyList(),
     selection: TextSelectionRange? = null,
     focusGuideEnabled: Boolean = false,
-    autoReadProgress: Float? = null,
+    autoReadProgressProvider: (() -> Float)? = null,
     ttsHighlightRange: IntRange? = null,
     onPinchFontScale: ((scaleFactor: Float) -> Unit)? = null,
     bookId: String = "",
@@ -238,8 +238,9 @@ fun PageTurnCanvas(
     var isForward by remember { mutableStateOf(true) }
     var touchY by remember { mutableFloatStateOf(-1f) }
     var guideCenterY by remember { mutableFloatStateOf(0.46f) }
-    // 每次原地重绘 Bitmap 或轮换晋升后自增，强制 Compose 同帧刷新 Canvas
-    var bmpRenderVersion by remember { mutableIntStateOf(0) }
+    // 拆分画布失效版本号（仅 DrawScope 内读）与 currBmp 通知版本号（纯原生计数器，不进组合期 key）
+    var canvasInvalidateVersion by remember { mutableIntStateOf(0) }
+    val currBmpVersion = remember { intArrayOf(0) }
 
     var animJob by remember { mutableStateOf<Job?>(null) }
     var pendingCommitDirection by remember { mutableStateOf<Boolean?>(null) }
@@ -266,9 +267,11 @@ fun PageTurnCanvas(
     val latestLayoutEngine by rememberUpdatedState(layoutEngine)
     val latestOnBitmapChanged by rememberUpdatedState(onCurrentPageBitmapChanged)
 
-    LaunchedEffect(currBmp, bmpRenderVersion) {
-        latestOnBitmapChanged?.invoke(currBmp, bmpRenderVersion)
+    fun notifyCurrBmpUpdated(bitmap: Bitmap?) {
+        val nextVer = ++currBmpVersion[0]
+        latestOnBitmapChanged?.invoke(bitmap, nextVer)
     }
+
     val latestOnSelectionRangeChanged by rememberUpdatedState(onSelectionRangeChanged)
     val latestOnSelectionDraggingChanged by rememberUpdatedState(onSelectionDraggingChanged)
     val latestOnClearSelection by rememberUpdatedState(onClearSelection)
@@ -280,7 +283,7 @@ fun PageTurnCanvas(
     val latestOnCenter by rememberUpdatedState(onCenterTap)
     val latestOnTapZoneAction by rememberUpdatedState(onTapZoneAction)
     val latestOnAutoReadSpeedDelta by rememberUpdatedState(onAutoReadSpeedDelta)
-    val latestAutoReadActive by rememberUpdatedState(autoReadProgress != null)
+    val latestAutoReadActive by rememberUpdatedState(autoReadProgressProvider != null)
     val latestOnLongPress by rememberUpdatedState(onLongPressWord)
     val latestOnInteraction by rememberUpdatedState(onInteraction)
 
@@ -394,6 +397,7 @@ fun PageTurnCanvas(
                 currBmp = null
                 currKey = null
                 transitionPrevBmp = null
+                notifyCurrBmpUpdated(null)
             }
             if (prevKey?.bookId != bookId) {
                 prevBmp = null
@@ -403,7 +407,7 @@ fun PageTurnCanvas(
                 nextBmp = null
                 nextKey = null
             }
-            bmpRenderVersion++
+            canvasInvalidateVersion++
         }
 
         // 1. 当前页优先
@@ -439,7 +443,8 @@ fun PageTurnCanvas(
                 transitionPrevBmp = prevSnapshot
                 currBmp = renderedCurr
                 currKey = wantedCurrKey
-                bmpRenderVersion++
+                canvasInvalidateVersion++
+                notifyCurrBmpUpdated(renderedCurr)
                 scope.launch {
                     crossfadeAlpha.snapTo(0f)
                     crossfadeAlpha.animateTo(1f, tween(durationMillis = 150, easing = FastOutSlowInEasing))
@@ -453,7 +458,8 @@ fun PageTurnCanvas(
                 if (existingCurr !== renderedCurr) {
                     recycleOrPool(existingCurr, spec.widthPx, spec.heightPx)
                 }
-                bmpRenderVersion++
+                canvasInvalidateVersion++
+                notifyCurrBmpUpdated(renderedCurr)
             }
         }
 
@@ -492,7 +498,7 @@ fun PageTurnCanvas(
                 if (existingPrev !== renderedPrev) {
                     recycleOrPool(existingPrev, spec.widthPx, spec.heightPx)
                 }
-                bmpRenderVersion++
+                canvasInvalidateVersion++
             }
         } else {
             val stalePrev = prevBmp
@@ -530,7 +536,7 @@ fun PageTurnCanvas(
                 if (existingNext !== renderedNext) {
                     recycleOrPool(existingNext, spec.widthPx, spec.heightPx)
                 }
-                bmpRenderVersion++
+                canvasInvalidateVersion++
             }
         } else {
             val staleNext = nextBmp
@@ -559,14 +565,17 @@ fun PageTurnCanvas(
             prevBmp?.let(pool::add)
             nextBmp?.let(pool::add)
             spareBmp?.let(pool::add)
-            pool.forEach { if (!it.isRecycled) it.recycle() }
+            transitionPrevBmp?.let(pool::add)
             currBmp = null
             prevBmp = null
             nextBmp = null
             spareBmp = null
+            transitionPrevBmp = null
             currKey = null
             prevKey = null
             nextKey = null
+            notifyCurrBmpUpdated(null)
+            pool.forEach { if (!it.isRecycled) it.recycle() }
         }
     }
 
@@ -598,7 +607,8 @@ fun PageTurnCanvas(
         }
         visualProgress = 0f
         pendingCommitDirection = null
-        bmpRenderVersion++
+        canvasInvalidateVersion++
+        notifyCurrBmpUpdated(currBmp)
         if (forward) latestOnNext() else latestOnPrev()
     }
 
@@ -1004,9 +1014,9 @@ fun PageTurnCanvas(
                 }
             }
     ) {
-        // 读取 bmpRenderVersion，保证原地复用 Bitmap 更新后 Compose 必定同帧重绘
+        // 仅在 DrawScope 内读取 canvasInvalidateVersion，保证原地复用 Bitmap 更新后同帧重绘且零组合期重组
         @Suppress("UNUSED_VARIABLE")
-        val frameVer = bmpRenderVersion
+        val frameVer = canvasInvalidateVersion
 
         drawIntoCanvas { composeCanvas ->
             val nativeCanvas = composeCanvas.nativeCanvas
@@ -1063,12 +1073,13 @@ fun PageTurnCanvas(
                 )
             }
 
-            if (autoReadProgress != null) {
+            val activeAutoProgress = autoReadProgressProvider?.invoke()
+            if (activeAutoProgress != null) {
                 turnRenderer.drawAutoReadProgress(
                     canvas = nativeCanvas,
                     width = size.width,
                     height = size.height,
-                    progress = autoReadProgress,
+                    progress = activeAutoProgress,
                     accentColor = spec.accentColor,
                     density = spec.density
                 )

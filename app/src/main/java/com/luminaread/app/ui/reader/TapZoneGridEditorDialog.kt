@@ -2,7 +2,6 @@ package com.luminaread.app.ui.reader
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,8 +13,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -27,7 +26,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -35,9 +33,13 @@ import com.luminaread.app.data.prefs.ReaderConfig
 import com.luminaread.app.data.prefs.TapZoneAction
 import com.luminaread.app.data.prefs.TapZoneScheme
 import com.luminaread.app.ui.glass.GlassPill
+import com.luminaread.app.ui.glass.GlassTier
 import com.luminaread.app.ui.glass.LuminaAlertDialog
+import com.luminaread.app.ui.glass.glassCornerRadius
 import com.luminaread.app.ui.glass.luminaPressable
+import com.luminaread.app.ui.glass.luminaShape
 import com.luminaread.app.ui.theme.LocalReaderPalette
+import com.luminaread.app.ui.theme.rememberSemanticColors
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -143,6 +145,10 @@ fun TapZoneGridEditorDialog(
     onApply: (useCustom: Boolean, gridJson: String) -> Unit
 ) {
     val palette = LocalReaderPalette.current
+    val semanticColors = rememberSemanticColors(palette)
+    val cellShape = remember(config.cornerRadiusStyle) {
+        luminaShape((glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle) - 2.dp).coerceAtLeast(6.dp))
+    }
     var grid by remember(config.customTapGridJson, config.tapZoneScheme) {
         mutableStateOf(TapZoneGridCodec.decode(config.customTapGridJson, config.tapZoneScheme))
     }
@@ -170,14 +176,15 @@ fun TapZoneGridEditorDialog(
                         "右手单手" to TapZoneGridCodec.PRESET_RIGHT_HAND,
                         "全屏下页" to TapZoneGridCodec.PRESET_ALL_NEXT
                     ).forEach { (label, preset) ->
+                        val isSel = grid == preset
                         GlassPill(
-                            selected = grid == preset,
+                            selected = isSel,
                             modifier = Modifier.luminaPressable { grid = preset }
                         ) {
                             Text(
                                 text = label,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (grid == preset) palette.accent else palette.textPrimary,
+                                color = if (isSel) LocalContentColor.current else palette.textPrimary,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             )
                         }
@@ -198,23 +205,23 @@ fun TapZoneGridEditorDialog(
                                 val act = grid[idx]
                                 val cellColor = when (act) {
                                     TapZoneAction.NEXT_PAGE -> palette.accent.copy(alpha = 0.18f)
-                                    TapZoneAction.PREV_PAGE -> Color(0xFF4A7C6F).copy(alpha = 0.16f)
-                                    TapZoneAction.TOGGLE_MENU -> Color(0xFFC48B3B).copy(alpha = 0.16f)
+                                    TapZoneAction.PREV_PAGE -> semanticColors.success.copy(alpha = 0.16f)
+                                    TapZoneAction.TOGGLE_MENU -> semanticColors.warning.copy(alpha = 0.16f)
                                     TapZoneAction.NONE -> palette.surfaceVariant.copy(alpha = 0.35f)
-                                    else -> Color(0xFF6B5B95).copy(alpha = 0.16f)
+                                    else -> semanticColors.info.copy(alpha = 0.16f)
                                 }
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
                                         .aspectRatio(1.15f)
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .clip(cellShape)
                                         .background(cellColor)
                                         .border(
                                             width = if (activeCellIndex == idx) 1.5.dp else 0.75.dp,
                                             color = if (activeCellIndex == idx) palette.accent else palette.divider,
-                                            shape = RoundedCornerShape(10.dp)
+                                            shape = cellShape
                                         )
-                                        .clickable { activeCellIndex = idx },
+                                        .luminaPressable(pressedScale = 0.95f) { activeCellIndex = idx },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
@@ -254,7 +261,7 @@ fun TapZoneGridEditorDialog(
                                 Text(
                                     text = action.label,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (isSel) palette.accent else palette.textPrimary,
+                                    color = if (isSel) LocalContentColor.current else palette.textPrimary,
                                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                                 )
                             }

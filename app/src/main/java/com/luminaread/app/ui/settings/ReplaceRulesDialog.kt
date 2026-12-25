@@ -7,8 +7,6 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,7 +24,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -42,10 +39,9 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -58,7 +54,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,11 +63,20 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.luminaread.app.core.reader.TextPurifierAndFormatter
 import com.luminaread.app.data.db.ReplaceRuleEntity
+import com.luminaread.app.ui.components.LuminaSubCard
+import com.luminaread.app.ui.components.LuminaSwitch
+import com.luminaread.app.ui.components.LuminaTextField
 import com.luminaread.app.ui.glass.GlassPill
+import com.luminaread.app.ui.glass.GlassTier
+import com.luminaread.app.ui.glass.LocalLuminaConfig
 import com.luminaread.app.ui.glass.LuminaAlertDialog
+import com.luminaread.app.ui.glass.LuminaDialogCard
+import com.luminaread.app.ui.glass.glassCornerRadius
 import com.luminaread.app.ui.glass.luminaPressable
+import com.luminaread.app.ui.glass.luminaShape
 import com.luminaread.app.ui.theme.LocalReaderPalette
 import com.luminaread.app.ui.theme.ReaderThemes
+import com.luminaread.app.ui.theme.rememberSemanticColors
 import com.luminaread.app.viewmodel.AppServices
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -93,7 +97,12 @@ fun ReplaceRulesManagerDialog(
 ) {
     val context = LocalContext.current
     val palette = LocalReaderPalette.current
+    val config = LocalLuminaConfig.current
+    val semanticColors = rememberSemanticColors(palette)
     val scope = rememberCoroutineScope()
+    val cardCorner = glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle)
+    val buttonShape = remember(cardCorner) { luminaShape(cardCorner.coerceAtMost(12.dp)) }
+    val tagShape = remember(cardCorner) { luminaShape((cardCorner * 0.45f).coerceIn(4.dp, 7.dp)) }
     val repo = remember(context) { AppServices.get(context).replaceRuleRepository }
     val allRules by repo.observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
 
@@ -153,15 +162,16 @@ fun ReplaceRulesManagerDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Column(
+        LuminaDialogCard(
             modifier = Modifier
                 .fillMaxWidth(0.94f)
                 .fillMaxHeight(0.88f)
-                .clip(RoundedCornerShape(22.dp))
-                .background(palette.surface)
-                .border(0.75.dp, palette.divider, RoundedCornerShape(22.dp))
-                .padding(16.dp)
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp)
+            ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -209,7 +219,7 @@ fun ReplaceRulesManagerDialog(
                         )
                     },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = buttonShape,
                     colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
                 ) {
                     Icon(Icons.Outlined.Add, null, modifier = Modifier.size(16.dp), tint = ReaderThemes.contrastTextOn(palette.accent))
@@ -219,7 +229,7 @@ fun ReplaceRulesManagerDialog(
                 OutlinedButton(
                     onClick = { showImportJsonDialog = true },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(10.dp)
+                    shape = buttonShape
                 ) {
                     Icon(Icons.Outlined.Upload, null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
@@ -228,7 +238,7 @@ fun ReplaceRulesManagerDialog(
                 OutlinedButton(
                     onClick = { jsonFileLauncher.launch(arrayOf("application/json", "text/*", "*/*")) },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(10.dp)
+                    shape = buttonShape
                 ) {
                     Icon(Icons.Outlined.FileOpen, null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
@@ -242,7 +252,7 @@ fun ReplaceRulesManagerDialog(
                         onShowMessage("已复制 ${allRules.size} 条规则为 Legado JSON")
                     },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(10.dp)
+                    shape = buttonShape
                 ) {
                     Icon(Icons.Outlined.ContentCopy, null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
@@ -258,7 +268,7 @@ fun ReplaceRulesManagerDialog(
                         }
                     },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(10.dp)
+                    shape = buttonShape
                 ) {
                     Icon(Icons.Outlined.Restore, null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
@@ -268,12 +278,11 @@ fun ReplaceRulesManagerDialog(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            OutlinedTextField(
+            LuminaTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("搜索规则名称、正则或作用域...", style = MaterialTheme.typography.bodySmall) },
+                placeholder = "搜索规则名称、正则或作用域...",
                 singleLine = true,
-                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -293,7 +302,7 @@ fun ReplaceRulesManagerDialog(
                     Text(
                         text = "全部 (${allRules.size})",
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (selectedGroup == null) palette.accent else palette.textPrimary,
+                        color = if (selectedGroup == null) LocalContentColor.current else palette.textPrimary,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
@@ -306,7 +315,7 @@ fun ReplaceRulesManagerDialog(
                         Text(
                             text = g,
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (sel) palette.accent else palette.textPrimary,
+                            color = if (sel) LocalContentColor.current else palette.textPrimary,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }
@@ -338,85 +347,86 @@ fun ReplaceRulesManagerDialog(
                 contentPadding = PaddingValues(bottom = 12.dp)
             ) {
                 items(filtered, key = { it.id }) { rule ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(palette.surfaceVariant.copy(alpha = 0.52f))
-                            .border(0.5.dp, palette.divider.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
-                            .clickable {
-                                isCreatingNew = false
-                                editingRule = rule
-                            }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    LuminaSubCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        onClick = {
+                            isCreatingNew = false
+                            editingRule = rule
+                        }
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = rule.name,
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = palette.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(5.dp))
-                                        .background(palette.accent.copy(alpha = 0.14f))
-                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text(
-                                        text = rule.groupName,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = palette.accent
+                                        text = rule.name,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(tagShape)
+                                            .background(palette.accent.copy(alpha = 0.14f))
+                                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                                    ) {
+                                        Text(
+                                            text = rule.groupName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.accent
+                                        )
+                                    }
                                 }
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = buildString {
+                                        append(if (rule.isRegex) "正则：" else "文本：")
+                                        append(rule.pattern)
+                                        if (rule.replacement.isNotEmpty()) append(" → ${rule.replacement}")
+                                        if (rule.scope.isNotBlank()) append("  [作用域:${rule.scope}]")
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = buildString {
-                                    append(if (rule.isRegex) "正则：" else "文本：")
-                                    append(rule.pattern)
-                                    if (rule.replacement.isNotEmpty()) append(" → ${rule.replacement}")
-                                    if (rule.scope.isNotBlank()) append("  [作用域:${rule.scope}]")
+                            IconButton(
+                                onClick = {
+                                    isCreatingNew = false
+                                    editingRule = rule
                                 },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Outlined.Edit, "编辑", tint = palette.textSecondary, modifier = Modifier.size(17.dp))
+                            }
+                            IconButton(
+                                onClick = {
+                                    scope.launch(Dispatchers.IO) { repo.deleteById(rule.id) }
+                                    onShowMessage("已删除规则「${rule.name}」")
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Outlined.DeleteOutline, "删除", tint = semanticColors.danger, modifier = Modifier.size(17.dp))
+                            }
+                            LuminaSwitch(
+                                checked = rule.isEnabled,
+                                onCheckedChange = { checked ->
+                                    scope.launch(Dispatchers.IO) { repo.setEnabled(rule.id, checked) }
+                                }
                             )
                         }
-                        IconButton(
-                            onClick = {
-                                isCreatingNew = false
-                                editingRule = rule
-                            },
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(Icons.Outlined.Edit, "编辑", tint = palette.textSecondary, modifier = Modifier.size(17.dp))
-                        }
-                        IconButton(
-                            onClick = {
-                                scope.launch(Dispatchers.IO) { repo.deleteById(rule.id) }
-                                onShowMessage("已删除规则「${rule.name}」")
-                            },
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(Icons.Outlined.DeleteOutline, "删除", tint = Color(0xFFB84C4C), modifier = Modifier.size(17.dp))
-                        }
-                        com.luminaread.app.ui.components.LuminaSwitch(
-                            checked = rule.isEnabled,
-                            onCheckedChange = { checked ->
-                                scope.launch(Dispatchers.IO) { repo.setEnabled(rule.id, checked) }
-                            }
-                        )
                     }
                 }
+            }
             }
         }
     }
@@ -443,10 +453,11 @@ fun ReplaceRulesManagerDialog(
             onDismissRequest = { showImportJsonDialog = false },
             title = { Text("粘贴 Legado 净化规则 JSON") },
             text = {
-                OutlinedTextField(
+                LuminaTextField(
                     value = jsonText,
                     onValueChange = { jsonText = it },
-                    placeholder = { Text("[{\"name\":\"去广告\",\"pattern\":\"...\",\"isRegex\":true}]") },
+                    placeholder = "[{\"name\":\"去广告\",\"pattern\":\"...\",\"isRegex\":true}]",
+                    singleLine = false,
                     minLines = 5,
                     maxLines = 10,
                     modifier = Modifier.fillMaxWidth()
@@ -480,6 +491,10 @@ private fun ReplaceRuleEditorDialog(
     onSave: (ReplaceRuleEntity) -> Unit
 ) {
     val palette = LocalReaderPalette.current
+    val config = LocalLuminaConfig.current
+    val previewShape = remember(config.cornerRadiusStyle) {
+        luminaShape((glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle) - 4.dp).coerceAtLeast(6.dp))
+    }
     var name by remember(initial) { mutableStateOf(initial.name) }
     var groupName by remember(initial) { mutableStateOf(initial.groupName) }
     var pattern by remember(initial) { mutableStateOf(initial.pattern) }
@@ -508,39 +523,40 @@ private fun ReplaceRuleEditorDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
+                LuminaTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("规则名称") },
+                    label = "规则名称",
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                LuminaTextField(
                     value = groupName,
                     onValueChange = { groupName = it },
-                    label = { Text("分组（如 网址与水印 / 自定义）") },
+                    label = "分组（如 网址与水印 / 自定义）",
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                LuminaTextField(
                     value = pattern,
                     onValueChange = { pattern = it },
-                    label = { Text(if (isRegex) "匹配正则表达式" else "匹配纯文本") },
+                    label = if (isRegex) "匹配正则表达式" else "匹配纯文本",
+                    singleLine = false,
                     minLines = 2,
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                LuminaTextField(
                     value = replacement,
                     onValueChange = { replacement = it },
-                    label = { Text("替换为（留空表示删除）") },
+                    label = "替换为（留空表示删除）",
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                LuminaTextField(
                     value = scope,
                     onValueChange = { scope = it },
-                    label = { Text("作用域（留空=全局，可填书名逗号分隔）") },
+                    label = "作用域（留空=全局，可填书名逗号分隔）",
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -558,7 +574,7 @@ private fun ReplaceRuleEditorDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("使用正则表达式", style = MaterialTheme.typography.bodySmall, color = palette.textPrimary)
-                    com.luminaread.app.ui.components.LuminaSwitch(checked = isRegex, onCheckedChange = { isRegex = it })
+                    LuminaSwitch(checked = isRegex, onCheckedChange = { isRegex = it })
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -566,7 +582,7 @@ private fun ReplaceRuleEditorDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("净化正文", style = MaterialTheme.typography.bodySmall, color = palette.textPrimary)
-                    com.luminaread.app.ui.components.LuminaSwitch(checked = scopeContent, onCheckedChange = { scopeContent = it })
+                    LuminaSwitch(checked = scopeContent, onCheckedChange = { scopeContent = it })
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -574,24 +590,23 @@ private fun ReplaceRuleEditorDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("净化章节标题", style = MaterialTheme.typography.bodySmall, color = palette.textPrimary)
-                    com.luminaread.app.ui.components.LuminaSwitch(checked = scopeTitle, onCheckedChange = { scopeTitle = it })
+                    LuminaSwitch(checked = scopeTitle, onCheckedChange = { scopeTitle = it })
                 }
                 HorizontalDivider(color = palette.divider.copy(alpha = 0.5f))
                 Text("实时测试沙箱", style = MaterialTheme.typography.labelMedium, color = palette.accent)
-                OutlinedTextField(
+                LuminaTextField(
                     value = testInput,
                     onValueChange = { testInput = it },
-                    label = { Text("输入测试文本") },
+                    label = "输入测试文本",
+                    singleLine = false,
                     minLines = 2,
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(palette.surfaceVariant.copy(alpha = 0.65f))
-                        .padding(8.dp)
+                LuminaSubCard(
+                    shape = previewShape,
+                    contentPadding = PaddingValues(8.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
                         text = testPreview.ifBlank { "（已完全清除）" },

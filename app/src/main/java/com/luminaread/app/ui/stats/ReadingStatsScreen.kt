@@ -1,20 +1,18 @@
 package com.luminaread.app.ui.stats
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,11 +21,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.TrendingUp
 import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.FormatQuote
 import androidx.compose.material.icons.outlined.LocalFireDepartment
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Speed
@@ -35,7 +35,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -46,14 +45,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,24 +71,183 @@ import com.luminaread.app.core.model.BookReadingStat
 import com.luminaread.app.core.model.DailyReadingStat
 import com.luminaread.app.ui.adaptive.LocalWindowLayoutState
 import com.luminaread.app.ui.components.BookCoverView
+import com.luminaread.app.ui.components.LuminaSubCard
+import com.luminaread.app.ui.glass.AccentGlazeTokens
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
+import com.luminaread.app.ui.glass.LocalLuminaConfig
+import com.luminaread.app.ui.glass.LuminaMotion
+import com.luminaread.app.ui.glass.luminaCapsuleShape
 import com.luminaread.app.ui.glass.luminaPressable
+import com.luminaread.app.ui.glass.luminaShape
+import com.luminaread.app.ui.glass.luminaTierShape
 import com.luminaread.app.ui.glass.staggeredEntrance
 import com.luminaread.app.ui.theme.LocalReaderPalette
+import com.luminaread.app.ui.theme.ReaderThemes
+import com.luminaread.app.ui.theme.rememberSemanticColors
+import com.luminaread.app.viewmodel.AppServices
 import com.luminaread.app.viewmodel.StatsViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOn
+import java.time.DayOfWeek
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
+
+/**
+ * 热力图正方形网格纯几何计算契约（消除宽屏平板被拉扁问题，支持单测锁定）。
+ */
+internal data class HeatmapCellGeometry(
+    val cellSizePx: Float,
+    val gapPx: Float,
+    val leftOffsetPx: Float,
+    val topOffsetPx: Float
+)
+
+internal fun computeSquareHeatmapGeometry(
+    canvasWidth: Float,
+    canvasHeight: Float,
+    cols: Int,
+    rows: Int,
+    gapPx: Float,
+    leftAxisPx: Float,
+    topAxisPx: Float
+): HeatmapCellGeometry {
+    val safeCols = cols.coerceAtLeast(1)
+    val safeRows = rows.coerceAtLeast(1)
+    val availW = (canvasWidth - leftAxisPx).coerceAtLeast(16f)
+    val availH = (canvasHeight - topAxisPx).coerceAtLeast(16f)
+    val maxCellByW = (availW - gapPx * (safeCols - 1)) / safeCols
+    val maxCellByH = (availH - gapPx * (safeRows - 1)) / safeRows
+    val cellSize = min(maxCellByW, maxCellByH).coerceAtLeast(2f)
+    val gridW = cellSize * safeCols + gapPx * (safeCols - 1)
+    val gridH = cellSize * safeRows + gapPx * (safeRows - 1)
+    val leftOffset = leftAxisPx + ((availW - gridW) * 0.5f).coerceAtLeast(0f)
+    val topOffset = topAxisPx + ((availH - gridH) * 0.5f).coerceAtLeast(0f)
+    return HeatmapCellGeometry(
+        cellSizePx = cellSize,
+        gapPx = gapPx,
+        leftOffsetPx = leftOffset,
+        topOffsetPx = topOffset
+    )
+}
+
+/**
+ * 独立清晰低阶可见热力图色阶：
+ * - 当全局强调色与纸面背景极低对比（如浅底雪白、深底墨黑）时自动锚定清晰高对比基色；
+ * - 4 档非零色阶呈明确递进，杜绝低阶格子在浅/深底隐身。
+ */
+internal fun resolveHeatmapAccentBase(
+    accent: Color,
+    surface: Color,
+    isDark: Boolean
+): Color {
+    val ratio = ReaderThemes.contrastRatio(accent, surface)
+    if (ratio >= 2.8) return accent
+    return if (isDark) Color(0xFF6BC7AE) else Color(0xFF2F6658)
+}
+
+internal fun resolveHeatmapCellColor(
+    minutes: Int,
+    accent: Color,
+    surface: Color,
+    surfaceVariant: Color,
+    isDark: Boolean
+): Color {
+    val emptyTile = if (isDark) {
+        lerp(surfaceVariant, Color.White, 0.06f)
+    } else {
+        lerp(surfaceVariant, Color.Black, 0.04f)
+    }
+    if (minutes <= 0) return emptyTile
+    val base = resolveHeatmapAccentBase(accent, surface, isDark)
+    val t = when {
+        minutes < 15 -> 0.34f
+        minutes < 35 -> 0.56f
+        minutes < 60 -> 0.78f
+        else -> 1.0f
+    }
+    return lerp(emptyTile, base, t)
+}
+
+internal data class RhythmBucket(
+    val id: String,
+    val label: String,
+    val rangeHint: String,
+    val totalSeconds: Int,
+    val share: Float
+) {
+    val minutes: Int get() = (totalSeconds / 60f).roundToInt()
+}
+
+/**
+ * 基于真实阅读会话开始小时 `(hourOfDay in 0..23, durationSeconds)` 聚合 4 时段阅读节律。
+ */
+internal fun aggregateReadingRhythmBuckets(sessions: List<Pair<Int, Int>>): List<RhythmBucket> {
+    var morning = 0   // 05..11
+    var afternoon = 0 // 12..17
+    var evening = 0   // 18..21
+    var lateNight = 0 // 22..04
+    for ((hourRaw, secRaw) in sessions) {
+        val sec = secRaw.coerceAtLeast(0)
+        if (sec <= 0) continue
+        val h = ((hourRaw % 24) + 24) % 24
+        when (h) {
+            in 5..11 -> morning += sec
+            in 12..17 -> afternoon += sec
+            in 18..21 -> evening += sec
+            else -> lateNight += sec
+        }
+    }
+    val total = (morning + afternoon + evening + lateNight).toFloat()
+    fun shareOf(v: Int): Float = if (total > 0f) (v / total).coerceIn(0f, 1f) else 0f
+    return listOf(
+        RhythmBucket("morning", "清晨", "05-12点", morning, shareOf(morning)),
+        RhythmBucket("afternoon", "午后", "12-18点", afternoon, shareOf(afternoon)),
+        RhythmBucket("evening", "傍晚", "18-22点", evening, shareOf(evening)),
+        RhythmBucket("late_night", "深夜", "22-05点", lateNight, shareOf(lateNight))
+    )
+}
 
 @Composable
 fun ReadingStatsScreen(
     viewModel: StatsViewModel,
     onOpenBook: (String) -> Unit,
+    onOpenNotesHub: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val layout = LocalWindowLayoutState.current
     val palette = LocalReaderPalette.current
+    val config = LocalLuminaConfig.current
+    val context = LocalContext.current
+    val db = remember(context) { AppServices.get(context).container.database }
+    val highlightDao = remember(db) { db.highlightDao() }
+    val sessionDao = remember(db) { db.readingSessionDao() }
+
+    val totalNotesCount by remember(highlightDao) {
+        highlightDao.observeTotalCount().flowOn(Dispatchers.IO)
+    }.collectAsStateWithLifecycle(initialValue = 0)
+    val withNoteCount by remember(highlightDao) {
+        highlightDao.observeWithNoteCount().flowOn(Dispatchers.IO)
+    }.collectAsStateWithLifecycle(initialValue = 0)
+
+    val rhythmSinceEpochDay = remember { LocalDate.now().minusDays(29).toEpochDay() }
+    val recentSessions by remember(sessionDao, rhythmSinceEpochDay) {
+        sessionDao.observeSince(rhythmSinceEpochDay).flowOn(Dispatchers.IO)
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val rhythmBuckets = remember(recentSessions) {
+        val zone = ZoneId.systemDefault()
+        val pairs = recentSessions.map { s ->
+            val hour = Instant.ofEpochMilli(s.startedAt).atZone(zone).hour
+            hour to s.durationSeconds
+        }
+        aggregateReadingRhythmBuckets(pairs)
+    }
 
     LaunchedEffect(Unit) {
         viewModel.refresh()
@@ -166,7 +332,7 @@ fun ReadingStatsScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // 顶部标题 + 连续阅读天数徽章
-        item {
+        item(key = "stats_header", contentType = "stats_header") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -183,9 +349,31 @@ fun ReadingStatsScreen(
                         color = palette.textSecondary
                     )
                 }
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = palette.accent.copy(alpha = 0.14f)
+                val streakGlaze = remember(palette.accent, palette.isDark, config) {
+                    AccentGlazeTokens.saturated(palette.accent, palette.isDark, config)
+                }
+                val streakShape = remember(config.cornerRadiusStyle) {
+                    luminaTierShape(GlassTier.PILL, config.cornerRadiusStyle)
+                }
+                Box(
+                    modifier = Modifier
+                        .then(
+                            if (streakGlaze.shadowElevation > 0.dp) {
+                                Modifier.shadow(
+                                    elevation = streakGlaze.shadowElevation,
+                                    shape = streakShape,
+                                    clip = false,
+                                    ambientColor = streakGlaze.ambientShadowColor,
+                                    spotColor = streakGlaze.spotShadowColor
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .clip(streakShape)
+                        .background(streakGlaze.fillBrush, streakShape)
+                        .background(streakGlaze.specularBrush, streakShape)
+                        .border(0.85.dp, streakGlaze.borderBrush, streakShape)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -194,22 +382,32 @@ fun ReadingStatsScreen(
                         Icon(
                             imageVector = Icons.Outlined.LocalFireDepartment,
                             contentDescription = null,
-                            tint = Color(0xFFD9822B),
+                            tint = streakGlaze.contentColor,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = "连续 ${summary.streakDays} 天",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = palette.textPrimary
+                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.SemiBold,
+                            color = streakGlaze.contentColor
                         )
                     }
                 }
             }
         }
 
-        // 今日阅读目标进度环（支持一键切换 15/30/45/60/90 分钟目标）
-        item(key = "daily_goal_ring") {
+        // 全书笔记与金句液态玻璃入口卡
+        item(key = "notes_hub_entry", contentType = "notes_hub_entry") {
+            NotesHubEntryCard(
+                totalCount = totalNotesCount,
+                withNoteCount = withNoteCount,
+                onClick = onOpenNotesHub
+            )
+        }
+
+        // 今日阅读目标进度环
+        item(key = "daily_goal_ring", contentType = "daily_goal_ring") {
             DailyGoalRingCard(
                 todayMinutes = summary.todayMinutes,
                 goalMinutes = state.dailyGoalMinutes,
@@ -218,7 +416,7 @@ fun ReadingStatsScreen(
         }
 
         // 核心大字指标卡
-        item(key = "core_metrics") {
+        item(key = "core_metrics", contentType = "core_metrics") {
             if (layout.isExpanded) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -248,15 +446,15 @@ fun ReadingStatsScreen(
             }
         }
 
-        // 近 30 天柱状图 + 16 周 GitHub 风格热力图（宽屏并排）
-        item(key = "charts_row") {
+        // 近 30 天柔光渐变柱状图 + 16 周正方形热力图（宽屏并排）
+        item(key = "charts_row", contentType = "charts_row") {
             if (layout.isExpanded) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    ThirtyDayBarChartCard(days = last30Days, modifier = Modifier.weight(1.2f))
-                    ReadingHeatmapCard(days = last112Days, modifier = Modifier.weight(1.1f))
+                    ThirtyDayBarChartCard(days = last30Days, modifier = Modifier.weight(1.15f))
+                    ReadingHeatmapCard(days = last112Days, modifier = Modifier.weight(1.15f))
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -266,8 +464,16 @@ fun ReadingStatsScreen(
             }
         }
 
+        // 杂志级阅读节律分布卡（基于近 30 天真实 ReadingSession 时段 + 工作日/周末对比）
+        item(key = "reading_rhythm", contentType = "reading_rhythm") {
+            ReadingRhythmCard(
+                buckets = rhythmBuckets,
+                last30Days = last30Days
+            )
+        }
+
         // 单书阅读排行榜
-        item {
+        item(key = "top_books_header", contentType = "top_books_header") {
             Text(
                 text = "阅读投入排行",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -277,13 +483,10 @@ fun ReadingStatsScreen(
         }
 
         if (summary.topBooks.isEmpty()) {
-            item {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = palette.surface,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(0.75.dp, palette.divider, RoundedCornerShape(16.dp))
+            item(key = "top_books_empty", contentType = "top_books_empty") {
+                GlassSurface(
+                    tier = GlassTier.CARD,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Box(
                         modifier = Modifier
@@ -300,7 +503,11 @@ fun ReadingStatsScreen(
                 }
             }
         } else {
-            items(summary.topBooks, key = { it.bookId }) { item ->
+            items(
+                items = summary.topBooks,
+                key = { it.bookId },
+                contentType = { "top_book_row" }
+            ) { item ->
                 val bookEntity = state.bookProgressMap[item.bookId]
                 TopBookRow(
                     stat = item,
@@ -319,6 +526,108 @@ private data class MetricData(
     val subtext: String,
     val icon: ImageVector
 )
+
+@Composable
+private fun NotesHubEntryCard(
+    totalCount: Int,
+    withNoteCount: Int,
+    onClick: () -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    val config = LocalLuminaConfig.current
+    val countGlaze = remember(palette.accent, palette.isDark, config) {
+        AccentGlazeTokens.saturated(palette.accent, palette.isDark, config)
+    }
+    val pillShape = remember(config.cornerRadiusStyle) {
+        luminaTierShape(GlassTier.PILL, config.cornerRadiusStyle)
+    }
+
+    GlassSurface(
+        tier = GlassTier.CARD,
+        modifier = Modifier
+            .fillMaxWidth()
+            .staggeredEntrance(0)
+            .luminaPressable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(palette.accent.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.FormatQuote,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = "全书笔记与金句",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.textPrimary
+                )
+                Text(
+                    text = if (totalCount > 0) {
+                        "已沉淀 $totalCount 条金句书摘 · $withNoteCount 条批注 · 支持跨书检索与海报"
+                    } else {
+                        "跨书检索、一键回跳原文、导出 Markdown 与书摘海报"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .then(
+                        if (countGlaze.shadowElevation > 0.dp) {
+                            Modifier.shadow(
+                                elevation = countGlaze.shadowElevation,
+                                shape = pillShape,
+                                clip = false,
+                                ambientColor = countGlaze.ambientShadowColor,
+                                spotColor = countGlaze.spotShadowColor
+                            )
+                        } else Modifier
+                    )
+                    .clip(pillShape)
+                    .background(countGlaze.fillBrush, pillShape)
+                    .background(countGlaze.specularBrush, pillShape)
+                    .border(0.8.dp, countGlaze.borderBrush, pillShape)
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = if (totalCount > 0) "$totalCount 条" else "查看",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = countGlaze.contentColor
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                contentDescription = "进入全书笔记与金句",
+                tint = palette.textSecondary,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
 
 @Composable
 private fun MetricCard(
@@ -354,7 +663,10 @@ private fun MetricCard(
             Spacer(modifier = Modifier.height(10.dp))
             Text(
                 text = data.value,
-                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum"
+                ),
                 color = palette.textPrimary,
                 maxLines = 1
             )
@@ -368,6 +680,12 @@ private fun MetricCard(
     }
 }
 
+/**
+ * 杂志级 30 天阅读柱状图：
+ * - 修复 `4.dp.toPx()` 物理圆角单位；
+ * - 垂直柔光渐变柱体 + 近 7 日均值虚线；
+ * - 点击任意柱子弹出顶部防裁切浮标气泡 + 竖直引导细线。
+ */
 @Composable
 private fun ThirtyDayBarChartCard(
     days: List<DailyReadingStat>,
@@ -375,7 +693,14 @@ private fun ThirtyDayBarChartCard(
 ) {
     val palette = LocalReaderPalette.current
     val maxMinutes = remember(days) { (days.maxOfOrNull { it.durationMinutes } ?: 30).coerceAtLeast(15) }
+    val avg7dMinutes = remember(days) {
+        val recent7 = days.takeLast(7)
+        if (recent7.isEmpty()) 0f else recent7.sumOf { it.durationMinutes }.toFloat() / recent7.size
+    }
     var selectedIdx by remember { mutableStateOf<Int?>(null) }
+    val chartAccent = remember(palette.accent, palette.surface, palette.isDark) {
+        resolveHeatmapAccentBase(palette.accent, palette.surface, palette.isDark)
+    }
 
     GlassSurface(
         tier = GlassTier.CARD,
@@ -387,24 +712,34 @@ private fun ThirtyDayBarChartCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "近 30 天阅读时长",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = palette.textPrimary
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "近 30 天阅读时长",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.textPrimary
+                    )
+                    Text(
+                        text = "7 日日均 ${avg7dMinutes.roundToInt()} 分钟 · 点击柱体查看详情",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = palette.textSecondary
+                    )
+                }
                 val selected = selectedIdx?.let { days.getOrNull(it) }
                 Text(
-                    text = if (selected != null) "${selected.dateLabel} · ${selected.durationMinutes} 分钟" else "峰值 ${maxMinutes} 分钟",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (selected != null) palette.accent else palette.textSecondary
+                    text = if (selected != null) "${selected.dateLabel} · ${selected.durationMinutes}分" else "峰值 ${maxMinutes}分",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = if (selected != null) chartAccent else palette.textSecondary
                 )
             }
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(150.dp)
+                    .height(172.dp)
                     .pointerInput(days) {
                         detectTapGestures { offset ->
                             val step = size.width.toFloat() / days.size.coerceAtLeast(1)
@@ -413,40 +748,125 @@ private fun ThirtyDayBarChartCard(
                         }
                     }
             ) {
-                val chartHeight = size.height - 8f
+                val topReserve = 28.dp.toPx()
+                val bottomReserve = 6.dp.toPx()
+                val baselineY = size.height - bottomReserve
+                val plotHeight = (baselineY - topReserve).coerceAtLeast(36f)
                 val step = size.width / days.size.coerceAtLeast(1)
-                val barW = (step * 0.62f).coerceAtLeast(3f)
+                val barW = (step * 0.62f).coerceAtLeast(3.dp.toPx())
+                val cornerPx = min(4.dp.toPx(), barW * 0.5f)
+                val barCorner = CornerRadius(cornerPx, cornerPx)
 
-                // 参考基线
+                // 参考基线与 50% 辅助线
                 drawLine(
                     color = palette.divider,
-                    start = Offset(0f, chartHeight),
-                    end = Offset(size.width, chartHeight),
-                    strokeWidth = 1.5f
+                    start = Offset(0f, baselineY),
+                    end = Offset(size.width, baselineY),
+                    strokeWidth = 1.dp.toPx()
                 )
                 drawLine(
-                    color = palette.divider.copy(alpha = 0.5f),
-                    start = Offset(0f, chartHeight * 0.5f),
-                    end = Offset(size.width, chartHeight * 0.5f),
-                    strokeWidth = 1f
+                    color = palette.divider.copy(alpha = 0.45f),
+                    start = Offset(0f, topReserve + plotHeight * 0.5f),
+                    end = Offset(size.width, topReserve + plotHeight * 0.5f),
+                    strokeWidth = 0.8.dp.toPx()
                 )
 
+                // 垂直柔光渐变柱体
                 days.forEachIndexed { idx, day ->
                     val frac = (day.durationMinutes.toFloat() / maxMinutes).coerceIn(0f, 1f)
-                    val h = if (day.durationMinutes > 0) (chartHeight * frac).coerceAtLeast(6f) else 3f
+                    val h = if (day.durationMinutes > 0) (plotHeight * frac).coerceAtLeast(5.dp.toPx()) else 2.5.dp.toPx()
                     val x = idx * step + (step - barW) / 2f
-                    val y = chartHeight - h
-                    val color = when {
-                        selectedIdx == idx -> palette.accent
-                        day.durationMinutes > 0 -> palette.accent.copy(alpha = 0.62f)
-                        else -> palette.divider.copy(alpha = 0.55f)
+                    val y = baselineY - h
+                    val isSelected = selectedIdx == idx
+
+                    if (day.durationMinutes > 0) {
+                        val topAlpha = if (isSelected) 1f else 0.84f
+                        val bottomAlpha = if (isSelected) 0.52f else 0.26f
+                        val brush = Brush.verticalGradient(
+                            colors = listOf(
+                                chartAccent.copy(alpha = topAlpha),
+                                chartAccent.copy(alpha = bottomAlpha)
+                            ),
+                            startY = y,
+                            endY = baselineY
+                        )
+                        drawRoundRect(
+                            brush = brush,
+                            topLeft = Offset(x, y),
+                            size = Size(barW, h),
+                            cornerRadius = barCorner
+                        )
+                        if (isSelected) {
+                            drawRoundRect(
+                                color = palette.textPrimary.copy(alpha = 0.65f),
+                                topLeft = Offset(x, y),
+                                size = Size(barW, h),
+                                cornerRadius = barCorner,
+                                style = Stroke(width = 1.dp.toPx())
+                            )
+                        }
+                    } else {
+                        drawRoundRect(
+                            color = if (isSelected) chartAccent.copy(alpha = 0.45f) else palette.divider.copy(alpha = 0.55f),
+                            topLeft = Offset(x, y),
+                            size = Size(barW, h),
+                            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                        )
                     }
-                    drawRoundRect(
-                        color = color,
-                        topLeft = Offset(x, y),
-                        size = Size(barW, h),
-                        cornerRadius = CornerRadius(4f, 4f)
+                }
+
+                // 7 日均值虚线
+                if (avg7dMinutes > 0.5f) {
+                    val avgFrac = (avg7dMinutes / maxMinutes).coerceIn(0f, 1f)
+                    val avgY = baselineY - plotHeight * avgFrac
+                    drawLine(
+                        color = chartAccent.copy(alpha = 0.72f),
+                        start = Offset(0f, avgY),
+                        end = Offset(size.width, avgY),
+                        strokeWidth = 1.1.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 3.5.dp.toPx()), 0f)
                     )
+                }
+
+                // 点击柱体顶部浮标气泡
+                val selIndex = selectedIdx
+                if (selIndex != null && selIndex in days.indices) {
+                    val day = days[selIndex]
+                    val frac = (day.durationMinutes.toFloat() / maxMinutes).coerceIn(0f, 1f)
+                    val h = if (day.durationMinutes > 0) (plotHeight * frac).coerceAtLeast(5.dp.toPx()) else 2.5.dp.toPx()
+                    val centerX = selIndex * step + step * 0.5f
+                    val barTopY = baselineY - h
+
+                    val label = "${day.dateLabel} · ${day.durationMinutes}分"
+                    val txtPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        textSize = 10.5.sp.toPx()
+                        color = ReaderThemes.contrastTextOn(chartAccent).toArgb()
+                        isFakeBoldText = true
+                        fontFeatureSettings = "tnum"
+                    }
+                    val padH = 7.dp.toPx()
+                    val bubbleH = 20.dp.toPx()
+                    val textW = txtPaint.measureText(label)
+                    val bubbleW = textW + padH * 2f
+                    val bubbleLeft = (centerX - bubbleW * 0.5f).coerceIn(0f, (size.width - bubbleW).coerceAtLeast(0f))
+                    val bubbleTop = 2.dp.toPx()
+
+                    // 细引导线连接气泡底部与柱顶
+                    drawLine(
+                        color = chartAccent.copy(alpha = 0.55f),
+                        start = Offset(centerX, bubbleTop + bubbleH),
+                        end = Offset(centerX, barTopY - 2.dp.toPx()),
+                        strokeWidth = 1.dp.toPx()
+                    )
+                    drawRoundRect(
+                        color = chartAccent,
+                        topLeft = Offset(bubbleLeft, bubbleTop),
+                        size = Size(bubbleW, bubbleH),
+                        cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+                    )
+                    val fm = txtPaint.fontMetrics
+                    val textY = bubbleTop + bubbleH * 0.5f - (fm.ascent + fm.descent) * 0.5f
+                    drawContext.canvas.nativeCanvas.drawText(label, bubbleLeft + padH, textY, txtPaint)
                 }
             }
 
@@ -470,16 +890,45 @@ private fun DailyGoalRingCard(
     onSelectGoal: (Int) -> Unit
 ) {
     val palette = LocalReaderPalette.current
+    val semanticColors = rememberSemanticColors(palette)
+    val config = LocalLuminaConfig.current
     val safeGoal = goalMinutes.coerceAtLeast(5)
     val rawRatio = (todayMinutes.toFloat() / safeGoal.toFloat()).coerceIn(0f, 1f)
     val animatedRatio by animateFloatAsState(
         targetValue = rawRatio,
-        animationSpec = tween(durationMillis = 520),
+        animationSpec = LuminaMotion.tweenSpec(520, config),
         label = "daily_goal_ring_progress"
     )
     val achieved = todayMinutes >= safeGoal
     val pct = ((todayMinutes.toFloat() / safeGoal.toFloat()) * 100f).roundToInt().coerceAtLeast(0)
     val presets = listOf(15, 30, 45, 60, 90)
+    val selectedGlaze = remember(palette.accent, palette.isDark, config) {
+        AccentGlazeTokens.saturated(palette.accent, palette.isDark, config)
+    }
+    val presetShape = remember(config.cornerRadiusStyle) {
+        luminaTierShape(GlassTier.PILL, config.cornerRadiusStyle)
+    }
+    val badgeShape = remember { luminaShape(6.dp) }
+    val ringArcBrush = remember(palette.accent, palette.accentGlowColor, palette.isDark, achieved, semanticColors.success) {
+        if (achieved) {
+            val brightSuccess = lerp(semanticColors.success, Color.White, if (palette.isDark) 0.24f else 0.18f)
+            Brush.sweepGradient(
+                0f to brightSuccess,
+                0.55f to semanticColors.success,
+                0.85f to lerp(semanticColors.success, palette.accent, 0.30f),
+                1f to brightSuccess
+            )
+        } else {
+            val head = lerp(palette.accent, Color.White, if (palette.isDark) 0.34f else 0.24f)
+            val tail = lerp(palette.accent, palette.accentGlowColor, 0.48f)
+            Brush.sweepGradient(
+                0f to head,
+                0.45f to palette.accent,
+                0.85f to tail,
+                1f to head
+            )
+        }
+    }
 
     GlassSurface(
         tier = GlassTier.CARD,
@@ -507,19 +956,36 @@ private fun DailyGoalRingCard(
                         useCenter = false,
                         style = Stroke(width = strokePx, cap = StrokeCap.Round)
                     )
-                    drawArc(
-                        color = if (achieved) Color(0xFF3E8457) else palette.accent,
-                        startAngle = -90f,
-                        sweepAngle = 360f * animatedRatio,
-                        useCenter = false,
-                        style = Stroke(width = strokePx, cap = StrokeCap.Round)
-                    )
+                    if (animatedRatio > 0.001f) {
+                        if (config.eInkFastMode) {
+                            drawArc(
+                                color = if (achieved) semanticColors.success else palette.accent,
+                                startAngle = -90f,
+                                sweepAngle = 360f * animatedRatio,
+                                useCenter = false,
+                                style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                            )
+                        } else {
+                            withTransform({ rotate(degrees = -90f, pivot = center) }) {
+                                drawArc(
+                                    brush = ringArcBrush,
+                                    startAngle = 0f,
+                                    sweepAngle = 360f * animatedRatio,
+                                    useCenter = false,
+                                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                                )
+                            }
+                        }
+                    }
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         text = "$pct%",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = if (achieved) Color(0xFF3E8457) else palette.textPrimary
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = if (achieved) semanticColors.success else palette.textPrimary
                     )
                     Text(
                         text = if (achieved) "已达成" else "进度",
@@ -542,11 +1008,11 @@ private fun DailyGoalRingCard(
                     if (achieved) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xFF3E8457).copy(alpha = 0.14f))
+                                .clip(badgeShape)
+                                .background(semanticColors.success.copy(alpha = 0.14f), badgeShape)
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
-                            Text("已达成", style = MaterialTheme.typography.labelSmall, color = Color(0xFF3E8457))
+                            Text("已达成", style = MaterialTheme.typography.labelSmall, color = semanticColors.success)
                         }
                     }
                 }
@@ -556,7 +1022,7 @@ private fun DailyGoalRingCard(
                     } else {
                         "今日 $todayMinutes / $safeGoal 分钟 · 再读 ${safeGoal - todayMinutes} 分钟达成"
                     },
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     color = palette.textSecondary
                 )
                 Row(
@@ -567,23 +1033,42 @@ private fun DailyGoalRingCard(
                         val selected = safeGoal == preset
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(
-                                    if (selected) palette.accent.copy(alpha = 0.16f)
-                                    else palette.background.copy(alpha = 0.5f)
+                                .then(
+                                    if (selected && selectedGlaze.shadowElevation > 0.dp) {
+                                        Modifier.shadow(
+                                            elevation = selectedGlaze.shadowElevation,
+                                            shape = presetShape,
+                                            clip = false,
+                                            ambientColor = selectedGlaze.ambientShadowColor,
+                                            spotColor = selectedGlaze.spotShadowColor
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
                                 )
-                                .border(
-                                    0.6.dp,
-                                    if (selected) palette.accent else palette.divider,
-                                    RoundedCornerShape(8.dp)
+                                .clip(presetShape)
+                                .then(
+                                    if (selected) {
+                                        Modifier
+                                            .background(selectedGlaze.fillBrush, presetShape)
+                                            .background(selectedGlaze.specularBrush, presetShape)
+                                            .border(0.85.dp, selectedGlaze.borderBrush, presetShape)
+                                    } else {
+                                        Modifier
+                                            .background(
+                                                palette.surface.copy(alpha = if (palette.isDark) 0.42f else 0.58f),
+                                                presetShape
+                                            )
+                                            .border(0.6.dp, palette.divider, presetShape)
+                                    }
                                 )
-                                .clickable { onSelectGoal(preset) }
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                .luminaPressable(pressedScale = 0.96f) { onSelectGoal(preset) }
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
                         ) {
                             Text(
                                 text = "${preset}分",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (selected) palette.accent else palette.textSecondary,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = if (selected) selectedGlaze.contentColor else palette.textSecondary,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
                             )
                         }
@@ -594,6 +1079,12 @@ private fun DailyGoalRingCard(
     }
 }
 
+/**
+ * 16 周打卡热力图：
+ * - 强制正方形单元格（平板/宽屏绝不拉扁）；
+ * - 左侧周标签 + 顶部月份轴标签；
+ * - 独立清晰低阶可见色阶，根治雪白/墨黑强调色隐身。
+ */
 @Composable
 private fun ReadingHeatmapCard(
     days: List<DailyReadingStat>,
@@ -604,6 +1095,45 @@ private fun ReadingHeatmapCard(
     var selectedIdx by remember(days) { mutableStateOf<Int?>(null) }
     val cols = 16
     val rows = 7
+    val legendShape = remember { luminaShape(3.dp) }
+    val heatmapAccent = remember(palette.accent, palette.surface, palette.isDark) {
+        resolveHeatmapAccentBase(palette.accent, palette.surface, palette.isDark)
+    }
+
+    // 计算每一列对应的月份标签（首次出现新月份时标记）
+    val monthMarkers = remember(days) {
+        val result = ArrayList<Pair<Int, String>>()
+        var lastMonth = -1
+        for (c in 0 until cols) {
+            val firstDayOfCol = days.getOrNull(c * rows) ?: continue
+            val m = LocalDate.ofEpochDay(firstDayOfCol.dateEpochDay).monthValue
+            if (m != lastMonth) {
+                lastMonth = m
+                if (result.isEmpty() || c - result.last().first >= 3) {
+                    result.add(c to "${m}月")
+                }
+            }
+        }
+        result
+    }
+    // 左侧星期行标签（对应 days[0] 起的星期几）
+    val rowWeekLabels = remember(days) {
+        val startDow = days.firstOrNull()?.let { LocalDate.ofEpochDay(it.dateEpochDay).dayOfWeek }
+            ?: DayOfWeek.MONDAY
+        val names = mapOf(
+            DayOfWeek.MONDAY to "一",
+            DayOfWeek.TUESDAY to "二",
+            DayOfWeek.WEDNESDAY to "三",
+            DayOfWeek.THURSDAY to "四",
+            DayOfWeek.FRIDAY to "五",
+            DayOfWeek.SATURDAY to "六",
+            DayOfWeek.SUNDAY to "日"
+        )
+        (0 until rows).map { r ->
+            val dow = startDow.plus(r.toLong())
+            if (r == 0 || r == 2 || r == 4 || r == 6) names[dow].orEmpty() else ""
+        }
+    }
 
     GlassSurface(
         tier = GlassTier.CARD,
@@ -627,63 +1157,109 @@ private fun ReadingHeatmapCard(
                     } else {
                         "活跃 $activeDaysCount / ${days.size} 天"
                     },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = palette.accent
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    color = heatmapAccent
                 )
             }
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(150.dp)
+                    .height(172.dp)
                     .pointerInput(days) {
                         detectTapGestures { offset ->
-                            val gap = 4.dp.toPx()
-                            val cellW = (size.width - gap * (cols - 1)) / cols
-                            val cellH = ((size.height - gap * (rows - 1)) / rows).coerceAtMost(cellW)
-                            val topOffset = (size.height - (cellH * rows + gap * (rows - 1))) / 2f
-                            val c = (offset.x / (cellW + gap)).toInt().coerceIn(0, cols - 1)
-                            val r = ((offset.y - topOffset) / (cellH + gap)).toInt().coerceIn(0, rows - 1)
-                            val idx = c * rows + r
-                            if (idx in days.indices) {
-                                selectedIdx = if (selectedIdx == idx) null else idx
+                            val gap = 3.5.dp.toPx()
+                            val leftAxis = 18.dp.toPx()
+                            val topAxis = 18.dp.toPx()
+                            val geom = computeSquareHeatmapGeometry(
+                                canvasWidth = size.width.toFloat(),
+                                canvasHeight = size.height.toFloat(),
+                                cols = cols,
+                                rows = rows,
+                                gapPx = gap,
+                                leftAxisPx = leftAxis,
+                                topAxisPx = topAxis
+                            )
+                            val c = ((offset.x - geom.leftOffsetPx) / (geom.cellSizePx + geom.gapPx)).toInt()
+                            val r = ((offset.y - geom.topOffsetPx) / (geom.cellSizePx + geom.gapPx)).toInt()
+                            if (c in 0 until cols && r in 0 until rows) {
+                                val idx = c * rows + r
+                                if (idx in days.indices) {
+                                    selectedIdx = if (selectedIdx == idx) null else idx
+                                }
                             }
                         }
                     }
             ) {
-                val gap = 4.dp.toPx()
-                val cellW = (size.width - gap * (cols - 1)) / cols
-                val cellH = ((size.height - gap * (rows - 1)) / rows).coerceAtMost(cellW)
-                val totalGridW = cellW * cols + gap * (cols - 1)
-                val leftOffset = (size.width - totalGridW) / 2f
-                val topOffset = (size.height - (cellH * rows + gap * (rows - 1))) / 2f
+                val gap = 3.5.dp.toPx()
+                val leftAxis = 18.dp.toPx()
+                val topAxis = 18.dp.toPx()
+                val geom = computeSquareHeatmapGeometry(
+                    canvasWidth = size.width,
+                    canvasHeight = size.height,
+                    cols = cols,
+                    rows = rows,
+                    gapPx = gap,
+                    leftAxisPx = leftAxis,
+                    topAxisPx = topAxis
+                )
+                val cell = geom.cellSizePx
+                val cornerPx = min(3.5.dp.toPx(), cell * 0.28f)
+                val cellCorner = CornerRadius(cornerPx, cornerPx)
 
+                val axisPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    textSize = 9.5.sp.toPx()
+                    color = palette.textSecondary.toArgb()
+                }
+                val fm = axisPaint.fontMetrics
+
+                // 顶部月轴标签
+                val monthBaselineY = (geom.topOffsetPx - 5.dp.toPx()).coerceAtLeast(-fm.ascent)
+                monthMarkers.forEach { (colIdx, label) ->
+                    val x = geom.leftOffsetPx + colIdx * (cell + gap)
+                    drawContext.canvas.nativeCanvas.drawText(label, x, monthBaselineY, axisPaint)
+                }
+
+                // 左侧周轴标签
+                rowWeekLabels.forEachIndexed { rowIdx, label ->
+                    if (label.isNotEmpty()) {
+                        val centerY = geom.topOffsetPx + rowIdx * (cell + gap) + cell * 0.5f
+                        val textY = centerY - (fm.ascent + fm.descent) * 0.5f
+                        val labelW = axisPaint.measureText(label)
+                        val x = (geom.leftOffsetPx - labelW - 5.dp.toPx()).coerceAtLeast(0f)
+                        drawContext.canvas.nativeCanvas.drawText(label, x, textY, axisPaint)
+                    }
+                }
+
+                // 严格正方形单元格
                 days.forEachIndexed { idx, day ->
                     val c = idx / rows
                     val r = idx % rows
-                    val alpha = when {
-                        day.durationMinutes <= 0 -> 0f
-                        day.durationMinutes < 15 -> 0.25f
-                        day.durationMinutes < 35 -> 0.48f
-                        day.durationMinutes < 60 -> 0.72f
-                        else -> 1.0f
-                    }
-                    val color = if (alpha == 0f) palette.surfaceVariant else palette.accent.copy(alpha = alpha)
-                    val topLeft = Offset(leftOffset + c * (cellW + gap), topOffset + r * (cellH + gap))
+                    val tileColor = resolveHeatmapCellColor(
+                        minutes = day.durationMinutes,
+                        accent = palette.accent,
+                        surface = palette.surface,
+                        surfaceVariant = palette.surfaceVariant,
+                        isDark = palette.isDark
+                    )
+                    val topLeft = Offset(
+                        geom.leftOffsetPx + c * (cell + gap),
+                        geom.topOffsetPx + r * (cell + gap)
+                    )
                     drawRoundRect(
-                        color = color,
+                        color = tileColor,
                         topLeft = topLeft,
-                        size = Size(cellW, cellH),
-                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                        size = Size(cell, cell),
+                        cornerRadius = cellCorner
                     )
                     if (selectedIdx == idx) {
                         drawRoundRect(
                             color = palette.textPrimary,
                             topLeft = topLeft,
-                            size = Size(cellW, cellH),
-                            cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
-                            style = Stroke(width = 1.5.dp.toPx())
+                            size = Size(cell, cell),
+                            cornerRadius = cellCorner,
+                            style = Stroke(width = 1.4.dp.toPx())
                         )
                     }
                 }
@@ -699,17 +1275,191 @@ private fun ReadingHeatmapCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("少", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
                     Spacer(modifier = Modifier.width(6.dp))
-                    listOf(0f, 0.25f, 0.5f, 0.75f, 1f).forEach { a ->
+                    listOf(0, 10, 25, 45, 75).forEach { sampleMin ->
+                        val c = resolveHeatmapCellColor(
+                            minutes = sampleMin,
+                            accent = palette.accent,
+                            surface = palette.surface,
+                            surfaceVariant = palette.surfaceVariant,
+                            isDark = palette.isDark
+                        )
                         Box(
                             modifier = Modifier
                                 .padding(horizontal = 2.dp)
                                 .size(10.dp)
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(if (a == 0f) palette.surfaceVariant else palette.accent.copy(alpha = a))
+                                .clip(legendShape)
+                                .background(c, legendShape)
                         )
                     }
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("多", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 阅读节律分布条（基于近 30 日真实阅读会话时段 + 工作日/周末均时长对比，绝不虚构数据）。
+ */
+@Composable
+private fun ReadingRhythmCard(
+    buckets: List<RhythmBucket>,
+    last30Days: List<DailyReadingStat>
+) {
+    val palette = LocalReaderPalette.current
+    val semanticColors = rememberSemanticColors(palette)
+    val capsuleShape = remember { luminaCapsuleShape() }
+    val totalSeconds = remember(buckets) { buckets.sumOf { it.totalSeconds } }
+    val peakBucket = remember(buckets, totalSeconds) {
+        if (totalSeconds <= 0) null else buckets.maxByOrNull { it.totalSeconds }
+    }
+
+    // 真实统计近 30 日工作日 vs 周末日均时长
+    val (weekdayAvg, weekendAvg) = remember(last30Days) {
+        var wdSum = 0; var wdCount = 0
+        var weSum = 0; var weCount = 0
+        last30Days.forEach { d ->
+            val dow = LocalDate.ofEpochDay(d.dateEpochDay).dayOfWeek
+            if (dow == DayOfWeek.SATURDAY || dow == DayOfWeek.SUNDAY) {
+                weSum += d.durationMinutes
+                weCount++
+            } else {
+                wdSum += d.durationMinutes
+                wdCount++
+            }
+        }
+        val wd = if (wdCount > 0) (wdSum.toFloat() / wdCount).roundToInt() else 0
+        val we = if (weCount > 0) (weSum.toFloat() / weCount).roundToInt() else 0
+        wd to we
+    }
+
+    val bucketColors = remember(palette.accent, semanticColors, palette.isDark) {
+        listOf(
+            semanticColors.warning,
+            semanticColors.success,
+            palette.accent,
+            semanticColors.info
+        )
+    }
+
+    GlassSurface(
+        tier = GlassTier.CARD,
+        modifier = Modifier
+            .fillMaxWidth()
+            .staggeredEntrance(3)
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "阅读节律分布",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.textPrimary
+                    )
+                    Text(
+                        text = if (peakBucket != null) {
+                            "近 30 日最爱「${peakBucket.label}」阅读 · 占比 ${(peakBucket.share * 100f).roundToInt()}%"
+                        } else {
+                            "近 30 日暂无时段会话记录，开始阅读后自动统计"
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = palette.textSecondary
+                    )
+                }
+                if (weekdayAvg > 0 || weekendAvg > 0) {
+                    LuminaSubCard(
+                        shape = capsuleShape,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "工作日 ${weekdayAvg}分 · 周末 ${weekendAvg}分",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFeatureSettings = "tnum",
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = palette.textSecondary
+                        )
+                    }
+                }
+            }
+
+            // 杂志级分段占比分布条
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(10.dp)
+                    .clip(capsuleShape)
+                    .background(palette.surfaceVariant.copy(alpha = 0.65f), capsuleShape),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                if (totalSeconds <= 0) {
+                    Box(modifier = Modifier.fillMaxSize())
+                } else {
+                    buckets.forEachIndexed { idx, bucket ->
+                        if (bucket.totalSeconds > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(bucket.share.coerceAtLeast(0.03f))
+                                    .fillMaxHeight()
+                                    .background(bucketColors[idx % bucketColors.size])
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 4 时段明细网格
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                buckets.forEachIndexed { idx, bucket ->
+                    val dotColor = bucketColors[idx % bucketColors.size]
+                    LuminaSubCard(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(dotColor)
+                                )
+                                Text(
+                                    text = bucket.label,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.textPrimary
+                                )
+                            }
+                            Text(
+                                text = if (totalSeconds > 0) "${(bucket.share * 100f).roundToInt()}%" else "--",
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = if (bucket.totalSeconds > 0) palette.textPrimary else palette.textSecondary
+                            )
+                            Text(
+                                text = if (bucket.minutes > 0) "${bucket.minutes}分" else bucket.rangeHint,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = palette.textSecondary,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -724,6 +1474,7 @@ private fun TopBookRow(
     onClick: () -> Unit
 ) {
     val palette = LocalReaderPalette.current
+    val barShape = remember { luminaCapsuleShape() }
     GlassSurface(
         tier = GlassTier.CARD,
         modifier = Modifier
@@ -753,7 +1504,7 @@ private fun TopBookRow(
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(
                     text = "累计阅读 ${formatMinutes(stat.totalMinutes)}",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                     color = palette.accent
                 )
                 Spacer(modifier = Modifier.height(6.dp))
@@ -763,14 +1514,14 @@ private fun TopBookRow(
                         modifier = Modifier
                             .weight(1f)
                             .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp)),
+                            .clip(barShape),
                         color = palette.accent,
                         trackColor = palette.divider
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "${(progress * 100f).roundToInt()}%",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = palette.textSecondary
                     )
                 }

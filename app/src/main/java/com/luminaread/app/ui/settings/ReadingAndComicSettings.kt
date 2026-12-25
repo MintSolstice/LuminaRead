@@ -1,0 +1,464 @@
+package com.luminaread.app.ui.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.luminaread.app.data.prefs.ChineseConvertMode
+import com.luminaread.app.data.prefs.ColumnMode
+import com.luminaread.app.data.prefs.CustomFontEntry
+import com.luminaread.app.data.prefs.PageTurnEffect
+import com.luminaread.app.data.prefs.ReaderConfig
+import com.luminaread.app.data.prefs.ReadingMode
+import com.luminaread.app.data.prefs.StatusBarMode
+import com.luminaread.app.data.prefs.TapZoneScheme
+import com.luminaread.app.data.prefs.TextLayoutPreset
+import com.luminaread.app.ui.components.SafeSettingsSlider
+import com.luminaread.app.ui.glass.GlassSegmentedControl
+import com.luminaread.app.ui.glass.GlassSlidingPillRow
+import com.luminaread.app.ui.glass.GlassTier
+import com.luminaread.app.ui.glass.glassCornerRadius
+import com.luminaread.app.ui.glass.luminaPressable
+import com.luminaread.app.ui.glass.luminaShape
+import com.luminaread.app.ui.reader.TapZoneGridEditorDialog
+import com.luminaread.app.ui.theme.FontCatalog
+import com.luminaread.app.ui.theme.FontSourceKind
+import com.luminaread.app.ui.theme.LocalReaderPalette
+import com.luminaread.app.ui.theme.ReaderThemes
+import java.util.Locale
+import kotlin.math.roundToInt
+
+// ==================== 3. 阅读排版 ====================
+
+@Composable
+internal fun TypographySectionContent(
+    context: android.content.Context,
+    config: ReaderConfig,
+    customFonts: List<CustomFontEntry>,
+    canInteract: () -> Boolean,
+    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit,
+    onImportFontClick: () -> Unit,
+    onRemoveFont: (CustomFontEntry) -> Unit
+) {
+    run {
+        val turnLabel = when (config.pageTurnEffect) {
+            PageTurnEffect.CURL -> "仿真"
+            PageTurnEffect.COVER -> "覆盖"
+            PageTurnEffect.SLIDE -> "平移"
+            PageTurnEffect.FADE -> "淡入"
+            PageTurnEffect.NONE -> "瞬切"
+        }
+        SettingsSectionCard(
+            title = "排印与翻页",
+            summary = "${String.format(Locale.US, "%.0f", config.fontSizeSp)}sp · ${String.format(Locale.US, "%.1f", config.lineHeightMultiplier)}x · $turnLabel"
+        ) {
+            SafeSettingsSlider(
+                label = "字号",
+                value = config.fontSizeSp,
+                range = 12f..32f,
+                step = 0.5f,
+                formatValue = { "${String.format(Locale.US, "%.1f", it)} sp" },
+                canInteract = canInteract,
+                onValueCommit = { v -> onUpdateGlobal { it.copy(fontSizeSp = v) } }
+            )
+            SafeSettingsSlider(
+                label = "行距",
+                value = config.lineHeightMultiplier,
+                range = 1.2f..2.4f,
+                step = 0.05f,
+                formatValue = { "${String.format(Locale.US, "%.2f", it)}x" },
+                canInteract = canInteract,
+                onValueCommit = { v -> onUpdateGlobal { it.copy(lineHeightMultiplier = v) } }
+            )
+            SafeSettingsSlider(
+                label = "段距",
+                value = config.paragraphSpacingEm,
+                range = 0f..1.8f,
+                step = 0.1f,
+                formatValue = { "${String.format(Locale.US, "%.2f", it)} em" },
+                canInteract = canInteract,
+                onValueCommit = { v -> onUpdateGlobal { it.copy(paragraphSpacingEm = v) } }
+            )
+            val pageTurnOptions = remember {
+                listOf(
+                    PageTurnEffect.CURL to "仿真",
+                    PageTurnEffect.COVER to "覆盖",
+                    PageTurnEffect.SLIDE to "平移",
+                    PageTurnEffect.FADE to "淡入",
+                    PageTurnEffect.NONE to "瞬切"
+                )
+            }
+            val columnModeOptions = remember {
+                listOf(
+                    ColumnMode.AUTO to "自动栏",
+                    ColumnMode.SINGLE to "单栏",
+                    ColumnMode.DOUBLE to "双栏"
+                )
+            }
+            val readingModeOptions = remember {
+                listOf(
+                    ReadingMode.PAGINATED to "左右翻页",
+                    ReadingMode.SCROLLED to "上下滚动"
+                )
+            }
+            GlassSegmentedControl(
+                options = pageTurnOptions,
+                selected = config.pageTurnEffect,
+                onSelect = { e -> if (canInteract()) onUpdateGlobal { it.copy(pageTurnEffect = e) } }
+            )
+            GlassSegmentedControl(
+                options = columnModeOptions,
+                selected = config.columnMode,
+                onSelect = { m -> if (canInteract()) onUpdateGlobal { it.copy(columnMode = m) } }
+            )
+            GlassSegmentedControl(
+                options = readingModeOptions,
+                selected = config.readingMode,
+                onSelect = { m -> if (canInteract()) onUpdateGlobal { it.copy(readingMode = m) } }
+            )
+        }
+    }
+
+    run {
+        val palette = LocalReaderPalette.current
+        val fontItemShape = remember(config.cornerRadiusStyle) {
+            luminaShape(glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle).coerceAtMost(12.dp))
+        }
+        val fonts = remember(customFonts) { FontCatalog.allFonts(context, customFonts) }
+        val activeFontName = fonts.firstOrNull { it.id == config.fontId }?.displayName ?: "系统衬线"
+
+        CollapsibleSettingsCard(
+            title = "阅读字体",
+            summary = "当前：$activeFontName（共 ${fonts.size} 套）",
+            defaultExpanded = false,
+            canInteract = canInteract,
+            trailing = {
+                TextButton(onClick = { if (canInteract()) onImportFontClick() }) {
+                    Icon(Icons.Outlined.Add, null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Text("导入")
+                }
+            }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                fonts.forEach { font ->
+                    val selected = config.fontId == font.id
+                    val family = remember(font.id, font.filePath) { FontCatalog.resolveFontFamily(context, font) }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(fontItemShape)
+                            .background(if (selected) palette.accent.copy(alpha = 0.14f) else palette.surfaceVariant.copy(alpha = 0.45f))
+                            .border(
+                                if (selected) 1.25.dp else 0.5.dp,
+                                if (selected) palette.accent else palette.divider,
+                                fontItemShape
+                            )
+                            .luminaPressable {
+                                if (!canInteract()) return@luminaPressable
+                                onUpdateGlobal { it.copy(fontId = font.id) }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("春风得意马蹄疾", fontFamily = family, fontSize = 16.sp, color = palette.textPrimary)
+                            Text(
+                                font.displayName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) palette.accent else palette.textSecondary
+                            )
+                        }
+                        if (font.sourceKind == FontSourceKind.CUSTOM) {
+                            val entry = customFonts.firstOrNull { it.id == font.id }
+                            if (entry != null) {
+                                IconButton(
+                                    onClick = { if (canInteract()) onRemoveFont(entry) },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Outlined.DeleteOutline, "删除", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        } else if (selected) {
+                            Icon(Icons.Outlined.Check, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    run {
+        val palette = LocalReaderPalette.current
+        val convertLabel = when (config.chineseConvertMode) {
+            ChineseConvertMode.NONE -> "原样"
+            ChineseConvertMode.TO_SIMPLIFIED -> "简体"
+            ChineseConvertMode.TO_TRADITIONAL -> "繁体"
+        }
+        SettingsSectionCard(
+            title = "文字与画面",
+            summary = "$convertLabel · 自动阅读 ${config.autoReadSpeedWpm}字/分"
+        ) {
+            val chineseConvertOptions = remember {
+                listOf(
+                    ChineseConvertMode.NONE to "原样",
+                    ChineseConvertMode.TO_SIMPLIFIED to "简体",
+                    ChineseConvertMode.TO_TRADITIONAL to "繁体"
+                )
+            }
+            GlassSegmentedControl(
+                options = chineseConvertOptions,
+                selected = config.chineseConvertMode,
+                onSelect = { m -> if (canInteract()) onUpdateGlobal { it.copy(chineseConvertMode = m) } }
+            )
+            SafeSettingsSlider(
+                label = "自动阅读",
+                value = config.autoReadSpeedWpm.toFloat(),
+                range = 150f..900f,
+                step = 50f,
+                formatValue = { "${it.roundToInt()} 字/分" },
+                canInteract = canInteract,
+                onValueCommit = { v -> onUpdateGlobal { it.copy(autoReadSpeedWpm = v.roundToInt()) } }
+            )
+            HorizontalDivider(color = palette.divider.copy(alpha = 0.55f))
+            MiniSwitch("深色柔化插图", config.softenImagesInDarkMode, canInteract) { v ->
+                onUpdateGlobal { it.copy(softenImagesInDarkMode = v) }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PurifyAndGestureSectionContent(
+    config: ReaderConfig,
+    canInteract: () -> Boolean,
+    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit
+) {
+    run {
+        val palette = LocalReaderPalette.current
+        val buttonShape = remember(config.cornerRadiusStyle) {
+            luminaShape((glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle) - 2.dp).coerceIn(6.dp, 12.dp))
+        }
+        var showReplaceRulesDialog by remember { mutableStateOf(false) }
+        var showTapGridDialog by remember { mutableStateOf(false) }
+        SettingsSectionCard(
+            title = "内容净化、智能分段与 9 宫格手势",
+            summary = "${config.textLayoutPreset.label} · ${if (config.textPurifyEnabled) "净化已开" else "净化已关"}"
+        ) {
+            MiniSwitch("启用内容净化规则（去广告/水印/乱码）", config.textPurifyEnabled, canInteract) { v ->
+                onUpdateGlobal { it.copy(textPurifyEnabled = v) }
+            }
+            MiniSwitch("智能分段与对话拆行（治好乱分段）", config.smartTypesettingEnabled, canInteract) { v ->
+                onUpdateGlobal { it.copy(smartTypesettingEnabled = v) }
+            }
+            MiniSwitch("防盗章 / 乱码章自动换备用源修复", config.antiTheftAutoHealEnabled, canInteract) { v ->
+                onUpdateGlobal { it.copy(antiTheftAutoHealEnabled = v) }
+            }
+            Text(
+                text = "默认文体分类排版（阅读内可按单书独立覆盖）",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary
+            )
+            val textLayoutOptions = remember {
+                TextLayoutPreset.entries.map { it to it.label }
+            }
+            GlassSlidingPillRow(
+                options = textLayoutOptions,
+                selected = config.textLayoutPreset,
+                onSelect = { preset ->
+                    if (canInteract()) onUpdateGlobal { it.copy(textLayoutPreset = preset) }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                text = config.textLayoutPreset.desc,
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = { if (canInteract()) showReplaceRulesDialog = true },
+                    shape = buttonShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("管理净化规则库", color = ReaderThemes.contrastTextOn(palette.accent))
+                }
+                OutlinedButton(
+                    onClick = { if (canInteract()) showTapGridDialog = true },
+                    shape = buttonShape,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("9 宫格触控热区")
+                }
+            }
+        }
+        if (showReplaceRulesDialog) {
+            ReplaceRulesManagerDialog(
+                onDismiss = { showReplaceRulesDialog = false },
+                onShowMessage = {}
+            )
+        }
+        if (showTapGridDialog) {
+            TapZoneGridEditorDialog(
+                config = config,
+                onDismiss = { showTapGridDialog = false },
+                onApply = { useCustom, gridJson ->
+                    onUpdateGlobal { it.copy(useCustomTapGrid = useCustom, customTapGridJson = gridJson) }
+                }
+            )
+        }
+    }
+}
+
+// ==================== 操控与屏幕（归属阅读） ====================
+
+@Composable
+internal fun ReadingInteractionSectionContent(
+    config: ReaderConfig,
+    canInteract: () -> Boolean,
+    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit
+) {
+    run {
+        val palette = LocalReaderPalette.current
+        val tapLabel = when (config.tapZoneScheme) {
+            TapZoneScheme.STANDARD_THREE_COL -> "标准"
+            TapZoneScheme.LEFT_HAND -> "左手"
+            TapZoneScheme.RIGHT_HAND -> "右手"
+            TapZoneScheme.EDGE_ONLY -> "边缘"
+        }
+        val statusLabel = when (config.statusBarMode) {
+            StatusBarMode.HIDE_IN_READER -> "阅读隐藏"
+            StatusBarMode.ALWAYS_HIDE -> "全程隐藏"
+            StatusBarMode.ALWAYS_SHOW -> "始终显示"
+        }
+        SettingsSectionCard(
+            title = "翻页与屏幕",
+            summary = "$tapLabel · ${if (config.volumeKeyTurnPage) "音量翻页" else "触控翻页"} · $statusLabel"
+        ) {
+            val tapZoneOptions = remember {
+                listOf(
+                    TapZoneScheme.STANDARD_THREE_COL to "标准",
+                    TapZoneScheme.LEFT_HAND to "左手",
+                    TapZoneScheme.RIGHT_HAND to "右手",
+                    TapZoneScheme.EDGE_ONLY to "边缘"
+                )
+            }
+            GlassSegmentedControl(
+                options = tapZoneOptions,
+                selected = config.tapZoneScheme,
+                onSelect = { t -> if (canInteract()) onUpdateGlobal { it.copy(tapZoneScheme = t) } }
+            )
+            MiniSwitch("专注聚光带", config.focusGuideEnabled, canInteract) { v ->
+                onUpdateGlobal { it.copy(focusGuideEnabled = v) }
+            }
+            MiniSwitch("音量键翻页", config.volumeKeyTurnPage, canInteract) { v ->
+                onUpdateGlobal { it.copy(volumeKeyTurnPage = v) }
+            }
+            MiniSwitch("屏幕常亮", config.keepScreenOn, canInteract) { v ->
+                onUpdateGlobal { it.copy(keepScreenOn = v) }
+            }
+            MiniSwitch("在线阅读自动加入书架", config.autoAddOnlineBookToShelf, canInteract) { v ->
+                onUpdateGlobal { it.copy(autoAddOnlineBookToShelf = v) }
+            }
+            HorizontalDivider(color = palette.divider.copy(alpha = 0.55f))
+            val statusBarOptions = remember {
+                listOf(
+                    StatusBarMode.HIDE_IN_READER to "阅读隐藏",
+                    StatusBarMode.ALWAYS_HIDE to "全程隐藏",
+                    StatusBarMode.ALWAYS_SHOW to "始终显示"
+                )
+            }
+            GlassSegmentedControl(
+                options = statusBarOptions,
+                selected = config.statusBarMode,
+                onSelect = { m -> if (canInteract()) onUpdateGlobal { it.copy(statusBarMode = m) } }
+            )
+            MiniSwitch("铺满挖孔区域", config.extendIntoCutout, canInteract) { v ->
+                onUpdateGlobal { it.copy(extendIntoCutout = v) }
+            }
+        }
+    }
+}
+
+// ==================== 漫画默认偏好 ====================
+
+@Composable
+internal fun ComicSettingsSectionContent(
+    config: ReaderConfig,
+    canInteract: () -> Boolean,
+    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit
+) {
+    run {
+        val mode = config.comicReadingMode
+        val modeLabel = when (mode) {
+            "RTL" -> "日漫右→左"
+            "LTR" -> "普漫左→右"
+            else -> "条漫"
+        }
+        SettingsSectionCard(
+            title = "漫画阅读默认",
+            summary = "$modeLabel · ${if (config.comicDoublePageOnTablet) "平板双页开" else "单页"}"
+        ) {
+            val comicModeOptions = remember {
+                listOf(
+                    "WEBTOON" to "条漫",
+                    "RTL" to "日漫右→左",
+                    "LTR" to "普漫左→右"
+                )
+            }
+            GlassSegmentedControl(
+                options = comicModeOptions,
+                selected = mode,
+                onSelect = { m -> if (canInteract()) onUpdateGlobal { it.copy(comicReadingMode = m) } }
+            )
+            MiniSwitch("平板横屏智能双页", config.comicDoublePageOnTablet, canInteract) { v ->
+                onUpdateGlobal { it.copy(comicDoublePageOnTablet = v) }
+            }
+            MiniSwitch("看漫保持屏幕常亮", config.comicKeepScreenOn, canInteract) { v ->
+                onUpdateGlobal { it.copy(comicKeepScreenOn = v) }
+            }
+            SafeSettingsSlider(
+                label = "默认夜间压暗",
+                value = config.comicNightDimAlpha,
+                range = 0f..0.45f,
+                step = 0.05f,
+                formatValue = { "${(it * 100).roundToInt()}%" },
+                canInteract = canInteract,
+                onValueCommit = { v -> onUpdateGlobal { it.copy(comicNightDimAlpha = v) } }
+            )
+        }
+    }
+}

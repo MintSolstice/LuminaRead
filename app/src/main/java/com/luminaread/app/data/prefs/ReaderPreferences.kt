@@ -92,6 +92,34 @@ enum class ShelfDensity {
 }
 
 @Serializable
+enum class ShelfLayoutStyle(val label: String, val desc: String) {
+    CLASSIC_GRID("精装宫格", "精致精装封面墙，信息均衡清晰"),
+    SHELF_BOARD("层板书柜", "实体温润木纹或磨砂玻璃层板承托"),
+    GALLERY_PURE("极简纯享", "放大精装封面比例，零文字零角标"),
+    SPINE_LIBRARY("书脊典藏", "竖排书脊并排成列，典藏私家书房"),
+    EDITORIAL_LIST("编辑列表", "清爽目录卡片流，平板自动双列")
+}
+
+@Serializable
+enum class ShelfBoardMaterial(val label: String) {
+    WARM_WOOD("温润木纹"),
+    FROSTED_GLASS("磨砂玻璃")
+}
+
+@Serializable
+enum class ShelfBadgeLevel(val label: String, val desc: String) {
+    CLEAN("纯净", "零普通角标，仅保留置顶图钉与追更红点"),
+    COMPACT("精简", "仅展示云端、离线与漫画等关键状态"),
+    FULL("完整", "展示离线章节、网页与完结等完整状态")
+}
+
+@Serializable
+enum class ShelfHeroStyle(val label: String, val desc: String) {
+    COMPACT_ISLAND("紧凑续读岛", "轻盈单行玻璃条，留出更多书架视野"),
+    STUDY_HERO("沉浸大书房", "大号精装封面与流光，横滑切换最近三本")
+}
+
+@Serializable
 enum class ChineseConvertMode {
     NONE,
     TO_SIMPLIFIED,
@@ -136,8 +164,8 @@ enum class AutoReadMode(val label: String) {
 @Serializable
 enum class ChapterTitleStyle(val label: String, val desc: String) {
     CLASSIC_BOOK("经典书卷", "眉标章号 + 居中大字标题 + 对称书卷细线"),
-    MINIMAL_MAGAZINE("极简杂志", "强调色竖标 + 左对齐现代报刊大标题"),
-    COMPACT_NOVEL("紧凑网文", "简洁左对齐加粗标题，省空间直入正文")
+    MINIMAL_MAGAZINE("留白文艺", "左对齐精致眉标 + 大方主标题 + 极简短细线"),
+    COMPACT_NOVEL("利落简排", "精致章号微徽标 + 紧凑清晰主标题，省空间又耐看")
 }
 
 @Serializable
@@ -332,7 +360,19 @@ data class ReaderConfig(
     val eyeCareNightOnly: Boolean = false,
     val shelfStudyHeroEnabled: Boolean = true,
     val ambientSoundVolumesJson: String = "{}",
-    val ambientDuckWithTts: Boolean = true
+    val ambientDuckWithTts: Boolean = true,
+
+    // v3.3.0 双轨强调色与日/夜独立强调色偏好（向后兼容旧 DataStore JSON，不修改 Room schema）
+    val separateDayNightAccent: Boolean = false,
+    val lightAccentPresetId: String = "theme_default",
+    val darkAccentPresetId: String = "theme_default",
+
+    // v3.4.0 书架 5 套陈列样式 / 层板材质 / 角标降噪 / Hero 形态 / 动态氛围背景（纯 DataStore 持久化）
+    val shelfLayoutStyle: ShelfLayoutStyle = ShelfLayoutStyle.CLASSIC_GRID,
+    val shelfBoardMaterial: ShelfBoardMaterial = ShelfBoardMaterial.WARM_WOOD,
+    val shelfBadgeLevel: ShelfBadgeLevel = ShelfBadgeLevel.COMPACT,
+    val shelfHeroStyle: ShelfHeroStyle = ShelfHeroStyle.COMPACT_ISLAND,
+    val ambientShelfCanvas: Boolean = false
 )
 
 /**
@@ -344,6 +384,7 @@ data class BookReaderOverrides(
     val customBgColorHex: String? = null,
     val customTextColorHex: String? = null,
     val customAccentColorHex: String? = null,
+    val accentPresetId: String? = null,
     val paperTexture: PaperTextureType? = null,
     val paperTextureIntensity: Float? = null,
     val customBackgroundUri: String? = null,
@@ -381,12 +422,21 @@ data class BookReaderOverrides(
     val chapterTitleStyle: ChapterTitleStyle? = null,
     val eyeCareWarmth: Float? = null
 ) {
-    fun applyTo(base: ReaderConfig): ReaderConfig = base.copy(
-        themeId = themeId ?: base.themeId,
-        customBgColorHex = customBgColorHex ?: base.customBgColorHex,
-        customTextColorHex = customTextColorHex ?: base.customTextColorHex,
-        customAccentColorHex = customAccentColorHex ?: base.customAccentColorHex,
-        paperTexture = paperTexture ?: base.paperTexture,
+    fun applyTo(base: ReaderConfig): ReaderConfig {
+        val resolvedCustomAccent = when {
+            customAccentColorHex != null -> customAccentColorHex
+            accentPresetId != null -> null
+            else -> base.customAccentColorHex
+        }
+        return base.copy(
+            themeId = themeId ?: base.themeId,
+            customBgColorHex = customBgColorHex ?: base.customBgColorHex,
+            customTextColorHex = customTextColorHex ?: base.customTextColorHex,
+            customAccentColorHex = resolvedCustomAccent,
+            accentPresetId = accentPresetId ?: base.accentPresetId,
+            lightAccentPresetId = accentPresetId ?: base.lightAccentPresetId,
+            darkAccentPresetId = accentPresetId ?: base.darkAccentPresetId,
+            paperTexture = paperTexture ?: base.paperTexture,
         paperTextureIntensity = paperTextureIntensity ?: base.paperTextureIntensity,
         customBackgroundUri = customBackgroundUri ?: base.customBackgroundUri,
         softenImagesInDarkMode = softenImagesInDarkMode ?: base.softenImagesInDarkMode,
@@ -418,9 +468,10 @@ data class BookReaderOverrides(
         textPurifyEnabled = textPurifyEnabled ?: base.textPurifyEnabled,
         textLayoutPreset = textLayoutPreset ?: base.textLayoutPreset,
         chineseMicroTypographyEnabled = chineseMicroTypographyEnabled ?: base.chineseMicroTypographyEnabled,
-        chapterTitleStyle = chapterTitleStyle ?: base.chapterTitleStyle,
-        eyeCareWarmth = eyeCareWarmth ?: base.eyeCareWarmth
-    )
+            chapterTitleStyle = chapterTitleStyle ?: base.chapterTitleStyle,
+            eyeCareWarmth = eyeCareWarmth ?: base.eyeCareWarmth
+        )
+    }
 }
 
 @Serializable

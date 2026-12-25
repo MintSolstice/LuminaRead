@@ -4,11 +4,11 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Share
@@ -41,17 +40,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.luminaread.app.core.reader.QuotePosterAspectRatio
+import com.luminaread.app.core.reader.QuotePosterFontScale
 import com.luminaread.app.core.reader.QuotePosterGenerator
 import com.luminaread.app.core.reader.QuotePosterInput
 import com.luminaread.app.core.reader.QuotePosterStyle
+import com.luminaread.app.ui.components.LuminaSubCard
+import com.luminaread.app.ui.glass.AccentGlazeTokens
+import com.luminaread.app.ui.glass.LocalLuminaConfig
 import com.luminaread.app.ui.glass.LuminaAlertDialog
+import com.luminaread.app.ui.glass.luminaCapsuleShape
+import com.luminaread.app.ui.glass.luminaPressable
+import com.luminaread.app.ui.glass.luminaShape
 import com.luminaread.app.ui.theme.LocalReaderPalette
+import com.luminaread.app.ui.theme.ReaderThemes
 import kotlinx.coroutines.launch
 
 @Composable
@@ -63,21 +72,43 @@ fun QuotePosterDialog(
 ) {
     val context = LocalContext.current
     val palette = LocalReaderPalette.current
+    val config = LocalLuminaConfig.current
     val scope = rememberCoroutineScope()
+    val activeGlaze = remember(palette.accent, palette.isDark, config.glassMode, config.eInkFastMode) {
+        AccentGlazeTokens.saturated(palette.accent, palette.isDark, config)
+    }
+    val onAccent = remember(palette.accent) { ReaderThemes.contrastTextOn(palette.accent) }
+    val chipShape = remember { luminaShape(10.dp) }
+    val capsuleShape = remember { luminaCapsuleShape() }
+    val previewBoxShape = remember { luminaShape(14.dp) }
+    val previewImgShape = remember { luminaShape(10.dp) }
+    val btnShape = remember { luminaShape(12.dp) }
 
     var selectedStyle by remember { mutableStateOf(QuotePosterStyle.EDITORIAL) }
     var showDate by remember { mutableStateOf(input.showDate) }
+    var showCover by remember { mutableStateOf(input.showCover) }
+    var fontScale by remember { mutableStateOf(input.fontScale) }
+    var aspectRatio by remember { mutableStateOf(input.aspectRatio) }
     var previewBmp by remember { mutableStateOf<Bitmap?>(null) }
     var isRendering by remember { mutableStateOf(true) }
     var isBusyExport by remember { mutableStateOf(false) }
 
-    LaunchedEffect(input, selectedStyle, showDate, typeface) {
+    val accentArgb = remember(palette.accent) { palette.accent.toArgb() }
+
+    LaunchedEffect(input, selectedStyle, showDate, showCover, fontScale, aspectRatio, typeface, accentArgb) {
         isRendering = true
         val old = previewBmp
         val next = QuotePosterGenerator.renderPosterBitmap(
-            input = input.copy(showDate = showDate),
+            input = input.copy(
+                showDate = showDate,
+                showCover = showCover,
+                fontScale = fontScale,
+                aspectRatio = aspectRatio
+            ),
             style = selectedStyle,
-            typeface = typeface
+            typeface = typeface,
+            context = context,
+            accentColor = accentArgb
         )
         previewBmp = next
         if (old != null && old !== next && !old.isRecycled) {
@@ -99,27 +130,25 @@ fun QuotePosterDialog(
         title = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = "生成高清书摘海报",
+                    text = "金句海报工坊",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.textPrimary,
                     modifier = Modifier.weight(1f)
                 )
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (showDate) palette.accent.copy(alpha = 0.14f) else palette.background.copy(alpha = 0.5f))
-                        .border(0.6.dp, if (showDate) palette.accent else palette.divider, RoundedCornerShape(8.dp))
-                        .clickable { showDate = !showDate }
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = if (showDate) "显示日期 ✓" else "隐藏日期",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (showDate) palette.accent else palette.textSecondary
-                    )
-                }
+                PosterToggleChip(
+                    label = if (showCover) "书封 ✓" else "无书封",
+                    selected = showCover,
+                    onClick = { showCover = !showCover }
+                )
+                PosterToggleChip(
+                    label = if (showDate) "日期 ✓" else "无日期",
+                    selected = showDate,
+                    onClick = { showDate = !showDate }
+                )
             }
         },
         text = {
@@ -128,7 +157,7 @@ fun QuotePosterDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // 4 套出版模板快切胶囊
+                // 6 套出版/杂志/拍立得模板快切条
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -139,10 +168,31 @@ fun QuotePosterDialog(
                         val sel = selectedStyle == st
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (sel) palette.accent.copy(alpha = 0.16f) else palette.background.copy(alpha = 0.5f))
-                                .border(0.8.dp, if (sel) palette.accent else palette.divider, RoundedCornerShape(10.dp))
-                                .clickable { selectedStyle = st }
+                                .then(
+                                    if (sel && activeGlaze.shadowElevation > 0.dp) {
+                                        Modifier.shadow(
+                                            elevation = activeGlaze.shadowElevation,
+                                            shape = chipShape,
+                                            clip = false,
+                                            ambientColor = activeGlaze.ambientShadowColor,
+                                            spotColor = activeGlaze.spotShadowColor
+                                        )
+                                    } else Modifier
+                                )
+                                .clip(chipShape)
+                                .then(
+                                    if (sel) {
+                                        Modifier
+                                            .background(activeGlaze.fillBrush, chipShape)
+                                            .background(activeGlaze.specularBrush, chipShape)
+                                            .border(0.85.dp, activeGlaze.borderBrush, chipShape)
+                                    } else {
+                                        Modifier
+                                            .background(palette.background.copy(alpha = 0.5f), chipShape)
+                                            .border(0.6.dp, palette.divider, chipShape)
+                                    }
+                                )
+                                .luminaPressable(pressedScale = 0.94f) { selectedStyle = st }
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
                             Text(
@@ -150,7 +200,7 @@ fun QuotePosterDialog(
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal
                                 ),
-                                color = if (sel) palette.accent else palette.textPrimary
+                                color = if (sel) activeGlaze.contentColor else palette.textPrimary
                             )
                         }
                     }
@@ -160,23 +210,24 @@ fun QuotePosterDialog(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 240.dp, max = 360.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(palette.background.copy(alpha = 0.55f))
-                        .border(0.6.dp, palette.divider, RoundedCornerShape(14.dp)),
+                        .heightIn(min = 210.dp, max = 330.dp)
+                        .clip(previewBoxShape)
+                        .background(palette.background.copy(alpha = 0.55f), previewBoxShape)
+                        .border(0.6.dp, palette.divider, previewBoxShape),
                     contentAlignment = Alignment.Center
                 ) {
                     val bmp = previewBmp
                     if (bmp != null && !bmp.isRecycled) {
+                        val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
                         Image(
-                            bitmap = bmp.asImageBitmap(),
+                            bitmap = imageBitmap,
                             contentDescription = "书摘海报预览",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat())
                                 .padding(6.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(previewImgShape)
                         )
                     }
                     if (isRendering) {
@@ -188,12 +239,103 @@ fun QuotePosterDialog(
                     }
                 }
 
+                // 工坊微调条：字号（小/中/大） + 比例（3:4 卡片 / 9:16 长图 / 自适应）
+                LuminaSubCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "字号",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                QuotePosterFontScale.entries.forEach { fs ->
+                                    val sel = fontScale == fs
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(capsuleShape)
+                                            .background(
+                                                if (sel) palette.accent.copy(alpha = if (palette.isDark) 0.24f else 0.14f)
+                                                else palette.background.copy(alpha = 0.45f),
+                                                capsuleShape
+                                            )
+                                            .border(
+                                                width = if (sel) 0.8.dp else 0.5.dp,
+                                                color = if (sel) palette.accent.copy(alpha = 0.65f) else palette.divider,
+                                                shape = capsuleShape
+                                            )
+                                            .luminaPressable(pressedScale = 0.94f) { fontScale = fs }
+                                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                                    ) {
+                                        Text(
+                                            text = fs.label,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal
+                                            ),
+                                            color = if (sel) palette.accent else palette.textPrimary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "画幅",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                QuotePosterAspectRatio.entries.forEach { ar ->
+                                    val sel = aspectRatio == ar
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(capsuleShape)
+                                            .background(
+                                                if (sel) palette.accent.copy(alpha = if (palette.isDark) 0.24f else 0.14f)
+                                                else palette.background.copy(alpha = 0.45f),
+                                                capsuleShape
+                                            )
+                                            .border(
+                                                width = if (sel) 0.8.dp else 0.5.dp,
+                                                color = if (sel) palette.accent.copy(alpha = 0.65f) else palette.divider,
+                                                shape = capsuleShape
+                                            )
+                                            .luminaPressable(pressedScale = 0.94f) { aspectRatio = ar }
+                                            .padding(horizontal = 9.dp, vertical = 3.dp)
+                                    ) {
+                                        Text(
+                                            text = ar.label,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal
+                                            ),
+                                            color = if (sel) palette.accent else palette.textPrimary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
                         enabled = previewBmp != null && !isBusyExport,
+                        shape = btnShape,
                         onClick = {
                             val bmp = previewBmp ?: return@OutlinedButton
                             isBusyExport = true
@@ -212,6 +354,7 @@ fun QuotePosterDialog(
                     }
                     Button(
                         enabled = previewBmp != null && !isBusyExport,
+                        shape = btnShape,
                         colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
                         onClick = {
                             val bmp = previewBmp ?: return@Button
@@ -224,9 +367,9 @@ fun QuotePosterDialog(
                         },
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Outlined.Share, null, modifier = Modifier.size(16.dp), tint = Color.White)
+                        Icon(Icons.Outlined.Share, null, modifier = Modifier.size(16.dp), tint = onAccent)
                         Spacer(modifier = Modifier.width(5.dp))
-                        Text("去分享", color = Color.White)
+                        Text("去分享", color = onAccent)
                     }
                 }
             }
@@ -235,4 +378,44 @@ fun QuotePosterDialog(
             TextButton(onClick = onDismiss) { Text("关闭", color = palette.textSecondary) }
         }
     )
+}
+
+@Composable
+private fun PosterToggleChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    val config = LocalLuminaConfig.current
+    val chipShape = remember { luminaShape(8.dp) }
+    val activeGlaze = remember(palette.accent, palette.isDark, config.glassMode, config.eInkFastMode) {
+        AccentGlazeTokens.saturated(palette.accent, palette.isDark, config)
+    }
+    Box(
+        modifier = Modifier
+            .clip(chipShape)
+            .then(
+                if (selected) {
+                    Modifier
+                        .background(activeGlaze.fillBrush, chipShape)
+                        .background(activeGlaze.specularBrush, chipShape)
+                        .border(0.75.dp, activeGlaze.borderBrush, chipShape)
+                } else {
+                    Modifier
+                        .background(palette.background.copy(alpha = 0.5f), chipShape)
+                        .border(0.6.dp, palette.divider, chipShape)
+                }
+            )
+            .luminaPressable(pressedScale = 0.94f, onClick = onClick)
+            .padding(horizontal = 7.dp, vertical = 3.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+            ),
+            color = if (selected) activeGlaze.contentColor else palette.textSecondary
+        )
+    }
 }

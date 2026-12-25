@@ -3,9 +3,7 @@ package com.luminaread.app.ui.settings
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,13 +11,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudDownload
@@ -34,10 +30,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -49,7 +41,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -61,11 +52,18 @@ import com.luminaread.app.BuildConfig
 import com.luminaread.app.core.sync.SyncProviderType
 import com.luminaread.app.core.sync.WebDavPreset
 import com.luminaread.app.data.prefs.ReaderConfig
+import com.luminaread.app.ui.components.LuminaSwitch
+import com.luminaread.app.ui.components.LuminaTextField
 import com.luminaread.app.ui.glass.GlassSegmentedControl
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
+import com.luminaread.app.ui.glass.LocalLuminaConfig
+import com.luminaread.app.ui.glass.LuminaAnimatedExpand
+import com.luminaread.app.ui.glass.glassCornerRadius
+import com.luminaread.app.ui.glass.luminaShape
 import com.luminaread.app.ui.theme.LocalReaderPalette
 import com.luminaread.app.ui.theme.ReaderThemes
+import com.luminaread.app.ui.theme.rememberSemanticColors
 import com.luminaread.app.viewmodel.AppServices
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -142,7 +140,11 @@ private fun CloudProviderConfigCard(
 ) {
     val context = LocalContext.current
     val palette = LocalReaderPalette.current
+    val semanticColors = rememberSemanticColors(palette)
     val scope = rememberCoroutineScope()
+    val cardCorner = glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle)
+    val controlShape = remember(cardCorner) { luminaShape(cardCorner.coerceAtMost(12.dp)) }
+    val subtleShape = remember(cardCorner) { luminaShape((cardCorner - 4.dp).coerceIn(6.dp, 12.dp)) }
     val services = remember(context) { AppServices.get(context) }
     val syncEngine = services.syncEngine
     val baiduAuth = services.baiduAuthManager
@@ -183,7 +185,7 @@ private fun CloudProviderConfigCard(
                             else -> currentProvider.subtitle
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (syncState.lastError != null) Color(0xFFB84C4C) else palette.textSecondary,
+                        color = if (syncState.lastError != null) semanticColors.danger else palette.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -191,8 +193,8 @@ private fun CloudProviderConfigCard(
                 val dotColor = when {
                     syncState.isSyncing -> palette.accent
                     currentProvider == SyncProviderType.NONE -> palette.textSecondary.copy(alpha = 0.45f)
-                    syncState.lastError != null -> Color(0xFFB84C4C)
-                    else -> Color(0xFF4B8E5C)
+                    syncState.lastError != null -> semanticColors.danger
+                    else -> semanticColors.success
                 }
                 Box(
                     modifier = Modifier
@@ -218,7 +220,7 @@ private fun CloudProviderConfigCard(
             )
 
             // 百度网盘一键授权区域
-            AnimatedVisibility(visible = currentProvider == SyncProviderType.BAIDU_NETDISK) {
+            LuminaAnimatedExpand(visible = currentProvider == SyncProviderType.BAIDU_NETDISK) {
                 val hasToken = config.baiduAccessToken.isNotBlank()
                 val isExpired = hasToken && config.baiduTokenExpiresAt > 0L &&
                     System.currentTimeMillis() >= config.baiduTokenExpiresAt - 60_000L
@@ -230,7 +232,7 @@ private fun CloudProviderConfigCard(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(controlShape)
                             .background(palette.surfaceVariant.copy(alpha = 0.48f))
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -239,7 +241,7 @@ private fun CloudProviderConfigCard(
                         Icon(
                             imageVector = if (hasToken && !isExpired) Icons.Outlined.CloudDone else Icons.Outlined.CloudOff,
                             contentDescription = null,
-                            tint = if (hasToken && !isExpired) Color(0xFF4B8E5C) else palette.textSecondary,
+                            tint = if (hasToken && !isExpired) semanticColors.success else palette.textSecondary,
                             modifier = Modifier.size(20.dp)
                         )
                         Column(modifier = Modifier.weight(1f)) {
@@ -274,7 +276,7 @@ private fun CloudProviderConfigCard(
                                 res.onFailure { onShowMessage(it.message ?: "启动授权失败") }
                             },
                             enabled = !authState.isWaitingForBrowser,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = controlShape,
                             colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
                             modifier = Modifier.weight(1f)
                         ) {
@@ -302,7 +304,7 @@ private fun CloudProviderConfigCard(
                                         onShowMessage("已退出百度网盘授权")
                                     }
                                 },
-                                shape = RoundedCornerShape(12.dp)
+                                shape = controlShape
                             ) {
                                 Text("退出", color = palette.textPrimary)
                             }
@@ -311,16 +313,11 @@ private fun CloudProviderConfigCard(
 
                     val builtInMissing = BuildConfig.BAIDU_APP_KEY.isBlank()
                     if (builtInMissing || showCustomAppKey) {
-                        OutlinedTextField(
+                        LuminaTextField(
                             value = config.baiduCustomAppKey,
                             onValueChange = { v -> onUpdateGlobal { it.copy(baiduCustomAppKey = v.trim()) } },
-                            label = { Text("自定义百度 AppKey（可选）") },
+                            label = "自定义百度 AppKey（可选）",
                             singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = palette.accent,
-                                unfocusedBorderColor = palette.divider
-                            ),
                             modifier = Modifier.fillMaxWidth()
                         )
                     } else {
@@ -329,23 +326,23 @@ private fun CloudProviderConfigCard(
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.textSecondary,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(subtleShape)
                                 .clickable { showCustomAppKey = true }
                                 .padding(vertical = 2.dp)
                         )
                     }
 
                     authState.lastError?.let {
-                        Text(it, style = MaterialTheme.typography.labelSmall, color = Color(0xFFB84C4C))
+                        Text(it, style = MaterialTheme.typography.labelSmall, color = semanticColors.danger)
                     }
                     authState.lastMessage?.let {
-                        Text(it, style = MaterialTheme.typography.labelSmall, color = Color(0xFF4B8E5C))
+                        Text(it, style = MaterialTheme.typography.labelSmall, color = semanticColors.success)
                     }
                 }
             }
 
             // WebDAV 配置区域
-            AnimatedVisibility(visible = currentProvider == SyncProviderType.WEBDAV) {
+            LuminaAnimatedExpand(visible = currentProvider == SyncProviderType.WEBDAV) {
                 val activePreset = remember(config.webDavPreset) { WebDavPreset.parse(config.webDavPreset) }
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     GlassSegmentedControl(
@@ -367,7 +364,7 @@ private fun CloudProviderConfigCard(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(subtleShape)
                             .background(palette.surfaceVariant.copy(alpha = 0.42f))
                             .clickable { showGuide = !showGuide }
                             .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -381,7 +378,7 @@ private fun CloudProviderConfigCard(
                             )
                             Icon(Icons.Outlined.KeyboardArrowDown, null, tint = palette.accent, modifier = Modifier.size(16.dp))
                         }
-                        AnimatedVisibility(visible = showGuide) {
+                        LuminaAnimatedExpand(visible = showGuide) {
                             Column(
                                 modifier = Modifier.padding(top = 6.dp),
                                 verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -397,34 +394,24 @@ private fun CloudProviderConfigCard(
                         }
                     }
 
-                    OutlinedTextField(
+                    LuminaTextField(
                         value = config.webDavUrl,
                         onValueChange = { v -> onUpdateGlobal { it.copy(webDavUrl = v.trim()) } },
-                        label = { Text("服务器地址") },
+                        label = "服务器地址",
                         singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = palette.accent,
-                            unfocusedBorderColor = palette.divider
-                        ),
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(
+                    LuminaTextField(
                         value = config.webDavUsername,
                         onValueChange = { v -> onUpdateGlobal { it.copy(webDavUsername = v.trim()) } },
-                        label = { Text("用户名 / 邮箱") },
+                        label = "用户名 / 邮箱",
                         singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = palette.accent,
-                            unfocusedBorderColor = palette.divider
-                        ),
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(
+                    LuminaTextField(
                         value = config.webDavPassword,
                         onValueChange = { v -> onUpdateGlobal { it.copy(webDavPassword = v) } },
-                        label = { Text("应用密码") },
+                        label = "应用密码",
                         singleLine = true,
                         visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
@@ -432,23 +419,13 @@ private fun CloudProviderConfigCard(
                                 Text(if (showPassword) "隐藏" else "显示", style = MaterialTheme.typography.labelSmall)
                             }
                         },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = palette.accent,
-                            unfocusedBorderColor = palette.divider
-                        ),
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(
+                    LuminaTextField(
                         value = config.webDavRemoteDir,
                         onValueChange = { v -> onUpdateGlobal { it.copy(webDavRemoteDir = v.trim()) } },
-                        label = { Text("云端目录名（默认 LuminaRead）") },
+                        label = "云端目录名（默认 LuminaRead）",
                         singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = palette.accent,
-                            unfocusedBorderColor = palette.divider
-                        ),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -488,7 +465,7 @@ private fun CloudProviderConfigCard(
                             }
                         },
                         enabled = !isTesting && !syncState.isSyncing,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = controlShape,
                         modifier = Modifier.weight(1f)
                     ) {
                         if (isTesting) {
@@ -509,7 +486,7 @@ private fun CloudProviderConfigCard(
                             }
                         },
                         enabled = !syncState.isSyncing && !isTesting,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = controlShape,
                         colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
                         modifier = Modifier.weight(1f)
                     ) {
@@ -534,11 +511,11 @@ private fun CloudProviderConfigCard(
                     Text(
                         text = msg,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (testIsError) Color(0xFFB84C4C) else Color(0xFF4B8E5C)
+                        color = if (testIsError) semanticColors.danger else semanticColors.success
                     )
                 }
                 syncState.lastError?.let { err ->
-                    Text(err, style = MaterialTheme.typography.labelSmall, color = Color(0xFFB84C4C))
+                    Text(err, style = MaterialTheme.typography.labelSmall, color = semanticColors.danger)
                 }
                 if (config.syncLastSummary.isNotBlank() && syncState.lastError == null) {
                     Text(config.syncLastSummary, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
@@ -614,6 +591,10 @@ private fun LocalBackupCard(
 ) {
     val context = LocalContext.current
     val palette = LocalReaderPalette.current
+    val config = LocalLuminaConfig.current
+    val buttonShape = remember(config.cornerRadiusStyle) {
+        luminaShape(glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle).coerceAtMost(12.dp))
+    }
     val scope = rememberCoroutineScope()
     val syncEngine = remember(context) { AppServices.get(context).syncEngine }
     var isBusy by remember { mutableStateOf(false) }
@@ -688,7 +669,7 @@ private fun LocalBackupCard(
                         exportLauncher.launch("LuminaRead-backup-$stamp.zip")
                     },
                     enabled = !isBusy,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = buttonShape,
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(Icons.Outlined.CloudUpload, null, tint = palette.textPrimary, modifier = Modifier.size(16.dp))
@@ -701,7 +682,7 @@ private fun LocalBackupCard(
                         importLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
                     },
                     enabled = !isBusy,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = buttonShape,
                     colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
                     modifier = Modifier.weight(1f)
                 ) {
@@ -732,7 +713,7 @@ private fun SyncSwitchRow(
             Text(label, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
             Text(subtitle, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
         }
-        com.luminaread.app.ui.components.LuminaSwitch(
+        LuminaSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange
         )

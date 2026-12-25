@@ -64,6 +64,8 @@ class PageCanvasRenderer(
     private val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val selectionRect = RectF()
+    private val batteryRect = RectF()
+    private val wavyPath = Path()
     private val imgDstRect = RectF()
     private val srcRect = Rect()
 
@@ -159,7 +161,7 @@ class PageCanvasRenderer(
             drawHeader(canvas, spec, bookTitle, page.chapterTitle, isDark)
         }
         if (spec.config.showFooter) {
-            drawFooter(canvas, spec, page, totalPagesInChapter, batteryPercent)
+            drawFooter(canvas, spec, page, totalPagesInChapter, batteryPercent, isDark)
         }
 
         // 5. 正文栏绘制
@@ -240,24 +242,42 @@ class PageCanvasRenderer(
         spec: LayoutSpec,
         page: PageModel,
         totalPagesInChapter: Int,
-        batteryPercent: Int?
+        batteryPercent: Int?,
+        isDark: Boolean
     ) {
+        val d = spec.density
         metaPaint.textSize = 11f * spec.scaledDensity
-        metaPaint.color = withAlpha(spec.secondaryColor, 155)
+        metaPaint.color = withAlpha(spec.secondaryColor, 158)
         metaPaint.typeface = Typeface.SANS_SERIF
-        val baseline = spec.heightPx - spec.marginBottomPx - 8f * spec.density
+        metaPaint.fontFeatureSettings = "tnum"
+        val baseline = spec.heightPx - spec.marginBottomPx - 8f * d
         val leftX = spec.marginHorizontalPx
         val rightX = spec.widthPx - spec.marginHorizontalPx
 
-        val leftText = when {
-            spec.config.showClock && spec.config.showBattery && batteryPercent != null ->
-                "${getCachedTimeString()}  $batteryPercent%"
-            spec.config.showClock -> getCachedTimeString()
-            spec.config.showBattery && batteryPercent != null -> "$batteryPercent%"
-            else -> ""
+        var cursorX = leftX
+        if (spec.config.showClock) {
+            val timeStr = getCachedTimeString()
+            canvas.drawText(timeStr, cursorX, baseline, metaPaint)
+            cursorX += metaPaint.measureText(timeStr) + 9f * d
         }
-        if (leftText.isNotEmpty()) {
-            canvas.drawText(leftText, leftX, baseline, metaPaint)
+        if (spec.config.showBattery && batteryPercent != null) {
+            val clampedPct = batteryPercent.coerceIn(0, 100)
+            cursorX = drawVectorBattery(
+                canvas = canvas,
+                startX = cursorX,
+                baseline = baseline,
+                percent = clampedPct,
+                secondaryColor = spec.secondaryColor,
+                isDark = isDark,
+                density = d
+            )
+            cursorX += 4f * d
+            val pctText = "$clampedPct%"
+            if (clampedPct <= 20) {
+                metaPaint.color = if (isDark) Color.argb(215, 232, 122, 122) else Color.argb(215, 194, 62, 62)
+            }
+            canvas.drawText(pctText, cursorX, baseline, metaPaint)
+            metaPaint.color = withAlpha(spec.secondaryColor, 158)
         }
 
         if (spec.config.showProgress) {
@@ -266,6 +286,76 @@ class PageCanvasRenderer(
             val tw = metaPaint.measureText(rightText)
             canvas.drawText(rightText, rightX - tw, baseline, metaPaint)
         }
+        metaPaint.fontFeatureSettings = null
+    }
+
+    /**
+     * 极细 1dp 矢量电池轮廓图标（带比例填充与低电量柔和提示，零位图分配）。
+     * 返回图标右边缘 X 坐标。
+     */
+    private fun drawVectorBattery(
+        canvas: Canvas,
+        startX: Float,
+        baseline: Float,
+        percent: Int,
+        secondaryColor: Int,
+        isDark: Boolean,
+        density: Float
+    ): Float {
+        val bodyW = 18f * density
+        val bodyH = 9.2f * density
+        val capW = 1.6f * density
+        val capH = 4.2f * density
+        val capGap = 1f * density
+        val strokeW = max(1f, 1f * density)
+        val radius = 2.1f * density
+
+        val fm = metaPaint.fontMetrics
+        val textCenterY = baseline + (fm.ascent + fm.descent) * 0.5f
+        val top = textCenterY - bodyH * 0.5f
+        val bottom = top + bodyH
+        val isLow = percent <= 20
+
+        val outlineColor = if (isLow) {
+            if (isDark) Color.argb(210, 232, 122, 122) else Color.argb(205, 194, 62, 62)
+        } else {
+            withAlpha(secondaryColor, 162)
+        }
+        val fillColor = if (isLow) {
+            if (isDark) Color.argb(220, 238, 126, 126) else Color.argb(210, 202, 66, 66)
+        } else {
+            withAlpha(secondaryColor, 178)
+        }
+
+        // 外框 1dp 极细描边
+        decorPaint.style = Paint.Style.STROKE
+        decorPaint.strokeWidth = strokeW
+        decorPaint.color = outlineColor
+        batteryRect.set(startX, top, startX + bodyW, bottom)
+        canvas.drawRoundRect(batteryRect, radius, radius, decorPaint)
+
+        // 右侧正极小帽
+        decorPaint.style = Paint.Style.FILL
+        val capLeft = startX + bodyW + capGap
+        val capTop = textCenterY - capH * 0.5f
+        batteryRect.set(capLeft, capTop, capLeft + capW, capTop + capH)
+        canvas.drawRoundRect(batteryRect, capW * 0.5f, capW * 0.5f, decorPaint)
+
+        // 内部按比例填充
+        val inset = 1.7f * density
+        val innerMaxW = (bodyW - inset * 2f).coerceAtLeast(1f)
+        val fillW = (innerMaxW * (percent / 100f)).coerceAtLeast(if (percent > 0) 1.5f * density else 0f)
+        if (fillW > 0f) {
+            decorPaint.color = fillColor
+            batteryRect.set(
+                startX + inset,
+                top + inset,
+                startX + inset + fillW,
+                bottom - inset
+            )
+            canvas.drawRoundRect(batteryRect, 1f * density, 1f * density, decorPaint)
+        }
+        return capLeft + capW
     }
 
     private fun drawTextRun(
@@ -324,10 +414,8 @@ class PageCanvasRenderer(
             layoutWidth = (colWidth - (pad * 2).roundToInt()).coerceAtLeast(60)
         }
 
-        // 章节开头主标题：按 3 档艺术书卷风格渲染（经典书卷 / 极简杂志 / 紧凑网文）
-        if (run.isChapterOpeningHeading &&
-            spec.config.chapterTitleStyle != com.luminaread.app.data.prefs.ChapterTitleStyle.COMPACT_NOVEL
-        ) {
+        // 章节开头主标题：按 3 档精修艺术风格渲染（经典书卷 / 留白文艺 / 利落简排）
+        if (run.isChapterOpeningHeading) {
             drawChapterOpeningHeading(
                 canvas = canvas,
                 run = run,
@@ -493,7 +581,17 @@ class PageCanvasRenderer(
         val d = spec.density
         if (style == com.luminaread.app.data.prefs.ChapterTitleStyle.CLASSIC_BOOK) {
             val (prefix, bodyTitle) = ChineseTypesetter.splitChapterHeading(run.text)
-            var y = top + 10f * d
+            val cx = colLeft + colWidth * 0.5f
+
+            // 出版级卷首留白 + 极细 0.5dp 极淡眉线
+            val topRuleY = top + 5f * d
+            val topRuleSpan = min(colWidth * 0.28f, 84f * d)
+            decorPaint.style = Paint.Style.STROKE
+            decorPaint.strokeWidth = max(0.8f, 0.5f * d)
+            decorPaint.color = withAlpha(spec.secondaryColor, 54)
+            canvas.drawLine(cx - topRuleSpan * 0.5f, topRuleY, cx + topRuleSpan * 0.5f, topRuleY, decorPaint)
+
+            var y = top + 14f * d
             if (prefix != null) {
                 val prefixPaint = android.text.TextPaint(titlePaint).apply {
                     textSize = bodyTextSize * 0.78f
@@ -502,10 +600,9 @@ class PageCanvasRenderer(
                     isFakeBoldText = false
                 }
                 val pw = prefixPaint.measureText(prefix)
-                val cx = colLeft + colWidth * 0.5f
                 val fm = prefixPaint.fontMetrics
                 canvas.drawText(prefix, cx - pw * 0.5f, y - fm.ascent, prefixPaint)
-                y += bodyTextSize * 1.15f + 6f * d
+                y += bodyTextSize * 1.12f + 5f * d
             }
             val innerW = (colWidth * 0.92f).roundToInt().coerceAtLeast(80)
             val titleLayout = PageLayoutEngine.buildStaticLayout(
@@ -524,13 +621,12 @@ class PageCanvasRenderer(
             canvas.restore()
 
             // 对称书卷细线 + 中央精致墨菱装饰
-            val ornamentY = y + titleLayout.height.toFloat() + 11f * d
-            val cx = colLeft + colWidth * 0.5f
+            val ornamentY = y + titleLayout.height.toFloat() + 10f * d
             val lineSpan = min(colWidth * 0.24f, 68f * d)
             val gap = 9f * d
             decorPaint.style = Paint.Style.STROKE
-            decorPaint.strokeWidth = max(1f, 0.9f * d)
-            decorPaint.color = withAlpha(spec.secondaryColor, 95)
+            decorPaint.strokeWidth = max(1f, 0.85f * d)
+            decorPaint.color = withAlpha(spec.secondaryColor, 92)
             canvas.drawLine(cx - gap - lineSpan, ornamentY, cx - gap, ornamentY, decorPaint)
             canvas.drawLine(cx + gap, ornamentY, cx + gap + lineSpan, ornamentY, decorPaint)
 
@@ -542,42 +638,95 @@ class PageCanvasRenderer(
             canvas.rotate(45f)
             canvas.drawRect(-r, -r, r, r, decorPaint)
             canvas.restore()
-        } else {
-            // MINIMAL_MAGAZINE：左侧强调色圆角细竖标 + 现代左对齐大标题 + 底部淡细分隔线
-            val barPad = 14f * d
-            val titleW = (colWidth - barPad.roundToInt()).coerceAtLeast(80)
+        } else if (style == com.luminaread.app.data.prefs.ChapterTitleStyle.MINIMAL_MAGAZINE) {
+            // 留白文艺：左对齐精致眉标 + 大方清晰主标题 + 左侧极简短细线
+            val (prefix, bodyTitle) = ChineseTypesetter.splitChapterHeading(run.text)
+            var y = top + 12f * d
+            if (prefix != null) {
+                val prefixPaint = android.text.TextPaint(titlePaint).apply {
+                    textSize = bodyTextSize * 0.74f
+                    color = withAlpha(spec.accentColor, 205)
+                    letterSpacing = 0.14f
+                    isFakeBoldText = false
+                }
+                val fm = prefixPaint.fontMetrics
+                canvas.drawText(prefix, colLeft, y - fm.ascent, prefixPaint)
+                y += bodyTextSize * 1.05f + 7f * d
+            }
             val titleLayout = PageLayoutEngine.buildStaticLayout(
-                text = run.text,
-                spans = run.spans,
+                text = bodyTitle.ifBlank { run.text },
+                spans = emptyList(),
                 paint = titlePaint,
-                width = titleW,
+                width = colWidth,
                 lineSpacingMult = 1.28f,
                 align = BlockAlign.START,
                 indentPx = 0f,
                 justify = false
             )
-            val textTop = top + 6f * d
-            decorPaint.style = Paint.Style.FILL
-            decorPaint.color = withAlpha(spec.accentColor, 210)
-            canvas.drawRoundRect(
-                colLeft + 1f * d,
-                textTop + 3f * d,
-                colLeft + 4.4f * d,
-                textTop + titleLayout.height.toFloat() - 2f * d,
-                2.2f * d,
-                2.2f * d,
-                decorPaint
-            )
             canvas.save()
-            canvas.translate(colLeft + barPad, textTop)
+            canvas.translate(colLeft, y)
             titleLayout.draw(canvas)
             canvas.restore()
 
-            val lineY = textTop + titleLayout.height.toFloat() + 10f * d
-            decorPaint.style = Paint.Style.STROKE
-            decorPaint.strokeWidth = max(1f, 0.75f * d)
-            decorPaint.color = withAlpha(spec.secondaryColor, 68)
-            canvas.drawLine(colLeft, lineY, colLeft + colWidth, lineY, decorPaint)
+            val lineY = y + titleLayout.height.toFloat() + 11f * d
+            val shortLen = min(colWidth * 0.22f, 44f * d)
+            decorPaint.style = Paint.Style.FILL
+            decorPaint.color = withAlpha(spec.accentColor, 185)
+            canvas.drawRoundRect(
+                colLeft,
+                lineY - 1.1f * d,
+                colLeft + shortLen,
+                lineY + 1.1f * d,
+                1.1f * d,
+                1.1f * d,
+                decorPaint
+            )
+        } else {
+            // COMPACT_NOVEL（利落简排）：精致章号圆角微徽标 + 紧凑清晰主标题
+            val (prefix, bodyTitle) = ChineseTypesetter.splitChapterHeading(run.text)
+            var y = top + 4f * d
+            if (prefix != null) {
+                val pillPaint = android.text.TextPaint(titlePaint).apply {
+                    textSize = bodyTextSize * 0.68f
+                    color = withAlpha(spec.accentColor, 230)
+                    letterSpacing = 0.06f
+                    isFakeBoldText = true
+                }
+                val textW = pillPaint.measureText(prefix)
+                val fm = pillPaint.fontMetrics
+                val textH = fm.descent - fm.ascent
+                val padH = 8f * d
+                val padV = 3f * d
+                val pillW = textW + padH * 2f
+                val pillH = textH + padV * 2f
+                val radius = pillH * 0.5f
+
+                decorPaint.style = Paint.Style.FILL
+                decorPaint.color = withAlpha(spec.accentColor, 28)
+                canvas.drawRoundRect(colLeft, y, colLeft + pillW, y + pillH, radius, radius, decorPaint)
+
+                decorPaint.style = Paint.Style.STROKE
+                decorPaint.strokeWidth = max(1f, 0.7f * d)
+                decorPaint.color = withAlpha(spec.accentColor, 85)
+                canvas.drawRoundRect(colLeft, y, colLeft + pillW, y + pillH, radius, radius, decorPaint)
+
+                canvas.drawText(prefix, colLeft + padH, y + padV - fm.ascent, pillPaint)
+                y += bodyTextSize * 1.12f + 8f * d
+            }
+            val titleLayout = PageLayoutEngine.buildStaticLayout(
+                text = bodyTitle.ifBlank { run.text },
+                spans = emptyList(),
+                paint = titlePaint,
+                width = colWidth,
+                lineSpacingMult = 1.26f,
+                align = BlockAlign.START,
+                indentPx = 0f,
+                justify = false
+            )
+            canvas.save()
+            canvas.translate(colLeft, y)
+            titleLayout.draw(canvas)
+            canvas.restore()
         }
     }
 
@@ -593,7 +742,6 @@ class PageCanvasRenderer(
         if (layout.lines.isEmpty()) return
         val startLine = layout.getLineForOffset(start)
         val endLine = layout.getLineForOffset(max(start, end - 1))
-        highlightPaint.color = colorInt
 
         for (line in startLine..endLine) {
             val lineS = if (line == startLine) start else layout.getLineStart(line)
@@ -604,23 +752,7 @@ class PageCanvasRenderer(
             val right = max(x1, x2).coerceAtLeast(left + 4f)
             val top = layout.getLineTop(line)
             val bottom = layout.getLineBottom(line)
-
-            if (style.equals("UNDERLINE", ignoreCase = true)) {
-                highlightPaint.style = Paint.Style.STROKE
-                highlightPaint.strokeWidth = max(1.5f, 1.8f * density)
-                canvas.drawLine(left, bottom - 2f * density, right, bottom - 2f * density, highlightPaint)
-            } else {
-                highlightPaint.style = Paint.Style.FILL
-                canvas.drawRoundRect(
-                    left - 1f * density,
-                    top + 1f * density,
-                    right + 1f * density,
-                    bottom - 1f * density,
-                    4f * density,
-                    4f * density,
-                    highlightPaint
-                )
-            }
+            drawStyledOverlaySegment(canvas, left, right, top, bottom, colorInt, style, density)
         }
     }
 
@@ -635,7 +767,6 @@ class PageCanvasRenderer(
     ) {
         val startLine = layout.getLineForOffset(start)
         val endLine = layout.getLineForOffset(max(start, end - 1))
-        highlightPaint.color = colorInt
 
         for (line in startLine..endLine) {
             val lineS = if (line == startLine) start else layout.getLineStart(line)
@@ -646,15 +777,71 @@ class PageCanvasRenderer(
             val right = max(x1, x2).coerceAtLeast(left + 4f)
             val top = layout.getLineTop(line).toFloat()
             val bottom = layout.getLineBottom(line).toFloat()
+            drawStyledOverlaySegment(canvas, left, right, top, bottom, colorInt, style, density)
+        }
+    }
 
-            if (style.equals("UNDERLINE", ignoreCase = true)) {
+    /**
+     * 统一绘制单行标注叠层：
+     * - `WAVY`：平滑二次贝塞尔正弦波浪线；
+     * - `UNDERLINE`：圆头出版级细下划线；
+     * - `HIGHLIGHT`：水彩笔轻柔压边（仅覆盖字身 ~72% 高度，竖直居中微收圆角，绝不糊行）。
+     */
+    private fun drawStyledOverlaySegment(
+        canvas: Canvas,
+        left: Float,
+        right: Float,
+        lineTop: Float,
+        lineBottom: Float,
+        colorInt: Int,
+        style: String,
+        density: Float
+    ) {
+        when {
+            style.equals("WAVY", ignoreCase = true) -> {
+                val baseY = lineBottom - 2.2f * density
+                val segments = EditorialOverlayGeometry.buildWavyQuadSegments(left, right, baseY, density)
+                if (segments.isEmpty()) return
+                wavyPath.reset()
+                wavyPath.moveTo(left, baseY)
+                for (seg in segments) {
+                    wavyPath.quadTo(seg.ctrlX, seg.ctrlY, seg.endX, seg.endY)
+                }
                 highlightPaint.style = Paint.Style.STROKE
-                highlightPaint.strokeWidth = max(1.5f, 1.8f * density)
-                canvas.drawLine(left, bottom - 2f * density, right, bottom - 2f * density, highlightPaint)
-            } else {
+                highlightPaint.strokeCap = Paint.Cap.ROUND
+                highlightPaint.strokeJoin = Paint.Join.ROUND
+                highlightPaint.strokeWidth = max(1.35f, 1.5f * density)
+                highlightPaint.color = colorInt
+                canvas.drawPath(wavyPath, highlightPaint)
+            }
+
+            style.equals("UNDERLINE", ignoreCase = true) -> {
+                val y = lineBottom - 2f * density
+                highlightPaint.style = Paint.Style.STROKE
+                highlightPaint.strokeCap = Paint.Cap.ROUND
+                highlightPaint.strokeWidth = max(1.5f, 1.75f * density)
+                highlightPaint.color = colorInt
+                canvas.drawLine(left, y, right, y, highlightPaint)
+            }
+
+            else -> {
+                val (barTop, barBottom) = EditorialOverlayGeometry.computeWatercolorBounds(lineTop, lineBottom, density)
+                val barHeight = (barBottom - barTop).coerceAtLeast(2f)
+                val radius = min(4.5f * density, barHeight * 0.30f)
+                val padX = 1.1f * density
+
+                // 外层柔水彩泛晕
                 highlightPaint.style = Paint.Style.FILL
-                selectionRect.set(left, top + 1f * density, right, bottom - 1f * density)
-                canvas.drawRoundRect(selectionRect, 3f * density, 3f * density, highlightPaint)
+                val baseAlpha = Color.alpha(colorInt)
+                highlightPaint.color = withAlpha(colorInt, (baseAlpha * 0.72f).roundToInt().coerceIn(18, 255))
+                selectionRect.set(left - padX, barTop, right + padX, barBottom)
+                canvas.drawRoundRect(selectionRect, radius, radius, highlightPaint)
+
+                // 内层字身水彩压边（微缩 1.2dp 柔边叠色，呈现真实水彩笔触层次）
+                val edgeInsetY = min(1.2f * density, barHeight * 0.14f)
+                highlightPaint.color = withAlpha(colorInt, (baseAlpha * 0.56f).roundToInt().coerceIn(16, 255))
+                selectionRect.set(left, barTop + edgeInsetY, right, barBottom - edgeInsetY)
+                canvas.drawRoundRect(selectionRect, radius * 0.85f, radius * 0.85f, highlightPaint)
             }
         }
     }
@@ -875,6 +1062,15 @@ class PageTurnRenderer {
         ): Boolean = isDualColumn && effect == PageTurnEffect.CURL
 
         /**
+         * 仅在双栏仿真翻页（CURL）下于左右外页口绘制 3 层极淡纸页叠线；
+         * 单栏及非 CURL 翻页模式严守纯纸洁净红线，绝不出现多余线条。
+         */
+        internal fun shouldDrawDualColumnForeEdgeLines(
+            isDualColumn: Boolean,
+            effect: PageTurnEffect
+        ): Boolean = isDualColumn && effect == PageTurnEffect.CURL
+
+        /**
          * 单栏仿真翻页背面油墨微透联动策略：
          * - 复古新闻纸（NEWSPRINT）在 100% 不透明实心纸背上叠加极微（~6%）反面油墨印痕；
          * - 宣纸 / 棉纸 / 亚麻 / 纯色纸面保持 100% 纯净实心厚纸背（零透字、零背面位图重绘开销）。
@@ -951,11 +1147,15 @@ class PageTurnRenderer {
         val isDark = PageCanvasRenderer.isDarkColor(paperColor)
 
         val showDualSpineShadow = shouldDrawDualColumnSpineShadow(isDualColumn, effect)
+        val showDualForeEdge = shouldDrawDualColumnForeEdgeLines(isDualColumn, effect)
         if (p <= 0.001f || targetBitmap == null || targetBitmap.isRecycled) {
             bitmapPaint.alpha = 255
             canvas.drawBitmap(currentBitmap, 0f, 0f, bitmapPaint)
             if (showDualSpineShadow) {
                 drawDynamicSpineShadow(canvas, width, height, isDark, density)
+            }
+            if (showDualForeEdge) {
+                drawDualColumnForeEdgeLines(canvas, width, height, isDark, density)
             }
             return
         }
@@ -964,6 +1164,9 @@ class PageTurnRenderer {
             canvas.drawBitmap(targetBitmap, 0f, 0f, bitmapPaint)
             if (showDualSpineShadow) {
                 drawDynamicSpineShadow(canvas, width, height, isDark, density)
+            }
+            if (showDualForeEdge) {
+                drawDualColumnForeEdgeLines(canvas, width, height, isDark, density)
             }
             return
         }
@@ -1012,6 +1215,39 @@ class PageTurnRenderer {
         if (showDualSpineShadow) {
             drawDynamicSpineShadow(canvas, width, height, isDark, density)
         }
+        if (showDualForeEdge) {
+            drawDualColumnForeEdgeLines(canvas, width, height, isDark, density)
+        }
+    }
+
+    /**
+     * 双栏仿真精装书外页口 3 层极淡纸页叠线（仅 CURL + 双栏生效，零分配）。
+     */
+    private fun drawDualColumnForeEdgeLines(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        isDark: Boolean,
+        density: Float
+    ) {
+        if (width <= 16f * density || height <= 16f * density) return
+        val insetY = 4f * density
+        val strokeW = max(0.8f, 0.6f * density)
+        overlayPaint.shader = null
+        overlayPaint.style = Paint.Style.STROKE
+        overlayPaint.strokeWidth = strokeW
+
+        val rgb = if (isDark) 235 else 68
+        val alphas = if (isDark) intArrayOf(38, 24, 14) else intArrayOf(34, 22, 13)
+        val offsetsDp = floatArrayOf(1.6f, 3.8f, 6.0f)
+
+        for (i in offsetsDp.indices) {
+            val dx = offsetsDp[i] * density
+            overlayPaint.color = Color.argb(alphas[i], rgb, rgb, rgb)
+            canvas.drawLine(dx, insetY, dx, height - insetY, overlayPaint)
+            canvas.drawLine(width - dx, insetY, width - dx, height - insetY, overlayPaint)
+        }
+        overlayPaint.style = Paint.Style.FILL
     }
 
     private fun drawDynamicSpineShadow(
@@ -1685,5 +1921,67 @@ class PageTurnRenderer {
         if (edge1 <= edge0) return if (x >= edge1) 1f else 0f
         val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
         return t * t * (3f - 2f * t)
+    }
+}
+
+/**
+ * 正文标注叠层（波浪线 + 水彩柔边荧光）纯几何计算契约，支持 JVM 单元测试精确校验。
+ */
+internal data class WavyQuadSegment(
+    val ctrlX: Float,
+    val ctrlY: Float,
+    val endX: Float,
+    val endY: Float
+)
+
+internal object EditorialOverlayGeometry {
+    private const val WATERCOLOR_HEIGHT_RATIO = 0.72f
+
+    /**
+     * 水彩笔柔和荧光条纵向边界：覆盖字身约 72% 高度，竖直居中略贴近字心，避免行间荧光粘连成团。
+     */
+    fun computeWatercolorBounds(
+        lineTop: Float,
+        lineBottom: Float,
+        density: Float
+    ): Pair<Float, Float> {
+        val safeBottom = max(lineTop + 2f, lineBottom)
+        val lineH = safeBottom - lineTop
+        val barH = (lineH * WATERCOLOR_HEIGHT_RATIO).coerceAtLeast(min(lineH, max(2f, 2f * density)))
+        val spare = (lineH - barH).coerceAtLeast(0f)
+        val top = lineTop + spare * 0.54f
+        val bottom = (top + barH).coerceAtMost(safeBottom)
+        return top to bottom
+    }
+
+    /**
+     * 生成平滑二次贝塞尔正弦波浪线控制段：
+     * - 交替上下波峰，末端按实际剩余长度比例平滑收束至 [right]，不越界、不断裂。
+     */
+    fun buildWavyQuadSegments(
+        left: Float,
+        right: Float,
+        baselineY: Float,
+        density: Float
+    ): List<WavyQuadSegment> {
+        val span = right - left
+        if (span <= 0.5f) return emptyList()
+        val safeDensity = density.coerceAtLeast(0.5f)
+        val halfPeriod = max(4f, 4.2f * safeDensity)
+        val amplitude = max(1.35f, 1.55f * safeDensity)
+        val result = ArrayList<WavyQuadSegment>(((span / halfPeriod).toInt() + 2).coerceAtLeast(2))
+        var cursorX = left
+        var sign = 1f
+        while (cursorX < right - 0.25f) {
+            val nextX = min(right, cursorX + halfPeriod)
+            val segW = nextX - cursorX
+            val frac = (segW / halfPeriod).coerceIn(0.25f, 1f)
+            val ctrlX = cursorX + segW * 0.5f
+            val ctrlY = baselineY + sign * amplitude * frac
+            result.add(WavyQuadSegment(ctrlX = ctrlX, ctrlY = ctrlY, endX = nextX, endY = baselineY))
+            cursorX = nextX
+            sign = -sign
+        }
+        return result
     }
 }

@@ -25,10 +25,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -49,11 +47,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -66,7 +59,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -85,13 +77,20 @@ import com.luminaread.app.core.ai.AiProviderProfile
 import com.luminaread.app.core.ai.AiThinkingMode
 import com.luminaread.app.core.ai.OpenAiCompatibleClient
 import com.luminaread.app.data.prefs.ReaderConfig
+import com.luminaread.app.ui.components.LuminaSwitch
+import com.luminaread.app.ui.components.LuminaTextField
 import com.luminaread.app.ui.components.SafeSettingsSlider
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
+import com.luminaread.app.ui.glass.LocalLuminaConfig
 import com.luminaread.app.ui.glass.LuminaAnimatedExpand
 import com.luminaread.app.ui.glass.LuminaDialogCard
+import com.luminaread.app.ui.glass.glassCornerRadius
 import com.luminaread.app.ui.glass.luminaPressable
+import com.luminaread.app.ui.glass.luminaShape
 import com.luminaread.app.ui.theme.LocalReaderPalette
+import com.luminaread.app.ui.theme.ReaderThemes
+import com.luminaread.app.ui.theme.rememberSemanticColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -185,7 +184,12 @@ fun AiProfileEditorDialog(
     onDismiss: () -> Unit
 ) {
     val palette = LocalReaderPalette.current
+    val config = LocalLuminaConfig.current
+    val semanticColors = rememberSemanticColors(palette)
     val scope = rememberCoroutineScope()
+    val cardCorner = glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle)
+    val chipShape = remember(cardCorner) { luminaShape((cardCorner - 4.dp).coerceIn(6.dp, 12.dp)) }
+    val smallChipShape = remember(cardCorner) { luminaShape((cardCorner - 6.dp).coerceIn(6.dp, 10.dp)) }
 
     var presetId by remember(initialProfile) {
         mutableStateOf(initialProfile?.presetId ?: "deepseek")
@@ -220,18 +224,6 @@ fun AiProfileEditorDialog(
     var testResult by remember { mutableStateOf<AiConnectionTestResult?>(null) }
 
     val activePreset = remember(presetId) { AiProviderPresets.findById(presetId) }
-    val fieldShape = RoundedCornerShape(14.dp)
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = palette.accent,
-        unfocusedBorderColor = palette.divider.copy(alpha = 0.72f),
-        focusedContainerColor = palette.background.copy(alpha = if (palette.isDark) 0.42f else 0.65f),
-        unfocusedContainerColor = palette.background.copy(alpha = if (palette.isDark) 0.30f else 0.45f),
-        focusedTextColor = palette.textPrimary,
-        unfocusedTextColor = palette.textPrimary,
-        focusedLabelColor = palette.accent,
-        unfocusedLabelColor = palette.textSecondary,
-        cursorColor = palette.accent
-    )
 
     val buildDraft: () -> AiProviderProfile = {
         AiProviderProfile(
@@ -294,7 +286,7 @@ fun AiProfileEditorDialog(
                             val selected = presetId == preset.id
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(chipShape)
                                     .background(
                                         if (selected) palette.accent.copy(alpha = 0.16f)
                                         else palette.background.copy(alpha = 0.65f)
@@ -302,7 +294,7 @@ fun AiProfileEditorDialog(
                                     .border(
                                         width = if (selected) 1.dp else 0.6.dp,
                                         color = if (selected) palette.accent else palette.divider,
-                                        shape = RoundedCornerShape(10.dp)
+                                        shape = chipShape
                                     )
                                     .clickable {
                                         presetId = preset.id
@@ -334,70 +326,66 @@ fun AiProfileEditorDialog(
                         color = palette.textSecondary
                     )
 
-                    OutlinedTextField(
+                    LuminaTextField(
                         value = name,
                         onValueChange = { name = it },
-                        label = { Text("方案名称") },
+                        label = "方案名称",
                         singleLine = true,
-                        shape = fieldShape,
-                        colors = fieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    OutlinedTextField(
+                    LuminaTextField(
                         value = baseUrl,
                         onValueChange = {
                             baseUrl = it
                             testResult = null
                         },
-                        label = { Text("Base URL") },
-                        placeholder = { Text("https://api.deepseek.com/v1") },
+                        label = "Base URL",
+                        placeholder = "https://api.deepseek.com/v1",
                         singleLine = true,
-                        shape = fieldShape,
-                        colors = fieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    OutlinedTextField(
+                    LuminaTextField(
                         value = apiKey,
                         onValueChange = {
                             apiKey = it
                             testResult = null
                         },
-                        label = { Text("API Key") },
-                        placeholder = { Text(if (AiProfileCodec.isLocalEndpoint(baseUrl)) "本地 Ollama 可留空" else "sk-...") },
+                        label = "API Key",
+                        placeholder = if (AiProfileCodec.isLocalEndpoint(baseUrl)) "本地 Ollama 可留空" else "sk-...",
                         singleLine = true,
-                        shape = fieldShape,
                         visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
-                            IconButton(onClick = { showApiKey = !showApiKey }) {
+                            IconButton(
+                                onClick = { showApiKey = !showApiKey },
+                                modifier = Modifier.size(32.dp)
+                            ) {
                                 Icon(
                                     imageVector = if (showApiKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
                                     contentDescription = if (showApiKey) "隐藏 Key" else "显示 Key",
-                                    tint = palette.textSecondary
+                                    tint = palette.textSecondary,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         },
-                        colors = fieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalAlignment = Alignment.Bottom,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        OutlinedTextField(
+                        LuminaTextField(
                             value = model,
                             onValueChange = {
                                 model = it
                                 testResult = null
                             },
-                            label = { Text("模型名") },
-                            placeholder = { Text("deepseek-flash") },
+                            label = "模型名",
+                            placeholder = "deepseek-flash",
                             singleLine = true,
-                            shape = fieldShape,
-                            colors = fieldColors,
                             modifier = Modifier.weight(1f)
                         )
                         OutlinedButton(
@@ -418,8 +406,9 @@ fun AiProfileEditorDialog(
                                 }
                             },
                             enabled = !isFetchingModels && baseUrl.isNotBlank(),
+                            shape = chipShape,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                            modifier = Modifier.height(52.dp)
+                            modifier = Modifier.height(44.dp)
                         ) {
                             if (isFetchingModels) {
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -435,7 +424,7 @@ fun AiProfileEditorDialog(
                         Text(
                             text = fetchError.orEmpty(),
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFB84C4C)
+                            color = semanticColors.danger
                         )
                     }
 
@@ -454,7 +443,7 @@ fun AiProfileEditorDialog(
                                 val selected = model.trim() == m
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(smallChipShape)
                                         .background(
                                             if (selected) palette.accent.copy(alpha = 0.16f)
                                             else palette.background.copy(alpha = 0.6f)
@@ -462,7 +451,7 @@ fun AiProfileEditorDialog(
                                         .border(
                                             0.6.dp,
                                             if (selected) palette.accent else palette.divider,
-                                            RoundedCornerShape(8.dp)
+                                            smallChipShape
                                         )
                                         .clickable {
                                             model = m
@@ -497,7 +486,7 @@ fun AiProfileEditorDialog(
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clip(RoundedCornerShape(9.dp))
+                                        .clip(smallChipShape)
                                         .background(
                                             if (selected) palette.accent.copy(alpha = 0.16f)
                                             else palette.background.copy(alpha = 0.6f)
@@ -505,7 +494,7 @@ fun AiProfileEditorDialog(
                                         .border(
                                             width = if (selected) 1.dp else 0.6.dp,
                                             color = if (selected) palette.accent else palette.divider,
-                                            shape = RoundedCornerShape(9.dp)
+                                            shape = smallChipShape
                                         )
                                         .clickable {
                                             thinkingMode = mode
@@ -545,14 +534,12 @@ fun AiProfileEditorDialog(
                     )
 
                     testResult?.let { tr ->
+                        val resultColor = if (tr.ok) semanticColors.success else semanticColors.danger
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(
-                                    if (tr.ok) Color(0xFF3E8457).copy(alpha = 0.12f)
-                                    else Color(0xFFB84C4C).copy(alpha = 0.12f)
-                                )
+                                .clip(chipShape)
+                                .background(resultColor.copy(alpha = 0.12f))
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -560,13 +547,13 @@ fun AiProfileEditorDialog(
                             Icon(
                                 imageVector = if (tr.ok) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline,
                                 contentDescription = null,
-                                tint = if (tr.ok) Color(0xFF3E8457) else Color(0xFFB84C4C),
+                                tint = resultColor,
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
                                 text = "${tr.message} · ${tr.latencyMs}ms",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (tr.ok) Color(0xFF3E8457) else Color(0xFFB84C4C),
+                                color = resultColor,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -609,9 +596,10 @@ fun AiProfileEditorDialog(
                     Button(
                         onClick = { onSave(buildDraft()) },
                         enabled = baseUrl.isNotBlank() && model.isNotBlank(),
+                        shape = chipShape,
                         colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
                     ) {
-                        Text("保存")
+                        Text("保存", color = ReaderThemes.contrastTextOn(palette.accent))
                     }
                 }
             }
@@ -638,6 +626,11 @@ fun AiCompanionSettingsContent(
     includeIdentityAndModel: Boolean = true,
     includePersonaAndToken: Boolean = true
 ) {
+    val cardCorner = glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle)
+    val itemCardShape = remember(cardCorner) { luminaShape(cardCorner.coerceAtMost(14.dp)) }
+    val chipShape = remember(cardCorner) { luminaShape((cardCorner - 4.dp).coerceIn(6.dp, 12.dp)) }
+    val badgeShape = remember(cardCorner) { luminaShape((cardCorner * 0.45f).coerceIn(4.dp, 7.dp)) }
+
     if (includeIdentityAndModel) {
         val palette = LocalReaderPalette.current
         var nameDraft by remember(config.aiCompanionName) { mutableStateOf(config.aiCompanionName) }
@@ -711,25 +704,15 @@ fun AiCompanionSettingsContent(
 
                     Row(
                         modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalAlignment = Alignment.Bottom,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        OutlinedTextField(
+                        LuminaTextField(
                             value = nameDraft,
                             onValueChange = { if (it.length <= 12) nameDraft = it },
-                            label = { Text("伴读昵称") },
-                            placeholder = { Text("例如 Lumina / 阿离") },
+                            label = "伴读昵称",
+                            placeholder = "例如 Lumina / 阿离",
                             singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = palette.accent,
-                                unfocusedBorderColor = palette.divider.copy(alpha = 0.72f),
-                                focusedContainerColor = palette.background.copy(alpha = if (palette.isDark) 0.42f else 0.65f),
-                                unfocusedContainerColor = palette.background.copy(alpha = if (palette.isDark) 0.30f else 0.45f),
-                                focusedTextColor = palette.textPrimary,
-                                unfocusedTextColor = palette.textPrimary,
-                                cursorColor = palette.accent
-                            ),
                             modifier = Modifier.weight(1f)
                         )
                         Button(
@@ -740,10 +723,16 @@ fun AiCompanionSettingsContent(
                                 onShowMessage("已更新伴读昵称为「$trimmed」")
                             },
                             enabled = nameDraft.trim().ifBlank { "Lumina" } != config.aiCompanionName,
+                            shape = chipShape,
                             colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.height(42.dp)
                         ) {
-                            Text("保存", style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                text = "保存",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ReaderThemes.contrastTextOn(palette.accent)
+                            )
                         }
                     }
                 }
@@ -789,9 +778,9 @@ fun AiCompanionSettingsContent(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(itemCardShape)
                             .background(palette.background.copy(alpha = 0.55f))
-                            .border(0.6.dp, palette.divider, RoundedCornerShape(14.dp))
+                            .border(0.6.dp, palette.divider, itemCardShape)
                             .clickable { if (canInteract()) onOpenAddProfile() }
                             .padding(14.dp)
                     ) {
@@ -821,7 +810,7 @@ fun AiCompanionSettingsContent(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .clip(itemCardShape)
                                     .background(
                                         if (isSelected) palette.accent.copy(alpha = 0.12f)
                                         else palette.background.copy(alpha = 0.5f)
@@ -829,7 +818,7 @@ fun AiCompanionSettingsContent(
                                     .border(
                                         width = if (isSelected) 1.dp else 0.6.dp,
                                         color = if (isSelected) palette.accent else palette.divider,
-                                        shape = RoundedCornerShape(14.dp)
+                                        shape = itemCardShape
                                     )
                                     .luminaPressable {
                                         if (canInteract()) {
@@ -855,7 +844,7 @@ fun AiCompanionSettingsContent(
                                         if (isSelected) {
                                             Box(
                                                 modifier = Modifier
-                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .clip(badgeShape)
                                                     .background(palette.accent.copy(alpha = 0.18f))
                                                     .padding(horizontal = 6.dp, vertical = 1.dp)
                                             ) {
@@ -924,7 +913,7 @@ fun AiCompanionSettingsContent(
                         val selected = currentPersona == persona
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(chipShape)
                                 .background(
                                     if (selected) palette.accent.copy(alpha = 0.16f)
                                     else palette.background.copy(alpha = 0.55f)
@@ -932,7 +921,7 @@ fun AiCompanionSettingsContent(
                                 .border(
                                     width = if (selected) 1.dp else 0.6.dp,
                                     color = if (selected) palette.accent else palette.divider,
-                                    shape = RoundedCornerShape(10.dp)
+                                    shape = chipShape
                                 )
                                 .clickable {
                                     if (canInteract()) {
@@ -952,22 +941,16 @@ fun AiCompanionSettingsContent(
                 }
 
                 LuminaAnimatedExpand(visible = currentPersona == AiPersona.CUSTOM) {
-                    OutlinedTextField(
+                    LuminaTextField(
                         value = config.aiCustomSystemPrompt,
                         onValueChange = { next ->
                             onUpdateGlobal { it.copy(aiCustomSystemPrompt = next) }
                         },
-                        label = { Text("自定义系统提示词") },
-                        placeholder = { Text("例如：你是一位幽默的玄幻老书虫，帮我用通俗方式解读剧情和境界设定。") },
+                        label = "自定义系统提示词",
+                        placeholder = "例如：你是一位幽默的玄幻老书虫，帮我用通俗方式解读剧情和境界设定。",
+                        singleLine = false,
                         minLines = 3,
                         maxLines = 6,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = palette.accent,
-                            unfocusedBorderColor = palette.divider,
-                            focusedTextColor = palette.textPrimary,
-                            unfocusedTextColor = palette.textPrimary,
-                            cursorColor = palette.accent
-                        ),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -1005,7 +988,7 @@ fun AiCompanionSettingsContent(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(chipShape)
                                 .background(
                                     if (selected) palette.accent.copy(alpha = 0.16f)
                                     else palette.background.copy(alpha = 0.55f)
@@ -1013,7 +996,7 @@ fun AiCompanionSettingsContent(
                                 .border(
                                     width = if (selected) 1.dp else 0.6.dp,
                                     color = if (selected) palette.accent else palette.divider,
-                                    shape = RoundedCornerShape(10.dp)
+                                    shape = chipShape
                                 )
                                 .clickable {
                                     if (canInteract()) {
@@ -1052,7 +1035,7 @@ fun AiCompanionSettingsContent(
                             color = palette.textSecondary
                         )
                     }
-                    com.luminaread.app.ui.components.LuminaSwitch(
+                    LuminaSwitch(
                         checked = config.aiLocalRecallEnabled,
                         onCheckedChange = { checked ->
                             if (canInteract()) {

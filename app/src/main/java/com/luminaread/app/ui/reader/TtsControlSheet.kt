@@ -1,7 +1,7 @@
 package com.luminaread.app.ui.reader
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.input.pointer.pointerInput
@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import android.content.Context
@@ -51,8 +50,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -65,8 +62,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -77,13 +76,18 @@ import com.luminaread.app.core.tts.SystemTtsVoiceInfo
 import com.luminaread.app.data.prefs.ReaderConfig
 import com.luminaread.app.data.prefs.TtsEngineType
 import com.luminaread.app.ui.adaptive.LocalWindowLayoutState
+import com.luminaread.app.ui.glass.AccentGlazeTokens
 import com.luminaread.app.ui.glass.GlassPill
 import com.luminaread.app.ui.glass.GlassSlidingPillRow
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
+import com.luminaread.app.ui.glass.LuminaMotion
+import com.luminaread.app.ui.glass.glassCornerRadius
 import com.luminaread.app.ui.glass.luminaPressable
+import com.luminaread.app.ui.glass.luminaShape
+import com.luminaread.app.ui.glass.luminaTierShape
 import com.luminaread.app.ui.theme.LocalReaderPalette
-import com.luminaread.app.ui.theme.ReaderThemes
+import com.luminaread.app.ui.theme.rememberSemanticColors
 import com.luminaread.app.viewmodel.AppServices
 import kotlinx.coroutines.launch
 
@@ -109,6 +113,7 @@ fun TtsControlSheet(
     val context = LocalContext.current
     val layout = LocalWindowLayoutState.current
     val palette = LocalReaderPalette.current
+    val semanticColors = rememberSemanticColors(palette)
     val scope = rememberCoroutineScope()
     val ttsManager = remember(context) { AppServices.get(context).ttsManager }
     val ttsState by ttsManager.state.collectAsStateWithLifecycle()
@@ -184,6 +189,19 @@ fun TtsControlSheet(
             WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
         )
     } else 0.dp
+    val sheetCorner = glassCornerRadius(GlassTier.SHEET, config.cornerRadiusStyle)
+    val cardCorner = glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle)
+    val islandShape = remember(config.cornerRadiusStyle) { luminaTierShape(GlassTier.CARD, config.cornerRadiusStyle) }
+    val pickerBoxShape = remember(cardCorner) { luminaShape(cardCorner.coerceAtMost(12.dp)) }
+    val errorBoxShape = remember(cardCorner) { luminaShape((cardCorner - 4.dp).coerceIn(6.dp, 12.dp)) }
+    val rowChipShape = remember(cardCorner) { luminaShape((cardCorner - 6.dp).coerceIn(5.dp, 10.dp)) }
+    val roleTagShape = remember(cardCorner) { luminaShape((cardCorner * 0.42f).coerceIn(4.dp, 7.dp)) }
+    val activeGlaze = remember(palette.accent, palette.isDark, config.glassMode, config.eInkFastMode) {
+        AccentGlazeTokens.saturated(palette.accent, palette.isDark, config)
+    }
+    val selectedPillContent = remember(palette.accent) {
+        AccentGlazeTokens.saturatedContentColor(palette.accent)
+    }
 
     val panelBody: @Composable () -> Unit = {
         Column(
@@ -214,9 +232,9 @@ fun TtsControlSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(islandShape)
                     .background(palette.surfaceVariant.copy(alpha = 0.44f))
-                    .border(0.5.dp, palette.divider, RoundedCornerShape(16.dp))
+                    .border(0.5.dp, palette.divider, islandShape)
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -229,7 +247,7 @@ fun TtsControlSheet(
                     if (isMultiRoleUi && ttsState.currentSentenceText.isNotBlank()) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(roleTagShape)
                                 .background(palette.accent.copy(alpha = 0.16f))
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
@@ -259,9 +277,22 @@ fun TtsControlSheet(
                     }
                     Box(
                         modifier = Modifier
+                            .then(
+                                if (activeGlaze.shadowElevation > 0.dp) {
+                                    Modifier.shadow(
+                                        elevation = activeGlaze.shadowElevation,
+                                        shape = CircleShape,
+                                        clip = false,
+                                        ambientColor = activeGlaze.ambientShadowColor,
+                                        spotColor = activeGlaze.spotShadowColor
+                                    )
+                                } else Modifier
+                            )
                             .size(50.dp)
                             .clip(CircleShape)
-                            .background(palette.accent)
+                            .background(activeGlaze.fillBrush)
+                            .background(activeGlaze.specularBrush)
+                            .border(0.85.dp, activeGlaze.borderBrush, CircleShape)
                             .luminaPressable {
                                 if (ttsState.isPlaying) ttsManager.pause()
                                 else onStartOrTogglePlayback()
@@ -272,13 +303,13 @@ fun TtsControlSheet(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(22.dp),
                                 strokeWidth = 2.dp,
-                                color = ReaderThemes.contrastTextOn(palette.accent)
+                                color = activeGlaze.contentColor
                             )
                         } else {
                             Icon(
                                 imageVector = if (ttsState.isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
                                 contentDescription = if (ttsState.isPlaying) "暂停" else "播放",
-                                tint = ReaderThemes.contrastTextOn(palette.accent),
+                                tint = activeGlaze.contentColor,
                                 modifier = Modifier.size(28.dp)
                             )
                         }
@@ -335,8 +366,10 @@ fun TtsControlSheet(
                         ) {
                             Text(
                                 text = if (rate == 1.0f) "1.0x" else if (rate == 2.0f) "2.0x" else "${rate}x",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (active) palette.accent else palette.textPrimary,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                                ),
+                                color = if (active) selectedPillContent else palette.textPrimary,
                                 modifier = Modifier
                                     .align(Alignment.Center)
                                     .padding(vertical = 5.dp)
@@ -350,15 +383,15 @@ fun TtsControlSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFFB84C4C).copy(alpha = 0.12f))
+                            .clip(errorBoxShape)
+                            .background(semanticColors.danger.copy(alpha = 0.12f))
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = err,
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFB84C4C),
+                            color = semanticColors.danger,
                             modifier = Modifier.weight(1f),
                             maxLines = 2
                         )
@@ -440,8 +473,10 @@ fun TtsControlSheet(
                         ) {
                             Text(
                                 text = if (showSentencePicker) "收起" else "列表选句",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (showSentencePicker) palette.accent else palette.textPrimary,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (showSentencePicker) FontWeight.SemiBold else FontWeight.Normal
+                                ),
+                                color = if (showSentencePicker) selectedPillContent else palette.textPrimary,
                                 maxLines = 1,
                                 modifier = Modifier
                                     .align(Alignment.Center)
@@ -454,7 +489,7 @@ fun TtsControlSheet(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(pickerBoxShape)
                                 .background(palette.surfaceVariant.copy(alpha = 0.45f))
                                 .padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -493,7 +528,7 @@ fun TtsControlSheet(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(rowChipShape)
                                         .background(if (isPlayingThis || isPicked) palette.accent.copy(alpha = 0.14f) else Color.Transparent)
                                         .clickable {
                                             pickedSentenceIdx = i
@@ -641,26 +676,18 @@ fun TtsControlSheet(
     }
 
     val sheetDragY = remember { Animatable(0f) }
+    val density = LocalDensity.current
+    val dismissThresholdPx = with(density) { 88.dp.toPx() }
     LaunchedEffect(visible) {
         if (visible) sheetDragY.snapTo(0f)
     }
-    val sheetFadeMs = com.luminaread.app.ui.glass.LuminaMotion.durationMs(
-        com.luminaread.app.ui.glass.LuminaMotion.QUICK_MS,
-        config
-    )
 
     // 双层动画：遮罩淡入淡出 + 听书面板右侧（宽屏）/底部（手机）弹簧滑入与完整退场滑出
     Box(modifier = Modifier.fillMaxSize()) {
-        androidx.compose.animation.AnimatedVisibility(
+        AnimatedVisibility(
             visible = visible,
-            enter = androidx.compose.animation.fadeIn(
-                if (sheetFadeMs <= 0) androidx.compose.animation.core.snap()
-                else androidx.compose.animation.core.tween(sheetFadeMs, easing = com.luminaread.app.ui.glass.LuminaMotion.StandardEasing)
-            ),
-            exit = androidx.compose.animation.fadeOut(
-                if (sheetFadeMs <= 0) androidx.compose.animation.core.snap()
-                else androidx.compose.animation.core.tween(sheetFadeMs, easing = com.luminaread.app.ui.glass.LuminaMotion.StandardEasing)
-            )
+            enter = LuminaMotion.scrimEnter(config),
+            exit = LuminaMotion.scrimExit(config)
         ) {
             Box(
                 modifier = Modifier
@@ -674,36 +701,18 @@ fun TtsControlSheet(
             )
         }
 
-        androidx.compose.animation.AnimatedVisibility(
+        AnimatedVisibility(
             visible = visible,
-            enter = if (layout.isExpanded) {
-                androidx.compose.animation.slideInHorizontally(
-                    com.luminaread.app.ui.glass.LuminaMotion.intOffsetSpring(config)
-                ) { it }
-            } else {
-                androidx.compose.animation.slideInVertically(
-                    com.luminaread.app.ui.glass.LuminaMotion.intOffsetSpring(config)
-                ) { it }
-            },
-            exit = if (layout.isExpanded) {
-                androidx.compose.animation.slideOutHorizontally(
-                    if (sheetFadeMs <= 0) androidx.compose.animation.core.snap()
-                    else androidx.compose.animation.core.tween(sheetFadeMs, easing = com.luminaread.app.ui.glass.LuminaMotion.StandardEasing)
-                ) { it }
-            } else {
-                androidx.compose.animation.slideOutVertically(
-                    if (sheetFadeMs <= 0) androidx.compose.animation.core.snap()
-                    else androidx.compose.animation.core.tween(sheetFadeMs, easing = com.luminaread.app.ui.glass.LuminaMotion.StandardEasing)
-                ) { it }
-            },
+            enter = LuminaMotion.sheetSlideEnter(fromEnd = layout.isExpanded, config = config),
+            exit = LuminaMotion.sheetSlideExit(toEnd = layout.isExpanded, config = config),
             modifier = Modifier.align(if (layout.isExpanded) Alignment.CenterEnd else Alignment.BottomCenter)
         ) {
             GlassSurface(
                 tier = GlassTier.SHEET,
                 shape = if (layout.isExpanded) {
-                    RoundedCornerShape(topStart = 26.dp, bottomStart = 26.dp)
+                    luminaShape(topStart = sheetCorner, topEnd = 0.dp, bottomEnd = 0.dp, bottomStart = sheetCorner)
                 } else {
-                    RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+                    luminaShape(topStart = sheetCorner, topEnd = sheetCorner, bottomEnd = 0.dp, bottomStart = 0.dp)
                 },
                 modifier = (if (layout.isExpanded) {
                     Modifier
@@ -715,19 +724,19 @@ fun TtsControlSheet(
                         .widthIn(max = 560.dp)
                         .fillMaxHeight(0.78f)
                         .offset { IntOffset(0, sheetDragY.value.coerceAtLeast(0f).roundToInt()) }
-                        .pointerInput(Unit) {
+                        .pointerInput(dismissThresholdPx, config) {
                             detectVerticalDragGestures(
                                 onDragCancel = {
                                     scope.launch {
-                                        sheetDragY.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 420f))
+                                        sheetDragY.animateTo(0f, LuminaMotion.spatialSpring(config))
                                     }
                                 },
                                 onDragEnd = {
-                                    if (sheetDragY.value > 180f) {
+                                    if (sheetDragY.value > dismissThresholdPx) {
                                         onDismiss()
                                     } else {
                                         scope.launch {
-                                            sheetDragY.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 420f))
+                                            sheetDragY.animateTo(0f, LuminaMotion.spatialSpring(config))
                                         }
                                     }
                                 },

@@ -5,55 +5,44 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
-import androidx.compose.foundation.layout.offset
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.unit.IntOffset
-import kotlinx.coroutines.launch
-import com.luminaread.app.ui.glass.LuminaAnimatedExpand
-import com.luminaread.app.ui.glass.LuminaMotion
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.displayCutout
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -61,49 +50,46 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.luminaread.app.data.prefs.AutoReadMode
 import com.luminaread.app.data.prefs.BookReaderOverrides
+import com.luminaread.app.data.prefs.ChapterTitleStyle
 import com.luminaread.app.data.prefs.ColumnMode
 import com.luminaread.app.data.prefs.CustomFontEntry
 import com.luminaread.app.data.prefs.PageTurnEffect
@@ -111,20 +97,33 @@ import com.luminaread.app.data.prefs.PaperTextureType
 import com.luminaread.app.data.prefs.ReaderConfig
 import com.luminaread.app.data.prefs.ReadingMode
 import com.luminaread.app.data.prefs.TapZoneScheme
-import androidx.compose.runtime.CompositionLocalProvider
+import com.luminaread.app.data.prefs.TextLayoutPreset
 import com.luminaread.app.ui.adaptive.LocalWindowLayoutState
+import com.luminaread.app.ui.components.LuminaCategorizedAccentSelector
+import com.luminaread.app.ui.components.LuminaCategorizedThemeGrid
+import com.luminaread.app.ui.components.LuminaHslColorPicker
+import com.luminaread.app.ui.components.LuminaSubCard
+import com.luminaread.app.ui.components.LuminaSwitch
+import com.luminaread.app.ui.components.LuminaThinSlider
+import com.luminaread.app.ui.components.SafeSettingsSlider
+import com.luminaread.app.ui.glass.AccentGlazeTokens
 import com.luminaread.app.ui.glass.GlassSegmentedControl
 import com.luminaread.app.ui.glass.GlassSlidingPillRow
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
-import com.luminaread.app.ui.glass.LocalLuminaBackdrop
-import com.luminaread.app.ui.glass.LocalLuminaHazeState
+import com.luminaread.app.ui.glass.LuminaAnimatedExpand
+import com.luminaread.app.ui.glass.LuminaMotion
+import com.luminaread.app.ui.glass.glassCornerRadius
+import com.luminaread.app.ui.glass.luminaCapsuleShape
 import com.luminaread.app.ui.glass.luminaPressable
+import com.luminaread.app.ui.glass.luminaShape
 import com.luminaread.app.ui.theme.FontCatalog
 import com.luminaread.app.ui.theme.FontSourceKind
 import com.luminaread.app.ui.theme.LocalReaderPalette
 import com.luminaread.app.ui.theme.ReaderThemes
+import com.luminaread.app.ui.theme.rememberSemanticColors
 import com.luminaread.app.viewmodel.SettingsScope
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -132,10 +131,10 @@ import kotlin.math.roundToInt
 /**
  * Readest 级全量阅读器美化设置面板：
  * - EXPANDED (>= 840dp)：右侧 380dp 悬浮抽屉，不遮挡左侧正文实时透视预览；
- * - MEDIUM (560..839dp)：居中/侧边浮动圆角卡片；
- * - COMPACT (< 560dp)：全宽底部 ModalBottomSheet。
+ * - MEDIUM (560..839dp)：侧边浮动圆角卡片；
+ * - COMPACT (< 560dp)：两档智能高度液态玻璃底部抽屉（默认 0.54f 半高透视真实书页，可一键切换 0.82f）。
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ReaderSettingsPanel(
     visible: Boolean = true,
@@ -151,7 +150,9 @@ fun ReaderSettingsPanel(
     onDismiss: () -> Unit
 ) {
     val layout = LocalWindowLayoutState.current
-    val palette = LocalReaderPalette.current
+    val density = LocalDensity.current
+    val dismissThresholdPx = with(density) { 88.dp.toPx() }
+    val expandSwipeThresholdPx = with(density) { 56.dp.toPx() }
 
     val topBarInset = if (layout.isExpanded) {
         maxOf(
@@ -162,9 +163,20 @@ fun ReaderSettingsPanel(
     val bottomInset = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
     val scope = rememberCoroutineScope()
     val sheetDragY = remember { Animatable(0f) }
+    var isCompactExpanded by remember { mutableStateOf(false) }
+
     LaunchedEffect(visible) {
-        if (visible) sheetDragY.snapTo(0f)
+        if (visible) {
+            sheetDragY.snapTo(0f)
+            isCompactExpanded = false
+        }
     }
+
+    val compactHeightFraction by animateFloatAsState(
+        targetValue = if (isCompactExpanded) 0.82f else 0.54f,
+        animationSpec = LuminaMotion.spatialSpring(config),
+        label = "reader_settings_compact_height"
+    )
 
     val content: @Composable () -> Unit = {
         ReaderSettingsBody(
@@ -175,6 +187,9 @@ fun ReaderSettingsPanel(
             topBarInset = topBarInset,
             bottomInset = if (layout.isCompact) bottomInset else 0.dp,
             showDragHandle = layout.isCompact,
+            showHeightToggle = layout.isCompact,
+            isCompactExpanded = isCompactExpanded,
+            onToggleCompactHeight = { isCompactExpanded = !isCompactExpanded },
             onScopeChange = onScopeChange,
             onUpdateConfig = onUpdateConfig,
             onClearBookOverrides = onClearBookOverrides,
@@ -184,15 +199,17 @@ fun ReaderSettingsPanel(
         )
     }
 
-    val quickMs = LuminaMotion.durationMs(LuminaMotion.QUICK_MS, config)
+    val sheetCorner = glassCornerRadius(GlassTier.SHEET, config.cornerRadiusStyle)
     when {
         layout.isExpanded -> {
-            // 双层动画：遮罩淡入淡出 + 右侧 380dp 悬浮液态玻璃抽屉弹簧滑入滑出
+            val endDrawerShape = remember(sheetCorner) {
+                luminaShape(topStart = sheetCorner, topEnd = 0.dp, bottomEnd = 0.dp, bottomStart = sheetCorner)
+            }
             Box(modifier = Modifier.fillMaxSize()) {
                 AnimatedVisibility(
                     visible = visible,
-                    enter = fadeIn(tween(quickMs, easing = LuminaMotion.StandardEasing)),
-                    exit = fadeOut(tween(quickMs, easing = LuminaMotion.StandardEasing))
+                    enter = LuminaMotion.scrimEnter(config),
+                    exit = LuminaMotion.scrimExit(config)
                 ) {
                     Box(
                         modifier = Modifier
@@ -206,13 +223,13 @@ fun ReaderSettingsPanel(
                 }
                 AnimatedVisibility(
                     visible = visible,
-                    enter = slideInHorizontally(LuminaMotion.intOffsetSpring(config)) { it },
-                    exit = slideOutHorizontally(tween(quickMs, easing = LuminaMotion.StandardEasing)) { it },
+                    enter = LuminaMotion.sheetSlideEnter(fromEnd = true, config = config),
+                    exit = LuminaMotion.sheetSlideExit(toEnd = true, config = config),
                     modifier = Modifier.align(Alignment.CenterEnd)
                 ) {
                     GlassSurface(
                         tier = GlassTier.SHEET,
-                        shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp),
+                        shape = endDrawerShape,
                         modifier = Modifier
                             .fillMaxHeight()
                             .width(380.dp)
@@ -232,8 +249,8 @@ fun ReaderSettingsPanel(
             Box(modifier = Modifier.fillMaxSize()) {
                 AnimatedVisibility(
                     visible = visible,
-                    enter = fadeIn(tween(quickMs, easing = LuminaMotion.StandardEasing)),
-                    exit = fadeOut(tween(quickMs, easing = LuminaMotion.StandardEasing))
+                    enter = LuminaMotion.scrimEnter(config),
+                    exit = LuminaMotion.scrimExit(config)
                 ) {
                     Box(
                         modifier = Modifier
@@ -248,10 +265,8 @@ fun ReaderSettingsPanel(
                 }
                 AnimatedVisibility(
                     visible = visible,
-                    enter = slideInHorizontally(LuminaMotion.intOffsetSpring(config)) { it } +
-                        fadeIn(tween(quickMs, easing = LuminaMotion.StandardEasing)),
-                    exit = slideOutHorizontally(tween(quickMs, easing = LuminaMotion.StandardEasing)) { it } +
-                        fadeOut(tween(quickMs, easing = LuminaMotion.StandardEasing)),
+                    enter = LuminaMotion.sheetSlideEnter(fromEnd = true, config = config),
+                    exit = LuminaMotion.sheetSlideExit(toEnd = true, config = config),
                     modifier = Modifier.align(Alignment.CenterEnd)
                 ) {
                     GlassSurface(
@@ -273,23 +288,20 @@ fun ReaderSettingsPanel(
         }
 
         else -> {
-            // 手机端统一升级为同窗口真·液态玻璃底部滑出抽屉（与上下控制栏、听书、声景面板 100% 家族一致）
+            // 手机端两档智能高度液态玻璃底部抽屉（默认 0.54f 透出真实书页，可一键/上滑切换 0.82f）
+            val bottomSheetShape = remember(sheetCorner) {
+                luminaShape(topStart = sheetCorner, topEnd = sheetCorner, bottomEnd = 0.dp, bottomStart = 0.dp)
+            }
             Box(modifier = Modifier.fillMaxSize()) {
                 AnimatedVisibility(
                     visible = visible,
-                    enter = fadeIn(
-                        if (quickMs <= 0) snap()
-                        else tween(quickMs, easing = LuminaMotion.StandardEasing)
-                    ),
-                    exit = fadeOut(
-                        if (quickMs <= 0) snap()
-                        else tween(quickMs, easing = LuminaMotion.StandardEasing)
-                    )
+                    enter = LuminaMotion.scrimEnter(config),
+                    exit = LuminaMotion.scrimExit(config)
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.22f))
+                            .background(Color.Black.copy(alpha = 0.14f))
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
@@ -299,38 +311,55 @@ fun ReaderSettingsPanel(
                 }
                 AnimatedVisibility(
                     visible = visible,
-                    enter = slideInVertically(LuminaMotion.intOffsetSpring(config)) { it },
-                    exit = slideOutVertically(
-                        if (quickMs <= 0) snap()
-                        else tween(quickMs, easing = LuminaMotion.StandardEasing)
-                    ) { it },
+                    enter = LuminaMotion.sheetSlideEnter(fromEnd = false, config = config),
+                    exit = LuminaMotion.sheetSlideExit(toEnd = false, config = config),
                     modifier = Modifier.align(Alignment.BottomCenter)
                 ) {
                     GlassSurface(
                         tier = GlassTier.SHEET,
-                        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+                        shape = bottomSheetShape,
                         modifier = Modifier
                             .fillMaxWidth()
                             .widthIn(max = 560.dp)
-                            .fillMaxHeight(0.78f)
+                            .fillMaxHeight(compactHeightFraction)
                             .offset { IntOffset(0, sheetDragY.value.coerceAtLeast(0f).roundToInt()) }
-                            .pointerInput(Unit) {
+                            .pointerInput(dismissThresholdPx, expandSwipeThresholdPx, isCompactExpanded, config) {
+                                var dragTotalY = 0f
                                 detectVerticalDragGestures(
+                                    onDragStart = { dragTotalY = 0f },
                                     onDragCancel = {
+                                        dragTotalY = 0f
                                         scope.launch {
-                                            sheetDragY.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 420f))
+                                            sheetDragY.animateTo(0f, LuminaMotion.spatialSpring(config))
                                         }
                                     },
                                     onDragEnd = {
-                                        if (sheetDragY.value > 180f) {
-                                            onDismiss()
-                                        } else {
-                                            scope.launch {
-                                                sheetDragY.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 420f))
+                                        when {
+                                            !isCompactExpanded && dragTotalY < -expandSwipeThresholdPx -> {
+                                                isCompactExpanded = true
+                                                scope.launch {
+                                                    sheetDragY.animateTo(0f, LuminaMotion.spatialSpring(config))
+                                                }
+                                            }
+                                            isCompactExpanded && sheetDragY.value > dismissThresholdPx * 0.7f -> {
+                                                isCompactExpanded = false
+                                                scope.launch {
+                                                    sheetDragY.animateTo(0f, LuminaMotion.spatialSpring(config))
+                                                }
+                                            }
+                                            !isCompactExpanded && sheetDragY.value > dismissThresholdPx -> {
+                                                onDismiss()
+                                            }
+                                            else -> {
+                                                scope.launch {
+                                                    sheetDragY.animateTo(0f, LuminaMotion.spatialSpring(config))
+                                                }
                                             }
                                         }
+                                        dragTotalY = 0f
                                     },
                                     onVerticalDrag = { _, dragAmount ->
+                                        dragTotalY += dragAmount
                                         val next = (sheetDragY.value + dragAmount).coerceAtLeast(0f)
                                         scope.launch { sheetDragY.snapTo(next) }
                                     }
@@ -350,7 +379,6 @@ fun ReaderSettingsPanel(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReaderSettingsBody(
     config: ReaderConfig,
@@ -360,6 +388,9 @@ private fun ReaderSettingsBody(
     topBarInset: androidx.compose.ui.unit.Dp,
     bottomInset: androidx.compose.ui.unit.Dp = 0.dp,
     showDragHandle: Boolean = false,
+    showHeightToggle: Boolean = false,
+    isCompactExpanded: Boolean = false,
+    onToggleCompactHeight: () -> Unit = {},
     onScopeChange: (SettingsScope) -> Unit,
     onUpdateConfig: ((ReaderConfig) -> ReaderConfig, (BookReaderOverrides) -> BookReaderOverrides) -> Unit,
     onClearBookOverrides: () -> Unit,
@@ -370,6 +401,11 @@ private fun ReaderSettingsBody(
     val palette = LocalReaderPalette.current
     var selectedTab by remember { mutableIntStateOf(0) }
     val tabs = listOf("主题纸面", "字体排版", "阅读方式")
+    val expandIconRotation by animateFloatAsState(
+        targetValue = if (isCompactExpanded) 180f else 0f,
+        animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.78f, stiffnessBase = 440f),
+        label = "reader_sheet_expand_arrow"
+    )
 
     Column(
         modifier = Modifier
@@ -388,13 +424,13 @@ private fun ReaderSettingsBody(
             )
         }
 
-        // 顶栏标题 + 精致作用域轻量切换胶囊 + 关闭按钮（彻底告别两排大黑杠的压迫感）
+        // 顶栏标题 + 作用域切换胶囊 + 两档高度展开/收起按钮 + 关闭按钮
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = 18.dp, end = 8.dp, top = if (showDragHandle) 6.dp else topBarInset + 12.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
                 text = "阅读美化与排版",
@@ -404,12 +440,22 @@ private fun ReaderSettingsBody(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            // 轻量单行作用域切换胶囊（全局 / 仅本书）
+
+            val scopeGlaze = remember(palette.accent, palette.isDark, config.glassMode, config.eInkFastMode) {
+                AccentGlazeTokens.saturated(palette.accent, palette.isDark, config)
+            }
             Row(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.55f else 0.72f))
-                    .border(0.6.dp, palette.divider.copy(alpha = 0.72f), CircleShape)
+                    .background(
+                        if (palette.isDark) Color.White.copy(alpha = 0.06f)
+                        else Color.Black.copy(alpha = 0.042f)
+                    )
+                    .border(
+                        0.6.dp,
+                        if (palette.isDark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.72f),
+                        CircleShape
+                    )
                     .padding(2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -417,11 +463,25 @@ private fun ReaderSettingsBody(
                     val active = settingsScope == sc
                     Box(
                         modifier = Modifier
+                            .then(
+                                if (active && scopeGlaze.shadowElevation > 0.dp) {
+                                    Modifier.shadow(
+                                        elevation = scopeGlaze.shadowElevation,
+                                        shape = CircleShape,
+                                        clip = false,
+                                        ambientColor = scopeGlaze.ambientShadowColor,
+                                        spotColor = scopeGlaze.spotShadowColor
+                                    )
+                                } else Modifier
+                            )
                             .clip(CircleShape)
-                            .background(
+                            .then(
                                 if (active) {
-                                    if (palette.isDark) palette.accent.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.94f)
-                                } else Color.Transparent
+                                    Modifier
+                                        .background(scopeGlaze.fillBrush)
+                                        .background(scopeGlaze.specularBrush)
+                                        .border(0.85.dp, scopeGlaze.borderBrush, CircleShape)
+                                } else Modifier
                             )
                             .luminaPressable(pressedScale = 0.94f) { onScopeChange(sc) }
                             .padding(horizontal = 9.dp, vertical = 4.dp)
@@ -431,13 +491,35 @@ private fun ReaderSettingsBody(
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
                             ),
-                            color = if (active) palette.textPrimary else palette.textSecondary
+                            color = if (active) scopeGlaze.contentColor else palette.textSecondary
                         )
                     }
                 }
             }
-            IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Outlined.Close, contentDescription = "关闭", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+
+            if (showHeightToggle) {
+                IconButton(
+                    onClick = onToggleCompactHeight,
+                    modifier = Modifier.size(30.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.KeyboardArrowUp,
+                        contentDescription = if (isCompactExpanded) "收起至半高" else "展开更多内容",
+                        tint = palette.textSecondary,
+                        modifier = Modifier
+                            .size(19.dp)
+                            .graphicsLayer { rotationZ = expandIconRotation }
+                    )
+                }
+            }
+
+            IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = "关闭",
+                    tint = palette.textSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
 
@@ -465,7 +547,7 @@ private fun ReaderSettingsBody(
             }
         }
 
-        // 唯一一排轻盈 3-Tab 液态玻璃分段条
+        // 轻盈 3-Tab 液态玻璃分段条
         Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
             GlassSegmentedControl(
                 options = tabs.mapIndexed { idx, title -> idx to title },
@@ -479,13 +561,17 @@ private fun ReaderSettingsBody(
         AnimatedContent(
             targetState = selectedTab,
             transitionSpec = {
-                val sign = if (targetState >= initialState) 1 else -1
-                (slideInHorizontally(tween(tabQuickMs, easing = LuminaMotion.StandardEasing)) { sign * 28 } +
-                    fadeIn(tween(tabQuickMs, easing = LuminaMotion.StandardEasing)))
-                    .togetherWith(
-                        slideOutHorizontally(tween(tabQuickMs, easing = LuminaMotion.StandardEasing)) { -sign * 22 } +
-                            fadeOut(tween(tabQuickMs, easing = LuminaMotion.StandardEasing))
-                    )
+                if (tabQuickMs <= 0) {
+                    EnterTransition.None togetherWith ExitTransition.None
+                } else {
+                    val sign = if (targetState >= initialState) 1 else -1
+                    (slideInHorizontally(tween(tabQuickMs, easing = LuminaMotion.StandardEasing)) { sign * 28 } +
+                        fadeIn(tween(tabQuickMs, easing = LuminaMotion.StandardEasing)))
+                        .togetherWith(
+                            slideOutHorizontally(tween(tabQuickMs, easing = LuminaMotion.StandardEasing)) { -sign * 22 } +
+                                fadeOut(tween(tabQuickMs, easing = LuminaMotion.StandardEasing))
+                        )
+                }
             },
             label = "reader_settings_tab",
             modifier = Modifier.weight(1f)
@@ -522,7 +608,12 @@ private fun ThemeTabContent(
     onUpdateConfig: ((ReaderConfig) -> ReaderConfig, (BookReaderOverrides) -> BookReaderOverrides) -> Unit
 ) {
     val palette = LocalReaderPalette.current
+    val semantic = rememberSemanticColors(palette)
     var showCustomEditor by remember { mutableStateOf(config.themeId == ReaderThemes.CUSTOM_THEME_ID) }
+    val baseThemeAccent = remember(config.themeId) { ReaderThemes.byId(config.themeId).accent }
+    val btnShape = remember(config.cornerRadiusStyle) {
+        luminaShape(glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle).coerceAtMost(12.dp))
+    }
 
     val pickBgLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -536,186 +627,162 @@ private fun ThemeTabContent(
         }
     }
 
-    SectionTitle("精选纸墨主题（${ReaderThemes.Presets.size} 套）")
-    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        ReaderThemes.Presets.chunked(3).forEach { rowThemes ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(9.dp)
-            ) {
-                rowThemes.forEach { theme ->
-                    val selected = config.themeId == theme.id
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = theme.background,
-                        modifier = Modifier
-                            .weight(1f)
-                            .border(
-                                width = if (selected) 1.8.dp else 0.7.dp,
-                                color = if (selected) theme.accent else palette.divider.copy(alpha = 0.85f),
-                                shape = RoundedCornerShape(14.dp)
-                            )
-                            .clip(RoundedCornerShape(14.dp))
-                            .luminaPressable(pressedScale = 0.96f) {
-                                showCustomEditor = false
-                                onUpdateConfig(
-                                    {
-                                        if (theme.isDark) {
-                                            it.copy(
-                                                themeId = theme.id,
-                                                customBgColorHex = null,
-                                                customTextColorHex = null,
-                                                customAccentColorHex = null,
-                                                lastDarkThemeId = theme.id,
-                                                lastDarkCustomBgHex = null,
-                                                lastDarkCustomTextHex = null,
-                                                lastDarkCustomAccentHex = null
-                                            )
-                                        } else {
-                                            it.copy(
-                                                themeId = theme.id,
-                                                customBgColorHex = null,
-                                                customTextColorHex = null,
-                                                customAccentColorHex = null,
-                                                lastLightThemeId = theme.id,
-                                                lastLightCustomBgHex = null,
-                                                lastLightCustomTextHex = null,
-                                                lastLightCustomAccentHex = null
-                                            )
-                                        }
-                                    },
-                                    {
-                                        it.copy(
-                                            themeId = theme.id,
-                                            customBgColorHex = null,
-                                            customTextColorHex = null,
-                                            customAccentColorHex = null
-                                        )
-                                    }
+    // 4 大类 × 16 套纸张主题分类选择器
+    LuminaCategorizedThemeGrid(
+        selectedThemeId = config.themeId,
+        columns = 3,
+        onSelectTheme = { theme ->
+            showCustomEditor = false
+            onUpdateConfig(
+                { current ->
+                    val nextAccentId = if (current.separateDayNightAccent) {
+                        if (theme.isDark) current.darkAccentPresetId else current.lightAccentPresetId
+                    } else {
+                        current.accentPresetId
+                    }
+                    if (theme.isDark) {
+                        current.copy(
+                            themeId = theme.id,
+                            accentPresetId = nextAccentId,
+                            customBgColorHex = null,
+                            customTextColorHex = null,
+                            customAccentColorHex = null,
+                            lastDarkThemeId = theme.id,
+                            lastDarkCustomBgHex = null,
+                            lastDarkCustomTextHex = null,
+                            lastDarkCustomAccentHex = null
+                        )
+                    } else {
+                        current.copy(
+                            themeId = theme.id,
+                            accentPresetId = nextAccentId,
+                            customBgColorHex = null,
+                            customTextColorHex = null,
+                            customAccentColorHex = null,
+                            lastLightThemeId = theme.id,
+                            lastLightCustomBgHex = null,
+                            lastLightCustomTextHex = null,
+                            lastLightCustomAccentHex = null
+                        )
+                    }
+                },
+                { override ->
+                    override.copy(
+                        themeId = theme.id,
+                        customBgColorHex = null,
+                        customTextColorHex = null,
+                        customAccentColorHex = null
+                    )
+                }
+            )
+        }
+    )
+
+    val effectiveAccentPresetId = if (config.separateDayNightAccent) {
+        if (palette.isDark) config.darkAccentPresetId else config.lightAccentPresetId
+    } else {
+        config.accentPresetId
+    }
+
+    // 6 大类 × 22 枚双轨强调色选择器（彻底修复「仅本书」作用域直接读写 BookReaderOverrides.accentPresetId）
+    LuminaSubCard(
+        contentPadding = PaddingValues(12.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        LuminaCategorizedAccentSelector(
+            selectedAccentPresetId = effectiveAccentPresetId,
+            customAccentHex = config.customAccentColorHex,
+            themeBaseAccent = baseThemeAccent,
+            isDarkTheme = palette.isDark,
+            columns = 5,
+            onSelectPreset = { preset ->
+                onUpdateConfig(
+                    { current ->
+                        if (current.separateDayNightAccent) {
+                            if (palette.isDark) {
+                                current.copy(
+                                    accentPresetId = preset.id,
+                                    darkAccentPresetId = preset.id,
+                                    customAccentColorHex = null
+                                )
+                            } else {
+                                current.copy(
+                                    accentPresetId = preset.id,
+                                    lightAccentPresetId = preset.id,
+                                    customAccentColorHex = null
                                 )
                             }
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "文",
-                                    color = theme.textPrimary,
-                                    style = MaterialTheme.typography.titleSmall.copy(
-                                        fontFamily = FontFamily.Serif,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .clip(CircleShape)
-                                        .background(theme.accent),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (selected) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Check,
-                                            contentDescription = null,
-                                            tint = ReaderThemes.contrastTextOn(theme.accent),
-                                            modifier = Modifier.size(11.dp)
-                                        )
-                                    }
-                                }
-                            }
-                            Text(
-                                text = theme.name,
-                                color = theme.textPrimary,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        } else {
+                            current.copy(
+                                accentPresetId = preset.id,
+                                customAccentColorHex = null
                             )
                         }
-                    }
-                }
-                repeat((3 - rowThemes.size).coerceAtLeast(0)) {
-                    Spacer(modifier = Modifier.weight(1f))
-                }
-            }
-        }
-    }
-
-    // 快捷强调色圆点行（跟随主题 + 12 色）
-    SectionTitle("强调色（12 色快捷切换）")
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        ReaderThemes.AccentPresets.forEach { preset ->
-            val selected = config.customAccentColorHex == null && config.accentPresetId == preset.id
-            val dotColor = preset.color ?: ReaderThemes.byId(config.themeId).accent
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .background(dotColor)
-                    .border(
-                        width = if (selected) 2.5.dp else 1.dp,
-                        color = if (selected) palette.textPrimary else palette.divider,
-                        shape = CircleShape
-                    )
-                    .luminaPressable {
-                        val overrideHex = preset.hex.takeIf { it.isNotBlank() }
-                        onUpdateConfig(
-                            { it.copy(accentPresetId = preset.id, customAccentColorHex = null) },
-                            { it.copy(customAccentColorHex = overrideHex) }
-                        )
                     },
-                contentAlignment = Alignment.Center
-            ) {
-                if (selected) {
-                    Icon(Icons.Outlined.Check, null, tint = ReaderThemes.contrastTextOn(dotColor), modifier = Modifier.size(14.dp))
-                }
+                    { override ->
+                        override.copy(
+                            accentPresetId = preset.id,
+                            customAccentColorHex = null
+                        )
+                    }
+                )
             }
-        }
+        )
     }
 
-    // 自定义主题调色板按钮
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = palette.surfaceVariant,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable { showCustomEditor = !showCustomEditor }
+    // 自定义 HSL / Hex 调色器折叠入口
+    val editorChevronRotation by animateFloatAsState(
+        targetValue = if (showCustomEditor) 180f else 0f,
+        animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.78f, stiffnessBase = 440f),
+        label = "reader_custom_color_chevron"
+    )
+    LuminaSubCard(
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp),
+        onClick = { showCustomEditor = !showCustomEditor },
+        modifier = Modifier.fillMaxWidth()
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(Icons.Outlined.Palette, null, tint = palette.accent, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = if (showCustomEditor) "收起自定义配色编辑器" else "自定义纸面 / 文字 / 强调色",
+                text = if (showCustomEditor) "收起精细调色器 (HSL / Hex)" else "自定义强调色或纸面配色 (HSL)",
                 style = MaterialTheme.typography.labelLarge,
-                color = palette.textPrimary
+                color = palette.textPrimary,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(
+                imageVector = Icons.Outlined.KeyboardArrowDown,
+                contentDescription = null,
+                tint = palette.textSecondary,
+                modifier = Modifier
+                    .size(18.dp)
+                    .graphicsLayer { rotationZ = editorChevronRotation }
             )
         }
     }
 
     LuminaAnimatedExpand(visible = showCustomEditor) {
-        CustomColorEditor(
+        LuminaHslColorPicker(
             currentPalette = palette,
-            onApply = { bgHex, textHex, accentHex ->
+            customBgHex = config.customBgColorHex,
+            customTextHex = config.customTextColorHex,
+            customAccentHex = config.customAccentColorHex,
+            isFullCustomTheme = config.themeId == ReaderThemes.CUSTOM_THEME_ID,
+            onApplyAccentOnly = { accentHex ->
+                // 仅自定义强调色，保留当前预设纸面，绝不强行跳 CUSTOM_THEME_ID
                 onUpdateConfig(
-                    {
+                    { it.copy(customAccentColorHex = accentHex) },
+                    { it.copy(customAccentColorHex = accentHex) }
+                )
+            },
+            onApplyFullTheme = { bgHex, textHex, accentHex ->
+                onUpdateConfig(
+                    { current ->
                         val isDarkCustom = ReaderThemes.resolve(
-                            it.copy(
+                            current.copy(
                                 themeId = ReaderThemes.CUSTOM_THEME_ID,
                                 customBgColorHex = bgHex,
                                 customTextColorHex = textHex,
@@ -723,7 +790,7 @@ private fun ThemeTabContent(
                             )
                         ).isDark
                         if (isDarkCustom) {
-                            it.copy(
+                            current.copy(
                                 themeId = ReaderThemes.CUSTOM_THEME_ID,
                                 customBgColorHex = bgHex,
                                 customTextColorHex = textHex,
@@ -734,7 +801,7 @@ private fun ThemeTabContent(
                                 lastDarkCustomAccentHex = accentHex
                             )
                         } else {
-                            it.copy(
+                            current.copy(
                                 themeId = ReaderThemes.CUSTOM_THEME_ID,
                                 customBgColorHex = bgHex,
                                 customTextColorHex = textHex,
@@ -746,8 +813,8 @@ private fun ThemeTabContent(
                             )
                         }
                     },
-                    {
-                        it.copy(
+                    { override ->
+                        override.copy(
                             themeId = ReaderThemes.CUSTOM_THEME_ID,
                             customBgColorHex = bgHex,
                             customTextColorHex = textHex,
@@ -755,11 +822,35 @@ private fun ThemeTabContent(
                         )
                     }
                 )
+            },
+            onResetCustom = {
+                onUpdateConfig(
+                    { current ->
+                        current.copy(
+                            themeId = if (current.themeId == ReaderThemes.CUSTOM_THEME_ID) {
+                                ReaderThemes.FrostWhite.id
+                            } else {
+                                current.themeId
+                            },
+                            customBgColorHex = null,
+                            customTextColorHex = null,
+                            customAccentColorHex = null
+                        )
+                    },
+                    { override ->
+                        override.copy(
+                            themeId = if (override.themeId == ReaderThemes.CUSTOM_THEME_ID) null else override.themeId,
+                            customBgColorHex = null,
+                            customTextColorHex = null,
+                            customAccentColorHex = null
+                        )
+                    }
+                )
             }
         )
     }
 
-    HorizontalDivider(color = palette.divider)
+    HorizontalDivider(color = palette.divider.copy(alpha = 0.65f))
 
     // 纸张纹理与强度
     SectionTitle("纸感纹理")
@@ -777,7 +868,7 @@ private fun ThemeTabContent(
         },
         modifier = Modifier.fillMaxWidth()
     )
-    if (config.paperTexture != PaperTextureType.NONE) {
+    LuminaAnimatedExpand(visible = config.paperTexture != PaperTextureType.NONE) {
         LabeledSlider(
             label = "纹理质感强度",
             valueText = "${(config.paperTextureIntensity * 100f).roundToInt()}%",
@@ -792,6 +883,65 @@ private fun ThemeTabContent(
         )
     }
 
+    HorizontalDivider(color = palette.divider.copy(alpha = 0.65f))
+
+    // 无损护眼暖光 + 仅夜间生效（已从字体排版移回主题纸面）
+    LuminaSubCard(
+        contentPadding = PaddingValues(12.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "无损护眼暖光",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.textPrimary
+                )
+                Text(
+                    text = if (config.eyeCareWarmth <= 0.01f) "关闭" else "${(config.eyeCareWarmth * 100f).roundToInt()}%",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.accent
+                )
+            }
+            val warmthGradient = remember {
+                listOf(
+                    Color(0xFFE8EEF5),
+                    Color(0xFFFFE5B8),
+                    Color(0xFFFFC168),
+                    Color(0xFFF39C38)
+                )
+            }
+            LuminaThinSlider(
+                value = config.eyeCareWarmth.coerceIn(0f, 0.60f),
+                onValueChange = { v ->
+                    val snapped = if (v < 0.02f) 0f else v.coerceIn(0f, 0.60f)
+                    onUpdateConfig(
+                        { it.copy(eyeCareWarmth = snapped) },
+                        { it.copy(eyeCareWarmth = snapped) }
+                    )
+                },
+                valueRange = 0f..0.60f,
+                accentColor = if (config.eyeCareWarmth > 0.01f) Color(0xFFE59A3C) else palette.accent,
+                trackGradient = warmthGradient,
+                modifier = Modifier.fillMaxWidth()
+            )
+            LuminaAnimatedExpand(visible = config.eyeCareWarmth > 0.01f) {
+                SwitchRow(
+                    title = "仅暗夜主题生效",
+                    subtitle = "日间纸面保持纯净原色，切换暗夜后自动叠加暖光",
+                    checked = config.eyeCareNightOnly,
+                    onCheckedChange = { checked ->
+                        onUpdateConfig({ it.copy(eyeCareNightOnly = checked) }, { it })
+                    }
+                )
+            }
+        }
+    }
+
     // 自定义背景图
     SectionTitle("自定义背景图")
     Row(
@@ -801,7 +951,7 @@ private fun ThemeTabContent(
     ) {
         Button(
             onClick = { pickBgLauncher.launch(arrayOf("image/*")) },
-            shape = RoundedCornerShape(10.dp),
+            shape = btnShape,
             colors = ButtonDefaults.buttonColors(containerColor = palette.surfaceVariant),
             modifier = Modifier.weight(1f)
         ) {
@@ -819,7 +969,7 @@ private fun ThemeTabContent(
                     { it.copy(customBackgroundUri = null) }
                 )
             }) {
-                Text("清除", color = Color(0xFFB84C4C))
+                Text("清除", color = semantic.danger)
             }
         }
     }
@@ -837,151 +987,6 @@ private fun ThemeTabContent(
     )
 }
 
-@Composable
-private fun CustomColorEditor(
-    currentPalette: com.luminaread.app.ui.theme.ReaderThemePalette,
-    onApply: (bgHex: String, textHex: String, accentHex: String) -> Unit
-) {
-    var targetSlot by remember { mutableIntStateOf(0) } // 0=背景, 1=正文, 2=强调
-    var bgHex by remember { mutableStateOf(ReaderThemes.colorToHex(currentPalette.background)) }
-    var textHex by remember { mutableStateOf(ReaderThemes.colorToHex(currentPalette.textPrimary)) }
-    var accentHex by remember { mutableStateOf(ReaderThemes.colorToHex(currentPalette.accent)) }
-
-    val activeHex = when (targetSlot) {
-        0 -> bgHex
-        1 -> textHex
-        else -> accentHex
-    }
-    val activeColor = ReaderThemes.parseHexColor(activeHex) ?: currentPalette.accent
-    val hsv = remember(activeColor) {
-        FloatArray(3).also { android.graphics.Color.colorToHSV(activeColor.toArgb(), it) }
-    }
-
-    fun updateSlotColor(hex: String) {
-        when (targetSlot) {
-            0 -> bgHex = hex
-            1 -> textHex = hex
-            else -> accentHex = hex
-        }
-    }
-
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = currentPalette.surfaceVariant.copy(alpha = 0.6f),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("背景色" to bgHex, "正文色" to textHex, "强调色" to accentHex).forEachIndexed { idx, (label, hex) ->
-                    val c = ReaderThemes.parseHexColor(hex) ?: Color.Gray
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (targetSlot == idx) currentPalette.surface else Color.Transparent)
-                            .border(
-                                1.dp,
-                                if (targetSlot == idx) currentPalette.accent else currentPalette.divider,
-                                RoundedCornerShape(10.dp)
-                            )
-                            .clickable { targetSlot = idx }
-                            .padding(horizontal = 8.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(14.dp)
-                                .clip(CircleShape)
-                                .background(c)
-                                .border(0.5.dp, Color.Gray.copy(alpha = 0.5f), CircleShape)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(label, style = MaterialTheme.typography.labelMedium, color = currentPalette.textPrimary)
-                    }
-                }
-            }
-
-            // 预设快速色板
-            val swatches = when (targetSlot) {
-                0 -> listOf("#F9F7F2", "#F3ECE0", "#E8DFC8", "#DFE8DC", "#E4E6E8", "#18222F", "#1E1F22", "#000000")
-                1 -> listOf("#1F2328", "#2E261E", "#3D3226", "#1D2F24", "#D8DEE6", "#D2CFC9", "#B4B1AC", "#9AA5B1")
-                else -> listOf("#3E6B5E", "#8C5B32", "#4A6FA5", "#7B5B82", "#A45353", "#2F6F4E", "#D29B6B", "#6EA8FE")
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                swatches.forEach { sw ->
-                    val swColor = ReaderThemes.parseHexColor(sw) ?: Color.Gray
-                    Box(
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .background(swColor)
-                            .border(
-                                if (activeHex.equals(sw, true)) 2.dp else 0.75.dp,
-                                if (activeHex.equals(sw, true)) currentPalette.accent else Color.Gray.copy(alpha = 0.4f),
-                                CircleShape
-                            )
-                            .clickable {
-                                updateSlotColor(sw)
-                                onApply(
-                                    if (targetSlot == 0) sw else bgHex,
-                                    if (targetSlot == 1) sw else textHex,
-                                    if (targetSlot == 2) sw else accentHex
-                                )
-                            }
-                    )
-                }
-            }
-
-            // HSV 微调滑块
-            LabeledSlider(
-                label = "色相 (H)",
-                valueText = "${hsv[0].roundToInt()}°",
-                value = hsv[0],
-                range = 0f..360f,
-                onValueChange = { h ->
-                    val newHex = ReaderThemes.colorToHex(Color(android.graphics.Color.HSVToColor(floatArrayOf(h, hsv[1], hsv[2]))))
-                    updateSlotColor(newHex)
-                }
-            )
-            LabeledSlider(
-                label = "明度 (V)",
-                valueText = "${(hsv[2] * 100f).roundToInt()}%",
-                value = hsv[2],
-                range = 0f..1f,
-                onValueChange = { v ->
-                    val newHex = ReaderThemes.colorToHex(Color(android.graphics.Color.HSVToColor(floatArrayOf(hsv[0], hsv[1], v))))
-                    updateSlotColor(newHex)
-                }
-            )
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = activeHex,
-                    onValueChange = { input ->
-                        updateSlotColor(input.take(9))
-                    },
-                    label = { Text("Hex 色值") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                Button(
-                    onClick = { onApply(bgHex, textHex, accentHex) },
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text("应用配色")
-                }
-            }
-        }
-    }
-}
-
 // ==================== Tab 2: 字体排版 ====================
 
 @Composable
@@ -995,11 +1000,34 @@ private fun TypographyTabContent(
     val context = LocalContext.current
     val palette = LocalReaderPalette.current
     val fonts = remember(customFonts) { FontCatalog.allFonts(context, customFonts) }
+    val fontCardShape = remember(config.cornerRadiusStyle) {
+        luminaShape(glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle).coerceAtMost(12.dp))
+    }
+    val capsuleShape = remember { luminaCapsuleShape() }
 
     val fontPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) onImportFont(uri)
+    }
+
+    var selectedFontCategory by rememberSaveable { mutableStateOf<String?>(null) }
+    var expandFineTypography by rememberSaveable { mutableStateOf(false) }
+
+    val fontCategoryOptions = remember {
+        listOf<Pair<String?, String>>(
+            null to "全部",
+            "kaiti" to "楷体",
+            "serif" to "宋体",
+            "sans" to "黑体",
+            "rounded" to "圆体",
+            "marker" to "手写",
+            "custom" to "自定义"
+        )
+    }
+    val filteredFonts = remember(fonts, selectedFontCategory) {
+        if (selectedFontCategory == null) fonts
+        else fonts.filter { it.category == selectedFontCategory }
     }
 
     Row(
@@ -1008,75 +1036,140 @@ private fun TypographyTabContent(
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         SectionTitle("阅读字体")
-        TextButton(onClick = { fontPicker.launch(arrayOf("*/*")) }) {
-            Icon(Icons.Outlined.Add, null, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(4.dp))
-            Text("导入 .ttf / .otf", style = MaterialTheme.typography.labelLarge)
+        TextButton(
+            onClick = { fontPicker.launch(arrayOf("*/*")) },
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+            modifier = Modifier.height(30.dp)
+        ) {
+            Icon(Icons.Outlined.Add, null, modifier = Modifier.size(15.dp))
+            Spacer(modifier = Modifier.width(3.dp))
+            Text("导入字体", style = MaterialTheme.typography.labelMedium)
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        fonts.forEach { font ->
-            val selected = config.fontId == font.id
-            val fontFamily = remember(font.id, font.filePath) {
-                FontCatalog.resolveFontFamily(context, font)
-            }
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = if (selected) palette.accent.copy(alpha = 0.10f) else palette.surfaceVariant.copy(alpha = 0.55f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(
-                        width = if (selected) 1.5.dp else 0.75.dp,
-                        color = if (selected) palette.accent else palette.divider,
-                        shape = RoundedCornerShape(12.dp)
-                    )
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable {
+    // 字体分类胶囊（楷体 / 宋体 / 黑体 / 圆体 / 手写 / 自定义）
+    GlassSlidingPillRow(
+        options = fontCategoryOptions,
+        selected = selectedFontCategory,
+        onSelect = { selectedFontCategory = it },
+        itemHorizontalPadding = 10.dp,
+        itemVerticalPadding = 5.dp,
+        itemSpacing = 5.dp,
+        modifier = Modifier.fillMaxWidth()
+    )
+
+    // 紧凑字体选卡
+    if (filteredFonts.isEmpty()) {
+        LuminaSubCard(
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "当前分类暂无已导入字体，点击右上角「导入字体」支持 .ttf / .otf / .ttc。",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary
+            )
+        }
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            filteredFonts.forEach { font ->
+                val selected = config.fontId == font.id
+                val fontFamily = remember(font.id, font.filePath) {
+                    FontCatalog.resolveFontFamily(context, font)
+                }
+                LuminaSubCard(
+                    shape = fontCardShape,
+                    containerColor = if (selected) {
+                        palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.10f)
+                    } else {
+                        null
+                    },
+                    borderColor = if (selected) palette.accent else null,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    onClick = {
                         onUpdateConfig(
                             { it.copy(fontId = font.id) },
                             { it.copy(fontId = font.id) }
                         )
-                    }
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    },
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "“春风得意马蹄疾”",
-                            fontFamily = fontFamily,
-                            fontSize = 16.sp,
-                            color = palette.textPrimary
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "${font.displayName} · ${font.subtitle}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (selected) palette.accent else palette.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    if (font.sourceKind == FontSourceKind.CUSTOM) {
-                        val entry = customFonts.firstOrNull { it.id == font.id }
-                        if (entry != null) {
-                            IconButton(onClick = { onRemoveFont(entry) }, modifier = Modifier.size(32.dp)) {
-                                Icon(Icons.Outlined.DeleteOutline, "删除字体", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = font.displayName,
+                                    fontFamily = fontFamily,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = 15.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
+                                    color = palette.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(capsuleShape)
+                                        .background(palette.surfaceVariant.copy(alpha = 0.72f))
+                                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        text = fontCategoryDisplayName(font.category),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                        color = palette.textSecondary
+                                    )
+                                }
                             }
+                            Text(
+                                text = "春风得意马蹄疾 · ${font.subtitle}",
+                                fontFamily = fontFamily,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) palette.accent else palette.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                    } else if (selected) {
-                        Icon(Icons.Outlined.Check, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                        if (font.sourceKind == FontSourceKind.CUSTOM) {
+                            val entry = customFonts.firstOrNull { it.id == font.id }
+                            if (entry != null) {
+                                IconButton(onClick = { onRemoveFont(entry) }, modifier = Modifier.size(30.dp)) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.DeleteOutline,
+                                        contentDescription = "删除字体",
+                                        tint = palette.textSecondary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+                        } else if (selected) {
+                            Icon(
+                                imageVector = Icons.Outlined.Check,
+                                contentDescription = "已选",
+                                tint = palette.accent,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
                     }
                 }
             }
         }
     }
 
-    HorizontalDivider(color = palette.divider)
-    SectionTitle("精细排印参数")
+    HorizontalDivider(color = palette.divider.copy(alpha = 0.65f))
+    SectionTitle("常用排印")
 
+    // 高频 3 项常用滑块（始终展开）
     LabeledSlider(
         label = "字号",
         valueText = "${String.format(Locale.US, "%.1f", config.fontSizeSp)} sp",
@@ -1084,17 +1177,6 @@ private fun TypographyTabContent(
         range = 12f..32f,
         onValueChange = { v ->
             onUpdateConfig({ it.copy(fontSizeSp = v) }, { it.copy(fontSizeSp = v) })
-        }
-    )
-    LabeledSlider(
-        label = "字重",
-        valueText = "${config.fontWeight}",
-        value = config.fontWeight.toFloat(),
-        range = 300f..700f,
-        steps = 3,
-        onValueChange = { v ->
-            val w = (v / 100f).roundToInt() * 100
-            onUpdateConfig({ it.copy(fontWeight = w) }, { it.copy(fontWeight = w) })
         }
     )
     LabeledSlider(
@@ -1107,33 +1189,6 @@ private fun TypographyTabContent(
         }
     )
     LabeledSlider(
-        label = "段间距",
-        valueText = "${String.format(Locale.US, "%.2f", config.paragraphSpacingEm)} em",
-        value = config.paragraphSpacingEm,
-        range = 0f..1.8f,
-        onValueChange = { v ->
-            onUpdateConfig({ it.copy(paragraphSpacingEm = v) }, { it.copy(paragraphSpacingEm = v) })
-        }
-    )
-    LabeledSlider(
-        label = "字间距",
-        valueText = "${String.format(Locale.US, "%.2f", config.letterSpacingEm)} em",
-        value = config.letterSpacingEm,
-        range = -0.02f..0.15f,
-        onValueChange = { v ->
-            onUpdateConfig({ it.copy(letterSpacingEm = v) }, { it.copy(letterSpacingEm = v) })
-        }
-    )
-    LabeledSlider(
-        label = "首行缩进",
-        valueText = "${String.format(Locale.US, "%.1f", config.firstLineIndentEm)} em",
-        value = config.firstLineIndentEm,
-        range = 0f..3f,
-        onValueChange = { v ->
-            onUpdateConfig({ it.copy(firstLineIndentEm = v) }, { it.copy(firstLineIndentEm = v) })
-        }
-    )
-    LabeledSlider(
         label = "水平页边距",
         valueText = "${config.marginHorizontalDp.roundToInt()} dp",
         value = config.marginHorizontalDp,
@@ -1142,33 +1197,123 @@ private fun TypographyTabContent(
             onUpdateConfig({ it.copy(marginHorizontalDp = v) }, { it.copy(marginHorizontalDp = v) })
         }
     )
-    LabeledSlider(
-        label = "上边距",
-        valueText = "${config.marginTopDp.roundToInt()} dp",
-        value = config.marginTopDp,
-        range = 16f..72f,
-        onValueChange = { v ->
-            onUpdateConfig({ it.copy(marginTopDp = v) }, { it.copy(marginTopDp = v) })
-        }
+
+    // 精调排印（默认收起：字重 / 段距 / 字距 / 缩进 / 上下边距 / 双栏距）
+    val fineTypoChevron by animateFloatAsState(
+        targetValue = if (expandFineTypography) 180f else 0f,
+        animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.78f, stiffnessBase = 440f),
+        label = "reader_fine_typo_chevron"
     )
-    LabeledSlider(
-        label = "下边距",
-        valueText = "${config.marginBottomDp.roundToInt()} dp",
-        value = config.marginBottomDp,
-        range = 16f..72f,
-        onValueChange = { v ->
-            onUpdateConfig({ it.copy(marginBottomDp = v) }, { it.copy(marginBottomDp = v) })
+    LuminaSubCard(
+        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 11.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expandFineTypography = !expandFineTypography },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Outlined.Tune, null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "精调排印",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.textPrimary
+                    )
+                    Text(
+                        text = "字重 ${config.fontWeight} · 段距 ${String.format(Locale.US, "%.1f", config.paragraphSpacingEm)}em · 缩进 ${String.format(Locale.US, "%.1f", config.firstLineIndentEm)}em",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Outlined.KeyboardArrowDown,
+                    contentDescription = if (expandFineTypography) "收起" else "展开",
+                    tint = palette.textSecondary,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .graphicsLayer { rotationZ = fineTypoChevron }
+                )
+            }
+
+            LuminaAnimatedExpand(visible = expandFineTypography) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    HorizontalDivider(color = palette.divider.copy(alpha = 0.45f))
+                    LabeledSlider(
+                        label = "字重",
+                        valueText = "${config.fontWeight}",
+                        value = config.fontWeight.toFloat(),
+                        range = 300f..700f,
+                        steps = 3,
+                        onValueChange = { v ->
+                            val w = (v / 100f).roundToInt() * 100
+                            onUpdateConfig({ it.copy(fontWeight = w) }, { it.copy(fontWeight = w) })
+                        }
+                    )
+                    LabeledSlider(
+                        label = "段间距",
+                        valueText = "${String.format(Locale.US, "%.2f", config.paragraphSpacingEm)} em",
+                        value = config.paragraphSpacingEm,
+                        range = 0f..1.8f,
+                        onValueChange = { v ->
+                            onUpdateConfig({ it.copy(paragraphSpacingEm = v) }, { it.copy(paragraphSpacingEm = v) })
+                        }
+                    )
+                    LabeledSlider(
+                        label = "字间距",
+                        valueText = "${String.format(Locale.US, "%.2f", config.letterSpacingEm)} em",
+                        value = config.letterSpacingEm,
+                        range = -0.02f..0.15f,
+                        onValueChange = { v ->
+                            onUpdateConfig({ it.copy(letterSpacingEm = v) }, { it.copy(letterSpacingEm = v) })
+                        }
+                    )
+                    LabeledSlider(
+                        label = "首行缩进",
+                        valueText = "${String.format(Locale.US, "%.1f", config.firstLineIndentEm)} em",
+                        value = config.firstLineIndentEm,
+                        range = 0f..3f,
+                        onValueChange = { v ->
+                            onUpdateConfig({ it.copy(firstLineIndentEm = v) }, { it.copy(firstLineIndentEm = v) })
+                        }
+                    )
+                    LabeledSlider(
+                        label = "上边距",
+                        valueText = "${config.marginTopDp.roundToInt()} dp",
+                        value = config.marginTopDp,
+                        range = 16f..72f,
+                        onValueChange = { v ->
+                            onUpdateConfig({ it.copy(marginTopDp = v) }, { it.copy(marginTopDp = v) })
+                        }
+                    )
+                    LabeledSlider(
+                        label = "下边距",
+                        valueText = "${config.marginBottomDp.roundToInt()} dp",
+                        value = config.marginBottomDp,
+                        range = 16f..72f,
+                        onValueChange = { v ->
+                            onUpdateConfig({ it.copy(marginBottomDp = v) }, { it.copy(marginBottomDp = v) })
+                        }
+                    )
+                    LabeledSlider(
+                        label = "双栏栏间距",
+                        valueText = "${config.columnGapDp.roundToInt()} dp",
+                        value = config.columnGapDp,
+                        range = 20f..84f,
+                        onValueChange = { v ->
+                            onUpdateConfig({ it.copy(columnGapDp = v) }, { it.copy(columnGapDp = v) })
+                        }
+                    )
+                }
+            }
         }
-    )
-    LabeledSlider(
-        label = "双栏栏间距",
-        valueText = "${config.columnGapDp.roundToInt()} dp",
-        value = config.columnGapDp,
-        range = 20f..84f,
-        onValueChange = { v ->
-            onUpdateConfig({ it.copy(columnGapDp = v) }, { it.copy(columnGapDp = v) })
-        }
-    )
+    }
+
     SwitchRow(
         title = "正文两端对齐",
         subtitle = "纸书级齐行排印效果",
@@ -1189,10 +1334,10 @@ private fun TypographyTabContent(
         }
     )
 
-    HorizontalDivider(color = palette.divider)
+    HorizontalDivider(color = palette.divider.copy(alpha = 0.65f))
     SectionTitle("章节标题排版风格")
     GlassSlidingPillRow(
-        options = com.luminaread.app.data.prefs.ChapterTitleStyle.entries.map { it to it.label },
+        options = ChapterTitleStyle.entries.map { it to it.label },
         selected = config.chapterTitleStyle,
         onSelect = { style ->
             onUpdateConfig(
@@ -1208,20 +1353,10 @@ private fun TypographyTabContent(
         color = palette.textSecondary
     )
 
-    LabeledSlider(
-        label = "无损护眼暖光",
-        valueText = if (config.eyeCareWarmth <= 0.01f) "关闭" else "${(config.eyeCareWarmth * 100f).roundToInt()}%",
-        value = config.eyeCareWarmth.coerceIn(0f, 0.60f),
-        range = 0f..0.60f,
-        onValueChange = { v ->
-            onUpdateConfig({ it.copy(eyeCareWarmth = v) }, { it.copy(eyeCareWarmth = v) })
-        }
-    )
-
-    HorizontalDivider(color = palette.divider)
+    HorizontalDivider(color = palette.divider.copy(alpha = 0.65f))
     SectionTitle("文章分类排版与内容净化")
     GlassSlidingPillRow(
-        options = com.luminaread.app.data.prefs.TextLayoutPreset.entries.map { it to it.label },
+        options = TextLayoutPreset.entries.map { it to it.label },
         selected = config.textLayoutPreset,
         onSelect = { preset ->
             onUpdateConfig({ it.copy(textLayoutPreset = preset) }, { it.copy(textLayoutPreset = preset) })
@@ -1252,7 +1387,7 @@ private fun TypographyTabContent(
     var showReplaceRulesInReader by remember { mutableStateOf(false) }
     OutlinedButton(
         onClick = { showReplaceRulesInReader = true },
-        shape = RoundedCornerShape(12.dp),
+        shape = fontCardShape,
         modifier = Modifier.fillMaxWidth()
     ) {
         Text("管理净化规则库（24 条内置 + 自定义/导入）", color = palette.accent)
@@ -1265,6 +1400,16 @@ private fun TypographyTabContent(
     }
 }
 
+private fun fontCategoryDisplayName(category: String): String = when (category) {
+    "kaiti" -> "楷体"
+    "serif" -> "宋体"
+    "sans" -> "黑体"
+    "rounded" -> "圆体"
+    "marker" -> "手写"
+    "custom" -> "自定义"
+    else -> "字体"
+}
+
 // ==================== Tab 3: 阅读方式 ====================
 
 @Composable
@@ -1273,6 +1418,9 @@ private fun ReadingModeTabContent(
     onUpdateConfig: ((ReaderConfig) -> ReaderConfig, (BookReaderOverrides) -> BookReaderOverrides) -> Unit
 ) {
     val palette = LocalReaderPalette.current
+    val btnShape = remember(config.cornerRadiusStyle) {
+        luminaShape(glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle).coerceAtMost(12.dp))
+    }
 
     SectionTitle("阅读模式")
     GlassSegmentedControl(
@@ -1324,7 +1472,7 @@ private fun ReadingModeTabContent(
         )
     }
 
-    HorizontalDivider(color = palette.divider)
+    HorizontalDivider(color = palette.divider.copy(alpha = 0.65f))
     SectionTitle("点击热区与 9 宫格手势")
     var showTapGridEditor by remember { mutableStateOf(false) }
     SwitchRow(
@@ -1338,7 +1486,7 @@ private fun ReadingModeTabContent(
     if (config.useCustomTapGrid) {
         OutlinedButton(
             onClick = { showTapGridEditor = true },
-            shape = RoundedCornerShape(12.dp),
+            shape = btnShape,
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("编辑 9 宫格触控热区", color = palette.accent)
@@ -1374,7 +1522,7 @@ private fun ReadingModeTabContent(
         )
     }
 
-    HorizontalDivider(color = palette.divider)
+    HorizontalDivider(color = palette.divider.copy(alpha = 0.65f))
     SectionTitle("页眉与页脚")
     SwitchRow("显示页眉", null, config.showHeader) { v ->
         onUpdateConfig({ it.copy(showHeader = v) }, { it.copy(showHeader = v) })
@@ -1395,23 +1543,23 @@ private fun ReadingModeTabContent(
         onUpdateConfig({ it.copy(showBattery = v) }, { it.copy(showBattery = v) })
     }
 
-    HorizontalDivider(color = palette.divider)
+    HorizontalDivider(color = palette.divider.copy(alpha = 0.65f))
     SwitchRow("专注护眼聚光带", "上下柔暗，中间清晰阅读窗", config.focusGuideEnabled) { v ->
         onUpdateConfig({ it.copy(focusGuideEnabled = v) }, { it })
     }
     SectionTitle("自动阅读方式")
     GlassSegmentedControl(
         options = listOf(
-            com.luminaread.app.data.prefs.AutoReadMode.CURTAIN_SWEEP to "卷帘推进",
-            com.luminaread.app.data.prefs.AutoReadMode.TIMED_FLIP to "定时翻页",
-            com.luminaread.app.data.prefs.AutoReadMode.CONTINUOUS_SCROLL to "平滑滚屏"
+            AutoReadMode.CURTAIN_SWEEP to "卷帘推进",
+            AutoReadMode.TIMED_FLIP to "定时翻页",
+            AutoReadMode.CONTINUOUS_SCROLL to "平滑滚屏"
         ),
         selected = config.autoReadMode,
         onSelect = { mode ->
             onUpdateConfig({
                 it.copy(
                     autoReadMode = mode,
-                    readingMode = if (mode == com.luminaread.app.data.prefs.AutoReadMode.CONTINUOUS_SCROLL) {
+                    readingMode = if (mode == AutoReadMode.CONTINUOUS_SCROLL) {
                         ReadingMode.SCROLLED
                     } else {
                         it.readingMode
@@ -1450,34 +1598,6 @@ private fun SectionTitle(text: String) {
 }
 
 @Composable
-private fun OptionChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    val palette = LocalReaderPalette.current
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = if (selected) palette.accent.copy(alpha = 0.14f) else palette.surfaceVariant.copy(alpha = 0.6f),
-        modifier = Modifier
-            .border(
-                width = if (selected) 1.5.dp else 0.75.dp,
-                color = if (selected) palette.accent else palette.divider,
-                shape = RoundedCornerShape(10.dp)
-            )
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge,
-            color = if (selected) palette.accent else palette.textPrimary,
-            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
-        )
-    }
-}
-
-@Composable
 private fun LabeledSlider(
     label: String,
     valueText: String,
@@ -1495,7 +1615,7 @@ private fun LabeledSlider(
         span >= 5f -> 0.5f
         else -> 0.05f
     }
-    com.luminaread.app.ui.components.SafeSettingsSlider(
+    SafeSettingsSlider(
         label = label,
         value = value,
         range = range,
@@ -1526,7 +1646,7 @@ private fun SwitchRow(
                 Text(subtitle, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
             }
         }
-        com.luminaread.app.ui.components.LuminaSwitch(
+        LuminaSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange
         )

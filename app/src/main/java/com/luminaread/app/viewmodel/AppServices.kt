@@ -15,7 +15,15 @@ import com.luminaread.app.core.source.MainstreamBookstoreService
 import com.luminaread.app.core.source.MainstreamRankService
 import com.luminaread.app.core.source.OnlineBookService
 import java.io.File
+import com.luminaread.app.core.stats.ReadingFocusTimer
 import com.luminaread.app.core.stats.ReadingTimerController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import com.luminaread.app.core.sync.BaiduNetdiskAuthManager
 import com.luminaread.app.core.sync.SyncEngine
 import com.luminaread.app.core.tts.TtsPlaybackManager
@@ -76,6 +84,48 @@ class AppServices(
     // 严格懒加载：仅在用户开启沉浸白噪音时才初始化（0 音频文件、零后台驻留）
     val ambientSoundEngine: AmbientSoundEngine by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         AmbientSoundEngine()
+    }
+
+    private val focusAmbientScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var focusAmbientFadeJob: Job? = null
+    @Volatile
+    private var savedAmbientMasterVolume: Float? = null
+
+    // 严格懒加载：阅读专注番茄钟 + 20-20-20 护眼闭环（与沉浸声景无缝联动）
+    val readingFocusTimer: ReadingFocusTimer by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        ReadingFocusTimer(
+            onStartLinkedAmbient = {
+                focusAmbientFadeJob?.cancel()
+                focusAmbientFadeJob = null
+                savedAmbientMasterVolume?.let { restored ->
+                    ambientSoundEngine.setMasterVolume(restored)
+                    savedAmbientMasterVolume = null
+                }
+                if (!ambientSoundEngine.state.value.isPlaying) {
+                    ambientSoundEngine.togglePlayPause()
+                }
+            },
+            onFadeOutLinkedAmbient = {
+                if (!ambientSoundEngine.state.value.isPlaying) return@ReadingFocusTimer
+                focusAmbientFadeJob?.cancel()
+                val originalVolume = savedAmbientMasterVolume ?: ambientSoundEngine.state.value.masterVolume
+                savedAmbientMasterVolume = originalVolume
+                focusAmbientFadeJob = focusAmbientScope.launch {
+                    val steps = 6
+                    for (i in 1..steps) {
+                        if (!isActive || !ambientSoundEngine.state.value.isPlaying) break
+                        val factor = 1f - (i.toFloat() / steps.toFloat())
+                        ambientSoundEngine.setMasterVolume((originalVolume * factor).coerceAtLeast(0.05f))
+                        delay(280L)
+                    }
+                    if (isActive && ambientSoundEngine.state.value.isPlaying) {
+                        ambientSoundEngine.stop()
+                    }
+                    ambientSoundEngine.setMasterVolume(originalVolume)
+                    savedAmbientMasterVolume = null
+                }
+            }
+        )
     }
 
     // 严格懒加载：仅在用户打开 AI 伴读或测试模型连通性时初始化

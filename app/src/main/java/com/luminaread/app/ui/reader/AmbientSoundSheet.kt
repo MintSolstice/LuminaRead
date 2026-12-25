@@ -2,15 +2,6 @@ package com.luminaread.app.ui.reader
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,7 +29,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Air
@@ -48,6 +38,8 @@ import androidx.compose.material.icons.outlined.LocalFireDepartment
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.SelfImprovement
+import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.WaterDrop
 import androidx.compose.material.icons.outlined.Waves
@@ -59,33 +51,45 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.luminaread.app.core.audio.AmbientMixPreset
 import com.luminaread.app.core.audio.AmbientPresets
 import com.luminaread.app.core.audio.AmbientScene
 import com.luminaread.app.core.audio.AmbientSoundState
+import com.luminaread.app.core.stats.FocusPhase
+import com.luminaread.app.core.stats.ReadingFocusTimer
 import com.luminaread.app.data.prefs.ReaderConfig
 import com.luminaread.app.ui.adaptive.LocalWindowLayoutState
 import com.luminaread.app.ui.components.LuminaSwitch
 import com.luminaread.app.ui.components.LuminaThinSlider
+import com.luminaread.app.ui.glass.AccentGlazeTokens
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
 import com.luminaread.app.ui.glass.LuminaAnimatedExpand
 import com.luminaread.app.ui.glass.LuminaMotion
+import com.luminaread.app.ui.glass.glassCornerRadius
 import com.luminaread.app.ui.glass.luminaPressable
+import com.luminaread.app.ui.glass.luminaShape
+import com.luminaread.app.ui.glass.luminaTierShape
 import com.luminaread.app.ui.theme.LocalReaderPalette
-import com.luminaread.app.ui.theme.ReaderThemes
+import com.luminaread.app.ui.theme.rememberSemanticColors
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -109,6 +113,7 @@ fun AmbientAndEyeCareDialog(
     visible: Boolean = true,
     config: ReaderConfig,
     ambientState: AmbientSoundState,
+    focusTimer: ReadingFocusTimer? = null,
     onEyeCareWarmthChange: (Float) -> Unit,
     onEyeCareNightOnlyChange: (Boolean) -> Unit,
     onAmbientDuckWithTtsChange: (Boolean) -> Unit,
@@ -118,14 +123,24 @@ fun AmbientAndEyeCareDialog(
     onToggleScene: (AmbientScene) -> Unit,
     onMasterVolumeChange: (Float) -> Unit,
     onSetSleepTimer: (Int?) -> Unit,
+    onShowMessage: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val palette = LocalReaderPalette.current
+    val semanticColors = rememberSemanticColors(palette)
     val layout = LocalWindowLayoutState.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val warmthPct = (config.eyeCareWarmth * 100f).roundToInt()
-    val onAccent = ReaderThemes.contrastTextOn(palette.accent)
-    val sheetFadeMs = LuminaMotion.durationMs(LuminaMotion.QUICK_MS, config)
+    val activeGlaze = remember(palette.accent, palette.isDark, config.glassMode, config.eInkFastMode) {
+        AccentGlazeTokens.saturated(palette.accent, palette.isDark, config)
+    }
+    val sheetCorner = glassCornerRadius(GlassTier.SHEET, config.cornerRadiusStyle)
+    val cardCorner = glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle)
+    val sectionCardShape = remember(config.cornerRadiusStyle) { luminaTierShape(GlassTier.CARD, config.cornerRadiusStyle) }
+    val sceneRowShape = remember(cardCorner) { luminaShape(cardCorner.coerceAtMost(14.dp)) }
+    val sceneIconShape = remember(cardCorner) { luminaShape((cardCorner - 4.dp).coerceIn(6.dp, 12.dp)) }
+    val dismissThresholdPx = with(density) { 88.dp.toPx() }
 
     val topBarInset = if (layout.isExpanded) {
         maxOf(
@@ -143,14 +158,8 @@ fun AmbientAndEyeCareDialog(
     Box(modifier = Modifier.fillMaxSize()) {
         AnimatedVisibility(
             visible = visible,
-            enter = fadeIn(
-                if (sheetFadeMs <= 0) snap()
-                else tween(sheetFadeMs, easing = LuminaMotion.StandardEasing)
-            ),
-            exit = fadeOut(
-                if (sheetFadeMs <= 0) snap()
-                else tween(sheetFadeMs, easing = LuminaMotion.StandardEasing)
-            )
+            enter = LuminaMotion.scrimEnter(config),
+            exit = LuminaMotion.scrimExit(config)
         ) {
             Box(
                 modifier = Modifier
@@ -166,30 +175,16 @@ fun AmbientAndEyeCareDialog(
 
         AnimatedVisibility(
             visible = visible,
-            enter = if (layout.isExpanded) {
-                slideInHorizontally(LuminaMotion.intOffsetSpring(config)) { it }
-            } else {
-                slideInVertically(LuminaMotion.intOffsetSpring(config)) { it }
-            },
-            exit = if (layout.isExpanded) {
-                slideOutHorizontally(
-                    if (sheetFadeMs <= 0) snap()
-                    else tween(sheetFadeMs, easing = LuminaMotion.StandardEasing)
-                ) { it }
-            } else {
-                slideOutVertically(
-                    if (sheetFadeMs <= 0) snap()
-                    else tween(sheetFadeMs, easing = LuminaMotion.StandardEasing)
-                ) { it }
-            },
+            enter = LuminaMotion.sheetSlideEnter(fromEnd = layout.isExpanded, config = config),
+            exit = LuminaMotion.sheetSlideExit(toEnd = layout.isExpanded, config = config),
             modifier = Modifier.align(if (layout.isExpanded) Alignment.CenterEnd else Alignment.BottomCenter)
         ) {
             GlassSurface(
                 tier = GlassTier.SHEET,
                 shape = if (layout.isExpanded) {
-                    RoundedCornerShape(topStart = 26.dp, bottomStart = 26.dp)
+                    luminaShape(topStart = sheetCorner, topEnd = 0.dp, bottomEnd = 0.dp, bottomStart = sheetCorner)
                 } else {
-                    RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+                    luminaShape(topStart = sheetCorner, topEnd = sheetCorner, bottomEnd = 0.dp, bottomStart = 0.dp)
                 },
                 modifier = (if (layout.isExpanded) {
                     Modifier
@@ -201,19 +196,19 @@ fun AmbientAndEyeCareDialog(
                         .widthIn(max = 560.dp)
                         .fillMaxHeight(0.80f)
                         .offset { IntOffset(0, sheetDragY.value.coerceAtLeast(0f).roundToInt()) }
-                        .pointerInput(Unit) {
+                        .pointerInput(dismissThresholdPx, config) {
                             detectVerticalDragGestures(
                                 onDragCancel = {
                                     scope.launch {
-                                        sheetDragY.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 420f))
+                                        sheetDragY.animateTo(0f, LuminaMotion.spatialSpring(config))
                                     }
                                 },
                                 onDragEnd = {
-                                    if (sheetDragY.value > 180f) {
+                                    if (sheetDragY.value > dismissThresholdPx) {
                                         onDismiss()
                                     } else {
                                         scope.launch {
-                                            sheetDragY.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 420f))
+                                            sheetDragY.animateTo(0f, LuminaMotion.spatialSpring(config))
                                         }
                                     }
                                 },
@@ -271,19 +266,34 @@ fun AmbientAndEyeCareDialog(
                         )
                         Box(
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(
-                                    if (ambientState.isPlaying) palette.accent
-                                    else palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.56f else 0.72f)
+                                .then(
+                                    if (ambientState.isPlaying && activeGlaze.shadowElevation > 0.dp) {
+                                        Modifier.shadow(
+                                            elevation = activeGlaze.shadowElevation,
+                                            shape = CircleShape,
+                                            clip = false,
+                                            ambientColor = activeGlaze.ambientShadowColor,
+                                            spotColor = activeGlaze.spotShadowColor
+                                        )
+                                    } else Modifier
                                 )
-                                .border(
-                                    0.6.dp,
-                                    if (ambientState.isPlaying) Color.White.copy(alpha = 0.28f) else palette.divider.copy(alpha = 0.75f),
-                                    CircleShape
+                                .clip(CircleShape)
+                                .then(
+                                    if (ambientState.isPlaying) {
+                                        Modifier
+                                            .background(activeGlaze.fillBrush)
+                                            .background(activeGlaze.specularBrush)
+                                            .border(0.85.dp, activeGlaze.borderBrush, CircleShape)
+                                    } else {
+                                        Modifier
+                                            .background(palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.56f else 0.72f))
+                                            .border(0.6.dp, palette.divider.copy(alpha = 0.75f), CircleShape)
+                                    }
                                 )
                                 .luminaPressable(pressedScale = 0.94f, onClick = onTogglePlayPause)
                                 .padding(horizontal = 11.dp, vertical = 5.dp)
                         ) {
+                            val playPillColor = if (ambientState.isPlaying) activeGlaze.contentColor else palette.textPrimary
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -291,13 +301,15 @@ fun AmbientAndEyeCareDialog(
                                 Icon(
                                     imageVector = if (ambientState.isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
                                     contentDescription = null,
-                                    tint = if (ambientState.isPlaying) onAccent else palette.textPrimary,
+                                    tint = playPillColor,
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
                                     text = if (ambientState.isPlaying) "播放中" else "开启声景",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                    color = if (ambientState.isPlaying) onAccent else palette.textPrimary
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (ambientState.isPlaying) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
+                                    color = playPillColor
                                 )
                             }
                         }
@@ -317,13 +329,25 @@ fun AmbientAndEyeCareDialog(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
+                        // 0. 阅读专注番茄钟 + 20-20-20 护眼闭环（独立收集 focusTimer.state，不引起其他区域重组）
+                        if (focusTimer != null) {
+                            ReadingFocusPomodoroSection(
+                                focusTimer = focusTimer,
+                                config = config,
+                                subtleTileBg = subtleTileBg,
+                                subtleBorder = subtleBorder,
+                                onShowMessage = onShowMessage,
+                                onRequestCloseSheet = onDismiss
+                            )
+                        }
+
                         // 1. 无损护眼暖光（半透玻璃微卡 + 暖色渐变细滑块）
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(sectionCardShape)
                                 .background(subtleTileBg)
-                                .border(0.6.dp, subtleBorder, RoundedCornerShape(16.dp))
+                                .border(0.6.dp, subtleBorder, sectionCardShape)
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -335,10 +359,10 @@ fun AmbientAndEyeCareDialog(
                                     modifier = Modifier
                                         .size(26.dp)
                                         .clip(CircleShape)
-                                        .background(Color(0xFFD9953B).copy(alpha = 0.16f)),
+                                        .background(semanticColors.warning.copy(alpha = 0.16f)),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(Icons.Outlined.WbSunny, null, tint = Color(0xFFD9953B), modifier = Modifier.size(15.dp))
+                                    Icon(Icons.Outlined.WbSunny, null, tint = semanticColors.warning, modifier = Modifier.size(15.dp))
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
@@ -350,7 +374,7 @@ fun AmbientAndEyeCareDialog(
                                 Text(
                                     text = if (warmthPct <= 0) "关闭" else "${warmthPct}%",
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = if (warmthPct > 0) Color(0xFFD9953B) else palette.textSecondary
+                                    color = if (warmthPct > 0) semanticColors.warning else palette.textSecondary
                                 )
                             }
 
@@ -358,7 +382,7 @@ fun AmbientAndEyeCareDialog(
                                 value = config.eyeCareWarmth.coerceIn(0f, 0.60f),
                                 onValueChange = onEyeCareWarmthChange,
                                 valueRange = 0f..0.60f,
-                                accentColor = Color(0xFFD9953B),
+                                accentColor = semanticColors.warning,
                                 trackGradient = listOf(
                                     palette.divider.copy(alpha = 0.65f),
                                     Color(0xFFFFE5B4),
@@ -398,18 +422,46 @@ fun AmbientAndEyeCareDialog(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 AmbientPresets.all.forEach { preset ->
+                                    val isPresetActive = preset.mix.all { (s, v) ->
+                                        kotlin.math.abs((ambientState.volumes[s] ?: 0f) - v) < 0.04f
+                                    } && ambientState.volumes.all { (s, v) ->
+                                        v < 0.04f || preset.mix.containsKey(s)
+                                    }
                                     Box(
                                         modifier = Modifier
+                                            .then(
+                                                if (isPresetActive && activeGlaze.shadowElevation > 0.dp) {
+                                                    Modifier.shadow(
+                                                        elevation = activeGlaze.shadowElevation,
+                                                        shape = CircleShape,
+                                                        clip = false,
+                                                        ambientColor = activeGlaze.ambientShadowColor,
+                                                        spotColor = activeGlaze.spotShadowColor
+                                                    )
+                                                } else Modifier
+                                            )
                                             .clip(CircleShape)
-                                            .background(palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.11f))
-                                            .border(0.6.dp, palette.accent.copy(alpha = 0.34f), CircleShape)
+                                            .then(
+                                                if (isPresetActive) {
+                                                    Modifier
+                                                        .background(activeGlaze.fillBrush)
+                                                        .background(activeGlaze.specularBrush)
+                                                        .border(0.85.dp, activeGlaze.borderBrush, CircleShape)
+                                                } else {
+                                                    Modifier
+                                                        .background(subtleTileBg)
+                                                        .border(0.6.dp, subtleBorder, CircleShape)
+                                                }
+                                            )
                                             .luminaPressable(pressedScale = 0.94f) { onApplyPreset(preset) }
                                             .padding(horizontal = 13.dp, vertical = 7.dp)
                                     ) {
                                         Text(
                                             text = preset.label,
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                            color = palette.accent
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = if (isPresetActive) FontWeight.SemiBold else FontWeight.Medium
+                                            ),
+                                            color = if (isPresetActive) activeGlaze.contentColor else palette.textPrimary
                                         )
                                     }
                                 }
@@ -424,7 +476,7 @@ fun AmbientAndEyeCareDialog(
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .clip(sceneRowShape)
                                         .background(
                                             if (active) palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.10f)
                                             else subtleTileBg
@@ -432,7 +484,7 @@ fun AmbientAndEyeCareDialog(
                                         .border(
                                             0.6.dp,
                                             if (active) palette.accent.copy(alpha = 0.44f) else subtleBorder,
-                                            RoundedCornerShape(14.dp)
+                                            sceneRowShape
                                         )
                                         .clickable { onToggleScene(scene) }
                                         .padding(horizontal = 12.dp, vertical = 9.dp)
@@ -445,7 +497,7 @@ fun AmbientAndEyeCareDialog(
                                         Box(
                                             modifier = Modifier
                                                 .size(32.dp)
-                                                .clip(RoundedCornerShape(10.dp))
+                                                .clip(sceneIconShape)
                                                 .background(
                                                     if (active) palette.accent.copy(alpha = if (palette.isDark) 0.28f else 0.16f)
                                                     else palette.surface.copy(alpha = if (palette.isDark) 0.35f else 0.65f)
@@ -501,9 +553,9 @@ fun AmbientAndEyeCareDialog(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(sectionCardShape)
                                 .background(subtleTileBg)
-                                .border(0.6.dp, subtleBorder, RoundedCornerShape(16.dp))
+                                .border(0.6.dp, subtleBorder, sectionCardShape)
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -548,15 +600,29 @@ fun AmbientAndEyeCareDialog(
                                     }
                                     Box(
                                         modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(
-                                                if (sel) palette.accent.copy(alpha = if (palette.isDark) 0.24f else 0.15f)
-                                                else palette.surface.copy(alpha = if (palette.isDark) 0.35f else 0.60f)
+                                            .then(
+                                                if (sel && activeGlaze.shadowElevation > 0.dp) {
+                                                    Modifier.shadow(
+                                                        elevation = activeGlaze.shadowElevation,
+                                                        shape = CircleShape,
+                                                        clip = false,
+                                                        ambientColor = activeGlaze.ambientShadowColor,
+                                                        spotColor = activeGlaze.spotShadowColor
+                                                    )
+                                                } else Modifier
                                             )
-                                            .border(
-                                                0.6.dp,
-                                                if (sel) palette.accent.copy(alpha = 0.55f) else palette.divider.copy(alpha = 0.6f),
-                                                CircleShape
+                                            .clip(CircleShape)
+                                            .then(
+                                                if (sel) {
+                                                    Modifier
+                                                        .background(activeGlaze.fillBrush)
+                                                        .background(activeGlaze.specularBrush)
+                                                        .border(0.85.dp, activeGlaze.borderBrush, CircleShape)
+                                                } else {
+                                                    Modifier
+                                                        .background(palette.surface.copy(alpha = if (palette.isDark) 0.35f else 0.60f))
+                                                        .border(0.6.dp, palette.divider.copy(alpha = 0.6f), CircleShape)
+                                                }
                                             )
                                             .luminaPressable(pressedScale = 0.92f) { onSetSleepTimer(mins) }
                                             .padding(horizontal = 9.dp, vertical = 4.dp)
@@ -566,7 +632,7 @@ fun AmbientAndEyeCareDialog(
                                             style = MaterialTheme.typography.labelSmall.copy(
                                                 fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal
                                             ),
-                                            color = if (sel) palette.accent else palette.textSecondary
+                                            color = if (sel) activeGlaze.contentColor else palette.textSecondary
                                         )
                                     }
                                 }
@@ -588,6 +654,319 @@ fun AmbientAndEyeCareDialog(
                         }
 
                         Spacer(modifier = Modifier.height(6.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReadingFocusPomodoroSection(
+    focusTimer: ReadingFocusTimer,
+    config: ReaderConfig,
+    subtleTileBg: Color,
+    subtleBorder: Color,
+    onShowMessage: (String) -> Unit,
+    onRequestCloseSheet: () -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    val focusState by focusTimer.state.collectAsStateWithLifecycle()
+    val activeGlaze = remember(palette.accent, palette.isDark, config.glassMode, config.eInkFastMode) {
+        AccentGlazeTokens.saturated(palette.accent, palette.isDark, config)
+    }
+    val cardShape = remember(config.cornerRadiusStyle) {
+        luminaTierShape(GlassTier.CARD, config.cornerRadiusStyle)
+    }
+    val pillShape = remember(config.cornerRadiusStyle) {
+        luminaTierShape(GlassTier.PILL, config.cornerRadiusStyle)
+    }
+    var selectedMinutes by remember { mutableIntStateOf(25) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .background(subtleTileBg)
+            .border(0.6.dp, subtleBorder, cardShape)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(palette.accent.copy(alpha = if (palette.isDark) 0.24f else 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.SelfImprovement,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "阅读专注番茄钟",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.textPrimary
+                )
+                val statusHint = when (focusState.phase) {
+                    FocusPhase.IDLE -> if (focusState.completedSessions > 0) {
+                        "已完成 ${focusState.completedSessions} 轮专注 · 20-20-20 护眼闭环"
+                    } else {
+                        "到点柔和淡出声景 · 自动提醒远眺 20 秒"
+                    }
+                    FocusPhase.FOCUSING -> "专注进行中 · 剩余 ${ReadingFocusTimer.formatCountdown(focusState.remainingSeconds)}"
+                    FocusPhase.PAUSED -> "专注已暂停 · 剩余 ${ReadingFocusTimer.formatCountdown(focusState.remainingSeconds)}"
+                    FocusPhase.EYE_BREAK_PROMPT -> "本轮专注已达标 · 建议远眺放松 20 秒"
+                    FocusPhase.EYE_RESTING_20S -> "护眼远眺中 · 剩余 ${focusState.eyeRestRemainingSeconds} 秒"
+                }
+                Text(
+                    text = statusHint,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = if (focusState.isActive) palette.accent else palette.textSecondary
+                )
+            }
+            if (focusState.isFocusRunningOrPaused) {
+                Text(
+                    text = ReadingFocusTimer.formatCountdown(focusState.remainingSeconds),
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = palette.accent
+                )
+            }
+        }
+
+        // 25分 / 45分 / 60分 琉璃预设胶囊
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ReadingFocusTimer.PRESET_MINUTES.forEach { mins ->
+                val isSelected = if (focusState.isFocusRunningOrPaused) {
+                    focusState.totalSeconds == mins * 60
+                } else {
+                    selectedMinutes == mins
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .then(
+                            if (isSelected && activeGlaze.shadowElevation > 0.dp) {
+                                Modifier.shadow(
+                                    elevation = activeGlaze.shadowElevation,
+                                    shape = pillShape,
+                                    clip = false,
+                                    ambientColor = activeGlaze.ambientShadowColor,
+                                    spotColor = activeGlaze.spotShadowColor
+                                )
+                            } else Modifier
+                        )
+                        .clip(pillShape)
+                        .then(
+                            if (isSelected) {
+                                Modifier
+                                    .background(activeGlaze.fillBrush, pillShape)
+                                    .background(activeGlaze.specularBrush, pillShape)
+                                    .border(0.85.dp, activeGlaze.borderBrush, pillShape)
+                            } else {
+                                Modifier
+                                    .background(palette.surface.copy(alpha = if (palette.isDark) 0.36f else 0.62f), pillShape)
+                                    .border(0.6.dp, palette.divider.copy(alpha = 0.65f), pillShape)
+                            }
+                        )
+                        .luminaPressable(pressedScale = 0.94f) {
+                            selectedMinutes = mins
+                            if (focusState.isFocusRunningOrPaused) {
+                                focusTimer.startFocus(mins, focusState.linkAmbientAudio)
+                                onShowMessage("已重新开启 ${mins} 分钟专注阅读")
+                            }
+                        }
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "${mins}分",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                        ),
+                        color = if (isSelected) activeGlaze.contentColor else palette.textPrimary
+                    )
+                }
+            }
+        }
+
+        // 联动沉浸声景开关
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "联动沉浸声景",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.textPrimary
+                )
+                Text(
+                    text = "开启专注自动播放声景，到点柔和淡出",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary
+                )
+            }
+            LuminaSwitch(
+                checked = focusState.linkAmbientAudio,
+                onCheckedChange = { focusTimer.setLinkAmbientAudio(it) }
+            )
+        }
+
+        // 一键开启 / 暂停 / 结束操作区
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (!focusState.isActive) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (activeGlaze.shadowElevation > 0.dp) {
+                                Modifier.shadow(
+                                    elevation = activeGlaze.shadowElevation,
+                                    shape = pillShape,
+                                    clip = false,
+                                    ambientColor = activeGlaze.ambientShadowColor,
+                                    spotColor = activeGlaze.spotShadowColor
+                                )
+                            } else Modifier
+                        )
+                        .clip(pillShape)
+                        .background(activeGlaze.fillBrush, pillShape)
+                        .background(activeGlaze.specularBrush, pillShape)
+                        .border(0.85.dp, activeGlaze.borderBrush, pillShape)
+                        .luminaPressable(pressedScale = 0.96f) {
+                            focusTimer.startFocus(selectedMinutes, focusState.linkAmbientAudio)
+                            onShowMessage("已开启 ${selectedMinutes} 分钟专注阅读")
+                            onRequestCloseSheet()
+                        }
+                        .padding(vertical = 9.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PlayArrow,
+                            contentDescription = null,
+                            tint = activeGlaze.contentColor,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "开始 ${selectedMinutes} 分钟专注",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = activeGlaze.contentColor
+                        )
+                    }
+                }
+            } else {
+                val isPaused = focusState.phase == FocusPhase.PAUSED
+                val primaryLabel = when (focusState.phase) {
+                    FocusPhase.FOCUSING -> "暂停专注"
+                    FocusPhase.PAUSED -> "继续专注"
+                    FocusPhase.EYE_BREAK_PROMPT,
+                    FocusPhase.EYE_RESTING_20S -> "再续 15 分钟"
+                    FocusPhase.IDLE -> "开始专注"
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .then(
+                            if (activeGlaze.shadowElevation > 0.dp) {
+                                Modifier.shadow(
+                                    elevation = activeGlaze.shadowElevation,
+                                    shape = pillShape,
+                                    clip = false,
+                                    ambientColor = activeGlaze.ambientShadowColor,
+                                    spotColor = activeGlaze.spotShadowColor
+                                )
+                            } else Modifier
+                        )
+                        .clip(pillShape)
+                        .background(activeGlaze.fillBrush, pillShape)
+                        .background(activeGlaze.specularBrush, pillShape)
+                        .border(0.85.dp, activeGlaze.borderBrush, pillShape)
+                        .luminaPressable(pressedScale = 0.96f) {
+                            when (focusState.phase) {
+                                FocusPhase.FOCUSING, FocusPhase.PAUSED -> focusTimer.togglePause()
+                                FocusPhase.EYE_BREAK_PROMPT, FocusPhase.EYE_RESTING_20S -> {
+                                    focusTimer.extendFocus(15)
+                                    onShowMessage("已续时 15 分钟专注")
+                                    onRequestCloseSheet()
+                                }
+                                FocusPhase.IDLE -> Unit
+                            }
+                        }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (focusState.phase == FocusPhase.FOCUSING) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                            contentDescription = null,
+                            tint = activeGlaze.contentColor,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = primaryLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = activeGlaze.contentColor
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(pillShape)
+                        .background(palette.surface.copy(alpha = if (palette.isDark) 0.42f else 0.70f), pillShape)
+                        .border(0.6.dp, palette.divider.copy(alpha = 0.72f), pillShape)
+                        .luminaPressable(pressedScale = 0.94f) {
+                            focusTimer.stop()
+                            onShowMessage(if (isPaused) "已结束专注" else "已结束本次专注")
+                        }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Stop,
+                            contentDescription = null,
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "结束",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.textPrimary
+                        )
                     }
                 }
             }

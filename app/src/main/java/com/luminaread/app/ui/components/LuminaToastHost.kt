@@ -1,6 +1,7 @@
 package com.luminaread.app.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -19,24 +20,35 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import com.luminaread.app.ui.glass.LocalLuminaConfig
-import com.luminaread.app.ui.glass.LuminaMotion
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.luminaread.app.data.prefs.GlassMode
+import com.luminaread.app.data.prefs.MotionStyle
+import com.luminaread.app.ui.glass.GlassTier
+import com.luminaread.app.ui.glass.LocalLuminaConfig
+import com.luminaread.app.ui.glass.LuminaMotion
+import com.luminaread.app.ui.glass.luminaTierShape
+import com.luminaread.app.ui.glass.resolveOverlayGlassAlpha
 import com.luminaread.app.ui.theme.LocalReaderPalette
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -115,17 +127,29 @@ class LuminaToastState(
 }
 
 /**
- * 跟随当前主题纸色的悬浮轻提示胶囊（独立 Surface，绝不嵌套入 Backdrop DAG）。
- * 点击胶囊可立即消失；阅读态居中浮于顶部安全区下方，绝不遮挡底部工具栏。
+ * 跟随当前主题纸色的悬浮轻提示胶囊（独立 Surface，绝不嵌套入 Backdrop DAG）：
+ * - 缓存末帧消息防止退场动画瞬间变空闪灭；
+ * - 自动根据展示位置（上半屏/下半屏）或显式 `slideFromBottom` 匹配上下滑入/滑出方向；
+ * - 严格遵守 MotionStyle.OFF / eInkFastMode（自动 `snap()`），并带顶缘玻璃微高光与精细亮边。
  */
 @Composable
 fun LuminaToastOverlay(
     toastState: LuminaToastState,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    slideFromBottom: Boolean? = null
 ) {
-    val msg by toastState.current.collectAsState()
+    val msg by toastState.current.collectAsStateWithLifecycle()
+    var cachedMsg by remember { mutableStateOf<LuminaToastMessage?>(null) }
+    if (msg != null) {
+        cachedMsg = msg
+    }
+    var autoFromBottom by remember { mutableStateOf(false) }
+    val fromBottom = slideFromBottom ?: autoFromBottom
+
     val palette = LocalReaderPalette.current
     val config = LocalLuminaConfig.current
+    val isInstant = config.eInkFastMode || config.motionStyle == MotionStyle.OFF
+    val isGlassStyle = !config.eInkFastMode && config.glassMode != GlassMode.PURE_PAPER
     val enterMs = LuminaMotion.durationMs(180, config)
     val exitMs = LuminaMotion.durationMs(160, config)
 
@@ -138,43 +162,84 @@ fun LuminaToastOverlay(
     }
 
     Box(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .onGloballyPositioned { coords ->
+                if (slideFromBottom == null && coords.isAttached) {
+                    val rootHeight = coords.findRootCoordinates().size.height
+                    if (rootHeight > 0) {
+                        val nextFromBottom = coords.positionInWindow().y >= rootHeight * 0.5f
+                        if (autoFromBottom != nextFromBottom) {
+                            autoFromBottom = nextFromBottom
+                        }
+                    }
+                }
+            },
         contentAlignment = Alignment.Center
     ) {
         AnimatedVisibility(
             visible = msg != null,
             enter = slideInVertically(
-                animationSpec = LuminaMotion.intOffsetSpring(config),
-                initialOffsetY = { -it / 2 }
+                animationSpec = if (isInstant) snap() else LuminaMotion.intOffsetSpring(config),
+                initialOffsetY = { if (fromBottom) it / 2 else -it / 2 }
             ) + scaleIn(
-                animationSpec = LuminaMotion.spatialSpring(config, dampingFluid = 0.74f, stiffnessBase = 440f),
-                initialScale = 0.90f
-            ) + fadeIn(tween(enterMs, easing = LuminaMotion.StandardEasing)),
+                animationSpec = if (isInstant) snap() else LuminaMotion.spatialSpring(config, dampingFluid = 0.74f, stiffnessBase = 440f),
+                initialScale = if (isInstant) 1f else 0.90f
+            ) + fadeIn(
+                animationSpec = if (enterMs <= 0) snap() else tween(enterMs, easing = LuminaMotion.StandardEasing)
+            ),
             exit = slideOutVertically(
-                animationSpec = tween(exitMs, easing = LuminaMotion.StandardEasing),
-                targetOffsetY = { -it / 3 }
+                animationSpec = if (exitMs <= 0) snap() else tween(exitMs, easing = LuminaMotion.StandardEasing),
+                targetOffsetY = { if (fromBottom) it / 3 else -it / 3 }
             ) + scaleOut(
-                animationSpec = tween(exitMs, easing = LuminaMotion.StandardEasing),
-                targetScale = 0.92f
-            ) + fadeOut(tween(exitMs, easing = LuminaMotion.StandardEasing))
+                animationSpec = if (exitMs <= 0) snap() else tween(exitMs, easing = LuminaMotion.StandardEasing),
+                targetScale = if (isInstant) 1f else 0.92f
+            ) + fadeOut(
+                animationSpec = if (exitMs <= 0) snap() else tween(exitMs, easing = LuminaMotion.StandardEasing)
+            )
         ) {
-            val active = msg ?: return@AnimatedVisibility
-            val bgColor = if (palette.isDark) {
-                palette.surfaceVariant.copy(alpha = 0.95f)
-            } else {
-                palette.surface.copy(alpha = 0.96f)
+            val active = msg ?: cachedMsg ?: return@AnimatedVisibility
+            val toastShape = remember(config.cornerRadiusStyle) {
+                luminaTierShape(GlassTier.PILL, config.cornerRadiusStyle)
             }
-            val borderColor = if (palette.isDark) {
-                Color.White.copy(alpha = 0.16f)
+            val bgAlpha = resolveOverlayGlassAlpha(config, palette.isDark)
+            val bgColor = if (palette.isDark) {
+                palette.surfaceVariant.copy(alpha = bgAlpha)
             } else {
-                palette.textPrimary.copy(alpha = 0.09f)
+                palette.surface.copy(alpha = bgAlpha)
+            }
+            val borderBrush = remember(palette.isDark, palette.divider, isGlassStyle) {
+                if (!isGlassStyle) {
+                    SolidColor(palette.divider)
+                } else if (palette.isDark) {
+                    Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = 0.32f),
+                        1f to Color.White.copy(alpha = 0.10f)
+                    )
+                } else {
+                    Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = 0.94f),
+                        0.6f to Color.Black.copy(alpha = 0.08f),
+                        1f to Color.Black.copy(alpha = 0.12f)
+                    )
+                }
+            }
+            val topSheenBrush = remember(palette.isDark, isGlassStyle) {
+                if (!isGlassStyle) {
+                    null
+                } else {
+                    Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = if (palette.isDark) 0.14f else 0.36f),
+                        0.48f to Color.Transparent
+                    )
+                }
             }
             val dotColor = if (active.isBoundaryHint) palette.textSecondary.copy(alpha = 0.7f) else palette.accent
             Surface(
-                shape = RoundedCornerShape(999.dp),
+                shape = toastShape,
                 color = bgColor,
-                shadowElevation = 8.dp,
-                border = BorderStroke(0.6.dp, borderColor),
+                shadowElevation = if (config.eInkFastMode) 0.dp else 10.dp,
+                border = BorderStroke(0.75.dp, borderBrush),
                 modifier = Modifier
                     .padding(horizontal = 24.dp)
                     .clickable(
@@ -186,7 +251,9 @@ fun LuminaToastOverlay(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 9.dp)
+                    modifier = Modifier
+                        .then(if (topSheenBrush != null) Modifier.background(topSheenBrush) else Modifier)
+                        .padding(horizontal = 15.dp, vertical = 9.dp)
                 ) {
                     Box(
                         modifier = Modifier

@@ -1,23 +1,26 @@
 package com.luminaread.app.ui.components
 
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import com.luminaread.app.data.prefs.GlassMode
 import com.luminaread.app.ui.glass.LocalLuminaConfig
 import com.luminaread.app.ui.glass.LuminaMotion
+import com.luminaread.app.ui.glass.luminaCapsuleShape
 import com.luminaread.app.ui.glass.luminaPressable
+import com.luminaread.app.ui.glass.readableAccentOnGlass
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Remove
@@ -36,8 +39,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalViewConfiguration
@@ -102,6 +112,37 @@ fun SafeSettingsSlider(
     }
 
     val fraction = ((draftValue - range.start) / span).coerceIn(0f, 1f)
+    val config = LocalLuminaConfig.current
+    val showGlaze = !config.eInkFastMode && config.glassMode != GlassMode.PURE_PAPER
+    val isLightAccent = palette.accent.luminance() > 0.65f
+    val labelAccentColor = remember(palette.accent, palette.isDark, palette.textPrimary) {
+        readableAccentOnGlass(palette.accent, palette.isDark, palette.textPrimary)
+    }
+    val capsuleShape = remember { luminaCapsuleShape() }
+    val stepButtonBorderBrush = remember(showGlaze, palette.isDark, palette.divider) {
+        if (!showGlaze) {
+            SolidColor(palette.divider)
+        } else if (palette.isDark) {
+            Brush.verticalGradient(
+                0f to Color.White.copy(alpha = 0.34f),
+                0.5f to Color.White.copy(alpha = 0.12f),
+                1f to Color.White.copy(alpha = 0.06f)
+            )
+        } else {
+            Brush.verticalGradient(
+                0f to Color.White.copy(alpha = 0.90f),
+                0.55f to palette.divider.copy(alpha = 0.55f),
+                1f to Color.Black.copy(alpha = 0.10f)
+            )
+        }
+    }
+    val stepButtonSheen = remember(showGlaze, palette.isDark) {
+        if (!showGlaze) null
+        else Brush.verticalGradient(
+            0f to Color.White.copy(alpha = if (palette.isDark) 0.12f else 0.36f),
+            0.5f to Color.Transparent
+        )
+    }
 
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -109,7 +150,7 @@ fun SafeSettingsSlider(
             Text(
                 text = formatValue(draftValue),
                 style = MaterialTheme.typography.labelLarge,
-                color = palette.accent,
+                color = labelAccentColor,
                 fontWeight = if (isDragging) FontWeight.Bold else FontWeight.Medium
             )
         }
@@ -121,9 +162,10 @@ fun SafeSettingsSlider(
             Box(
                 modifier = Modifier
                     .size(30.dp)
-                    .clip(CircleShape)
+                    .clip(capsuleShape)
                     .background(palette.surfaceVariant.copy(alpha = 0.72f))
-                    .border(0.5.dp, palette.divider, CircleShape)
+                    .then(if (stepButtonSheen != null) Modifier.background(stepButtonSheen) else Modifier)
+                    .border(0.6.dp, stepButtonBorderBrush, capsuleShape)
                     .luminaPressable(pressedScale = 0.88f) {
                         if (!canInteract()) return@luminaPressable
                         val next = snapToStep(draftValue - step)
@@ -196,55 +238,146 @@ fun SafeSettingsSlider(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(5.dp)
-                        .clip(CircleShape)
+                        .clip(capsuleShape)
                         .background(palette.divider.copy(alpha = 0.7f))
                 )
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(fraction)
                         .height(5.dp)
-                        .clip(CircleShape)
+                        .clip(capsuleShape)
                         .background(palette.accent)
+                        .then(
+                            if (showGlaze) {
+                                Modifier.drawWithContent {
+                                    drawContent()
+                                    if (size.width > 1f) {
+                                        drawLine(
+                                            color = Color.White.copy(alpha = if (isLightAccent) 0.56f else 0.44f),
+                                            start = Offset(0f, 0.5f),
+                                            end = Offset(size.width, 0.5f),
+                                            strokeWidth = 1f
+                                        )
+                                    }
+                                }
+                            } else {
+                                Modifier
+                            }
+                        )
                 )
-                val config = LocalLuminaConfig.current
-                val thumbSize by animateDpAsState(
+                val thumbSizeState = animateDpAsState(
                     targetValue = if (isDragging) 21.dp else 16.dp,
                     animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.70f, stiffnessBase = 460f),
                     label = "slider_thumb_size"
                 )
-                val haloRadius by animateDpAsState(
-                    targetValue = if (isDragging) 14.dp else 0.dp,
+                val haloRadiusState = animateDpAsState(
+                    targetValue = if (isDragging && showGlaze) 16.dp else 0.dp,
                     animationSpec = LuminaMotion.spatialSpring(config, dampingFluid = 0.78f, stiffnessBase = 420f),
                     label = "slider_halo_radius"
                 )
-                Canvas(modifier = Modifier.fillMaxWidth().height(28.dp)) {
-                    val cx = (size.width * fraction).coerceIn(thumbSize.toPx() / 2f, size.width - thumbSize.toPx() / 2f)
-                    if (haloRadius.toPx() > 0.5f) {
-                        drawCircle(
-                            color = palette.accent.copy(alpha = 0.22f),
-                            radius = haloRadius.toPx(),
-                            center = Offset(cx, size.height / 2f)
-                        )
-                    }
-                    drawCircle(
-                        color = palette.accent,
-                        radius = thumbSize.toPx() / 2f,
-                        center = Offset(cx, size.height / 2f)
-                    )
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.90f),
-                        radius = (thumbSize.toPx() / 2f) - 2.dp.toPx(),
-                        center = Offset(cx, size.height / 2f)
-                    )
-                }
+                val thumbCoreAlphaState = animateFloatAsState(
+                    targetValue = if (isDragging && showGlaze) 0.74f else 0.94f,
+                    animationSpec = LuminaMotion.alphaSpec(110, config),
+                    label = "slider_thumb_core_alpha"
+                )
+                val accent = palette.accent
+                val isDark = palette.isDark
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(28.dp)
+                        .drawWithCache {
+                            val haloBrush = Brush.radialGradient(
+                                0f to accent.copy(alpha = 0.34f),
+                                0.55f to accent.copy(alpha = 0.14f),
+                                1f to Color.Transparent,
+                                center = Offset.Zero,
+                                radius = 1f
+                            )
+                            val shadowMaxAlpha = if (isDark) 0.34f else 0.18f
+                            val softShadowBrush = Brush.radialGradient(
+                                0f to Color.Black.copy(alpha = shadowMaxAlpha),
+                                0.62f to Color.Black.copy(alpha = shadowMaxAlpha * 0.40f),
+                                1f to Color.Transparent,
+                                center = Offset.Zero,
+                                radius = 1f
+                            )
+                            val specularBrush = Brush.radialGradient(
+                                0f to Color.White.copy(alpha = 0.52f),
+                                1f to Color.Transparent,
+                                center = Offset(-0.22f, -0.28f),
+                                radius = 0.75f
+                            )
+                            val lightStroke = Stroke(width = 0.9.dp.toPx())
+                            val innerInsetPx = 2.dp.toPx()
+                            val shadowOffsetYPx = 1.1.dp.toPx()
+
+                            onDrawBehind {
+                                val rPx = thumbSizeState.value.toPx() / 2f
+                                val cx = (size.width * fraction).coerceIn(rPx, (size.width - rPx).coerceAtLeast(rPx))
+                                val cy = size.height / 2f
+                                val haloR = haloRadiusState.value.toPx()
+                                if (haloR > 0.5f) {
+                                    withTransform({
+                                        translate(left = cx, top = cy)
+                                        scale(scaleX = haloR, scaleY = haloR, pivot = Offset.Zero)
+                                    }) {
+                                        drawCircle(brush = haloBrush, radius = 1f, center = Offset.Zero)
+                                    }
+                                }
+                                if (showGlaze) {
+                                    val shadowR = rPx * 1.38f
+                                    withTransform({
+                                        translate(left = cx, top = cy + shadowOffsetYPx)
+                                        scale(scaleX = shadowR, scaleY = shadowR, pivot = Offset.Zero)
+                                    }) {
+                                        drawCircle(brush = softShadowBrush, radius = 1f, center = Offset.Zero)
+                                    }
+                                }
+                                val coreAlpha = thumbCoreAlphaState.value
+                                val ringAlpha = if (isDragging && showGlaze) 0.90f else 1f
+                                drawCircle(
+                                    color = accent.copy(alpha = ringAlpha),
+                                    radius = rPx,
+                                    center = Offset(cx, cy)
+                                )
+                                if (isLightAccent) {
+                                    drawCircle(
+                                        color = Color(0xFF18181B).copy(alpha = if (isDark) 0.46f else 0.54f),
+                                        radius = rPx,
+                                        center = Offset(cx, cy),
+                                        style = lightStroke
+                                    )
+                                }
+                                drawCircle(
+                                    color = if (isLightAccent) {
+                                        Color(0xFF27272A).copy(alpha = (coreAlpha * 0.92f).coerceIn(0f, 1f))
+                                    } else {
+                                        Color.White.copy(alpha = coreAlpha)
+                                    },
+                                    radius = (rPx - innerInsetPx).coerceAtLeast(2f),
+                                    center = Offset(cx, cy)
+                                )
+                                if (showGlaze) {
+                                    withTransform({
+                                        translate(left = cx, top = cy)
+                                        scale(scaleX = rPx, scaleY = rPx, pivot = Offset.Zero)
+                                    }) {
+                                        drawCircle(brush = specularBrush, radius = 1f, center = Offset.Zero)
+                                    }
+                                }
+                            }
+                        }
+                )
             }
 
             Box(
                 modifier = Modifier
                     .size(30.dp)
-                    .clip(CircleShape)
+                    .clip(capsuleShape)
                     .background(palette.surfaceVariant.copy(alpha = 0.72f))
-                    .border(0.5.dp, palette.divider, CircleShape)
+                    .then(if (stepButtonSheen != null) Modifier.background(stepButtonSheen) else Modifier)
+                    .border(0.6.dp, stepButtonBorderBrush, capsuleShape)
                     .luminaPressable(pressedScale = 0.88f) {
                         if (!canInteract()) return@luminaPressable
                         val next = snapToStep(draftValue + step)
@@ -288,15 +421,27 @@ fun LuminaThinSlider(
     val latestOnFinished by rememberUpdatedState(onValueChangeFinished)
     val latestRange by rememberUpdatedState(valueRange)
 
-    val thumbSize by animateDpAsState(
+    val showGlaze = !config.eInkFastMode && config.glassMode != GlassMode.PURE_PAPER
+    val isLightAccent = accentColor.luminance() > 0.65f
+    val capsuleShape = remember { luminaCapsuleShape() }
+    val thumbSizeState = animateDpAsState(
         targetValue = if (isDragging) 20.dp else 15.dp,
         animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.72f, stiffnessBase = 480f),
         label = "thin_slider_thumb"
     )
-    val haloRadius by animateDpAsState(
-        targetValue = if (isDragging) 13.dp else 0.dp,
+    val haloRadiusState = animateDpAsState(
+        targetValue = if (isDragging && showGlaze) 15.dp else 0.dp,
         animationSpec = LuminaMotion.spatialSpring(config, dampingFluid = 0.78f, stiffnessBase = 440f),
         label = "thin_slider_halo"
+    )
+    val thumbCoreAlphaState = animateFloatAsState(
+        targetValue = when {
+            !enabled -> 0.44f
+            isDragging && showGlaze -> 0.74f
+            else -> 0.95f
+        },
+        animationSpec = LuminaMotion.alphaSpec(110, config),
+        label = "thin_slider_core_alpha"
     )
 
     Box(
@@ -336,53 +481,151 @@ fun LuminaThinSlider(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(5.dp)
-                    .clip(CircleShape)
-                    .background(androidx.compose.ui.graphics.Brush.horizontalGradient(trackGradient))
+                    .clip(capsuleShape)
+                    .background(Brush.horizontalGradient(trackGradient))
+                    .then(
+                        if (showGlaze) {
+                            Modifier.drawWithContent {
+                                drawContent()
+                                if (size.width > 1f) {
+                                    drawLine(
+                                        color = Color.White.copy(alpha = 0.34f),
+                                        start = Offset(0f, 0.5f),
+                                        end = Offset(size.width, 0.5f),
+                                        strokeWidth = 1f
+                                    )
+                                }
+                            }
+                        } else {
+                            Modifier
+                        }
+                    )
             )
         } else {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(4.5.dp)
-                    .clip(CircleShape)
+                    .clip(capsuleShape)
                     .background(palette.divider.copy(alpha = if (palette.isDark) 0.55f else 0.72f))
             )
             Box(
                 modifier = Modifier
                     .fillMaxWidth(fraction)
                     .height(4.5.dp)
-                    .clip(CircleShape)
+                    .clip(capsuleShape)
                     .background(accentColor.copy(alpha = if (enabled) 0.92f else 0.45f))
+                    .then(
+                        if (showGlaze && enabled) {
+                            Modifier.drawWithContent {
+                                drawContent()
+                                if (size.width > 1f) {
+                                    drawLine(
+                                        color = Color.White.copy(alpha = if (isLightAccent) 0.56f else 0.44f),
+                                        start = Offset(0f, 0.5f),
+                                        end = Offset(size.width, 0.5f),
+                                        strokeWidth = 1f
+                                    )
+                                }
+                            }
+                        } else {
+                            Modifier
+                        }
+                    )
             )
         }
 
-        Canvas(modifier = Modifier.fillMaxWidth().height(28.dp)) {
-            val rPx = thumbSize.toPx() / 2f
-            val cx = (size.width * fraction).coerceIn(rPx, (size.width - rPx).coerceAtLeast(rPx))
-            val cy = size.height / 2f
-            if (haloRadius.toPx() > 0.5f) {
-                drawCircle(
-                    color = accentColor.copy(alpha = 0.22f),
-                    radius = haloRadius.toPx(),
-                    center = Offset(cx, cy)
-                )
-            }
-            // 柔和外投影圈
-            drawCircle(
-                color = Color.Black.copy(alpha = if (palette.isDark) 0.32f else 0.14f),
-                radius = rPx + 1.dp.toPx(),
-                center = Offset(cx, cy + 0.8.dp.toPx())
-            )
-            drawCircle(
-                color = accentColor.copy(alpha = if (enabled) 1f else 0.5f),
-                radius = rPx,
-                center = Offset(cx, cy)
-            )
-            drawCircle(
-                color = Color.White.copy(alpha = 0.95f),
-                radius = (rPx - 2.dp.toPx()).coerceAtLeast(2f),
-                center = Offset(cx, cy)
-            )
-        }
+        val isDark = palette.isDark
+        Spacer(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(28.dp)
+                .drawWithCache {
+                    val haloBrush = Brush.radialGradient(
+                        0f to accentColor.copy(alpha = 0.34f),
+                        0.55f to accentColor.copy(alpha = 0.14f),
+                        1f to Color.Transparent,
+                        center = Offset.Zero,
+                        radius = 1f
+                    )
+                    val shadowMaxAlpha = if (isDark) 0.34f else 0.18f
+                    val softShadowBrush = Brush.radialGradient(
+                        0f to Color.Black.copy(alpha = shadowMaxAlpha),
+                        0.62f to Color.Black.copy(alpha = shadowMaxAlpha * 0.40f),
+                        1f to Color.Transparent,
+                        center = Offset.Zero,
+                        radius = 1f
+                    )
+                    val specularBrush = Brush.radialGradient(
+                        0f to Color.White.copy(alpha = 0.52f),
+                        1f to Color.Transparent,
+                        center = Offset(-0.22f, -0.28f),
+                        radius = 0.75f
+                    )
+                    val lightStroke = Stroke(width = 0.9.dp.toPx())
+                    val innerInsetPx = 2.dp.toPx()
+                    val shadowOffsetYPx = 1.dp.toPx()
+
+                    onDrawBehind {
+                        val rPx = thumbSizeState.value.toPx() / 2f
+                        val cx = (size.width * fraction).coerceIn(rPx, (size.width - rPx).coerceAtLeast(rPx))
+                        val cy = size.height / 2f
+                        val haloR = haloRadiusState.value.toPx()
+                        if (haloR > 0.5f && enabled) {
+                            withTransform({
+                                translate(left = cx, top = cy)
+                                scale(scaleX = haloR, scaleY = haloR, pivot = Offset.Zero)
+                            }) {
+                                drawCircle(brush = haloBrush, radius = 1f, center = Offset.Zero)
+                            }
+                        }
+                        if (showGlaze && enabled) {
+                            val shadowR = rPx * 1.38f
+                            withTransform({
+                                translate(left = cx, top = cy + shadowOffsetYPx)
+                                scale(scaleX = shadowR, scaleY = shadowR, pivot = Offset.Zero)
+                            }) {
+                                drawCircle(brush = softShadowBrush, radius = 1f, center = Offset.Zero)
+                            }
+                        }
+                        val ringAlpha = when {
+                            !enabled -> 0.50f
+                            isDragging && showGlaze -> 0.90f
+                            else -> 1f
+                        }
+                        drawCircle(
+                            color = accentColor.copy(alpha = ringAlpha),
+                            radius = rPx,
+                            center = Offset(cx, cy)
+                        )
+                        if (isLightAccent) {
+                            drawCircle(
+                                color = Color(0xFF18181B).copy(alpha = (if (isDark) 0.46f else 0.54f) * (if (enabled) 1f else 0.55f)),
+                                radius = rPx,
+                                center = Offset(cx, cy),
+                                style = lightStroke
+                            )
+                        }
+                        val coreAlpha = thumbCoreAlphaState.value
+                        drawCircle(
+                            color = if (isLightAccent) {
+                                Color(0xFF27272A).copy(alpha = (coreAlpha * 0.90f).coerceIn(0f, 1f))
+                            } else {
+                                Color.White.copy(alpha = coreAlpha)
+                            },
+                            radius = (rPx - innerInsetPx).coerceAtLeast(2f),
+                            center = Offset(cx, cy)
+                        )
+                        if (showGlaze && enabled) {
+                            withTransform({
+                                translate(left = cx, top = cy)
+                                scale(scaleX = rPx, scaleY = rPx, pivot = Offset.Zero)
+                            }) {
+                                drawCircle(brush = specularBrush, radius = 1f, center = Offset.Zero)
+                            }
+                        }
+                    }
+                }
+        )
     }
 }

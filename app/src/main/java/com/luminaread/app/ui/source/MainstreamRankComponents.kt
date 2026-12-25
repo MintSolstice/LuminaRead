@@ -2,10 +2,14 @@ package com.luminaread.app.ui.source
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,9 +22,11 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -30,57 +36,61 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.luminaread.app.core.model.OnlineBookDetail
-import com.luminaread.app.core.source.BookstoreFilterOption
 import com.luminaread.app.core.source.MainstreamBookstoreService
 import com.luminaread.app.core.source.MainstreamRankBook
 import com.luminaread.app.core.source.MainstreamRankPlatform
@@ -90,16 +100,25 @@ import com.luminaread.app.core.source.VerifiedSourceCandidate
 import com.luminaread.app.core.source.VerifiedSourceMatchSnapshot
 import com.luminaread.app.core.source.VerifiedSourceStatus
 import com.luminaread.app.ui.components.BookCoverView
+import com.luminaread.app.ui.components.LuminaSubCard
 import com.luminaread.app.ui.glass.GlassSlidingPillRow
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
-import com.luminaread.app.ui.glass.LocalLuminaBackdrop
-import com.luminaread.app.ui.glass.LocalLuminaHazeState
+import com.luminaread.app.ui.glass.LocalIsActiveTab
+import com.luminaread.app.ui.glass.LocalLuminaConfig
+import com.luminaread.app.ui.glass.LuminaAnimatedExpand
 import com.luminaread.app.ui.glass.LuminaDropdownItem
 import com.luminaread.app.ui.glass.LuminaDropdownMenu
+import com.luminaread.app.ui.glass.LuminaMotion
+import com.luminaread.app.ui.glass.glassCornerRadius
+import com.luminaread.app.ui.glass.luminaCapsuleShape
 import com.luminaread.app.ui.glass.luminaPressable
+import com.luminaread.app.ui.glass.luminaShape
+import com.luminaread.app.ui.theme.CoverPaletteExtractor
 import com.luminaread.app.ui.theme.LocalReaderPalette
 import com.luminaread.app.ui.theme.ReaderThemes
+import com.luminaread.app.ui.theme.rememberSemanticColors
+import kotlinx.coroutines.launch
 
 /**
  * 精致紧凑单行搜索栏：固定 44dp 高度、光标严格单行居中、占位符单行截断，彻底解决两行撑高问题。
@@ -116,7 +135,7 @@ internal fun LuminaSingleLineSearchBar(
 ) {
     val palette = LocalReaderPalette.current
     var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(cornerRadius)
+    val shape = remember(cornerRadius) { luminaShape(cornerRadius) }
     val borderColor = if (focused) palette.accent else palette.divider
 
     Row(
@@ -314,8 +333,13 @@ internal fun MainstreamRankPane(
                             .height(2.dp)
                     )
                 }
+                val cols = if (isExpanded) 2 else 1
+                val heroBook = books.firstOrNull()
+                val podiumBooks = remember(books) { if (books.size > 1) books.subList(1, minOf(3, books.size)) else emptyList() }
+                val restBooks = remember(books) { if (books.size > 3) books.drop(3) else emptyList() }
+
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(if (isExpanded) 2 else 1),
+                    columns = GridCells.Fixed(cols),
                     contentPadding = PaddingValues(
                         start = startPadding,
                         end = endPadding,
@@ -326,9 +350,44 @@ internal fun MainstreamRankPane(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
+                    if (heroBook != null) {
+                        item(
+                            span = { GridItemSpan(cols) },
+                            key = "hero_${heroBook.platformId}_${heroBook.rank}_${heroBook.title}",
+                            contentType = "rank_hero_card"
+                        ) {
+                            RankHeroBookCard(
+                                book = heroBook,
+                                onClick = { onSelectRankBook(heroBook) }
+                            )
+                        }
+                    }
+                    if (podiumBooks.isNotEmpty()) {
+                        item(
+                            span = { GridItemSpan(cols) },
+                            key = "podium_row_${activePlatform.id}_$activeBoardId",
+                            contentType = "rank_podium_row"
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                podiumBooks.forEach { podiumBook ->
+                                    RankPodiumBookCard(
+                                        book = podiumBook,
+                                        onClick = { onSelectRankBook(podiumBook) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (podiumBooks.size == 1) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
                     itemsIndexed(
-                        items = books,
-                        key = { idx, it -> "${idx}_${it.platformId}_${it.rank}_${it.title}" },
+                        items = restBooks,
+                        key = { idx, it -> "${idx + 3}_${it.platformId}_${it.rank}_${it.title}" },
                         contentType = { _, _ -> "rank_book_card" }
                     ) { _, book ->
                         MainstreamRankBookCard(
@@ -342,19 +401,366 @@ internal fun MainstreamRankPane(
     }
 }
 
+/**
+ * Top 1 / 2 / 3 低饱和金属微渐变徽标：香槟金 / 月银 / 古铜 + 0.5dp 顶缘高光描边。
+ */
+@Composable
+private fun RankMedalBadge(
+    rank: Int,
+    modifier: Modifier = Modifier,
+    labelPrefix: String = ""
+) {
+    val palette = LocalReaderPalette.current
+    val shape = remember { luminaShape(topStart = 7.dp, topEnd = 3.dp, bottomEnd = 8.dp, bottomStart = 3.dp) }
+    val topSpecBrush = remember {
+        Brush.verticalGradient(
+            0f to Color.White.copy(alpha = 0.58f),
+            0.45f to Color.White.copy(alpha = 0.14f),
+            1f to Color.Transparent
+        )
+    }
+
+    val (bgBrush, fgColor) = when (rank) {
+        1 -> Brush.linearGradient(listOf(Color(0xFFC9A86A), Color(0xFFA68142))) to Color(0xFFFFFBF2)
+        2 -> Brush.linearGradient(listOf(Color(0xFFA0AAB6), Color(0xFF7B8594))) to Color(0xFFF8FAFC)
+        3 -> Brush.linearGradient(listOf(Color(0xFFB7845E), Color(0xFF8F5E3B))) to Color(0xFFFFF8F2)
+        else -> SolidColor(palette.surfaceVariant.copy(alpha = 0.92f)) to palette.textSecondary
+    }
+
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(bgBrush, shape)
+            .then(
+                if (rank in 1..3) {
+                    Modifier.border(0.5.dp, topSpecBrush, shape)
+                } else {
+                    Modifier.border(0.5.dp, palette.divider.copy(alpha = 0.65f), shape)
+                }
+            )
+            .padding(horizontal = if (labelPrefix.isNotEmpty()) 7.dp else 5.5.dp, vertical = 2.dp)
+    ) {
+        Text(
+            text = "$labelPrefix$rank",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.Bold,
+                fontFeatureSettings = "tnum"
+            ),
+            color = fgColor
+        )
+    }
+}
+
+/**
+ * 榜单第 1 名全宽 Hero 杂志推荐卡：
+ * 封面低饱和氛围渐变底 + 精致立体大封面 + 简介摘录 + 实测可看徽章。
+ */
+@Composable
+private fun RankHeroBookCard(
+    book: MainstreamRankBook,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalReaderPalette.current
+    val semanticColors = rememberSemanticColors(palette)
+    val context = LocalContext.current
+    val moodColors by produceState(
+        initialValue = palette.accent.copy(alpha = if (palette.isDark) 0.22f else 0.16f) to
+            palette.accentGlowColor.copy(alpha = if (palette.isDark) 0.10f else 0.08f),
+        key1 = book.title,
+        key2 = book.coverUrl,
+        key3 = palette.isDark
+    ) {
+        val coverAccent = CoverPaletteExtractor.extractAccentFromCover(context, book.coverUrl)
+        if (coverAccent != null) {
+            val tuned = CoverPaletteExtractor.adjustCoverAccentForTheme(coverAccent, palette.isDark)
+            value = tuned.copy(alpha = if (palette.isDark) 0.24f else 0.18f) to
+                tuned.copy(alpha = if (palette.isDark) 0.08f else 0.06f)
+        } else {
+            val mood = CoverPaletteExtractor.extractMood(
+                bookId = "${book.platformId}_${book.title}",
+                title = book.title,
+                coverPathOrUrl = book.coverUrl,
+                isDark = palette.isDark
+            )
+            value = Color(mood.primaryGlowArgb).copy(alpha = if (palette.isDark) 0.24f else 0.20f) to
+                Color(mood.secondaryGlowArgb).copy(alpha = if (palette.isDark) 0.10f else 0.08f)
+        }
+    }
+    val glowPrimary = moodColors.first
+    val glowSecondary = moodColors.second
+    val pillShape = remember { luminaCapsuleShape() }
+    val tagShape = remember { luminaShape(6.dp) }
+    val coverShape = remember { luminaShape(9.dp) }
+
+    GlassSurface(
+        tier = GlassTier.CARD,
+        modifier = modifier
+            .fillMaxWidth()
+            .luminaPressable(pressedScale = 0.985f, onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.linearGradient(
+                        0f to glowPrimary,
+                        0.62f to glowSecondary,
+                        1f to Color.Transparent
+                    )
+                )
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // 精致立体大书封 + 香槟金 No.1 徽标
+                Box(
+                    modifier = Modifier.shadow(
+                        elevation = if (palette.isDark) 10.dp else 8.dp,
+                        shape = coverShape,
+                        clip = false,
+                        ambientColor = Color.Black.copy(alpha = 0.28f),
+                        spotColor = Color.Black.copy(alpha = 0.34f)
+                    )
+                ) {
+                    BookCoverView(
+                        title = book.title,
+                        author = book.author,
+                        coverPathOrUrl = book.coverUrl,
+                        referer = null,
+                        modifier = Modifier.width(86.dp),
+                        cornerRadius = 9.dp
+                    )
+                    RankMedalBadge(
+                        rank = book.rank.coerceAtLeast(1),
+                        labelPrefix = "No.",
+                        modifier = Modifier.align(Alignment.TopStart)
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    // 杂志眉标 + 实测可看徽章
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(pillShape)
+                                .background(Color(0xFFC9A86A).copy(alpha = if (palette.isDark) 0.22f else 0.16f), pillShape)
+                                .border(0.5.dp, Color(0xFFC9A86A).copy(alpha = 0.48f), pillShape)
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AutoAwesome,
+                                contentDescription = null,
+                                tint = if (palette.isDark) Color(0xFFE3C484) else Color(0xFF8F6B2E),
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = "${book.platformName} · 榜首推荐",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (palette.isDark) Color(0xFFE3C484) else Color(0xFF8F6B2E),
+                                maxLines = 1
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(pillShape)
+                                .background(semanticColors.success.copy(alpha = 0.13f), pillShape)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Verified,
+                                contentDescription = null,
+                                tint = semanticColors.success,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = "实测找源",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = semanticColors.success,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = book.title,
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontFamily = FontFamily.Serif,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = palette.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (book.author.isNotBlank()) {
+                            Text(
+                                text = book.author,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                        }
+                        if (!book.category.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(tagShape)
+                                    .background(palette.accent.copy(alpha = 0.12f), tagShape)
+                                    .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                            ) {
+                                Text(
+                                    text = book.category,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.accent,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        if (!book.badge.isNullOrBlank()) {
+                            Text(
+                                text = book.badge,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    if (!book.intro.isNullOrBlank()) {
+                        Text(
+                            text = book.intro,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 榜单第 2–3 名双列精装卡：月银 / 古铜金属微渐变徽标 + 精装书封 + 紧凑元数据。
+ */
+@Composable
+private fun RankPodiumBookCard(
+    book: MainstreamRankBook,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalReaderPalette.current
+    val tagShape = remember { luminaShape(6.dp) }
+
+    GlassSurface(
+        tier = GlassTier.CARD,
+        modifier = modifier.luminaPressable(pressedScale = 0.98f, onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(11.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box {
+                BookCoverView(
+                    title = book.title,
+                    author = book.author,
+                    coverPathOrUrl = book.coverUrl,
+                    referer = null,
+                    modifier = Modifier.width(58.dp),
+                    cornerRadius = 7.dp
+                )
+                RankMedalBadge(
+                    rank = book.rank,
+                    modifier = Modifier.align(Alignment.TopStart)
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = book.title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (book.author.isNotBlank()) {
+                    Text(
+                        text = book.author,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val label = book.category?.takeIf { it.isNotBlank() } ?: book.platformName
+                    Box(
+                        modifier = Modifier
+                            .clip(tagShape)
+                            .background(palette.accent.copy(alpha = 0.11f), tagShape)
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (!book.intro.isNullOrBlank()) {
+                    Text(
+                        text = book.intro,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun MainstreamRankBookCard(
     book: MainstreamRankBook,
     onClick: () -> Unit
 ) {
     val palette = LocalReaderPalette.current
-    val rankBg = when (book.rank) {
-        1 -> Color(0xFFD97706)
-        2 -> Color(0xFF64748B)
-        3 -> Color(0xFFB45309)
-        else -> palette.surfaceVariant
-    }
-    val rankFg = if (book.rank <= 3) Color.White else palette.textSecondary
+    val tagShape = remember { luminaShape(6.dp) }
 
     GlassSurface(
         tier = GlassTier.CARD,
@@ -372,22 +778,13 @@ private fun MainstreamRankBookCard(
                     author = book.author,
                     coverPathOrUrl = book.coverUrl,
                     referer = null,
-                    modifier = Modifier.width(60.dp),
+                    modifier = Modifier.width(56.dp),
                     cornerRadius = 7.dp
                 )
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .clip(RoundedCornerShape(topStart = 7.dp, bottomEnd = 7.dp))
-                        .background(rankBg)
-                        .padding(horizontal = 5.dp, vertical = 1.dp)
-                ) {
-                    Text(
-                        text = "${book.rank}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = rankFg
-                    )
-                }
+                RankMedalBadge(
+                    rank = book.rank,
+                    modifier = Modifier.align(Alignment.TopStart)
+                )
             }
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -407,8 +804,8 @@ private fun MainstreamRankBookCard(
                     Spacer(modifier = Modifier.width(6.dp))
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(palette.accent.copy(alpha = 0.12f))
+                            .clip(tagShape)
+                            .background(palette.accent.copy(alpha = 0.12f), tagShape)
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text(
@@ -466,12 +863,12 @@ private fun MainstreamRankBookCard(
 }
 
 /**
- * 大厂热榜作品 → 流式三维对齐 & 真可看验货找源弹窗（小说与漫画通用）。
+ * 大厂热榜作品 → 流式三维对齐 & 真可看验货找源同窗口液态玻璃抽屉（小说与漫画通用）。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun RankBookSourceMatcherSheet(
-    book: MainstreamRankBook,
+    visible: Boolean,
+    book: MainstreamRankBook?,
     snapshot: VerifiedSourceMatchSnapshot?,
     isMatching: Boolean,
     enabledSourceCount: Int,
@@ -484,289 +881,409 @@ internal fun RankBookSourceMatcherSheet(
     onDismiss: () -> Unit
 ) {
     val palette = LocalReaderPalette.current
+    val semanticColors = rememberSemanticColors(palette)
+    val config = LocalLuminaConfig.current
+    val isActiveTab = LocalIsActiveTab.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val isComic = book.mediaType == 2
-    @Suppress("DEPRECATION")
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var showFailedList by remember { mutableStateOf(false) }
 
-    val candidates = snapshot?.candidates.orEmpty()
-    val verifiedList = remember(candidates) { candidates.filter { it.status == VerifiedSourceStatus.VERIFIED } }
-    val verifyingList = remember(candidates) { candidates.filter { it.status == VerifiedSourceStatus.VERIFYING } }
-    val failedList = remember(candidates) { candidates.filter { it.status == VerifiedSourceStatus.FAILED } }
-    val firstVerifiedDetail = verifiedList.firstOrNull()?.prefetchedDetail
+    // 末帧数据缓存防止退场动画瞬间闪空
+    var cachedBook by remember { mutableStateOf<MainstreamRankBook?>(null) }
+    var cachedSnapshot by remember { mutableStateOf<VerifiedSourceMatchSnapshot?>(null) }
+    if (book != null) {
+        if (cachedBook?.title != book.title || cachedBook?.platformId != book.platformId) {
+            cachedSnapshot = snapshot
+        } else if (snapshot != null) {
+            cachedSnapshot = snapshot
+        }
+        cachedBook = book
+    }
+    val activeBook = book ?: cachedBook
+    val activeSnapshot = if (book != null) snapshot else cachedSnapshot
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = palette.surface
+    BackHandler(enabled = isActiveTab && visible) {
+        onDismiss()
+    }
+
+    val dragOffsetY = remember { Animatable(0f) }
+    val dismissThresholdPx = with(density) { 88.dp.toPx() }
+    LaunchedEffect(visible, activeBook?.title, activeBook?.platformId) {
+        if (visible) {
+            dragOffsetY.snapTo(0f)
+        }
+    }
+    val sheetCornerRadius = glassCornerRadius(GlassTier.SHEET, config.cornerRadiusStyle)
+    val sheetShape = remember(sheetCornerRadius) {
+        luminaShape(topStart = sheetCornerRadius, topEnd = sheetCornerRadius, bottomEnd = 0.dp, bottomStart = 0.dp)
+    }
+    val btnShape = remember { luminaShape(12.dp) }
+    val smallBtnShape = remember { luminaShape(10.dp) }
+    val handleShape = remember { luminaCapsuleShape() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(20f)
     ) {
-        CompositionLocalProvider(
-            LocalLuminaBackdrop provides null,
-            LocalLuminaHazeState provides null
+        AnimatedVisibility(
+            visible = visible && activeBook != null,
+            enter = LuminaMotion.scrimEnter(config),
+            exit = LuminaMotion.scrimExit(config),
+            modifier = Modifier.fillMaxSize()
         ) {
-            Column(
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = if (palette.isDark) 0.56f else 0.36f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss
+                    )
+            )
+        }
+
+        AnimatedVisibility(
+            visible = visible && activeBook != null,
+            enter = LuminaMotion.sheetSlideEnter(fromEnd = false, config = config),
+            exit = LuminaMotion.sheetSlideExit(toEnd = false, config = config),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            val renderBook = activeBook ?: return@AnimatedVisibility
+            val isComic = renderBook.mediaType == 2
+            var showFailedList by remember(renderBook.title, renderBook.platformId) { mutableStateOf(false) }
+
+            val candidates = activeSnapshot?.candidates.orEmpty()
+            val verifiedList = remember(candidates) { candidates.filter { it.status == VerifiedSourceStatus.VERIFIED } }
+            val verifyingList = remember(candidates) { candidates.filter { it.status == VerifiedSourceStatus.VERIFYING } }
+            val failedList = remember(candidates) { candidates.filter { it.status == VerifiedSourceStatus.FAILED } }
+            val firstVerifiedDetail = verifiedList.firstOrNull()?.prefetchedDetail
+
+            GlassSurface(
+                tier = GlassTier.SHEET,
+                shape = sheetShape,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .widthIn(max = 620.dp)
                     .fillMaxHeight(0.84f)
-                    .padding(horizontal = 18.dp, vertical = 6.dp)
+                    .graphicsLayer {
+                        translationY = dragOffsetY.value.coerceAtLeast(0f)
+                    }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {}
             ) {
-                // 0ms 秒开：大厂作品头卡
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    BookCoverView(
-                        title = book.title,
-                        author = book.author,
-                        coverPathOrUrl = book.coverUrl,
-                        referer = null,
-                        modifier = Modifier.width(68.dp),
-                        cornerRadius = 8.dp
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(
-                            text = book.title,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.textPrimary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .navigationBarsPadding()
+                ) {
+                    // 下拉抓手（跟手拖拽 + 88dp 阈值关闭 + spatialSpring 弹性回弹）
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .pointerInput(dismissThresholdPx, config) {
+                                detectVerticalDragGestures(
+                                    onDragEnd = {
+                                        if (dragOffsetY.value >= dismissThresholdPx) {
+                                            onDismiss()
+                                        } else {
+                                            scope.launch {
+                                                dragOffsetY.animateTo(0f, LuminaMotion.spatialSpring(config))
+                                            }
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        scope.launch {
+                                            dragOffsetY.animateTo(0f, LuminaMotion.spatialSpring(config))
+                                        }
+                                    },
+                                    onVerticalDrag = { _, dragAmount ->
+                                        val next = (dragOffsetY.value + dragAmount).coerceAtLeast(0f)
+                                        scope.launch { dragOffsetY.snapTo(next) }
+                                    }
+                                )
+                            }
+                            .padding(top = 10.dp, bottom = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(36.dp)
+                                .height(4.dp)
+                                .clip(handleShape)
+                                .background(palette.textSecondary.copy(alpha = 0.34f))
                         )
-                        Text(
-                            text = buildString {
-                                append(book.author.ifBlank { "未知作者" })
-                                append(" · ")
-                                append(book.platformName)
-                                append(" #")
-                                append(book.rank)
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.textSecondary
-                        )
-                        if (!book.category.isNullOrBlank() || !book.badge.isNullOrBlank()) {
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 18.dp, vertical = 4.dp)
+                    ) {
+                        // 0ms 秒开：大厂作品头卡
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            BookCoverView(
+                                title = renderBook.title,
+                                author = renderBook.author,
+                                coverPathOrUrl = renderBook.coverUrl,
+                                referer = null,
+                                modifier = Modifier.width(68.dp),
+                                cornerRadius = 8.dp
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    text = renderBook.title,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.textPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = buildString {
+                                        append(renderBook.author.ifBlank { "未知作者" })
+                                        append(" · ")
+                                        append(renderBook.platformName)
+                                        append(" #")
+                                        append(renderBook.rank)
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.textSecondary
+                                )
+                                if (!renderBook.category.isNullOrBlank() || !renderBook.badge.isNullOrBlank()) {
+                                    Text(
+                                        text = listOfNotNull(renderBook.category, renderBook.badge).joinToString(" · "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.accent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Outlined.Close, "关闭", tint = palette.textSecondary)
+                            }
+                        }
+
+                        if (!renderBook.intro.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = listOfNotNull(book.category, book.badge).joinToString(" · "),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.accent,
-                                maxLines = 1,
+                                text = renderBook.intro,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textSecondary,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                    }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Outlined.Close, "关闭", tint = palette.textSecondary)
-                    }
-                }
 
-                if (!book.intro.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = book.intro,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.textSecondary,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                        Spacer(modifier = Modifier.height(10.dp))
 
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // 顶部快捷操作栏：首条实测绿源就绪即刻点亮「立即阅读」
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = { firstVerifiedDetail?.let(onReadNow) },
-                        enabled = firstVerifiedDetail != null,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                    ) {
-                        Icon(Icons.AutoMirrored.Outlined.MenuBook, null, modifier = Modifier.size(17.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (firstVerifiedDetail != null) {
-                                if (isComic) "立即看漫（已验货秒开）" else "立即阅读（已验货秒开）"
-                            } else if (isMatching) {
-                                "正在全源精准验货..."
-                            } else {
-                                "暂未找到可用源"
-                            },
-                            color = if (firstVerifiedDetail != null) ReaderThemes.contrastTextOn(palette.accent) else palette.textSecondary,
-                            maxLines = 1
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            cm?.setPrimaryClip(ClipData.newPlainText("book_title", book.title))
-                            onShowMessage("已复制书名「${book.title}」")
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.height(44.dp)
-                    ) {
-                        Icon(Icons.Outlined.ContentCopy, "复制书名", tint = palette.textPrimary, modifier = Modifier.size(16.dp))
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // 实时扫描与验货状态条
-                val scanned = snapshot?.scannedSources ?: 0
-                val total = snapshot?.totalSources ?: enabledSourceCount
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = when {
-                            enabledSourceCount == 0 -> "尚未启用任何${if (isComic) "漫画" else "小说"}源"
-                            isMatching -> "流式验货中：$scanned / $total 源 · 实测可看 ${verifiedList.size} 源"
-                            snapshot?.pausedByQuota == true -> "已找到 ${verifiedList.size} 个实测可看源（已扫描 $scanned / $total 源）"
-                            else -> "扫描完成：$scanned / $total 源 · 实测可看 ${verifiedList.size} 源"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (verifiedList.isNotEmpty()) Color(0xFF2E7D4F) else palette.accent
-                    )
-                    if (snapshot?.pausedByQuota == true && snapshot.hasMoreSources && !isMatching) {
-                        TextButton(onClick = onResumeMore, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
-                            Text("继续深挖更多源", color = palette.accent, style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                }
-                if (isMatching && total > 0) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    LinearProgressIndicator(
-                        progress = { (scanned.toFloat() / total.coerceAtLeast(1)).coerceIn(0f, 1f) },
-                        color = palette.accent,
-                        trackColor = palette.divider,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-                HorizontalDivider(color = palette.divider.copy(alpha = 0.7f))
-                Spacer(modifier = Modifier.height(6.dp))
-
-                // 主体候选源列表 / 三层搜不到兜底
-                when {
-                    enabledSourceCount == 0 -> {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    "导入并启用${if (isComic) "漫画" else "小说"}书源后，点击热榜即可自动验货开读",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = palette.textSecondary
-                                )
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Button(onClick = onGoImportSources, shape = RoundedCornerShape(12.dp)) {
-                                    Text("去导入书源")
-                                }
-                            }
-                        }
-                    }
-
-                    !isMatching && verifiedList.isEmpty() && verifyingList.isEmpty() -> {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.padding(horizontal = 18.dp)
-                            ) {
-                                Text(
-                                    text = "当前启用的 $enabledSourceCount 个${if (isComic) "漫画" else "小说"}源暂未验出可看正文",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = palette.textPrimary
-                                )
-                                Text(
-                                    text = "可能是新书尚未收录，或书名带副标题；可改关键词手动搜，或导入更多书源。",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.textSecondary
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Button(
-                                        onClick = { onGoManualSearch(book.title) },
-                                        shape = RoundedCornerShape(10.dp)
-                                    ) {
-                                        Text("改关键词搜")
-                                    }
-                                    OutlinedButton(
-                                        onClick = onGoImportSources,
-                                        shape = RoundedCornerShape(10.dp)
-                                    ) {
-                                        Text("管理 / 导入源")
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    else -> {
-                        LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(bottom = 24.dp),
-                            modifier = Modifier.weight(1f)
+                        // 顶部快捷操作栏：首条实测绿源就绪即刻点亮「立即阅读」
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            itemsIndexed(
-                                items = verifiedList,
-                                key = { idx, it -> "v_${idx}_${it.item.sourceUrl}_${it.item.bookUrl}" }
-                            ) { _, cand ->
-                                VerifiedSourceRow(
-                                    candidate = cand,
-                                    isComic = isComic,
-                                    onClick = { cand.prefetchedDetail?.let(onOpenDetail) }
+                            Button(
+                                onClick = { firstVerifiedDetail?.let(onReadNow) },
+                                enabled = firstVerifiedDetail != null,
+                                shape = btnShape,
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Outlined.MenuBook, null, modifier = Modifier.size(17.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (firstVerifiedDetail != null) {
+                                        if (isComic) "立即看漫（已验货秒开）" else "立即阅读（已验货秒开）"
+                                    } else if (isMatching) {
+                                        "正在全源精准验货..."
+                                    } else {
+                                        "暂未找到可用源"
+                                    },
+                                    color = if (firstVerifiedDetail != null) ReaderThemes.contrastTextOn(palette.accent) else palette.textSecondary,
+                                    maxLines = 1
                                 )
                             }
-                            itemsIndexed(
-                                items = verifyingList,
-                                key = { idx, it -> "p_${idx}_${it.item.sourceUrl}_${it.item.bookUrl}" }
-                            ) { _, cand ->
-                                VerifiedSourceRow(
-                                    candidate = cand,
-                                    isComic = isComic,
-                                    onClick = {}
-                                )
+                            OutlinedButton(
+                                onClick = {
+                                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("book_title", renderBook.title))
+                                    onShowMessage("已复制书名「${renderBook.title}」")
+                                },
+                                shape = btnShape,
+                                modifier = Modifier.height(44.dp)
+                            ) {
+                                Icon(Icons.Outlined.ContentCopy, "复制书名", tint = palette.textPrimary, modifier = Modifier.size(16.dp))
                             }
-                            if (failedList.isNotEmpty()) {
-                                item(key = "failed_toggle") {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable { showFailedList = !showFailedList }
-                                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // 实时扫描与验货状态条
+                        val scanned = activeSnapshot?.scannedSources ?: 0
+                        val total = activeSnapshot?.totalSources ?: enabledSourceCount
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = when {
+                                    enabledSourceCount == 0 -> "尚未启用任何${if (isComic) "漫画" else "小说"}源"
+                                    isMatching -> "流式验货中：$scanned / $total 源 · 实测可看 ${verifiedList.size} 源"
+                                    activeSnapshot?.pausedByQuota == true -> "已找到 ${verifiedList.size} 个实测可看源（已扫描 $scanned / $total 源）"
+                                    else -> "扫描完成：$scanned / $total 源 · 实测可看 ${verifiedList.size} 源"
+                                },
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                color = if (verifiedList.isNotEmpty()) semanticColors.success else palette.accent
+                            )
+                            if (activeSnapshot?.pausedByQuota == true && activeSnapshot.hasMoreSources && !isMatching) {
+                                TextButton(onClick = onResumeMore, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
+                                    Text("继续深挖更多源", color = palette.accent, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                        if (isMatching && total > 0) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            LinearProgressIndicator(
+                                progress = { (scanned.toFloat() / total.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                                color = palette.accent,
+                                trackColor = palette.divider,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .clip(handleShape)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        HorizontalDivider(color = palette.divider.copy(alpha = 0.7f))
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        // 主体候选源列表 / 三层搜不到兜底
+                        when {
+                            enabledSourceCount == 0 -> {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                         Text(
-                                            text = "已自动过滤 ${failedList.size} 个不可看 / 0章源",
-                                            style = MaterialTheme.typography.labelMedium,
+                                            "导入并启用${if (isComic) "漫画" else "小说"}书源后，点击热榜即可自动验货开读",
+                                            style = MaterialTheme.typography.bodyMedium,
                                             color = palette.textSecondary
                                         )
-                                        Icon(
-                                            imageVector = if (showFailedList) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                                            contentDescription = null,
-                                            tint = palette.textSecondary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Button(onClick = onGoImportSources, shape = btnShape) {
+                                            Text("去导入书源")
+                                        }
                                     }
                                 }
-                                if (showFailedList) {
+                            }
+
+                            !isMatching && verifiedList.isEmpty() && verifyingList.isEmpty() -> {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(horizontal = 18.dp)
+                                    ) {
+                                        Text(
+                                            text = "当前启用的 $enabledSourceCount 个${if (isComic) "漫画" else "小说"}源暂未验出可看正文",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = palette.textPrimary
+                                        )
+                                        Text(
+                                            text = "可能是新书尚未收录，或书名带副标题；可改关键词手动搜，或导入更多书源。",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.textSecondary
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            Button(
+                                                onClick = { onGoManualSearch(renderBook.title) },
+                                                shape = smallBtnShape
+                                            ) {
+                                                Text("改关键词搜")
+                                            }
+                                            OutlinedButton(
+                                                onClick = onGoImportSources,
+                                                shape = smallBtnShape
+                                            ) {
+                                                Text("管理 / 导入源")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            else -> {
+                                LazyColumn(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    contentPadding = PaddingValues(bottom = 24.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
                                     itemsIndexed(
-                                        items = failedList,
-                                        key = { idx, it -> "f_${idx}_${it.item.sourceUrl}_${it.item.bookUrl}" }
+                                        items = verifiedList,
+                                        key = { idx, it -> "v_${idx}_${it.item.sourceUrl}_${it.item.bookUrl}" },
+                                        contentType = { _, _ -> "verified_source_row" }
+                                    ) { _, cand ->
+                                        VerifiedSourceRow(
+                                            candidate = cand,
+                                            isComic = isComic,
+                                            onClick = { cand.prefetchedDetail?.let(onOpenDetail) }
+                                        )
+                                    }
+                                    itemsIndexed(
+                                        items = verifyingList,
+                                        key = { idx, it -> "p_${idx}_${it.item.sourceUrl}_${it.item.bookUrl}" },
+                                        contentType = { _, _ -> "verifying_source_row" }
                                     ) { _, cand ->
                                         VerifiedSourceRow(
                                             candidate = cand,
                                             isComic = isComic,
                                             onClick = {}
                                         )
+                                    }
+                                    if (failedList.isNotEmpty()) {
+                                        item(key = "failed_toggle", contentType = "failed_toggle") {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(smallBtnShape)
+                                                    .clickable { showFailedList = !showFailedList }
+                                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = "已自动过滤 ${failedList.size} 个不可看 / 0章源",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = palette.textSecondary
+                                                )
+                                                Icon(
+                                                    imageVector = if (showFailedList) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                                    contentDescription = null,
+                                                    tint = palette.textSecondary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                        if (showFailedList) {
+                                            itemsIndexed(
+                                                items = failedList,
+                                                key = { idx, it -> "f_${idx}_${it.item.sourceUrl}_${it.item.bookUrl}" },
+                                                contentType = { _, _ -> "failed_source_row" }
+                                            ) { _, cand ->
+                                                VerifiedSourceRow(
+                                                    candidate = cand,
+                                                    isComic = isComic,
+                                                    onClick = {}
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -785,30 +1302,29 @@ private fun VerifiedSourceRow(
     onClick: () -> Unit
 ) {
     val palette = LocalReaderPalette.current
+    val semanticColors = rememberSemanticColors(palette)
     val isVerified = candidate.status == VerifiedSourceStatus.VERIFIED
     val isVerifying = candidate.status == VerifiedSourceStatus.VERIFYING
     val bgColor = when (candidate.status) {
-        VerifiedSourceStatus.VERIFIED -> Color(0xFF2E7D4F).copy(alpha = 0.08f)
+        VerifiedSourceStatus.VERIFIED -> semanticColors.success.copy(alpha = if (palette.isDark) 0.14f else 0.08f)
         VerifiedSourceStatus.VERIFYING -> palette.surfaceVariant.copy(alpha = 0.55f)
         VerifiedSourceStatus.FAILED -> palette.surfaceVariant.copy(alpha = 0.30f)
     }
     val borderColor = when (candidate.status) {
-        VerifiedSourceStatus.VERIFIED -> Color(0xFF2E7D4F).copy(alpha = 0.35f)
+        VerifiedSourceStatus.VERIFIED -> semanticColors.success.copy(alpha = 0.38f)
         VerifiedSourceStatus.VERIFYING -> palette.divider
         VerifiedSourceStatus.FAILED -> palette.divider.copy(alpha = 0.5f)
     }
 
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = bgColor,
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(0.75.dp, borderColor, RoundedCornerShape(12.dp))
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(enabled = isVerified, onClick = onClick)
+    LuminaSubCard(
+        shape = luminaShape(12.dp),
+        containerColor = bgColor,
+        borderColor = borderColor,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        onClick = if (isVerified) onClick else null,
+        modifier = Modifier.fillMaxWidth()
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -816,7 +1332,7 @@ private fun VerifiedSourceRow(
                 VerifiedSourceStatus.VERIFIED -> Icon(
                     Icons.Outlined.CheckCircle,
                     null,
-                    tint = Color(0xFF2E7D4F),
+                    tint = semanticColors.success,
                     modifier = Modifier.size(20.dp)
                 )
                 VerifiedSourceStatus.VERIFYING -> CircularProgressIndicator(
@@ -860,8 +1376,8 @@ private fun VerifiedSourceRow(
                 }
                 Text(
                     text = sub,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isVerified) Color(0xFF2E7D4F) else palette.textSecondary,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = if (isVerified) semanticColors.success else palette.textSecondary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -890,19 +1406,21 @@ private fun CompactFilterDropdownPill(
     onSelect: (String) -> Unit
 ) {
     val palette = LocalReaderPalette.current
+    val capsuleShape = remember { luminaCapsuleShape() }
     var expanded by remember { mutableStateOf(false) }
     Box {
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(50))
+                .clip(capsuleShape)
                 .background(
                     if (accentHighlight) palette.accent.copy(alpha = 0.14f)
-                    else palette.surface.copy(alpha = if (palette.isDark) 0.55f else 0.78f)
+                    else palette.surface.copy(alpha = if (palette.isDark) 0.55f else 0.78f),
+                    capsuleShape
                 )
                 .border(
                     width = 0.65.dp,
                     color = if (accentHighlight) palette.accent.copy(alpha = 0.55f) else palette.divider,
-                    shape = RoundedCornerShape(50)
+                    shape = capsuleShape
                 )
                 .clickable { expanded = true }
                 .padding(horizontal = 10.dp, vertical = 5.dp),
@@ -1097,19 +1615,20 @@ internal fun UnifiedMallPane(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (hasBothModes) {
+                val capsuleShape = remember { luminaCapsuleShape() }
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(palette.surface.copy(alpha = if (palette.isDark) 0.50f else 0.76f))
-                        .border(0.65.dp, palette.divider, RoundedCornerShape(50))
+                        .clip(capsuleShape)
+                        .background(palette.surface.copy(alpha = if (palette.isDark) 0.50f else 0.76f), capsuleShape)
+                        .border(0.65.dp, palette.divider, capsuleShape)
                         .padding(2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val onAccent = ReaderThemes.contrastTextOn(palette.accent)
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (activeTab.isRank) palette.accent else Color.Transparent)
+                            .clip(capsuleShape)
+                            .background(if (activeTab.isRank) palette.accent else Color.Transparent, capsuleShape)
                             .clickable {
                                 if (!activeTab.isRank) {
                                     activePlatform.rankTabs.firstOrNull()?.let { onSelectTab(it.id, true) }
@@ -1127,8 +1646,8 @@ internal fun UnifiedMallPane(
                     }
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (!activeTab.isRank) palette.accent else Color.Transparent)
+                            .clip(capsuleShape)
+                            .background(if (!activeTab.isRank) palette.accent else Color.Transparent, capsuleShape)
                             .clickable {
                                 if (activeTab.isRank) {
                                     activePlatform.categoryTabs.firstOrNull()?.let { onSelectTab(it.id, false) }
@@ -1162,14 +1681,19 @@ internal fun UnifiedMallPane(
             }
 
             if (showExpandBtn) {
+                val expandCapsule = remember { luminaCapsuleShape() }
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(if (expandCatalogMatrix) palette.accent.copy(alpha = 0.14f) else palette.surfaceVariant.copy(alpha = 0.72f))
+                        .clip(expandCapsule)
+                        .background(
+                            if (expandCatalogMatrix) palette.accent.copy(alpha = 0.14f)
+                            else palette.surfaceVariant.copy(alpha = 0.72f),
+                            expandCapsule
+                        )
                         .border(
                             width = 0.6.dp,
                             color = if (expandCatalogMatrix) palette.accent.copy(alpha = 0.55f) else palette.divider,
-                            shape = RoundedCornerShape(50)
+                            shape = expandCapsule
                         )
                         .clickable { expandCatalogMatrix = !expandCatalogMatrix }
                         .padding(horizontal = 8.dp, vertical = 5.dp),
@@ -1196,7 +1720,7 @@ internal fun UnifiedMallPane(
         }
 
         // 展开面板：收拢全部细分分类 + 地区/进度/排序筛选，不占主屏行数
-        AnimatedVisibility(visible = expandCatalogMatrix) {
+        LuminaAnimatedExpand(visible = expandCatalogMatrix) {
             GlassSurface(
                 tier = GlassTier.CARD,
                 modifier = Modifier
@@ -1306,6 +1830,18 @@ internal fun UnifiedMallPane(
 
             else -> {
                 val cols = if (isExpanded) 2 else 1
+                val useEditorialRankLayout = activeTab.isRank && books.isNotEmpty()
+                val heroBook = if (useEditorialRankLayout) books.firstOrNull() else null
+                val podiumBooks = remember(books, useEditorialRankLayout) {
+                    if (useEditorialRankLayout && books.size > 1) books.subList(1, minOf(3, books.size)) else emptyList()
+                }
+                val listBooks = remember(books, useEditorialRankLayout) {
+                    when {
+                        !useEditorialRankLayout -> books
+                        books.size > 3 -> books.drop(3)
+                        else -> emptyList()
+                    }
+                }
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(cols),
                     state = gridState,
@@ -1319,8 +1855,43 @@ internal fun UnifiedMallPane(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
+                    if (heroBook != null) {
+                        item(
+                            span = { GridItemSpan(cols) },
+                            key = "mall_hero_${heroBook.platformId}_${activeTabKey}_${heroBook.rank}_${heroBook.title}",
+                            contentType = "rank_hero_card"
+                        ) {
+                            RankHeroBookCard(
+                                book = heroBook,
+                                onClick = { onSelectBook(heroBook) }
+                            )
+                        }
+                    }
+                    if (podiumBooks.isNotEmpty()) {
+                        item(
+                            span = { GridItemSpan(cols) },
+                            key = "mall_podium_${activePlatform.id}_$activeTabKey",
+                            contentType = "rank_podium_row"
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                podiumBooks.forEach { podiumBook ->
+                                    RankPodiumBookCard(
+                                        book = podiumBook,
+                                        onClick = { onSelectBook(podiumBook) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (podiumBooks.size == 1) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
                     itemsIndexed(
-                        items = books,
+                        items = listBooks,
                         key = { idx, it -> "${idx}_${it.platformId}_${activeTabKey}_${it.rank}_${it.title}" },
                         contentType = { _, _ -> "unified_mall_book_card" }
                     ) { _, book ->
@@ -1331,7 +1902,7 @@ internal fun UnifiedMallPane(
                     }
 
                     if (!activeTab.isRank) {
-                        item(span = { GridItemSpan(cols) }, key = "mall_footer") {
+                        item(span = { GridItemSpan(cols) }, key = "mall_footer", contentType = "mall_footer") {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1389,14 +1960,18 @@ private fun CatalogMatrixChip(
     onClick: () -> Unit
 ) {
     val palette = LocalReaderPalette.current
+    val capsuleShape = remember { luminaCapsuleShape() }
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(if (selected) palette.accent.copy(alpha = 0.16f) else palette.surfaceVariant.copy(alpha = 0.65f))
+            .clip(capsuleShape)
+            .background(
+                if (selected) palette.accent.copy(alpha = 0.16f) else palette.surfaceVariant.copy(alpha = 0.65f),
+                capsuleShape
+            )
             .border(
                 width = if (selected) 0.85.dp else 0.5.dp,
                 color = if (selected) palette.accent.copy(alpha = 0.65f) else palette.divider,
-                shape = RoundedCornerShape(50)
+                shape = capsuleShape
             )
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 5.dp)
@@ -1518,7 +2093,7 @@ internal fun MainstreamMetaSearchPane(
                     )
                     Button(
                         onClick = onFallbackDirectSourceSearch,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = luminaShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
                     ) {
                         Text(
@@ -1544,7 +2119,7 @@ internal fun MainstreamMetaSearchPane(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                item(span = { GridItemSpan(cols) }, key = "meta_search_header") {
+                item(span = { GridItemSpan(cols) }, key = "meta_search_header", contentType = "meta_search_header") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1569,7 +2144,7 @@ internal fun MainstreamMetaSearchPane(
                         onClick = { onSelectMetaBook(book) }
                     )
                 }
-                item(span = { GridItemSpan(cols) }, key = "meta_search_fallback_footer") {
+                item(span = { GridItemSpan(cols) }, key = "meta_search_fallback_footer", contentType = "meta_search_fallback_footer") {
                     GlassSurface(
                         tier = GlassTier.CARD,
                         modifier = Modifier

@@ -1,9 +1,18 @@
 package com.luminaread.app.ui.theme
 
+import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
+import android.net.Uri
 import android.util.LruCache
 import androidx.compose.ui.graphics.Color
+import coil3.SingletonImageLoader
+import coil3.annotation.ExperimentalCoilApi
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.toBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -24,12 +33,14 @@ data class MorandiCoverMood(
 
 /**
  * 极速低开销封面主色提取器：
- * - 后台 `Dispatchers.IO` 将本地封面图直接 `inSampleSize` 降采样到 ~24×32（<2ms）；
- * - 避开极暗/极白/纯灰噪点，按视觉显著度加权提取主色并调制为高级低饱和莫兰迪色；
- * - 无本地图或网络图未落地时，按书名确定性生成柔和莫兰迪书卷色（永不闪烁）。
+ * - 支持本地封面文件、content:// URI 与 Coil 3 DiskCache/网络缓存的 http(s) 在线封面；
+ * - 后台 `Dispatchers.IO` 降采样到 ~24×32（<2ms），避开极暗/极白/纯灰噪点按视觉显著度加权投票；
+ * - 有界内存缓存（LruCache 128 条）避免重复解码；
+ * - 提供 `adjustCoverAccentForTheme` 纯算法调制，使「随书流光」在日/夜主题下均保饱和且高可读。
  */
 object CoverPaletteExtractor {
-    private val cache = object : LruCache<String, MorandiCoverMood>(128) {}
+    private val moodCache = object : LruCache<String, MorandiCoverMood>(128) {}
+    private val rawAccentCache = object : LruCache<String, Int>(128) {}
 
     private val FALLBACK_HUES = floatArrayOf(28f, 152f, 208f, 342f, 44f, 186f, 265f)
 
@@ -40,15 +51,134 @@ object CoverPaletteExtractor {
         isDark: Boolean
     ): MorandiCoverMood {
         val cacheKey = "$bookId|${coverPathOrUrl.orEmpty()}|$isDark"
-        cache.get(cacheKey)?.let { return it }
+        moodCache.get(cacheKey)?.let { return it }
 
         val computed = withContext(Dispatchers.IO) {
             val dominantArgb = extractDominantFromLocalFile(coverPathOrUrl)
                 ?: deterministicSeedArgb(title.ifBlank { bookId })
             toMorandiMood(dominantArgb, isDark)
         }
-        cache.put(cacheKey, computed)
+        moodCache.put(cacheKey, computed)
         return computed
+    }
+
+    /**
+     * 全站/在线书「随书流光」动态强调色提取：
+     * 1. 优先命中内存有界缓存；
+     * 2. 本地文件与 content:// 路径直接降采样解码；
+     * 3. http/https 在线封面优先读取 Coil 3 DiskCache 落盘文件（零网络开销），未命中时通过 Coil 3 轻量拉取缩略图。
+     */
+    suspend fun extractAccentFromCover(context: Context, coverPath: String?): Color? {
+        val key = coverPath?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        rawAccentCache.get(key)?.let { cachedArgb ->
+            return Color(cachedArgb)
+        }
+
+        val argb = withContext(Dispatchers.IO) {
+            when {
+                key.startsWith("http://", ignoreCase = true) ||
+                    key.startsWith("https://", ignoreCase = true) -> {
+                    extractDominantFromRemoteCover(context, key)
+                }
+                key.startsWith("content://", ignoreCase = true) -> {
+                    extractDominantFromContentUri(context, key)
+                }
+                else -> {
+                    extractDominantFromLocalFile(key)
+                }
+            }
+        } ?: return null
+
+        rawAccentCache.put(key, argb)
+        return Color(argb)
+    }
+
+    /**
+     * 纯算法函数（JVM 可直接单测）：将封面原始主色调制成适合日间/暗夜阅读器 UI 的优雅强调色。
+     * - 锁住封面原色相 H；
+     * - 约束饱和度避开刺眼荧光或死灰；
+     * - 按明暗主题分别锚定明度并校验最低 5.0:1 对比度。
+     */
+    fun adjustCoverAccentForTheme(raw: Color, isDark: Boolean): Color {
+        val (h, s, l) = ReaderThemes.rgbToHsl(raw)
+        val tunedSat = if (s < 0.08f) {
+            s.coerceIn(0f, 0.08f)
+        } else if (isDark) {
+            s.coerceIn(0.38f, 0.70f)
+        } else {
+            s.coerceIn(0.32f, 0.66f)
+        }
+        val tunedLum = if (isDark) {
+            l.coerceIn(0.62f, 0.76f)
+        } else {
+            l.coerceIn(0.28f, 0.40f)
+        }
+        val candidate = ReaderThemes.hslToColor(h, tunedSat, tunedLum, alpha = 1f)
+        val referenceBg = if (isDark) ReaderThemes.DeepCharcoal.background else ReaderThemes.FrostWhite.background
+        return ReaderThemes.ensureContrast(candidate, referenceBg, isDarkBg = isDark, minRatio = 5.0)
+    }
+
+    @OptIn(ExperimentalCoilApi::class)
+    private suspend fun extractDominantFromRemoteCover(context: Context, url: String): Int? {
+        val appCtx = context.applicationContext
+        val imageLoader = runCatching { SingletonImageLoader.get(appCtx) }.getOrNull() ?: return null
+
+        // 1. 优先命中 Coil 3 DiskCache（零网络请求、极速直读落盘文件）
+        val fromDiskCache = runCatching {
+            val snapshot = imageLoader.diskCache?.openSnapshot(url)
+            if (snapshot != null) {
+                snapshot.use { snap ->
+                    decodeSampledAndExtract(snap.data.toFile())
+                }
+            } else {
+                null
+            }
+        }.getOrNull()
+        if (fromDiskCache != null) return fromDiskCache
+
+        // 2. 磁盘缓存未命中时，走 Coil 3 轻量 64×96 缩略图加载（复用全局防盗链拦截器并自动落盘）
+        return runCatching {
+            val request = ImageRequest.Builder(appCtx)
+                .data(url)
+                .size(64, 96)
+                .allowHardware(false)
+                .build()
+            val result = imageLoader.execute(request)
+            if (result is SuccessResult) {
+                val bmp = result.image.toBitmap(width = 48, height = 64)
+                sampleDominantColorFromPixels(bmp)
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
+
+    private fun extractDominantFromContentUri(context: Context, uriStr: String): Int? {
+        return runCatching {
+            val uri = Uri.parse(uriStr)
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, bounds)
+            }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+
+            var sample = 1
+            while (bounds.outWidth / sample > 48 && bounds.outHeight / sample > 64) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            val bmp = context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, opts)
+            } ?: return@runCatching null
+            try {
+                sampleDominantColorFromPixels(bmp)
+            } finally {
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+        }.getOrNull()
     }
 
     private fun extractDominantFromLocalFile(coverPathOrUrl: String?): Int? {
@@ -57,9 +187,11 @@ object CoverPaletteExtractor {
             return null
         }
         val path = coverPathOrUrl.removePrefix("file://")
-        val file = File(path)
-        if (!file.isFile || file.length() <= 0L) return null
+        return decodeSampledAndExtract(File(path))
+    }
 
+    private fun decodeSampledAndExtract(file: File): Int? {
+        if (!file.isFile || file.length() <= 0L) return null
         return runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, bounds)
@@ -71,7 +203,7 @@ object CoverPaletteExtractor {
             }
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = sample
-                inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+                inPreferredConfig = Bitmap.Config.RGB_565
             }
             val bmp = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return@runCatching null
             try {
@@ -82,7 +214,7 @@ object CoverPaletteExtractor {
         }.getOrNull()
     }
 
-    private fun sampleDominantColorFromPixels(bmp: android.graphics.Bitmap): Int? {
+    private fun sampleDominantColorFromPixels(bmp: Bitmap): Int? {
         val w = bmp.width
         val h = bmp.height
         if (w <= 0 || h <= 0) return null

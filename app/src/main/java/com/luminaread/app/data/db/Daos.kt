@@ -288,11 +288,23 @@ interface HighlightDao {
     @Query("SELECT * FROM highlights ORDER BY updatedAt DESC")
     fun observeAll(): Flow<List<HighlightEntity>>
 
+    @Query("SELECT * FROM highlights ORDER BY createdAt DESC, id DESC")
+    fun observeAllOrdered(): Flow<List<HighlightEntity>>
+
     @Query("SELECT * FROM highlights WHERE bookId = :bookId ORDER BY chapterIndex ASC, startOffset ASC")
     suspend fun getForBook(bookId: String): List<HighlightEntity>
 
     @Query("SELECT * FROM highlights ORDER BY updatedAt DESC")
     suspend fun getAll(): List<HighlightEntity>
+
+    @Query("SELECT * FROM highlights ORDER BY createdAt DESC, id DESC")
+    suspend fun getAllOrdered(): List<HighlightEntity>
+
+    @Query("SELECT COUNT(*) FROM highlights")
+    fun observeTotalCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM highlights WHERE TRIM(note) != ''")
+    fun observeWithNoteCount(): Flow<Int>
 
     @Query("SELECT * FROM highlights WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): HighlightEntity?

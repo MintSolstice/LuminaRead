@@ -1,10 +1,14 @@
 package com.luminaread.app.ui.reader
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,10 +23,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
@@ -39,16 +41,20 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,14 +62,22 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.luminaread.app.core.model.DictLookupResult
+import com.luminaread.app.ui.glass.AccentGlazeTokens
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
+import com.luminaread.app.ui.glass.LocalLuminaConfig
+import com.luminaread.app.ui.glass.glassCornerRadius
+import com.luminaread.app.ui.glass.luminaCapsuleShape
+import com.luminaread.app.ui.glass.luminaPressable
+import com.luminaread.app.ui.glass.luminaShape
+import com.luminaread.app.ui.glass.luminaTierShape
 import com.luminaread.app.ui.theme.LocalReaderPalette
 import com.luminaread.app.ui.theme.ReaderThemes
+import com.luminaread.app.ui.theme.rememberSemanticColors
 import kotlin.math.roundToInt
 
 /**
- * 划词后的浮动操作条（复制 / 4色荧光高亮 / 写批注 / 查词），自动避让分屏四边。
+ * 划词后的浮动操作条（复制 / 6 色语义高亮 + 荧光·直线·波浪三态切换 / 写批注 / 查词），自动避让分屏四边。
  */
 @Composable
 fun TextSelectionActionBar(
@@ -80,10 +94,15 @@ fun TextSelectionActionBar(
     onAskAi: (() -> Unit)? = null,
     onStartTtsFromHere: (() -> Unit)? = null,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    initialHighlightStyle: String = "HIGHLIGHT",
+    onHighlightWithStyle: ((colorHex: String, style: String) -> Unit)? = null
 ) {
     val palette = LocalReaderPalette.current
+    val config = LocalLuminaConfig.current
     val density = LocalDensity.current
+    var selectedStyle by remember(initialHighlightStyle) { mutableStateOf(initialHighlightStyle) }
+    val capsuleShape = remember { luminaCapsuleShape() }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         // 不放置全屏点击遮罩，确保底层 PageTurnCanvas 的首尾水滴手柄与跨行划选可自由拖动；
@@ -91,10 +110,10 @@ fun TextSelectionActionBar(
         val maxWPx = with(density) { maxWidth.toPx() }
         val maxHPx = with(density) { maxHeight.toPx() }
         val actionCount = 4 + (if (onAskAi != null) 1 else 0) + (if (onStartTtsFromHere != null) 1 else 0)
-        val targetWidthDp = minOf(maxWidth - 20.dp, if (actionCount >= 6) 432.dp else 388.dp)
+        val targetWidthDp = minOf(maxWidth - 20.dp, if (actionCount >= 6) 436.dp else 396.dp)
         val isCompactBar = targetWidthDp < 416.dp
         val barWPx = with(density) { targetWidthDp.toPx() }
-        val barHPx = with(density) { (if (isCompactBar) 128.dp else 112.dp).toPx() }
+        val barHPx = with(density) { (if (isCompactBar) 162.dp else 146.dp).toPx() }
         val marginPx = with(density) { 10.dp.toPx() }
 
         val targetX = (anchorXPx - barWPx / 2f)
@@ -118,27 +137,33 @@ fun TextSelectionActionBar(
                 )
         ) {
             Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                // 第一行：选文摘要 + 6 枚语义色点 + 关闭
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = selectedText.replace('\n', ' ').take(16),
+                        text = selectedText.replace('\n', ' ').take(12),
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    ReaderThemes.HighlightColors.forEach { (_, hex) ->
-                        val color = ReaderThemes.parseHexColor(hex) ?: Color(0xFFF5D76E)
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .background(color)
-                                .border(1.dp, palette.divider, CircleShape)
-                                .clickable { onHighlight(hex) }
+                    ReaderThemes.HighlightColors.forEach { (name, hex) ->
+                        HighlightSwatchDot(
+                            colorHex = hex,
+                            style = selectedStyle,
+                            isDark = palette.isDark,
+                            dividerColor = palette.divider,
+                            contentDescription = name,
+                            onClick = {
+                                if (onHighlightWithStyle != null) {
+                                    onHighlightWithStyle(hex, selectedStyle)
+                                } else {
+                                    onHighlight(hex)
+                                }
+                            }
                         )
                     }
                     Icon(
@@ -151,13 +176,57 @@ fun TextSelectionActionBar(
                     )
                 }
                 Spacer(modifier = Modifier.height(6.dp))
+                // 第二行：扩选芯片 + 荧光 / 直线 / 波浪 三态样式切换
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("扩选:", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
-                    ExpandChip("整句", onExpandSentence)
-                    ExpandChip("整段", onExpandParagraph)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text("扩选:", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                        ExpandChip("整句", onExpandSentence)
+                        ExpandChip("整段", onExpandParagraph)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(capsuleShape)
+                            .background(palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.42f else 0.56f), capsuleShape)
+                            .border(0.5.dp, palette.divider.copy(alpha = 0.72f), capsuleShape)
+                            .padding(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        HIGHLIGHT_STYLE_OPTIONS.forEach { (styleCode, label) ->
+                            val active = selectedStyle.equals(styleCode, ignoreCase = true)
+                            val glaze = if (active) {
+                                AccentGlazeTokens.saturated(palette.accent, palette.isDark, config)
+                            } else null
+                            Box(
+                                modifier = Modifier
+                                    .clip(capsuleShape)
+                                    .then(
+                                        if (glaze != null) {
+                                            Modifier
+                                                .background(glaze.fillBrush, capsuleShape)
+                                                .border(0.6.dp, glaze.borderBrush, capsuleShape)
+                                        } else Modifier
+                                    )
+                                    .luminaPressable(pressedScale = 0.94f) { selectedStyle = styleCode }
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                                    ),
+                                    color = glaze?.contentColor ?: palette.textSecondary
+                                )
+                            }
+                        }
+                    }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 HorizontalDivider(color = palette.divider)
@@ -183,18 +252,84 @@ fun TextSelectionActionBar(
     }
 }
 
+internal val HIGHLIGHT_STYLE_OPTIONS: List<Pair<String, String>> = listOf(
+    "HIGHLIGHT" to "荧光",
+    "UNDERLINE" to "直线",
+    "WAVY" to "波浪"
+)
+
+@Composable
+private fun HighlightSwatchDot(
+    colorHex: String,
+    style: String,
+    isDark: Boolean,
+    dividerColor: Color,
+    contentDescription: String,
+    onClick: () -> Unit
+) {
+    val swatchFill = remember(colorHex, isDark) {
+        ReaderThemes.parseHexColor(colorHex) ?: Color(0xFFF5D76E)
+    }
+    val strokeColor = remember(colorHex, isDark) {
+        ReaderThemes.highlightStrokeFor(colorHex, isDark)
+    }
+    val isLineStyle = style.equals("UNDERLINE", ignoreCase = true) || style.equals("WAVY", ignoreCase = true)
+    Box(
+        modifier = Modifier
+            .size(22.dp)
+            .semantics { this.contentDescription = contentDescription }
+            .clip(CircleShape)
+            .background(if (isLineStyle) swatchFill.copy(alpha = if (isDark) 0.18f else 0.24f) else swatchFill)
+            .border(1.dp, if (isLineStyle) strokeColor.copy(alpha = 0.75f) else dividerColor, CircleShape)
+            .luminaPressable(pressedScale = 0.90f, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        if (isLineStyle) {
+            Canvas(modifier = Modifier.size(14.dp)) {
+                val y = size.height * 0.62f
+                val sw = 1.6.dp.toPx()
+                if (style.equals("WAVY", ignoreCase = true)) {
+                    val p = Path().apply {
+                        moveTo(1f, y)
+                        quadraticTo(size.width * 0.28f, y - 2.6.dp.toPx(), size.width * 0.5f, y)
+                        quadraticTo(size.width * 0.72f, y + 2.6.dp.toPx(), size.width - 1f, y)
+                    }
+                    drawPath(p, color = strokeColor, style = Stroke(width = sw, cap = StrokeCap.Round))
+                } else {
+                    drawLine(
+                        color = strokeColor,
+                        start = Offset(1.5f, y),
+                        end = Offset(size.width - 1.5f, y),
+                        strokeWidth = sw,
+                        cap = StrokeCap.Round
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ExpandChip(label: String, onClick: () -> Unit) {
     val palette = LocalReaderPalette.current
+    val config = LocalLuminaConfig.current
+    val shape = remember(config.cornerRadiusStyle) {
+        luminaTierShape(GlassTier.PILL, config.cornerRadiusStyle)
+    }
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(palette.accent.copy(alpha = 0.12f))
-            .border(0.6.dp, palette.accent.copy(alpha = 0.42f), RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
+            .clip(shape)
+            .background(palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.42f else 0.56f), shape)
+            .border(0.6.dp, palette.divider.copy(alpha = 0.78f), shape)
+            .luminaPressable(pressedScale = 0.94f, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 3.dp)
     ) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = palette.accent, fontWeight = FontWeight.Medium)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.textPrimary,
+            fontWeight = FontWeight.Medium
+        )
     }
 }
 
@@ -206,11 +341,15 @@ private fun ActionPill(
     vertical: Boolean = false,
     onClick: () -> Unit
 ) {
+    val config = LocalLuminaConfig.current
+    val pillShape = remember(config.cornerRadiusStyle) {
+        luminaShape((glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle) - 4.dp).coerceIn(6.dp, 12.dp))
+    }
     if (vertical) {
         Column(
             modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
-                .clickable(onClick = onClick)
+                .clip(pillShape)
+                .luminaPressable(pressedScale = 0.94f, onClick = onClick)
                 .padding(horizontal = 8.dp, vertical = 5.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -221,8 +360,8 @@ private fun ActionPill(
     } else {
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
-                .clickable(onClick = onClick)
+                .clip(pillShape)
+                .luminaPressable(pressedScale = 0.94f, onClick = onClick)
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -251,6 +390,7 @@ fun DictPopupCard(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalReaderPalette.current
+    val semanticColors = rememberSemanticColors(palette)
     val density = LocalDensity.current
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -372,10 +512,10 @@ fun DictPopupCard(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     if (!result.pos.isNullOrBlank()) {
-                                        DictBadge(result.pos, palette.accent)
+                                        DictBadge(result.pos, palette.accent, accented = true)
                                     }
                                     if (result.oxford) {
-                                        DictBadge("牛津核心", palette.accent)
+                                        DictBadge("牛津核心", palette.accent, accented = true)
                                     }
                                     if (result.collins > 0) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -383,7 +523,7 @@ fun DictPopupCard(
                                                 Icon(
                                                     imageVector = Icons.Rounded.Star,
                                                     contentDescription = null,
-                                                    tint = Color(0xFFD9A441),
+                                                    tint = semanticColors.warning,
                                                     modifier = Modifier.size(13.dp)
                                                 )
                                             }
@@ -391,7 +531,7 @@ fun DictPopupCard(
                                     }
                                     if (!result.tag.isNullOrBlank()) {
                                         result.tag.split(" ").filter { it.isNotBlank() }.take(3).forEach { tag ->
-                                            DictBadge(tag.uppercase(), palette.textSecondary)
+                                            DictBadge(tag.uppercase(), palette.textSecondary, accented = false)
                                         }
                                     }
                                 }
@@ -475,14 +615,40 @@ fun DictPopupCard(
 }
 
 @Composable
-private fun DictBadge(text: String, color: Color) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(color.copy(alpha = 0.12f))
-            .padding(horizontal = 6.dp, vertical = 2.dp)
-    ) {
-        Text(text = text, style = MaterialTheme.typography.labelSmall, color = color)
+private fun DictBadge(text: String, color: Color, accented: Boolean = false) {
+    val palette = LocalReaderPalette.current
+    val config = LocalLuminaConfig.current
+    val shape = remember(config.cornerRadiusStyle) {
+        luminaShape((glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle) * 0.42f).coerceIn(4.dp, 7.dp))
+    }
+    if (accented) {
+        val glaze = remember(color, palette.isDark, config.glassMode, config.eInkFastMode) {
+            AccentGlazeTokens.saturated(color, palette.isDark, config)
+        }
+        Box(
+            modifier = Modifier
+                .clip(shape)
+                .background(glaze.fillBrush)
+                .background(glaze.specularBrush)
+                .border(0.75.dp, glaze.borderBrush, shape)
+                .padding(horizontal = 6.dp, vertical = 2.dp)
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = glaze.contentColor
+            )
+        }
+    } else {
+        Box(
+            modifier = Modifier
+                .clip(shape)
+                .background(palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.45f else 0.62f))
+                .border(0.5.dp, palette.divider.copy(alpha = 0.65f), shape)
+                .padding(horizontal = 6.dp, vertical = 2.dp)
+        ) {
+            Text(text = text, style = MaterialTheme.typography.labelSmall, color = color)
+        }
     }
 }
 

@@ -11,25 +11,24 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.ui.graphics.Brush
+import com.luminaread.app.ui.glass.LocalIsActiveTab
 import com.luminaread.app.ui.glass.luminaSelectionPop
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -44,7 +43,6 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
@@ -77,26 +75,30 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -111,12 +113,12 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.luminaread.app.data.prefs.MotionStyle
 import com.luminaread.app.data.prefs.ReaderPreferencesState
 import com.luminaread.app.data.prefs.StatusBarMode
 import com.luminaread.app.ui.adaptive.ProvideWindowLayoutState
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.luminaread.app.ui.glass.AccentGlazeTokens
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
 import com.luminaread.app.ui.glass.glassCornerRadius
@@ -126,6 +128,8 @@ import com.luminaread.app.ui.glass.LocalLuminaHazeState
 import com.luminaread.app.ui.glass.LuminaBackdrop
 import com.luminaread.app.ui.glass.LuminaMotion
 import com.luminaread.app.ui.glass.luminaPressable
+import com.luminaread.app.ui.glass.luminaShape
+import com.luminaread.app.ui.notes.NotesHubSheet
 import com.luminaread.app.ui.reader.ReaderScreen
 import com.luminaread.app.ui.reader.VolumeKeyDirection
 import com.luminaread.app.ui.settings.SettingsScreen
@@ -142,6 +146,7 @@ import com.luminaread.app.viewmodel.SourceViewModel
 import com.luminaread.app.viewmodel.StatsViewModel
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
@@ -174,11 +179,12 @@ class MainActivity : ComponentActivity() {
     private var lastIsInReader: Boolean = false
     private var lastShowReaderOverlay: Boolean = false
     private var lastIsDarkPalette: Boolean = false
+    private var lastForceDarkSurface: Boolean = false
     private var lastExtendIntoCutout: Boolean = true
     private var lastHighRefreshEnabled: Boolean = true
     private var appliedSystemBarsInitialized: Boolean = false
     private var appliedExtendIntoCutout: Boolean? = null
-    private var appliedIsDarkPalette: Boolean? = null
+    private var appliedEffectiveDarkSurface: Boolean? = null
     private var appliedShouldHideStatusBar: Boolean? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -216,8 +222,16 @@ class MainActivity : ComponentActivity() {
                     activeTab = target
                 }
             }
+            val navigateToTabClearingStack: (LuminaTab) -> Unit = { target ->
+                if (target !in visitedTabs) visitedTabs.add(target)
+                tabBackStack.clear()
+                activeTab = target
+            }
             var openingBookId by rememberSaveable { mutableStateOf<String?>(null) }
+            var showNotesHub by rememberSaveable { mutableStateOf(false) }
+            var pendingNoteJump by remember { mutableStateOf<Triple<String, Int, Int>?>(null) }
             var readerOverlayVisible by remember { mutableStateOf(false) }
+            var forceDarkSurface by remember { mutableStateOf(false) }
             val incomingUri by pendingOpenUri
             val oauthDone by pendingOAuthDone
             val incomingSourceUrl by pendingSourceImportUrl
@@ -245,7 +259,7 @@ class MainActivity : ComponentActivity() {
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
 
-            BackHandler(enabled = openingBookId == null && activeTab != LuminaTab.SHELF) {
+            BackHandler(enabled = openingBookId == null && !showNotesHub && activeTab != LuminaTab.SHELF) {
                 activeTab = if (tabBackStack.isNotEmpty()) {
                     tabBackStack.removeAt(tabBackStack.lastIndex)
                 } else {
@@ -264,19 +278,27 @@ class MainActivity : ComponentActivity() {
                 applyPreferredHighRefreshRate(enableHighRefresh = !effectiveConfig.eInkFastMode)
             }
 
+            LaunchedEffect(openingBookId) {
+                if (openingBookId == null) {
+                    forceDarkSurface = false
+                }
+            }
+
             LaunchedEffect(
                 effectiveConfig.statusBarMode,
                 effectiveConfig.extendIntoCutout,
                 openingBookId,
                 readerOverlayVisible,
-                palette.isDark
+                palette.isDark,
+                forceDarkSurface
             ) {
                 applySystemBars(
                     statusBarMode = effectiveConfig.statusBarMode,
                     isInReader = openingBookId != null,
                     showReaderOverlay = readerOverlayVisible,
                     isDarkPalette = palette.isDark,
-                    extendIntoCutout = effectiveConfig.extendIntoCutout
+                    extendIntoCutout = effectiveConfig.extendIntoCutout,
+                    forceDarkSurface = forceDarkSurface
                 )
             }
 
@@ -303,7 +325,7 @@ class MainActivity : ComponentActivity() {
                             val url = incomingSourceUrl ?: return@LaunchedEffect
                             pendingSourceImportUrl.value = null
                             openingBookId = null
-                            navigateToTab(LuminaTab.SOURCE)
+                            navigateToTabClearingStack(LuminaTab.SOURCE)
                             showMessage("已收到一键导入书源链接，正在智能拉取…")
                             val res = withContext(Dispatchers.IO) {
                                 services.onlineBookService.importSourcesFromUrlSmart(url)
@@ -326,7 +348,7 @@ class MainActivity : ComponentActivity() {
                         LaunchedEffect(oauthDone) {
                             if (oauthDone) {
                                 pendingOAuthDone.value = false
-                                navigateToTab(LuminaTab.SETTINGS)
+                                navigateToTabClearingStack(LuminaTab.SETTINGS)
                                 showMessage("已返回 LuminaRead，可在「云同步」查看授权状态")
                             }
                         }
@@ -381,29 +403,29 @@ class MainActivity : ComponentActivity() {
                             AnimatedContent(
                                 targetState = openingBookId,
                                 transitionSpec = {
-                                    if (effectiveConfig.motionStyle == MotionStyle.OFF) {
-                                        fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                                    if (LuminaMotion.isMotionDisabled(effectiveConfig)) {
+                                        EnterTransition.None togetherWith ExitTransition.None
                                     } else if (targetState != null) {
                                         (scaleIn(
                                             initialScale = 0.94f,
                                             animationSpec = tween(motionMs, easing = LuminaMotion.EmphasizedEasing)
-                                        ) + fadeIn(tween(motionMs, easing = LuminaMotion.StandardEasing)))
+                                        ) + fadeIn(LuminaMotion.alphaSpec(LuminaMotion.STANDARD_MS, effectiveConfig)))
                                             .togetherWith(
                                                 scaleOut(
-                                                    targetScale = 0.97f,
+                                                    targetScale = 0.96f,
                                                     animationSpec = tween(quickMs, easing = LuminaMotion.StandardEasing)
-                                                ) + fadeOut(tween(quickMs, easing = LuminaMotion.StandardEasing))
+                                                ) + fadeOut(LuminaMotion.alphaSpec(LuminaMotion.QUICK_MS, effectiveConfig))
                                             )
                                     } else {
                                         (scaleIn(
-                                            initialScale = 0.97f,
+                                            initialScale = 0.96f,
                                             animationSpec = tween(motionMs, easing = LuminaMotion.EmphasizedEasing)
-                                        ) + fadeIn(tween(motionMs, easing = LuminaMotion.StandardEasing)))
+                                        ) + fadeIn(LuminaMotion.alphaSpec(LuminaMotion.STANDARD_MS, effectiveConfig)))
                                             .togetherWith(
                                                 scaleOut(
-                                                    targetScale = 0.95f,
+                                                    targetScale = 0.96f,
                                                     animationSpec = tween(quickMs, easing = LuminaMotion.StandardEasing)
-                                                ) + fadeOut(tween(quickMs, easing = LuminaMotion.StandardEasing))
+                                                ) + fadeOut(LuminaMotion.alphaSpec(LuminaMotion.QUICK_MS, effectiveConfig))
                                             )
                                     }.using(SizeTransform(clip = false))
                                 },
@@ -423,6 +445,12 @@ class MainActivity : ComponentActivity() {
                                             isComicBook = origin == BookOriginType.LOCAL_COMIC.name ||
                                                 origin == BookOriginType.ONLINE_COMIC.name
                                         }
+                                    }
+                                    // 堵死进书异步查库空窗期按返回直接退回桌面的漏洞
+                                    BackHandler(enabled = openingBookId != null && isComicBook == null) {
+                                        interceptVolumeKeys = false
+                                        readerOverlayVisible = false
+                                        openingBookId = null
                                     }
                                     if (isComicBook == true) {
                                         ComicReaderScreen(
@@ -445,10 +473,28 @@ class MainActivity : ComponentActivity() {
                                             },
                                             onOverlayVisibilityChanged = { visible ->
                                                 readerOverlayVisible = visible
+                                            },
+                                            onForceDarkSurfaceChanged = { dark ->
+                                                forceDarkSurface = dark
                                             }
                                         )
                                     } else if (isComicBook == false) {
                                         val readerVm: ReaderViewModel = viewModel(key = "reader_$bookId", factory = factory)
+                                        LaunchedEffect(bookId, pendingNoteJump) {
+                                            val target = pendingNoteJump ?: return@LaunchedEffect
+                                            if (target.first != bookId) return@LaunchedEffect
+                                            val cur = readerVm.uiState.value
+                                            if (cur.bookId == bookId && cur.parsedBook != null && !cur.isLoading) {
+                                                if (cur.currentChapterIndex != target.second || cur.currentCharOffset != target.third) {
+                                                    readerVm.loadChapter(
+                                                        chapterIndex = target.second,
+                                                        targetCharOffset = target.third,
+                                                        isInitial = false
+                                                    )
+                                                }
+                                            }
+                                            pendingNoteJump = null
+                                        }
                                         ReaderScreen(
                                             bookId = bookId,
                                             viewModel = readerVm,
@@ -480,36 +526,120 @@ class MainActivity : ComponentActivity() {
                                         isCompact = layout.isCompact,
                                         activeTab = activeTab,
                                         onSelectTab = navigateToTab,
-                                        hasAppUpdate = availableRelease != null
+                                        hasAppUpdate = availableRelease != null,
+                                        overlay = {
+                                            NotesHubSheet(
+                                                visible = showNotesHub,
+                                                customFonts = prefState.customFonts,
+                                                onJumpToNote = { entry ->
+                                                    showNotesHub = false
+                                                    scope.launch {
+                                                        val targetChapter = entry.highlight.chapterIndex.coerceAtLeast(0)
+                                                        val targetOffset = entry.highlight.startOffset.coerceAtLeast(0)
+                                                        val book = withContext(Dispatchers.IO) {
+                                                            val dao = app.container.database.bookDao()
+                                                            val existing = dao.getById(entry.highlight.bookId) ?: return@withContext null
+                                                            val computedProgress = if (existing.chapterCount > 0) {
+                                                                (targetChapter.toFloat() / existing.chapterCount.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                                                            } else {
+                                                                existing.overallProgress
+                                                            }
+                                                            dao.updateProgress(
+                                                                bookId = existing.bookId,
+                                                                chapterIndex = targetChapter,
+                                                                charOffset = targetOffset,
+                                                                overallProgress = computedProgress,
+                                                                readAt = System.currentTimeMillis()
+                                                            )
+                                                            existing
+                                                        }
+                                                        if (book == null) {
+                                                            showMessage("该书摘对应的书籍已不存在")
+                                                        } else {
+                                                            pendingNoteJump = Triple(book.bookId, targetChapter, targetOffset)
+                                                            openingBookId = book.bookId
+                                                        }
+                                                    }
+                                                },
+                                                onShowMessage = showMessage,
+                                                onDismiss = { showNotesHub = false }
+                                            )
+                                        }
                                     ) {
-                                        // 120Hz 主 Tab 视图保活容器：保留已访问 Tab 状态零销毁重建，非激活 Tab 零绘制零触控拦截
+                                        // 120Hz 主 Tab 视图保活容器：保留已访问 Tab 状态零销毁重建，方向性微位移 + 首显入场 + 退出期禁触控 + 零 Relayout
+                                        val density = LocalDensity.current
+                                        val tabShiftDistancePx = remember(density) { with(density) { 12.dp.toPx() } }
+                                        val motionDisabled = LuminaMotion.isMotionDisabled(effectiveConfig)
+                                        var previousTab by remember { mutableStateOf(activeTab) }
+                                        var tabDirection by remember { mutableIntStateOf(1) }
+                                        if (activeTab != previousTab) {
+                                            tabDirection = if (activeTab.ordinal >= previousTab.ordinal) 1 else -1
+                                            previousTab = activeTab
+                                        }
                                         Box(modifier = Modifier.fillMaxSize()) {
                                             LuminaTab.entries.forEach { tab ->
                                                 if (tab in visitedTabs || tab == activeTab) {
                                                     val isSelected = tab == activeTab
-                                                    val tabAlpha = animateFloatAsState(
-                                                        targetValue = if (isSelected) 1f else 0f,
-                                                        animationSpec = if (effectiveConfig.motionStyle == MotionStyle.OFF || effectiveConfig.eInkFastMode) {
-                                                            snap()
+                                                    val isInitialShelf = remember(tab) { tab == LuminaTab.SHELF && isSelected }
+                                                    val tabAlpha = remember(tab) {
+                                                        Animatable(if (isInitialShelf || motionDisabled) (if (isSelected) 1f else 0f) else 0f)
+                                                    }
+                                                    val tabShift = remember(tab) {
+                                                        Animatable(if (isInitialShelf || motionDisabled) 0f else tabDirection * tabShiftDistancePx)
+                                                    }
+                                                    var isAnimatingOut by remember(tab) { mutableStateOf(false) }
+
+                                                    LaunchedEffect(isSelected, motionDisabled) {
+                                                        if (motionDisabled) {
+                                                            isAnimatingOut = false
+                                                            tabAlpha.snapTo(if (isSelected) 1f else 0f)
+                                                            tabShift.snapTo(0f)
+                                                        } else if (isSelected) {
+                                                            isAnimatingOut = false
+                                                            if (tabAlpha.value < 0.99f) {
+                                                                tabShift.snapTo(tabDirection * tabShiftDistancePx)
+                                                            }
+                                                            coroutineScope {
+                                                                launch {
+                                                                    tabAlpha.animateTo(
+                                                                        1f,
+                                                                        LuminaMotion.alphaSpec(LuminaMotion.QUICK_MS, effectiveConfig)
+                                                                    )
+                                                                }
+                                                                launch {
+                                                                    tabShift.animateTo(
+                                                                        0f,
+                                                                        LuminaMotion.spatialSpring(effectiveConfig, dampingFluid = 0.86f, stiffnessBase = 480f)
+                                                                    )
+                                                                }
+                                                            }
                                                         } else {
-                                                            tween(quickMs, easing = LuminaMotion.StandardEasing)
-                                                        },
-                                                        label = "tab_keepalive_alpha_${tab.name}"
-                                                    )
-                                                    val tabShiftPx = animateFloatAsState(
-                                                        targetValue = if (isSelected) 0f else 18f,
-                                                        animationSpec = if (effectiveConfig.motionStyle == MotionStyle.OFF || effectiveConfig.eInkFastMode) {
-                                                            snap()
-                                                        } else {
-                                                            LuminaMotion.spatialSpring(effectiveConfig, dampingFluid = 0.86f, stiffnessBase = 480f)
-                                                        },
-                                                        label = "tab_keepalive_shift_${tab.name}"
-                                                    )
+                                                            isAnimatingOut = true
+                                                            coroutineScope {
+                                                                launch {
+                                                                    tabAlpha.animateTo(
+                                                                        0f,
+                                                                        LuminaMotion.alphaSpec(LuminaMotion.QUICK_MS, effectiveConfig)
+                                                                    )
+                                                                }
+                                                                launch {
+                                                                    tabShift.animateTo(
+                                                                        -tabDirection * tabShiftDistancePx,
+                                                                        LuminaMotion.tweenSpec(LuminaMotion.QUICK_MS, effectiveConfig)
+                                                                    )
+                                                                }
+                                                            }
+                                                            isAnimatingOut = false
+                                                        }
+                                                    }
+
+                                                    val shouldPlace = isSelected || isAnimatingOut
                                                     Box(
                                                         modifier = Modifier
                                                             .fillMaxSize()
+                                                            .zIndex(if (isSelected) 1f else 0f)
                                                             .layout { measurable, constraints ->
-                                                                if (!isSelected && tabAlpha.value <= 0.01f) {
+                                                                if (!shouldPlace) {
                                                                     layout(0, 0) {}
                                                                 } else {
                                                                     val placeable = measurable.measure(constraints)
@@ -518,54 +648,74 @@ class MainActivity : ComponentActivity() {
                                                                     }
                                                                 }
                                                             }
+                                                            .then(
+                                                                if (!isSelected) {
+                                                                    Modifier.pointerInput(Unit) {
+                                                                        awaitPointerEventScope {
+                                                                            while (true) {
+                                                                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                                                event.changes.forEach { it.consume() }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                } else {
+                                                                    Modifier
+                                                                }
+                                                            )
                                                             .graphicsLayer {
                                                                 alpha = tabAlpha.value
                                                                 if (layout.isCompact) {
-                                                                    translationX = tabShiftPx.value
+                                                                    translationX = tabShift.value
+                                                                    translationY = 0f
                                                                 } else {
-                                                                    translationY = tabShiftPx.value
+                                                                    translationX = 0f
+                                                                    translationY = tabShift.value
                                                                 }
                                                             }
                                                     ) {
-                                                        when (tab) {
-                                                            LuminaTab.SHELF -> BookshelfScreen(
-                                                                viewModel = shelfVm,
-                                                                onOpenBook = { openingBookId = it },
-                                                                onShowMessage = showMessage,
-                                                                onGoToSource = { navigateToTab(LuminaTab.SOURCE) },
-                                                                onGoToSettings = { navigateToTab(LuminaTab.SETTINGS) }
-                                                            )
-
-                                                            LuminaTab.STATS -> {
-                                                                val statsVm: StatsViewModel = viewModel(factory = factory)
-                                                                ReadingStatsScreen(
-                                                                    viewModel = statsVm,
-                                                                    onOpenBook = { openingBookId = it }
-                                                                )
-                                                            }
-
-                                                            LuminaTab.SOURCE -> {
-                                                                val sourceVm: SourceViewModel = viewModel(factory = factory)
-                                                                BookSourceScreen(
-                                                                    viewModel = sourceVm,
+                                                        CompositionLocalProvider(LocalIsActiveTab provides isSelected) {
+                                                            when (tab) {
+                                                                LuminaTab.SHELF -> BookshelfScreen(
+                                                                    viewModel = shelfVm,
                                                                     onOpenBook = { openingBookId = it },
                                                                     onShowMessage = showMessage,
-                                                                    onOpenWebArticle = { rawUrl ->
-                                                                        shelfVm.openWebArticleUrl(rawUrl) { bookId ->
-                                                                            openingBookId = bookId
+                                                                    onGoToSource = { navigateToTab(LuminaTab.SOURCE) },
+                                                                    onGoToSettings = { navigateToTab(LuminaTab.SETTINGS) },
+                                                                    onOpenNotesHub = { showNotesHub = true }
+                                                                )
+
+                                                                LuminaTab.STATS -> {
+                                                                    val statsVm: StatsViewModel = viewModel(factory = factory)
+                                                                    ReadingStatsScreen(
+                                                                        viewModel = statsVm,
+                                                                        onOpenBook = { openingBookId = it },
+                                                                        onOpenNotesHub = { showNotesHub = true }
+                                                                    )
+                                                                }
+
+                                                                LuminaTab.SOURCE -> {
+                                                                    val sourceVm: SourceViewModel = viewModel(factory = factory)
+                                                                    BookSourceScreen(
+                                                                        viewModel = sourceVm,
+                                                                        onOpenBook = { openingBookId = it },
+                                                                        onShowMessage = showMessage,
+                                                                        onOpenWebArticle = { rawUrl ->
+                                                                            shelfVm.openWebArticleUrl(rawUrl) { bookId ->
+                                                                                openingBookId = bookId
+                                                                            }
                                                                         }
-                                                                    }
+                                                                    )
+                                                                }
+
+                                                                LuminaTab.SETTINGS -> SettingsScreen(
+                                                                    prefState = prefState,
+                                                                    onShowMessage = showMessage,
+                                                                    initialCategoryName = savedSettingsCategoryName,
+                                                                    onCategoryChanged = { savedSettingsCategoryName = it },
+                                                                    getCategoryScroll = { cat -> settingsScrollMap[cat] ?: (0 to 0) },
+                                                                    saveCategoryScroll = { cat, i, o -> settingsScrollMap[cat] = i to o }
                                                                 )
                                                             }
-
-                                                            LuminaTab.SETTINGS -> SettingsScreen(
-                                                                prefState = prefState,
-                                                                onShowMessage = showMessage,
-                                                                initialCategoryName = savedSettingsCategoryName,
-                                                                onCategoryChanged = { savedSettingsCategoryName = it },
-                                                                getCategoryScroll = { cat -> settingsScrollMap[cat] ?: (0 to 0) },
-                                                                saveCategoryScroll = { cat, i, o -> settingsScrollMap[cat] = i to o }
-                                                            )
                                                         }
                                                     }
                                                 }
@@ -716,6 +866,7 @@ class MainActivity : ComponentActivity() {
                 showReaderOverlay = lastShowReaderOverlay,
                 isDarkPalette = lastIsDarkPalette,
                 extendIntoCutout = lastExtendIntoCutout,
+                forceDarkSurface = lastForceDarkSurface,
                 forceSyncVisibility = true
             )
         }
@@ -773,12 +924,14 @@ class MainActivity : ComponentActivity() {
         showReaderOverlay: Boolean,
         isDarkPalette: Boolean,
         extendIntoCutout: Boolean,
+        forceDarkSurface: Boolean = false,
         forceSyncVisibility: Boolean = false
     ) {
         lastStatusBarMode = statusBarMode
         lastIsInReader = isInReader
         lastShowReaderOverlay = showReaderOverlay
         lastIsDarkPalette = isDarkPalette
+        lastForceDarkSurface = forceDarkSurface
         lastExtendIntoCutout = extendIntoCutout
 
         val shouldHide = when (statusBarMode) {
@@ -812,10 +965,11 @@ class MainActivity : ComponentActivity() {
             appliedExtendIntoCutout = extendIntoCutout
         }
 
-        if (appliedIsDarkPalette != isDarkPalette) {
-            controller.isAppearanceLightStatusBars = !isDarkPalette
-            controller.isAppearanceLightNavigationBars = !isDarkPalette
-            appliedIsDarkPalette = isDarkPalette
+        val effectiveDarkSurface = isDarkPalette || forceDarkSurface
+        if (appliedEffectiveDarkSurface != effectiveDarkSurface) {
+            controller.isAppearanceLightStatusBars = !effectiveDarkSurface
+            controller.isAppearanceLightNavigationBars = !effectiveDarkSurface
+            appliedEffectiveDarkSurface = effectiveDarkSurface
         }
 
         // 状态栏显隐严格去重：未翻转时不重复发起 InsetsController 动画，减少 HyperOS 3.0 QueueBuffer 掉帧
@@ -883,6 +1037,7 @@ private fun MainAdaptiveGlassShell(
     activeTab: LuminaTab,
     onSelectTab: (LuminaTab) -> Unit,
     hasAppUpdate: Boolean = false,
+    overlay: @Composable BoxScope.() -> Unit = {},
     content: @Composable () -> Unit
 ) {
     val palette = LocalReaderPalette.current
@@ -945,9 +1100,10 @@ private fun MainAdaptiveGlassShell(
             ) {
                 if (isCompact) {
                     val bottomNavInset = 6.dp
-                    val bottomSliderShape = RoundedCornerShape(
-                        (glassCornerRadius(GlassTier.CHROME, config.cornerRadiusStyle) - bottomNavInset).coerceAtLeast(6.dp)
-                    )
+                    val bottomSliderShape = remember(config.cornerRadiusStyle) {
+                        luminaShape((glassCornerRadius(GlassTier.CHROME, config.cornerRadiusStyle) - bottomNavInset).coerceAtLeast(6.dp))
+                    }
+                    val motionDisabled = LuminaMotion.isMotionDisabled(config)
                     GlassSurface(
                         tier = GlassTier.CHROME,
                         modifier = Modifier
@@ -967,27 +1123,55 @@ private fun MainAdaptiveGlassShell(
                             val tabCount = LuminaTab.entries.size
                             val itemW = maxWidth / tabCount
                             val activeIdx = LuminaTab.entries.indexOf(activeTab).coerceAtLeast(0)
+                            val targetX = itemW * activeIdx
                             val indicatorXState = animateDpAsState(
-                                targetValue = itemW * activeIdx,
+                                targetValue = targetX,
                                 animationSpec = LuminaMotion.detentSpring(config),
                                 label = "bottom_nav_slide_x"
                             )
-                            val navSheen = remember(palette.isDark) {
-                                Brush.verticalGradient(
-                                    0f to Color.White.copy(alpha = if (palette.isDark) 0.14f else 0.34f),
-                                    0.55f to Color.Transparent
+                            val navGlaze = remember(palette.accent, palette.textPrimary, palette.isDark, palette.surface, config) {
+                                AccentGlazeTokens.navigation(
+                                    accent = palette.accent,
+                                    textPrimary = palette.textPrimary,
+                                    isDark = palette.isDark,
+                                    config = config,
+                                    surfaceColor = palette.surface
                                 )
                             }
-                            // Q 弹横向滑块指示器（纯 Box + lambda offset，120Hz 零重组）
+                            val navColorSpec = LuminaMotion.colorSpec(140, config)
+                            // Q 弹横向滑块指示器（轻盈琉璃态 + 120Hz 水银微拉伸，lambda offset + graphicsLayer 0 重组）
                             Box(
                                 modifier = Modifier
                                     .offset { IntOffset(indicatorXState.value.roundToPx(), 0) }
                                     .width(itemW)
                                     .height(50.dp)
+                                    .graphicsLayer {
+                                        if (!motionDisabled && size.width > 1f) {
+                                            val deltaPx = kotlin.math.abs(indicatorXState.value.toPx() - targetX.toPx())
+                                            if (deltaPx > 0.5f) {
+                                                val stretch = (deltaPx / (size.width * 1.4f)).coerceIn(0f, 1f)
+                                                scaleX = 1f + 0.08f * stretch
+                                                scaleY = 1f - 0.04f * stretch
+                                            }
+                                        }
+                                    }
+                                    .then(
+                                        if (navGlaze.shadowElevation > 0.dp) {
+                                            Modifier.shadow(
+                                                elevation = navGlaze.shadowElevation,
+                                                shape = bottomSliderShape,
+                                                clip = false,
+                                                ambientColor = navGlaze.ambientShadowColor,
+                                                spotColor = navGlaze.spotShadowColor
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
                                     .clip(bottomSliderShape)
-                                    .background(palette.accent.copy(alpha = 0.16f))
-                                    .background(navSheen)
-                                    .border(0.6.dp, Color.White.copy(alpha = 0.30f), bottomSliderShape)
+                                    .background(navGlaze.fillBrush, bottomSliderShape)
+                                    .background(navGlaze.specularBrush, bottomSliderShape)
+                                    .border(0.8.dp, navGlaze.borderBrush, bottomSliderShape)
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -997,8 +1181,8 @@ private fun MainAdaptiveGlassShell(
                                 LuminaTab.entries.forEach { tab ->
                                     val selected = tab == activeTab
                                     val navTint by animateColorAsState(
-                                        targetValue = if (selected) palette.accent else palette.textSecondary,
-                                        animationSpec = tween(LuminaMotion.durationMs(140, config), easing = LuminaMotion.StandardEasing),
+                                        targetValue = if (selected) navGlaze.contentColor else palette.textSecondary,
+                                        animationSpec = navColorSpec,
                                         label = "bottom_nav_tint"
                                     )
                                     Column(
@@ -1043,9 +1227,10 @@ private fun MainAdaptiveGlassShell(
                         }
                     }
                 } else {
-                    val railSliderShape = RoundedCornerShape(
-                        (glassCornerRadius(GlassTier.CHROME, config.cornerRadiusStyle) - 7.dp).coerceAtLeast(6.dp)
-                    )
+                    val railSliderShape = remember(config.cornerRadiusStyle) {
+                        luminaShape((glassCornerRadius(GlassTier.CHROME, config.cornerRadiusStyle) - 7.dp).coerceAtLeast(6.dp))
+                    }
+                    val motionDisabled = LuminaMotion.isMotionDisabled(config)
                     GlassSurface(
                         tier = GlassTier.CHROME,
                         modifier = Modifier
@@ -1067,34 +1252,63 @@ private fun MainAdaptiveGlassShell(
                         ) {
                             LuminaGeometricLogoBadge(
                                 accentColor = palette.accent,
+                                isDark = palette.isDark,
                                 modifier = Modifier.size(36.dp)
                             )
 
                             val railItemH = 56.dp
                             val railGap = 10.dp
                             val activeIdx = LuminaTab.entries.indexOf(activeTab).coerceAtLeast(0)
+                            val targetY = (railItemH + railGap) * activeIdx
                             val indicatorYState = animateDpAsState(
-                                targetValue = (railItemH + railGap) * activeIdx,
+                                targetValue = targetY,
                                 animationSpec = LuminaMotion.detentSpring(config),
                                 label = "rail_nav_slide_y"
                             )
-                            val railSheen = remember(palette.isDark) {
-                                Brush.verticalGradient(
-                                    0f to Color.White.copy(alpha = if (palette.isDark) 0.14f else 0.34f),
-                                    0.55f to Color.Transparent
+                            val railGlaze = remember(palette.accent, palette.textPrimary, palette.isDark, palette.surface, config) {
+                                AccentGlazeTokens.navigation(
+                                    accent = palette.accent,
+                                    textPrimary = palette.textPrimary,
+                                    isDark = palette.isDark,
+                                    config = config,
+                                    surfaceColor = palette.surface
                                 )
                             }
+                            val railColorSpec = LuminaMotion.colorSpec(140, config)
                             Box(modifier = Modifier.width(52.dp)) {
-                                // Q 弹纵向滑块指示器（纯 Box + lambda offset，120Hz 零重组）
+                                // Q 弹纵向滑块指示器（轻盈琉璃态 + 120Hz 水银微拉伸，lambda offset + graphicsLayer 0 重组）
                                 Box(
                                     modifier = Modifier
                                         .offset { IntOffset(0, indicatorYState.value.roundToPx()) }
                                         .width(52.dp)
                                         .height(railItemH)
+                                        .graphicsLayer {
+                                            if (!motionDisabled && size.height > 1f) {
+                                                val deltaPx = kotlin.math.abs(indicatorYState.value.toPx() - targetY.toPx())
+                                                if (deltaPx > 0.5f) {
+                                                    val stretch = (deltaPx / (size.height * 1.4f)).coerceIn(0f, 1f)
+                                                    scaleY = 1f + 0.08f * stretch
+                                                    scaleX = 1f - 0.04f * stretch
+                                                }
+                                            }
+                                        }
+                                        .then(
+                                            if (railGlaze.shadowElevation > 0.dp) {
+                                                Modifier.shadow(
+                                                    elevation = railGlaze.shadowElevation,
+                                                    shape = railSliderShape,
+                                                    clip = false,
+                                                    ambientColor = railGlaze.ambientShadowColor,
+                                                    spotColor = railGlaze.spotShadowColor
+                                                )
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
                                         .clip(railSliderShape)
-                                        .background(palette.accent.copy(alpha = 0.16f))
-                                        .background(railSheen)
-                                        .border(0.6.dp, Color.White.copy(alpha = 0.30f), railSliderShape)
+                                        .background(railGlaze.fillBrush, railSliderShape)
+                                        .background(railGlaze.specularBrush, railSliderShape)
+                                        .border(0.8.dp, railGlaze.borderBrush, railSliderShape)
                                 )
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -1103,8 +1317,8 @@ private fun MainAdaptiveGlassShell(
                                     LuminaTab.entries.forEach { tab ->
                                         val selected = tab == activeTab
                                         val railTint by animateColorAsState(
-                                            targetValue = if (selected) palette.accent else palette.textSecondary,
-                                            animationSpec = tween(LuminaMotion.durationMs(140, config), easing = LuminaMotion.StandardEasing),
+                                            targetValue = if (selected) railGlaze.contentColor else palette.textSecondary,
+                                            animationSpec = railColorSpec,
                                             label = "rail_nav_tint"
                                         )
                                         Column(
@@ -1152,6 +1366,7 @@ private fun MainAdaptiveGlassShell(
                         }
                     }
                 }
+                overlay()
             }
         }
     }
@@ -1160,39 +1375,67 @@ private fun MainAdaptiveGlassShell(
 @Composable
 private fun LuminaGeometricLogoBadge(
     accentColor: Color,
+    isDark: Boolean,
     modifier: Modifier = Modifier
 ) {
+    val badgeShape = remember { luminaShape(11.dp) }
+    val topHighlightBrush = remember(isDark) {
+        Brush.verticalGradient(
+            0f to Color.White.copy(alpha = if (isDark) 0.22f else 0.56f),
+            0.55f to Color.Transparent
+        )
+    }
+    val rimBorderBrush = remember(accentColor, isDark) {
+        Brush.verticalGradient(
+            0f to Color.White.copy(alpha = if (isDark) 0.42f else 0.88f),
+            1f to accentColor.copy(alpha = if (isDark) 0.34f else 0.22f)
+        )
+    }
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(11.dp))
-            .background(accentColor.copy(alpha = 0.15f)),
+            .clip(badgeShape)
+            .background(accentColor.copy(alpha = if (isDark) 0.20f else 0.14f))
+            .background(topHighlightBrush)
+            .border(0.75.dp, rimBorderBrush, badgeShape),
         contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.size(20.dp)) {
-            val w = size.width
-            val h = size.height
-            drawRoundRect(
-                color = accentColor,
-                topLeft = Offset(w * 0.12f, h * 0.14f),
-                size = Size(w * 0.36f, h * 0.72f),
-                cornerRadius = CornerRadius(3f, 3f),
-                style = Stroke(width = 2.2f)
-            )
-            drawRoundRect(
-                color = accentColor.copy(alpha = 0.65f),
-                topLeft = Offset(w * 0.52f, h * 0.14f),
-                size = Size(w * 0.36f, h * 0.72f),
-                cornerRadius = CornerRadius(3f, 3f),
-                style = Stroke(width = 2.2f)
-            )
-            val path = Path().apply {
-                moveTo(w * 0.64f, h * 0.14f)
-                lineTo(w * 0.64f, h * 0.44f)
-                lineTo(w * 0.70f, h * 0.37f)
-                lineTo(w * 0.76f, h * 0.44f)
-                lineTo(w * 0.76f, h * 0.14f)
-            }
-            drawPath(path, color = accentColor, style = Stroke(width = 1.8f, cap = StrokeCap.Round))
-        }
+        Spacer(
+            modifier = Modifier
+                .size(20.dp)
+                .drawWithCache {
+                    val w = size.width
+                    val h = size.height
+                    val corner = CornerRadius(3f, 3f)
+                    val rectStroke = Stroke(width = 2.2f)
+                    val ribbonStroke = Stroke(width = 1.8f, cap = StrokeCap.Round)
+                    val leftTopLeft = Offset(w * 0.12f, h * 0.14f)
+                    val rightTopLeft = Offset(w * 0.52f, h * 0.14f)
+                    val pageSize = Size(w * 0.36f, h * 0.72f)
+                    val ribbonPath = Path().apply {
+                        moveTo(w * 0.64f, h * 0.14f)
+                        lineTo(w * 0.64f, h * 0.44f)
+                        lineTo(w * 0.70f, h * 0.37f)
+                        lineTo(w * 0.76f, h * 0.44f)
+                        lineTo(w * 0.76f, h * 0.14f)
+                    }
+                    onDrawBehind {
+                        drawRoundRect(
+                            color = accentColor,
+                            topLeft = leftTopLeft,
+                            size = pageSize,
+                            cornerRadius = corner,
+                            style = rectStroke
+                        )
+                        drawRoundRect(
+                            color = accentColor.copy(alpha = 0.65f),
+                            topLeft = rightTopLeft,
+                            size = pageSize,
+                            cornerRadius = corner,
+                            style = rectStroke
+                        )
+                        drawPath(ribbonPath, color = accentColor, style = ribbonStroke)
+                    }
+                }
+        )
     }
 }

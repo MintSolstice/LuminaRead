@@ -42,9 +42,14 @@ data class WindowLayoutState(
     val shelfColumns: Int
         get() = shelfColumnsFor(ShelfDensity.COMFORTABLE)
 
+    /**
+     * 精准双端列数计算：
+     * - 360dp 常规手机在默认均衡档稳保 3 列，绝不掉回 2 列；
+     * - 12.1 寸横屏平板（~1080..1280dp）默认 6 列、紧凑最高 7 列，舒朗不过密。
+     */
     fun shelfColumnsFor(density: ShelfDensity): Int {
         val base = when {
-            widthDp < 380.dp -> 2
+            widthDp < 320.dp -> 2
             widthDp < 560.dp -> 3
             widthDp < 720.dp -> 3
             widthDp < 840.dp -> 4
@@ -52,21 +57,49 @@ data class WindowLayoutState(
             else -> 6
         }
         return when (density) {
-            ShelfDensity.COMPACT -> (base + 1).coerceAtMost(8)
+            ShelfDensity.COMPACT -> (base + 1).coerceAtMost(7)
             ShelfDensity.COMFORTABLE -> base
             ShelfDensity.SPACIOUS -> (base - 1).coerceAtLeast(2)
         }
     }
 
+    /** 书架编辑列表列数：手机单列，MEDIUM/EXPANDED 平板自动双列卡片流 */
+    val shelfEditorialListColumns: Int
+        get() = if (isCompact) 1 else 2
+
+    /** 书架内容区左/右安全边距：MEDIUM 分屏收紧侧边留白（侧栏宽 78dp）避免挤压主区 */
+    val shelfContentStartPaddingDp: Dp
+        get() = when (widthClass) {
+            WindowWidthClass.COMPACT -> 14.dp
+            WindowWidthClass.MEDIUM -> 86.dp
+            WindowWidthClass.EXPANDED -> 94.dp
+        }
+
+    val shelfContentEndPaddingDp: Dp
+        get() = when (widthClass) {
+            WindowWidthClass.COMPACT -> 14.dp
+            WindowWidthClass.MEDIUM -> 16.dp
+            WindowWidthClass.EXPANDED -> 24.dp
+        }
+
     fun shelfHorizontalGapDp(density: ShelfDensity): Dp {
         return when (density) {
             ShelfDensity.COMPACT -> if (isCompact) 8.dp else 10.dp
-            ShelfDensity.COMFORTABLE -> if (isCompact) 10.dp else 14.dp
+            ShelfDensity.COMFORTABLE -> if (isCompact) 11.dp else 14.dp
             ShelfDensity.SPACIOUS -> if (isCompact) 14.dp else 18.dp
         }
     }
 
-    /** 书架 Adaptive 小巧书封最小宽度（默认均衡档收紧，手机竖屏整齐排 3 列） */
+    /** 书架纵间距联动密度：紧凑 12dp / 均衡 18dp / 宽松 24dp */
+    fun shelfVerticalGapDp(density: ShelfDensity): Dp {
+        return when (density) {
+            ShelfDensity.COMPACT -> 12.dp
+            ShelfDensity.COMFORTABLE -> 18.dp
+            ShelfDensity.SPACIOUS -> 24.dp
+        }
+    }
+
+    /** 书架 Adaptive 小巧书封最小宽度（保留供外部兼容参考） */
     fun shelfMinCoverDp(density: ShelfDensity): Dp {
         return when (density) {
             ShelfDensity.COMPACT -> 88.dp

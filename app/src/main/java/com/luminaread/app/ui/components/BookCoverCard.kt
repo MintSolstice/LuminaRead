@@ -7,14 +7,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -22,22 +24,25 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import java.util.concurrent.ConcurrentHashMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -49,38 +54,101 @@ import coil3.request.ImageRequest
 import coil3.request.allowRgb565
 import coil3.size.Precision
 import com.luminaread.app.ui.glass.LocalLuminaConfig
+import com.luminaread.app.ui.glass.luminaShape
+import com.luminaread.app.ui.theme.LocalReaderPalette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
+import kotlin.math.ln
 
 private data class CoverPalette(
     val start: Color,
     val end: Color,
     val ink: Color,
-    val accent: Color
+    val accent: Color,
+    val band: Color
 )
 
-private val PaperCoverPalettes = listOf(
-    CoverPalette(Color(0xFF42544D), Color(0xFF2B3833), Color(0xFFF0EDE5), Color(0xFFA7BFA8)),
-    CoverPalette(Color(0xFF684C3D), Color(0xFF463228), Color(0xFFF4EDE2), Color(0xFFD5B191)),
-    CoverPalette(Color(0xFF3E4C63), Color(0xFF273142), Color(0xFFECEFF4), Color(0xFF9FB4D1)),
-    CoverPalette(Color(0xFF6D5847), Color(0xFF4B3B2E), Color(0xFFF5EFE3), Color(0xFFD4BE9E)),
-    CoverPalette(Color(0xFF564B5E), Color(0xFF39303F), Color(0xFFF0ECF3), Color(0xFFC1AFCF)),
-    CoverPalette(Color(0xFF4E5E53), Color(0xFF313D35), Color(0xFFEEF2EC), Color(0xFFB1C7B6)),
-    CoverPalette(Color(0xFF6B3E3E), Color(0xFF482828), Color(0xFFF5EBEB), Color(0xFFD4A3A3)),
-    CoverPalette(Color(0xFF46555E), Color(0xFF2C373E), Color(0xFFEDF1F4), Color(0xFFA2BAC7))
+/** 深色主题典藏精装布纹色板（沉稳低饱和，高可读性） */
+private val DarkPaperCoverPalettes = listOf(
+    CoverPalette(Color(0xFF42544D), Color(0xFF2B3833), Color(0xFFF0EDE5), Color(0xFFA7BFA8), Color(0xFF23302B)),
+    CoverPalette(Color(0xFF684C3D), Color(0xFF463228), Color(0xFFF4EDE2), Color(0xFFD5B191), Color(0xFF39271F)),
+    CoverPalette(Color(0xFF3E4C63), Color(0xFF273142), Color(0xFFECEFF4), Color(0xFF9FB4D1), Color(0xFF1F2836)),
+    CoverPalette(Color(0xFF6D5847), Color(0xFF4B3B2E), Color(0xFFF5EFE3), Color(0xFFD4BE9E), Color(0xFF3D3025)),
+    CoverPalette(Color(0xFF564B5E), Color(0xFF39303F), Color(0xFFF0ECF3), Color(0xFFC1AFCF), Color(0xFF2E2633)),
+    CoverPalette(Color(0xFF4E5E53), Color(0xFF313D35), Color(0xFFEEF2EC), Color(0xFFB1C7B6), Color(0xFF27312A)),
+    CoverPalette(Color(0xFF6B3E3E), Color(0xFF482828), Color(0xFFF5EBEB), Color(0xFFD4A3A3), Color(0xFF3A1F1F)),
+    CoverPalette(Color(0xFF46555E), Color(0xFF2C373E), Color(0xFFEDF1F4), Color(0xFFA2BAC7), Color(0xFF232C32))
+)
+
+/** 浅色主题宣纸 / 米白布纹色板（温润出版纸感，克制优雅） */
+private val LightPaperCoverPalettes = listOf(
+    CoverPalette(Color(0xFFF5F0E4), Color(0xFFEAE1CF), Color(0xFF2E2720), Color(0xFF8C5A3C), Color(0xFFDFD3BE)),
+    CoverPalette(Color(0xFFECF1EE), Color(0xFFDCE5DF), Color(0xFF24332C), Color(0xFF476F5C), Color(0xFFCFDCD4)),
+    CoverPalette(Color(0xFFEEF1F5), Color(0xFFDEE5EE), Color(0xFF222E3D), Color(0xFF4A6587), Color(0xFFD1DCE8)),
+    CoverPalette(Color(0xFFF4ECEA), Color(0xFFE8DAD6), Color(0xFF382625), Color(0xFF94514C), Color(0xFFDFCCC7)),
+    CoverPalette(Color(0xFFF1EEF5), Color(0xFFE3DDEA), Color(0xFF2F2838), Color(0xFF6B5982), Color(0xFFD6CEE0)),
+    CoverPalette(Color(0xFFF3EFE6), Color(0xFFE6DEC9), Color(0xFF322B1E), Color(0xFF7D6740), Color(0xFFDACFB6)),
+    CoverPalette(Color(0xFFEDF3F3), Color(0xFFDCE7E7), Color(0xFF203335), Color(0xFF3F7075), Color(0xFFCEDDDD)),
+    CoverPalette(Color(0xFFF2EFEA), Color(0xFFE5DFD5), Color(0xFF2B2926), Color(0xFF6A6257), Color(0xFFD9D1C5))
 )
 
 /**
- * LuminaRead 精致书封组件：
- * - 真实封面走 Coil 异步渲染；
- * - 智慧低清封面拯救：本地图宽 < 280px 且开启 smartCoverFraming 时，采用放大模糊氛围底 + 居中清晰圆角相框；
- * - 无封面时生成东方低饱和纸墨排版书封（极简 LR 印记）。
+ * 缺省纸墨出版封面 4 大版式（按书名确定性分发）。
+ */
+enum class FallbackCoverLayout {
+    /** 竖排古籍题签 */
+    CLASSICAL_VERTICAL_LABEL,
+
+    /** 腰封色带 */
+    OBI_BAND,
+
+    /** 现代居中衬线 */
+    MODERN_CENTERED_SERIF,
+
+    /** 首字水印 */
+    MONOGRAM_WATERMARK
+}
+
+/**
+ * 纯函数：根据书名确定性分发缺省出版封面版式。
+ */
+fun resolveFallbackCoverLayout(title: String): FallbackCoverLayout {
+    val entries = FallbackCoverLayout.entries
+    val hash = abs(title.trim().hashCode())
+    return entries[hash % entries.size]
+}
+
+/**
+ * 纯函数：按章节数平滑映射右侧纸页厚度（`2.5dp..4.5dp`）。
+ */
+fun computeBookPageThicknessDp(chapterCount: Int): Float {
+    if (chapterCount <= 0) return 2.5f
+    val normalized = (ln(chapterCount.toFloat() + 1f) / ln(1001f)).coerceIn(0f, 1f)
+    return (2.5f + normalized * 2.0f).coerceIn(2.5f, 4.5f)
+}
+
+/**
+ * 精装实体书脊压痕与受光微折光（静态文件级缓存，120Hz 滚动零分配）：
+ * 左侧外缘轻暗 -> 书脊压痕凹沟 -> 紧邻银白折光高光线 -> 柔和消隐 -> 右缘轻收边。
  */
 private val COVER_SPINE_SHEEN_BRUSH = Brush.horizontalGradient(
-    0f to Color.Black.copy(alpha = 0.16f),
-    0.06f to Color.White.copy(alpha = 0.08f),
+    0.00f to Color.Black.copy(alpha = 0.22f),
+    0.032f to Color.Black.copy(alpha = 0.08f),
+    0.048f to Color.Black.copy(alpha = 0.20f),
+    0.068f to Color.White.copy(alpha = 0.24f),
+    0.115f to Color.Transparent,
+    0.955f to Color.Transparent,
+    1.00f to Color.Black.copy(alpha = 0.07f)
+)
+
+private val COVER_TOP_SPECULAR_BRUSH = Brush.verticalGradient(
+    0.00f to Color.White.copy(alpha = 0.14f),
     0.12f to Color.Transparent,
-    1f to Color.Black.copy(alpha = 0.04f)
+    0.88f to Color.Transparent,
+    1.00f to Color.Black.copy(alpha = 0.08f)
 )
 
 private val lowResCoverCache = ConcurrentHashMap<String, Boolean>()
@@ -91,6 +159,14 @@ private data class CoverModelState(
     val isLowResLocal: Boolean = false
 )
 
+/**
+ * LuminaRead 实体非对称精装书封组件：
+ * - 非对称真书超椭圆圆角（左脊 2.5dp / 右口 8~9dp）；
+ * - 按 `chapterCount` 映射右侧纸页切口厚度（2.5~4.5dp）与底部柔和接触影；
+ * - 书脊折光严格归入 `showHardcover` 门控（`eInkFastMode` 零灰条干扰）；
+ * - 智慧低清图在 Android 12+ 走模糊氛围底，Android < 12 走莫兰迪柔和渐变底告别重影画中画；
+ * - 无封面时生成 4 版式高级出版缺省封面（浅色宣纸/米白布纹与暗夜典藏双色板，小图自动藏装饰）。
+ */
 @Composable
 fun BookCoverView(
     title: String,
@@ -103,11 +179,24 @@ fun BookCoverView(
     progress: Float = 0f,
     referer: String? = null,
     decodeWidthPx: Int = 320,
-    decodeHeightPx: Int = 448
+    decodeHeightPx: Int = 448,
+    hardcoverDepth: Boolean = true,
+    chapterCount: Int = 0
 ) {
     val context = LocalContext.current
     val config = LocalLuminaConfig.current
-    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
+    val palette = LocalReaderPalette.current
+    val spineCorner = remember(cornerRadius) {
+        if (cornerRadius <= 6.dp) (cornerRadius * 0.35f).coerceIn(1.5.dp, 2.5.dp) else 2.5.dp
+    }
+    val shape = remember(spineCorner, cornerRadius) {
+        luminaShape(
+            topStart = spineCorner,
+            topEnd = cornerRadius,
+            bottomEnd = cornerRadius,
+            bottomStart = spineCorner
+        )
+    }
     val resolvedRemote = remember(coverPathOrUrl, referer) {
         com.luminaread.app.core.source.CoverUrlResolver.resolve(coverPathOrUrl, referer)
     }
@@ -182,114 +271,231 @@ fun BookCoverView(
     val model = modelInfo.model
     val isLowResLocal = modelInfo.isLowResLocal && config.smartCoverFraming && !config.eInkFastMode
     val effectiveElevation = if (config.eInkFastMode) 0.dp else elevation
+    val showHardcover = hardcoverDepth && !config.eInkFastMode
+    val isDark = palette.isDark
+    val pageThicknessDp = if (showHardcover) computeBookPageThicknessDp(chapterCount).dp else 0.dp
+    val progressHighlightColor = remember(palette.accent, palette.isDark) {
+        lerp(palette.accent, Color.White, if (palette.isDark) 0.24f else 0.34f)
+    }
 
     Box(
         modifier = modifier
             .aspectRatio(0.70f)
-            .let { mod -> if (effectiveElevation > 0.dp) mod.shadow(elevation = effectiveElevation, shape = shape, clip = false) else mod }
-            .clip(shape)
+            .let { mod ->
+                if (showHardcover) {
+                    mod.drawWithCache {
+                        val edgeW = pageThicknessDp.toPx()
+                        val insetY = 1.6.dp.toPx()
+                        val cr = (cornerRadius.toPx() * 0.55f).coerceAtLeast(2f)
+                        val pageLeft = (size.width - edgeW - 2.dp.toPx()).coerceAtLeast(0f)
+                        val pageW = edgeW + 2.dp.toPx()
+                        val pageH = (size.height - insetY * 2f).coerceAtLeast(1f)
+                        val pageBrush = Brush.horizontalGradient(
+                            colors = if (isDark) {
+                                listOf(Color(0xFF2B313A), Color(0xFF46505D), Color(0xFF343B45))
+                            } else {
+                                listOf(Color(0xFFE7E1D6), Color(0xFFFAF7F1), Color(0xFFE9E3D8))
+                            },
+                            startX = pageLeft,
+                            endX = size.width
+                        )
+                        val lineColor = if (isDark) Color.White.copy(alpha = 0.11f) else Color(0xFF2B2620).copy(alpha = 0.12f)
+                        val rimColor = if (isDark) Color.White.copy(alpha = 0.15f) else Color(0xFF2B2620).copy(alpha = 0.16f)
+                        // 底部柔和接触影（紧贴书底缘，营造落在纸面/层板上的物理重量）
+                        val contactH = 5.dp.toPx()
+                        val contactTop = size.height - 1.5.dp.toPx()
+                        val contactBrush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = if (isDark) 0.36f else 0.16f),
+                                Color.Black.copy(alpha = if (isDark) 0.14f else 0.05f),
+                                Color.Transparent
+                            ),
+                            startY = contactTop,
+                            endY = contactTop + contactH
+                        )
+                        val lineCount = if (edgeW >= 3.6.dp.toPx()) 3 else 2
+                        onDrawBehind {
+                            drawRoundRect(
+                                brush = contactBrush,
+                                topLeft = Offset(3.dp.toPx(), contactTop),
+                                size = Size((size.width - 5.dp.toPx()).coerceAtLeast(4f), contactH),
+                                cornerRadius = CornerRadius(contactH * 0.5f, contactH * 0.5f)
+                            )
+                            // 右侧精细纸页切口厚度（上下微内缩模拟硬壳精装护边）
+                            drawRoundRect(
+                                brush = pageBrush,
+                                topLeft = Offset(pageLeft, insetY),
+                                size = Size(pageW, pageH),
+                                cornerRadius = CornerRadius(cr, cr)
+                            )
+                            for (i in 1..lineCount) {
+                                val frac = i.toFloat() / (lineCount + 1).toFloat()
+                                val lx = size.width - edgeW * frac
+                                drawLine(
+                                    color = lineColor,
+                                    start = Offset(lx, insetY + 2f),
+                                    end = Offset(lx, size.height - insetY - 2f),
+                                    strokeWidth = 0.7f
+                                )
+                            }
+                            drawRoundRect(
+                                color = rimColor,
+                                topLeft = Offset(pageLeft, insetY),
+                                size = Size(pageW, pageH),
+                                cornerRadius = CornerRadius(cr, cr),
+                                style = Stroke(width = 0.7f)
+                            )
+                        }
+                    }
+                } else {
+                    mod
+                }
+            }
     ) {
-        when {
-            model != null && isLowResLocal -> {
-                // 智慧低清封面相框：模糊放大氛围底 + 居中精致圆角原图
-                Box(modifier = Modifier.fillMaxSize()) {
-                    val blurMod = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        Modifier.blur(18.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
-                    } else {
-                        Modifier
-                    }
-                    AsyncImage(
-                        model = model,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .then(blurMod)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.22f))
-                    )
-                    AsyncImage(
-                        model = model,
-                        contentDescription = title,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(10.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .border(0.75.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
-                    )
-                }
-            }
-
-            model != null -> {
-                var coverLoaded by remember(model) { mutableStateOf(false) }
-                Box(modifier = Modifier.fillMaxSize()) {
-                    if (!coverLoaded) {
-                        FallbackPaperCover(title = title, author = author)
-                    }
-                    AsyncImage(
-                        model = model,
-                        contentDescription = title,
-                        contentScale = ContentScale.Crop,
-                        onSuccess = { coverLoaded = true },
-                        onError = { coverLoaded = false },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            }
-
-            else -> FallbackPaperCover(title = title, author = author)
-        }
-
-        // 书脊微阴影质感（复用文件级静态 Brush，滚动零分配）
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(COVER_SPINE_SHEEN_BRUSH)
-        )
+                .padding(end = pageThicknessDp)
+                .let { mod ->
+                    if (effectiveElevation > 0.dp) {
+                        mod.shadow(
+                            elevation = effectiveElevation + if (showHardcover) 1.5.dp else 0.dp,
+                            shape = shape,
+                            clip = false,
+                            ambientColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.16f),
+                            spotColor = Color.Black.copy(alpha = if (isDark) 0.52f else 0.22f)
+                        )
+                    } else mod
+                }
+                .clip(shape)
+        ) {
+            when {
+                model != null && isLowResLocal -> {
+                    val frameShape = remember { luminaShape(6.dp) }
+                    val morandiBg = remember(title, isDark) {
+                        val list = if (isDark) DarkPaperCoverPalettes else LightPaperCoverPalettes
+                        val cp = list[abs(title.hashCode()) % list.size]
+                        Brush.linearGradient(listOf(cp.start, cp.end))
+                    }
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            AsyncImage(
+                                model = model,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .blur(18.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = 0.22f))
+                            )
+                        } else {
+                            // Android < 12：使用莫兰迪柔和渐变底替代重影画中画
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(morandiBg)
+                            )
+                        }
+                        AsyncImage(
+                            model = model,
+                            contentDescription = title,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(10.dp)
+                                .clip(frameShape)
+                                .border(
+                                    0.75.dp,
+                                    Color.White.copy(alpha = if (isDark) 0.30f else 0.55f),
+                                    frameShape
+                                )
+                        )
+                    }
+                }
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .border(0.5.dp, Color.White.copy(alpha = 0.22f), shape)
-        )
+                model != null -> {
+                    var coverLoaded by remember(model) { mutableStateOf(false) }
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        if (!coverLoaded) {
+                            FallbackPaperCover(title = title, author = author, isDark = isDark)
+                        }
+                        AsyncImage(
+                            model = model,
+                            contentDescription = title,
+                            contentScale = ContentScale.Crop,
+                            onSuccess = { coverLoaded = true },
+                            onError = { coverLoaded = false },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
 
-        if (!badge.isNullOrBlank()) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(5.dp)
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(Color.Black.copy(alpha = 0.54f))
-                    .padding(horizontal = 5.dp, vertical = 1.5.dp)
-            ) {
-                Text(
-                    text = badge,
-                    color = Color.White,
-                    fontSize = 8.5.sp,
-                    fontWeight = FontWeight.Medium
-                )
+                else -> FallbackPaperCover(title = title, author = author, isDark = isDark)
             }
-        }
 
-        // 底部贴合 2dp 细进度条
-        if (progress > 0.005f) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .height(2.dp)
-                    .background(Color.Black.copy(alpha = 0.28f))
-            ) {
+            // 精装书脊压痕高光与顶缘受光严格归入 showHardcover 门控（eInkFastMode 不叠加灰条）
+            if (showHardcover) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(progress.coerceIn(0f, 1f))
-                        .height(2.dp)
-                        .background(Color.White.copy(alpha = 0.90f))
+                        .fillMaxSize()
+                        .background(COVER_SPINE_SHEEN_BRUSH)
                 )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(COVER_TOP_SPECULAR_BRUSH)
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .border(
+                        0.55.dp,
+                        if (isDark) Color.White.copy(alpha = 0.18f) else Color.Black.copy(alpha = 0.08f),
+                        shape
+                    )
+            )
+
+            if (!badge.isNullOrBlank()) {
+                val badgeShape = remember { luminaShape(5.dp) }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(5.dp)
+                        .clip(badgeShape)
+                        .background(Color.Black.copy(alpha = 0.56f))
+                        .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                ) {
+                    Text(
+                        text = badge,
+                        color = Color.White,
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            // 底部贴合 2dp 细进度条（联动当前强调色）
+            if (progress > 0.005f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .background(Color.Black.copy(alpha = 0.28f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progress.coerceIn(0f, 1f))
+                            .height(2.dp)
+                            .background(progressHighlightColor.copy(alpha = 0.94f))
+                    )
+                }
             }
         }
     }
@@ -298,79 +504,305 @@ fun BookCoverView(
 @Composable
 private fun FallbackPaperCover(
     title: String,
-    author: String
+    author: String,
+    isDark: Boolean
 ) {
-    val palette = remember(title) {
-        PaperCoverPalettes[abs(title.hashCode()) % PaperCoverPalettes.size]
+    val coverPalette = remember(title, isDark) {
+        val list = if (isDark) DarkPaperCoverPalettes else LightPaperCoverPalettes
+        list[abs(title.hashCode()) % list.size]
     }
-    val bgBrush = remember(palette) {
-        Brush.linearGradient(listOf(palette.start, palette.end))
+    val layoutStyle = remember(title) { resolveFallbackCoverLayout(title) }
+    val bgBrush = remember(coverPalette) {
+        Brush.linearGradient(listOf(coverPalette.start, coverPalette.end))
     }
-    Box(
+    val displayTitle = title.ifBlank { "未命名" }
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(bgBrush)
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawLine(
-                color = palette.accent.copy(alpha = 0.25f),
-                start = Offset(size.width * 0.14f, size.height * 0.09f),
-                end = Offset(size.width * 0.86f, size.height * 0.09f),
-                strokeWidth = 1.5f
-            )
-            drawLine(
-                color = palette.accent.copy(alpha = 0.22f),
-                start = Offset(size.width * 0.14f, size.height * 0.90f),
-                end = Offset(size.width * 0.86f, size.height * 0.90f),
-                strokeWidth = 1.5f
-            )
-            drawCircle(
-                color = palette.accent.copy(alpha = 0.09f),
-                radius = size.minDimension * 0.36f,
-                center = Offset(size.width * 0.82f, size.height * 0.82f)
-            )
-        }
+        val widthDp = maxWidth
+        val isMini = widthDp < 64.dp
+        val scale = ((widthDp.value - 64f) / 76f).coerceIn(0f, 1f)
+        val titleSizeSp = if (isMini) 9.5f else (11.5f + scale * 4.0f)
+        val authorSizeSp = if (isMini) 7.5f else (8.5f + scale * 2.0f)
+        val lrShape = remember { luminaShape(3.5.dp) }
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 10.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
+        if (isMini) {
+            // 小于 64dp 自动隐藏 "LR" 与装饰线，仅留干净居中的衬线书名
             Box(
                 modifier = Modifier
-                    .border(0.75.dp, palette.accent.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
-                    .padding(horizontal = 4.dp, vertical = 1.5.dp)
+                    .fillMaxSize()
+                    .padding(horizontal = 5.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "LR",
-                    color = palette.accent,
-                    fontSize = 8.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.8.sp
-                )
-            }
-
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = title.ifBlank { "未命名" },
-                    color = palette.ink,
+                    text = displayTitle,
+                    color = coverPalette.ink,
                     fontFamily = FontFamily.Serif,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 12.5.sp,
-                    lineHeight = 17.sp,
+                    fontSize = titleSizeSp.sp,
+                    lineHeight = (titleSizeSp * 1.25f).sp,
+                    textAlign = TextAlign.Center,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+            return@BoxWithConstraints
+        }
+
+        when (layoutStyle) {
+            FallbackCoverLayout.CLASSICAL_VERTICAL_LABEL -> {
+                // 版式 1：竖排古籍题签
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val spineX = size.width * 0.13f
+                    drawLine(
+                        color = coverPalette.accent.copy(alpha = 0.26f),
+                        start = Offset(spineX, size.height * 0.06f),
+                        end = Offset(spineX, size.height * 0.94f),
+                        strokeWidth = 1.1f
+                    )
+                    // 古籍线装针脚微饰
+                    for (i in 1..4) {
+                        val y = size.height * (0.18f * i + 0.04f)
+                        drawLine(
+                            color = coverPalette.accent.copy(alpha = 0.24f),
+                            start = Offset(0f, y),
+                            end = Offset(spineX, y),
+                            strokeWidth = 1.0f
+                        )
+                    }
+                }
+                val verticalChars = remember(displayTitle) {
+                    displayTitle.take(7).toCharArray().joinToString("\n")
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 12.dp, end = 12.dp)
+                        .width((24f + scale * 12f).dp)
+                        .clip(luminaShape(3.dp))
+                        .background(
+                            if (isDark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.56f)
+                        )
+                        .border(0.8.dp, coverPalette.accent.copy(alpha = 0.50f), luminaShape(3.dp))
+                        .padding(vertical = 7.dp, horizontal = 3.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = verticalChars,
+                        color = coverPalette.ink,
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = (titleSizeSp * 0.88f).sp,
+                        lineHeight = (titleSizeSp * 1.08f).sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
                 if (author.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = author,
-                        color = palette.ink.copy(alpha = 0.72f),
-                        fontSize = 9.5.sp,
+                        color = coverPalette.ink.copy(alpha = 0.68f),
+                        fontFamily = FontFamily.Serif,
+                        fontSize = authorSizeSp.sp,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 16.dp, end = 12.dp, bottom = 12.dp)
+                    )
+                }
+            }
+
+            FallbackCoverLayout.OBI_BAND -> {
+                // 版式 2：腰封色带
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(0.56f)
+                            .padding(horizontal = 10.dp, vertical = 10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .border(0.75.dp, coverPalette.accent.copy(alpha = 0.48f), lrShape)
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = "LR",
+                                color = coverPalette.accent,
+                                fontSize = 7.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.8.sp
+                            )
+                        }
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            drawCircle(
+                                color = coverPalette.accent.copy(alpha = 0.14f),
+                                radius = size.minDimension * 0.34f,
+                                center = Offset(size.width * 0.78f, size.height * 0.60f)
+                            )
+                        }
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(0.44f)
+                            .background(coverPalette.band)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            text = displayTitle,
+                            color = coverPalette.ink,
+                            fontFamily = FontFamily.Serif,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = titleSizeSp.sp,
+                            lineHeight = (titleSizeSp * 1.28f).sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (author.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = author,
+                                color = coverPalette.ink.copy(alpha = 0.70f),
+                                fontSize = authorSizeSp.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            FallbackCoverLayout.MODERN_CENTERED_SERIF -> {
+                // 版式 3：现代居中衬线（优雅对称出版框）
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val pad = size.width * 0.09f
+                    drawRoundRect(
+                        color = coverPalette.accent.copy(alpha = 0.30f),
+                        topLeft = Offset(pad, pad),
+                        size = Size(size.width - pad * 2f, size.height - pad * 2f),
+                        cornerRadius = CornerRadius(4f, 4f),
+                        style = Stroke(width = 1.0f)
+                    )
+                    drawLine(
+                        color = coverPalette.accent.copy(alpha = 0.34f),
+                        start = Offset(size.width * 0.34f, size.height * 0.24f),
+                        end = Offset(size.width * 0.66f, size.height * 0.24f),
+                        strokeWidth = 1.2f
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 14.dp, vertical = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "LUMINA",
+                        color = coverPalette.accent.copy(alpha = 0.85f),
+                        fontSize = 7.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.6.sp
+                    )
+                    Text(
+                        text = displayTitle,
+                        color = coverPalette.ink,
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = titleSizeSp.sp,
+                        lineHeight = (titleSizeSp * 1.32f).sp,
+                        textAlign = TextAlign.Center,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (author.isNotBlank()) {
+                        Text(
+                            text = author,
+                            color = coverPalette.ink.copy(alpha = 0.68f),
+                            fontSize = authorSizeSp.sp,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.height(6.dp))
+                    }
+                }
+            }
+
+            FallbackCoverLayout.MONOGRAM_WATERMARK -> {
+                // 版式 4：首字水印
+                val initialChar = displayTitle.firstOrNull()?.toString().orEmpty()
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (initialChar.isNotBlank()) {
+                        Text(
+                            text = initialChar,
+                            color = coverPalette.accent.copy(alpha = if (isDark) 0.13f else 0.16f),
+                            fontFamily = FontFamily.Serif,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = (46f + scale * 26f).sp,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 6.dp, bottom = 2.dp)
+                        )
+                    }
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        drawLine(
+                            color = coverPalette.accent.copy(alpha = 0.34f),
+                            start = Offset(size.width * 0.12f, size.height * 0.11f),
+                            end = Offset(size.width * 0.88f, size.height * 0.11f),
+                            strokeWidth = 1.3f
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .border(0.75.dp, coverPalette.accent.copy(alpha = 0.45f), lrShape)
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = "LR",
+                                color = coverPalette.accent,
+                                fontSize = 7.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.8.sp
+                            )
+                        }
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = displayTitle,
+                                color = coverPalette.ink,
+                                fontFamily = FontFamily.Serif,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = titleSizeSp.sp,
+                                lineHeight = (titleSizeSp * 1.30f).sp,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (author.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = author,
+                                    color = coverPalette.ink.copy(alpha = 0.72f),
+                                    fontSize = authorSizeSp.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -42,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,6 +58,7 @@ import com.luminaread.app.core.tts.TtsPlaybackManager
 import com.luminaread.app.data.prefs.ReaderConfig
 import com.luminaread.app.data.prefs.TtsEngineType
 import com.luminaread.app.ui.components.SafeSettingsSlider
+import com.luminaread.app.ui.glass.AccentGlazeTokens
 import com.luminaread.app.ui.glass.GlassPill
 import com.luminaread.app.ui.glass.GlassSegmentedControl
 import com.luminaread.app.ui.glass.LuminaAlertDialog
@@ -114,6 +116,9 @@ fun TtsEdgeConfigSection(
     val palette = LocalReaderPalette.current
     val scope = rememberCoroutineScope()
     var showCustomRoleVoices by remember { mutableStateOf(false) }
+    val selectedContent = remember(palette.accent) {
+        AccentGlazeTokens.saturatedContentColor(palette.accent)
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         GlassSegmentedControl(
@@ -164,18 +169,19 @@ fun TtsEdgeConfigSection(
                                 Text(
                                     text = preset.name,
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = if (selected) palette.accent else palette.textPrimary,
+                                    color = if (selected) selectedContent else palette.textPrimary,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
                                     text = preset.subtitle,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = palette.textSecondary
+                                    color = if (selected) selectedContent.copy(alpha = 0.80f) else palette.textSecondary
                                 )
                             }
                             PreviewVoiceIconButton(
                                 isLoading = previewingKey == pKey,
                                 enabled = previewingKey == null,
+                                tint = if (selected) selectedContent else palette.accent,
                                 onClick = {
                                     if (!canInteract()) return@PreviewVoiceIconButton
                                     scope.launch {
@@ -305,14 +311,15 @@ fun TtsEdgeConfigSection(
                                                 Text(
                                                     text = preset.displayName,
                                                     style = MaterialTheme.typography.labelLarge,
-                                                    color = if (selected) palette.accent else palette.textPrimary,
+                                                    color = if (selected) selectedContent else palette.textPrimary,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                                 Text(
                                                     text = preset.styleHint,
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = palette.textSecondary,
+                                                    color = if (selected) selectedContent.copy(alpha = 0.80f) else palette.textSecondary,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
@@ -320,6 +327,7 @@ fun TtsEdgeConfigSection(
                                             PreviewVoiceIconButton(
                                                 isLoading = previewingKey == pKey,
                                                 enabled = previewingKey == null,
+                                                tint = if (selected) selectedContent else palette.accent,
                                                 onClick = {
                                                     if (!canInteract()) return@PreviewVoiceIconButton
                                                     scope.launch {
@@ -396,6 +404,9 @@ fun TtsSystemConfigSection(
     canInteract: () -> Boolean = { true }
 ) {
     val palette = LocalReaderPalette.current
+    val selectedContent = remember(palette.accent) {
+        AccentGlazeTokens.saturatedContentColor(palette.accent)
+    }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("已安装引擎", style = MaterialTheme.typography.labelLarge, color = palette.textPrimary)
         if (systemEngines.isEmpty()) {
@@ -416,8 +427,10 @@ fun TtsSystemConfigSection(
                     ) {
                         Text(
                             text = eng.label,
-                            color = if (selected) palette.accent else palette.textPrimary,
-                            style = MaterialTheme.typography.labelLarge,
+                            color = if (selected) selectedContent else palette.textPrimary,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                            ),
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                         )
                     }
@@ -441,8 +454,10 @@ fun TtsSystemConfigSection(
                     ) {
                         Text(
                             text = "${v.locale} · ${v.name.takeLast(10)}",
-                            color = if (selected) palette.accent else palette.textPrimary,
-                            style = MaterialTheme.typography.labelSmall,
+                            color = if (selected) selectedContent else palette.textPrimary,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                            ),
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         )
                     }
@@ -680,9 +695,9 @@ fun TtsCustomProfileDialogs(
 internal fun PreviewVoiceIconButton(
     isLoading: Boolean,
     enabled: Boolean,
+    tint: Color = LocalReaderPalette.current.accent,
     onClick: () -> Unit
 ) {
-    val palette = LocalReaderPalette.current
     IconButton(
         onClick = onClick,
         enabled = enabled && !isLoading,
@@ -691,14 +706,14 @@ internal fun PreviewVoiceIconButton(
         if (isLoading) {
             CircularProgressIndicator(
                 strokeWidth = 1.8.dp,
-                color = palette.accent,
+                color = tint,
                 modifier = Modifier.size(14.dp)
             )
         } else {
             Icon(
                 imageVector = Icons.AutoMirrored.Outlined.VolumeUp,
                 contentDescription = "试听",
-                tint = palette.accent,
+                tint = tint,
                 modifier = Modifier.size(16.dp)
             )
         }
@@ -713,6 +728,9 @@ private fun RoleVoicePickerRow(
     onSelectVoice: (String) -> Unit
 ) {
     val palette = LocalReaderPalette.current
+    val selectedContent = remember(palette.accent) {
+        AccentGlazeTokens.saturatedContentColor(palette.accent)
+    }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
         Row(
@@ -727,8 +745,10 @@ private fun RoleVoicePickerRow(
                 ) {
                     Text(
                         text = preset.displayName.replace("（推荐）", ""),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (selected) palette.accent else palette.textPrimary,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                        ),
+                        color = if (selected) selectedContent else palette.textPrimary,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }

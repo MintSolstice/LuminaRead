@@ -4,14 +4,15 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.net.Uri
+import android.os.Build
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -44,7 +45,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
@@ -62,8 +62,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -84,7 +82,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -113,22 +110,33 @@ import com.luminaread.app.core.comic.ComicReadingMode
 import com.luminaread.app.core.comic.ComicSpread
 import com.luminaread.app.core.model.BookOriginType
 import com.luminaread.app.data.db.BookEntity
+import com.luminaread.app.data.prefs.GlassMode
 import com.luminaread.app.data.prefs.ReaderConfig
 import com.luminaread.app.ui.adaptive.LocalWindowLayoutState
+import com.luminaread.app.ui.glass.AccentGlazeTokens
 import com.luminaread.app.ui.glass.GlassPill
 import com.luminaread.app.ui.glass.GlassSegmentedControl
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
+import com.luminaread.app.ui.glass.LocalGlassPureFrostMode
 import com.luminaread.app.ui.glass.LocalLuminaBackdrop
+import com.luminaread.app.ui.glass.LocalLuminaConfig
 import com.luminaread.app.ui.glass.LocalLuminaHazeState
+import com.luminaread.app.ui.glass.LuminaAnimatedExpand
+import com.luminaread.app.ui.glass.LuminaMotion
+import com.luminaread.app.ui.glass.glassCornerRadius
+import com.luminaread.app.ui.glass.luminaCapsuleShape
 import com.luminaread.app.ui.glass.luminaPressable
+import com.luminaread.app.ui.glass.luminaShape
 import com.luminaread.app.ui.reader.VolumeKeyDirection
 import com.luminaread.app.ui.theme.LocalReaderPalette
+import com.luminaread.app.ui.theme.ReaderThemePalette
 import com.luminaread.app.ui.theme.ReaderThemes
 import com.luminaread.app.viewmodel.AppServices
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -153,12 +161,35 @@ fun ComicReaderScreen(
     onBack: () -> Unit,
     onShowMessage: (String) -> Unit,
     onVolumeTurnEnabledChanged: (Boolean) -> Unit,
-    onOverlayVisibilityChanged: (Boolean) -> Unit = {}
+    onOverlayVisibilityChanged: (Boolean) -> Unit = {},
+    onForceDarkSurfaceChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val layout = LocalWindowLayoutState.current
-    val palette = LocalReaderPalette.current
+    val basePalette = LocalReaderPalette.current
+    // 漫画阅读器专属暗房玻璃色板（保留用户强调色与光晕色，根治浅色全局主题下暗底白条/反差刺眼）
+    val palette = remember(
+        basePalette.accent,
+        basePalette.accentGlowColor,
+        basePalette.secondaryGlowColor
+    ) {
+        ReaderThemePalette(
+            id = "comic_darkroom",
+            name = "漫画暗房",
+            description = "漫画沉浸暗房玻璃色板",
+            background = Color(0xFF0E0F12),
+            surface = Color(0xFF17191E),
+            surfaceVariant = Color(0xFF23262E),
+            textPrimary = Color(0xFFECEEF2),
+            textSecondary = Color(0xFFA0A6B2),
+            accent = basePalette.accent,
+            divider = Color(0xFF2D313B),
+            isDark = true,
+            accentGlowColor = basePalette.accentGlowColor,
+            secondaryGlowColor = basePalette.secondaryGlowColor
+        )
+    }
     val scope = rememberCoroutineScope()
     val services = remember(context) { AppServices.get(context) }
     val bookDao = services.container.database.bookDao()
@@ -207,6 +238,13 @@ fun ComicReaderScreen(
         onDispose {
             activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
+    }
+
+    // 强制暗房系统栏：漫画底色恒暗，浅色全局主题下也保持状态栏/导航栏亮白图标不隐身
+    val currentOnForceDarkSurface by rememberUpdatedState(onForceDarkSurfaceChanged)
+    DisposableEffect(Unit) {
+        currentOnForceDarkSurface(true)
+        onDispose { currentOnForceDarkSurface(false) }
     }
 
     // 状态栏联动
@@ -340,7 +378,9 @@ fun ComicReaderScreen(
     BackHandler {
         when {
             showPreviewExitDialog -> showPreviewExitDialog = false
+            showSwitchSourceDialog -> showSwitchSourceDialog = false
             showChapterDrawer -> showChapterDrawer = false
+            showControls && showNightDimBar -> showNightDimBar = false
             showControls -> showControls = false
             else -> requestExitComic()
         }
@@ -350,9 +390,48 @@ fun ComicReaderScreen(
     val comicHazeState = rememberHazeState()
     val safePadding = WindowInsets.safeDrawing.asPaddingValues()
 
+    // 单轨互斥离屏抓帧：严禁同时挂载 layerBackdrop 与 hazeSource，且 PURE_PAPER / FROSTED_LITE / eInkFastMode 零离屏开销
+    val hasVisibleComicOverlay = showControls || showChapterDrawer
+    var keepComicBackdropAlive by remember { mutableStateOf(hasVisibleComicOverlay) }
+    LaunchedEffect(hasVisibleComicOverlay) {
+        if (hasVisibleComicOverlay) {
+            keepComicBackdropAlive = true
+        } else {
+            delay(280L)
+            keepComicBackdropAlive = false
+        }
+    }
+    val effectiveComicOverlayActive = hasVisibleComicOverlay || keepComicBackdropAlive
+    val comicAgslCapable = !config.eInkFastMode &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        config.glassMode == GlassMode.LIQUID_BLUR
+    // 按需绑定浮层激活状态：120Hz 滑条漫平时零离屏抓帧，唤起控制栏/目录瞬间无缝开启 AGSL 玻璃
+    val enableComicAgslBackdrop = effectiveComicOverlayActive && comicAgslCapable
+    val enableComicHazeFallback = effectiveComicOverlayActive &&
+        !config.eInkFastMode &&
+        !comicAgslCapable &&
+        config.glassMode == GlassMode.LIQUID_BLUR
+
+    val chromeCorner = glassCornerRadius(GlassTier.CHROME, config.cornerRadiusStyle)
+    val sheetCorner = glassCornerRadius(GlassTier.SHEET, config.cornerRadiusStyle)
+    val topBarShape = remember(chromeCorner) {
+        luminaShape(topStart = 0.dp, topEnd = 0.dp, bottomEnd = chromeCorner, bottomStart = chromeCorner)
+    }
+    val bottomBarShape = remember(chromeCorner) {
+        luminaShape(topStart = chromeCorner, topEnd = chromeCorner, bottomEnd = 0.dp, bottomStart = 0.dp)
+    }
+    val drawerShape = remember(sheetCorner) {
+        luminaShape(topStart = 0.dp, topEnd = sheetCorner, bottomEnd = sheetCorner, bottomStart = 0.dp)
+    }
+    val selectedPillContent = remember(palette.accent) {
+        AccentGlazeTokens.saturatedContentColor(palette.accent)
+    }
+
     CompositionLocalProvider(
-        LocalLuminaBackdrop provides comicBackdrop,
-        LocalLuminaHazeState provides comicHazeState
+        LocalReaderPalette provides palette,
+        LocalLuminaBackdrop provides if (enableComicAgslBackdrop) comicBackdrop else null,
+        LocalLuminaHazeState provides if (enableComicHazeFallback) comicHazeState else null,
+        LocalGlassPureFrostMode provides true
     ) {
         BoxWithConstraints(
             modifier = Modifier
@@ -377,12 +456,17 @@ fun ComicReaderScreen(
                 )
             }
 
-            // 漫画内容主层（作为液态玻璃控制栏取样源）
+            // 漫画内容主层（单轨互斥作为液态玻璃控制栏取样源）
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .layerBackdrop(comicBackdrop)
-                    .hazeSource(state = comicHazeState)
+                    .then(
+                        when {
+                            enableComicAgslBackdrop -> Modifier.layerBackdrop(comicBackdrop)
+                            enableComicHazeFallback -> Modifier.hazeSource(state = comicHazeState)
+                            else -> Modifier
+                        }
+                    )
             ) {
                 when {
                     isLoading -> {
@@ -440,7 +524,11 @@ fun ComicReaderScreen(
                                         pageDimensions = pageDimensions + (idx to (w to h))
                                     }
                                 },
-                                onToggleControls = { showControls = !showControls },
+                                onToggleControls = {
+                                    val next = !showControls
+                                    showControls = next
+                                    if (!next) showNightDimBar = false
+                                },
                                 onNextChapter = {
                                     if (currentChapterIndex < chapters.lastIndex) {
                                         currentChapterIndex++
@@ -466,7 +554,11 @@ fun ComicReaderScreen(
                                     pageDimensions = pageDimensions + (idx to (w to h))
                                 }
                             },
-                            onToggleControls = { showControls = !showControls },
+                            onToggleControls = {
+                                val next = !showControls
+                                showControls = next
+                                if (!next) showNightDimBar = false
+                            },
                             onReachPrevChapter = {
                                 if (currentChapterIndex > 0) {
                                     currentChapterIndex--
@@ -502,11 +594,12 @@ fun ComicReaderScreen(
 
             // 极简页码角标（隐藏控制栏时显示）
             if (!showControls && !isLoading && pages.isNotEmpty()) {
+                val badgeShape = remember { luminaShape(10.dp) }
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(end = 12.dp, bottom = safePadding.calculateBottomPadding() + 10.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(badgeShape)
                         .background(Color.Black.copy(alpha = 0.45f))
                         .padding(horizontal = 9.dp, vertical = 3.dp)
                 ) {
@@ -521,13 +614,13 @@ fun ComicReaderScreen(
             // 顶部液态玻璃控制栏
             AnimatedVisibility(
                 visible = showControls,
-                enter = slideInVertically(spring(stiffness = 440f)) { -it } + fadeIn(),
-                exit = slideOutVertically(spring(stiffness = 480f)) { -it } + fadeOut(),
+                enter = LuminaMotion.chromeBarEnter(fromTop = true, config = config),
+                exit = LuminaMotion.chromeBarExit(toTop = true, config = config),
                 modifier = Modifier.align(Alignment.TopCenter)
             ) {
                 GlassSurface(
                     tier = GlassTier.CHROME,
-                    shape = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp),
+                    shape = topBarShape,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -567,7 +660,7 @@ fun ComicReaderScreen(
                                 },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
+                                    .clip(remember { luminaCapsuleShape() })
                                     .background(palette.accent.copy(alpha = 0.14f))
                                     .height(30.dp)
                             ) {
@@ -578,6 +671,7 @@ fun ComicReaderScreen(
                             IconButton(onClick = {
                                 showSwitchSourceDialog = true
                                 showControls = false
+                                showNightDimBar = false
                             }) {
                                 Icon(Icons.Outlined.SwapHoriz, "切换漫画源", tint = palette.textPrimary)
                             }
@@ -631,7 +725,7 @@ fun ComicReaderScreen(
                                                     }
                                                 },
                                                 modifier = Modifier.fillMaxWidth(),
-                                                shape = RoundedCornerShape(12.dp)
+                                                shape = remember { luminaShape(12.dp) }
                                             ) { Text("立即缓存当前话") }
                                             com.luminaread.app.core.source.OfflineCacheScope.entries.forEach { sc ->
                                                 val label = if (sc == com.luminaread.app.core.source.OfflineCacheScope.NEXT_50) "后 10 话" else sc.label
@@ -645,7 +739,7 @@ fun ComicReaderScreen(
                                                         )
                                                     },
                                                     modifier = Modifier.fillMaxWidth(),
-                                                    shape = RoundedCornerShape(12.dp)
+                                                    shape = remember { luminaShape(12.dp) }
                                                 ) { Text("后台批量缓存 · $label") }
                                             }
                                         }
@@ -664,13 +758,13 @@ fun ComicReaderScreen(
             // 底部液态玻璃控制栏
             AnimatedVisibility(
                 visible = showControls,
-                enter = slideInVertically(spring(stiffness = 440f)) { it } + fadeIn(),
-                exit = slideOutVertically(spring(stiffness = 480f)) { it } + fadeOut(),
+                enter = LuminaMotion.chromeBarEnter(fromTop = false, config = config),
+                exit = LuminaMotion.chromeBarExit(toTop = false, config = config),
                 modifier = Modifier.align(Alignment.BottomCenter)
             ) {
                 GlassSurface(
                     tier = GlassTier.CHROME,
-                    shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+                    shape = bottomBarShape,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -680,7 +774,7 @@ fun ComicReaderScreen(
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        com.luminaread.app.ui.glass.LuminaAnimatedExpand(visible = showNightDimBar) {
+                        LuminaAnimatedExpand(visible = showNightDimBar) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -761,15 +855,20 @@ fun ComicReaderScreen(
                                 selected = showChapterDrawer,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .luminaPressable { showChapterDrawer = true }
+                                    .luminaPressable {
+                                        showChapterDrawer = true
+                                        showControls = false
+                                        showNightDimBar = false
+                                    }
                             ) {
+                                val chapterPillColor = if (showChapterDrawer) selectedPillContent else palette.textPrimary
                                 Row(
                                     modifier = Modifier.align(Alignment.Center).padding(vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Icon(Icons.AutoMirrored.Outlined.FormatListBulleted, null, tint = palette.textPrimary, modifier = Modifier.size(16.dp))
-                                    Text("话数 (${chapters.size})", style = MaterialTheme.typography.labelMedium, color = palette.textPrimary)
+                                    Icon(Icons.AutoMirrored.Outlined.FormatListBulleted, null, tint = chapterPillColor, modifier = Modifier.size(16.dp))
+                                    Text("话数 (${chapters.size})", style = MaterialTheme.typography.labelMedium, color = chapterPillColor)
                                 }
                             }
                             if (layout.isExpanded && readingMode != ComicReadingMode.WEBTOON) {
@@ -786,7 +885,7 @@ fun ComicReaderScreen(
                                     Text(
                                         text = if (doublePageEnabled) "双页对开：开" else "双页对开：关",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = if (doublePageEnabled) palette.accent else palette.textPrimary,
+                                        color = if (doublePageEnabled) selectedPillContent else palette.textPrimary,
                                         modifier = Modifier.align(Alignment.Center).padding(vertical = 7.dp)
                                     )
                                 }
@@ -797,13 +896,14 @@ fun ComicReaderScreen(
                                     .weight(1f)
                                     .luminaPressable { showNightDimBar = !showNightDimBar }
                             ) {
+                                val dimPillColor = if (showNightDimBar) selectedPillContent else palette.textPrimary
                                 Row(
                                     modifier = Modifier.align(Alignment.Center).padding(vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Icon(Icons.Outlined.Nightlight, null, tint = if (showNightDimBar) palette.accent else palette.textPrimary, modifier = Modifier.size(15.dp))
-                                    Text("压暗", style = MaterialTheme.typography.labelMedium, color = if (showNightDimBar) palette.accent else palette.textPrimary)
+                                    Icon(Icons.Outlined.Nightlight, null, tint = dimPillColor, modifier = Modifier.size(15.dp))
+                                    Text("压暗", style = MaterialTheme.typography.labelMedium, color = dimPillColor)
                                 }
                             }
                         }
@@ -811,11 +911,12 @@ fun ComicReaderScreen(
                 }
             }
 
-            // 话数目录抽屉
+            // 话数目录抽屉（双层 AnimatedVisibility：遮罩独立淡入淡出 + 左侧玻璃抽屉弹簧滑入/缓动滑出）
             AnimatedVisibility(
                 visible = showChapterDrawer,
-                enter = fadeIn(),
-                exit = fadeOut()
+                enter = LuminaMotion.scrimEnter(config),
+                exit = LuminaMotion.scrimExit(config),
+                modifier = Modifier.fillMaxSize()
             ) {
                 Box(
                     modifier = Modifier
@@ -826,99 +927,119 @@ fun ComicReaderScreen(
                             indication = null,
                             onClick = { showChapterDrawer = false }
                         )
+                )
+            }
+
+            val drawerExitMs = LuminaMotion.durationMs(LuminaMotion.QUICK_MS, config)
+            AnimatedVisibility(
+                visible = showChapterDrawer,
+                enter = if (LuminaMotion.isMotionDisabled(config)) {
+                    EnterTransition.None
+                } else {
+                    slideInHorizontally(LuminaMotion.intOffsetSpring(config)) { -it }
+                },
+                exit = if (LuminaMotion.isMotionDisabled(config)) {
+                    ExitTransition.None
+                } else {
+                    slideOutHorizontally(tween(drawerExitMs.coerceAtLeast(1), easing = LuminaMotion.StandardEasing)) { -it }
+                },
+                modifier = Modifier.align(Alignment.CenterStart)
+            ) {
+                GlassSurface(
+                    tier = GlassTier.SHEET,
+                    shape = drawerShape,
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .width(if (layout.isExpanded) 340.dp else 280.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
                 ) {
-                    GlassSurface(
-                        tier = GlassTier.SHEET,
-                        shape = RoundedCornerShape(topEnd = 22.dp, bottomEnd = 22.dp),
+                    Column(
                         modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .fillMaxHeight()
-                            .width(if (layout.isExpanded) 340.dp else 280.dp)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = {}
-                            )
+                            .fillMaxSize()
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
                     ) {
-                        Column(
+                        Row(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .statusBarsPadding()
-                                .navigationBarsPadding()
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "目录（共 ${chapters.size} 话）",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = palette.textPrimary,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                IconButton(onClick = { showChapterDrawer = false }, modifier = Modifier.size(28.dp)) {
-                                    Icon(Icons.Outlined.Close, "关闭", tint = palette.textSecondary)
-                                }
-                            }
-                            HorizontalDivider(color = palette.divider.copy(alpha = 0.5f))
-                            val cachedComicIndices by produceState(
-                                initialValue = emptySet<Int>(),
-                                key1 = showChapterDrawer,
-                                key2 = isCachingChapter
-                            ) {
-                                value = if (isOnlineComic && showChapterDrawer) {
-                                    withContext(Dispatchers.IO) {
-                                        com.luminaread.app.core.source.GlobalDownloadManager.getCachedComicChapterIndices(context, bookId)
-                                    }
-                                } else emptySet()
-                            }
-                            LazyColumn(
-                                contentPadding = PaddingValues(vertical = 8.dp),
+                            Text(
+                                text = "目录（共 ${chapters.size} 话）",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.textPrimary,
                                 modifier = Modifier.weight(1f)
-                            ) {
-                                itemsIndexed(chapters, key = { idx, ch -> "${idx}_${ch.title}" }) { idx, ch ->
-                                    val selected = idx == currentChapterIndex
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                currentChapterIndex = idx
-                                                currentPageIndex = 0
-                                                showChapterDrawer = false
-                                                showControls = false
-                                            }
-                                            .background(if (selected) palette.accent.copy(alpha = 0.14f) else Color.Transparent)
-                                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        if (isOnlineComic) {
-                                            val isCached = ch.index in cachedComicIndices
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(7.dp)
-                                                    .clip(androidx.compose.foundation.shape.CircleShape)
-                                                    .background(if (isCached) Color(0xFF4CAF70) else palette.divider)
-                                            )
-                                            Spacer(modifier = Modifier.width(8.dp))
+                            )
+                            IconButton(onClick = { showChapterDrawer = false }, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Outlined.Close, "关闭", tint = palette.textSecondary)
+                            }
+                        }
+                        HorizontalDivider(color = palette.divider.copy(alpha = 0.5f))
+                        val cachedComicIndices by produceState(
+                            initialValue = emptySet<Int>(),
+                            key1 = showChapterDrawer,
+                            key2 = isCachingChapter
+                        ) {
+                            value = if (isOnlineComic && showChapterDrawer) {
+                                withContext(Dispatchers.IO) {
+                                    com.luminaread.app.core.source.GlobalDownloadManager.getCachedComicChapterIndices(context, bookId)
+                                }
+                            } else emptySet()
+                        }
+                        LazyColumn(
+                            contentPadding = PaddingValues(vertical = 8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            itemsIndexed(
+                                items = chapters,
+                                key = { idx, ch -> "${idx}_${ch.title}" },
+                                contentType = { _, _ -> "comic_chapter_row" }
+                            ) { idx, ch ->
+                                val selected = idx == currentChapterIndex
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            currentChapterIndex = idx
+                                            currentPageIndex = 0
+                                            showChapterDrawer = false
+                                            showControls = false
+                                            showNightDimBar = false
                                         }
-                                        Text(
-                                            text = ch.title,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = if (selected) palette.accent else palette.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
+                                        .background(if (selected) palette.accent.copy(alpha = 0.14f) else Color.Transparent)
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (isOnlineComic) {
+                                        val isCached = ch.index in cachedComicIndices
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(androidx.compose.foundation.shape.CircleShape)
+                                                .background(if (isCached) Color(0xFF4CAF70) else palette.divider)
                                         )
-                                        if (ch.entryPaths.isNotEmpty()) {
-                                            Text(
-                                                text = "${ch.entryPaths.size}P",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = palette.textSecondary
-                                            )
-                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                    }
+                                    Text(
+                                        text = ch.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) palette.accent else palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (ch.entryPaths.isNotEmpty()) {
+                                        Text(
+                                            text = "${ch.entryPaths.size}P",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.textSecondary
+                                        )
                                     }
                                 }
                             }
@@ -1103,7 +1224,11 @@ private fun WebtoonScrollViewer(
                     translationX = offsetX
                 }
         ) {
-            itemsIndexed(pages, key = { idx, p -> "${idx}_${p.uriOrUrl}" }) { _, page ->
+            itemsIndexed(
+                items = pages,
+                key = { idx, p -> "${idx}_${p.uriOrUrl}" },
+                contentType = { _, _ -> "comic_webtoon_page" }
+            ) { _, page ->
                 ComicPageImageView(
                     context = context,
                     page = page,
@@ -1113,7 +1238,7 @@ private fun WebtoonScrollViewer(
                 )
             }
             if (hasNextChapter) {
-                item(key = "next_chapter_footer") {
+                item(key = "next_chapter_footer", contentType = "next_chapter_footer") {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1123,7 +1248,7 @@ private fun WebtoonScrollViewer(
                         Button(
                             onClick = onNextChapter,
                             colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                            shape = RoundedCornerShape(14.dp)
+                            shape = remember { luminaShape(14.dp) }
                         ) {
                             Text("继续阅读下一话", color = ReaderThemes.contrastTextOn(palette.accent))
                         }
@@ -1149,6 +1274,7 @@ private fun ComicPagedViewer(
     interceptVolume: Boolean
 ) {
     val context = LocalContext.current
+    val config = LocalLuminaConfig.current
     val scope = rememberCoroutineScope()
     val initSpreadIdx = remember(spreads, initialPageIndex) {
         spreads.indexOfFirst {
@@ -1198,9 +1324,28 @@ private fun ComicPagedViewer(
         modifier = Modifier.fillMaxSize()
     ) { spreadIdx ->
         val spread = spreads.getOrNull(spreadIdx) ?: return@HorizontalPager
+        // 120Hz 跟手拖拽热路径直写 FloatState（由 graphicsLayer 在 Draw 阶段直读，零每帧协程分配与争抢）；
+        // 双击缩放与松手越界回弹走 Animatable + LuminaMotion.transformSpring。
+        var zoomState by remember(spreadIdx) { mutableFloatStateOf(1f) }
+        var offsetXState by remember(spreadIdx) { mutableFloatStateOf(0f) }
+        var offsetYState by remember(spreadIdx) { mutableFloatStateOf(0f) }
         val zoomAnim = remember(spreadIdx) { androidx.compose.animation.core.Animatable(1f) }
         val offsetXAnim = remember(spreadIdx) { androidx.compose.animation.core.Animatable(0f) }
         val offsetYAnim = remember(spreadIdx) { androidx.compose.animation.core.Animatable(0f) }
+        var springJob by remember(spreadIdx) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+        fun animateTransformTo(targetScale: Float, targetX: Float, targetY: Float) {
+            springJob?.cancel()
+            val spec = LuminaMotion.transformSpring(config, dampingFluid = 0.80f, stiffness = 460f)
+            springJob = scope.launch {
+                zoomAnim.snapTo(zoomState)
+                offsetXAnim.snapTo(offsetXState)
+                offsetYAnim.snapTo(offsetYState)
+                launch { zoomAnim.animateTo(targetScale, spec) { zoomState = value } }
+                launch { offsetXAnim.animateTo(targetX, spec) { offsetXState = value } }
+                launch { offsetYAnim.animateTo(targetY, spec) { offsetYState = value } }
+            }
+        }
 
         Box(
             modifier = Modifier
@@ -1208,7 +1353,7 @@ private fun ComicPagedViewer(
                 .pointerInput(spreadIdx, isRtl) {
                     detectTapGestures(
                         onDoubleTap = { tap ->
-                            val targetScale = if (zoomAnim.value > 1.25f) 1f else 2.4f
+                            val targetScale = if (zoomState > 1.25f) 1f else 2.4f
                             val maxOffX = size.width * (targetScale - 1f) * 0.5f
                             val maxOffY = size.height * (targetScale - 1f) * 0.5f
                             val targetX = if (targetScale > 1f) {
@@ -1217,10 +1362,7 @@ private fun ComicPagedViewer(
                             val targetY = if (targetScale > 1f) {
                                 ((size.height * 0.5f - tap.y) * (targetScale - 1f)).coerceIn(-maxOffY, maxOffY)
                             } else 0f
-                            val spec = spring<Float>(dampingRatio = 0.82f, stiffness = 460f)
-                            scope.launch { zoomAnim.animateTo(targetScale, spec) }
-                            scope.launch { offsetXAnim.animateTo(targetX, spec) }
-                            scope.launch { offsetYAnim.animateTo(targetY, spec) }
+                            animateTransformTo(targetScale, targetX, targetY)
                         },
                         onTap = { tap ->
                             val frac = tap.x / size.width.coerceAtLeast(1)
@@ -1257,32 +1399,46 @@ private fun ComicPagedViewer(
                 .pointerInput(spreadIdx) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
+                        var handledTransform = false
                         do {
                             val event = awaitPointerEvent()
-                            val curScale = zoomAnim.value
+                            val curScale = zoomState
                             if (event.changes.size >= 2 || curScale > 1.05f) {
                                 val zoom = event.calculateZoom()
                                 val pan = event.calculatePan()
-                                val nextScale = (curScale * zoom).coerceIn(1f, 4f)
-                                val maxX = size.width * (nextScale - 1f) * 0.5f
-                                val maxY = size.height * (nextScale - 1f) * 0.5f
-                                val curX = offsetXAnim.value
+                                val nextScale = (curScale * zoom).coerceIn(0.92f, 4f)
+                                val clampedScale = nextScale.coerceAtLeast(1f)
+                                val maxX = size.width * (clampedScale - 1f) * 0.5f
+                                val maxY = size.height * (clampedScale - 1f) * 0.5f
+                                val curX = offsetXState
                                 val atHorizontalEdge = event.changes.size == 1 && nextScale > 1.05f && (
                                     (curX >= maxX - 4f && pan.x > 4f) || (curX <= -maxX + 4f && pan.x < -4f)
                                 )
                                 // 放大态滑到画面边缘继续推时，放行给 HorizontalPager 平滑切页
                                 if (!atHorizontalEdge && (nextScale > 1.05f || event.changes.size >= 2)) {
-                                    val nextX = if (nextScale > 1.05f) (curX + pan.x).coerceIn(-maxX, maxX) else 0f
-                                    val nextY = if (nextScale > 1.05f) (offsetYAnim.value + pan.y).coerceIn(-maxY, maxY) else 0f
-                                    scope.launch {
-                                        zoomAnim.snapTo(nextScale)
-                                        offsetXAnim.snapTo(nextX)
-                                        offsetYAnim.snapTo(nextY)
+                                    if (!handledTransform) {
+                                        springJob?.cancel()
+                                        handledTransform = true
                                     }
+                                    val nextX = if (nextScale > 1.05f) (curX + pan.x).coerceIn(-maxX, maxX) else 0f
+                                    val nextY = if (nextScale > 1.05f) (offsetYState + pan.y).coerceIn(-maxY, maxY) else 0f
+                                    zoomState = nextScale
+                                    offsetXState = nextX
+                                    offsetYState = nextY
                                     event.changes.forEach { it.consume() }
                                 }
                             }
                         } while (event.changes.any { it.pressed })
+                        if (handledTransform) {
+                            val settledScale = if (zoomState < 1.04f) 1f else zoomState.coerceIn(1f, 4f)
+                            val maxX = size.width * (settledScale - 1f) * 0.5f
+                            val maxY = size.height * (settledScale - 1f) * 0.5f
+                            val settledX = if (settledScale > 1f) offsetXState.coerceIn(-maxX, maxX) else 0f
+                            val settledY = if (settledScale > 1f) offsetYState.coerceIn(-maxY, maxY) else 0f
+                            if (settledScale != zoomState || settledX != offsetXState || settledY != offsetYState) {
+                                animateTransformTo(settledScale, settledX, settledY)
+                            }
+                        }
                     }
                 }
         ) {
@@ -1290,10 +1446,10 @@ private fun ComicPagedViewer(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        scaleX = zoomAnim.value
-                        scaleY = zoomAnim.value
-                        translationX = offsetXAnim.value
-                        translationY = offsetYAnim.value
+                        scaleX = zoomState
+                        scaleY = zoomState
+                        translationX = offsetXState
+                        translationY = offsetYState
                     },
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically

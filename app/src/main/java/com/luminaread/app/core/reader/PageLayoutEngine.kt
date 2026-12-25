@@ -264,7 +264,8 @@ class PageLayoutEngine {
                     val titleStyle = spec.config.chapterTitleStyle
                     val scale = when {
                         isOpening && titleStyle == com.luminaread.app.data.prefs.ChapterTitleStyle.CLASSIC_BOOK -> 1.46f
-                        isOpening && titleStyle == com.luminaread.app.data.prefs.ChapterTitleStyle.MINIMAL_MAGAZINE -> 1.44f
+                        isOpening && titleStyle == com.luminaread.app.data.prefs.ChapterTitleStyle.MINIMAL_MAGAZINE -> 1.42f
+                        isOpening && titleStyle == com.luminaread.app.data.prefs.ChapterTitleStyle.COMPACT_NOVEL -> 1.28f
                         block.level == 1 -> 1.42f
                         block.level == 2 -> 1.24f
                         block.level == 3 -> 1.12f
@@ -294,20 +295,41 @@ class PageLayoutEngine {
                         effectiveAlign = BlockAlign.CENTER
                         effectiveGapAfter = bodyTextSize * 0.85f
                     } else if (isOpening && titleStyle == com.luminaread.app.data.prefs.ChapterTitleStyle.MINIMAL_MAGAZINE) {
-                        val barPad = (14f * spec.density).roundToInt()
+                        // 留白文艺：顶部柔和留白 + 左对齐精致章号眉标 + 大方主标题 + 底部极简短细线
+                        val (prefix, bodyTitle) = ChineseTypesetter.splitChapterHeading(block.text)
                         val titleLayout = buildStaticLayout(
-                            text = block.text,
-                            spans = block.spans,
+                            text = bodyTitle.ifBlank { block.text },
+                            spans = emptyList(),
                             paint = hPaint,
-                            width = (colWidth - barPad).coerceAtLeast(80),
+                            width = colWidth,
                             lineSpacingMult = 1.28f,
                             align = BlockAlign.START,
                             indentPx = 0f,
                             justify = false
                         )
-                        blockH = 6f * spec.density + titleLayout.height.toFloat() + 14f * spec.density
+                        val topBreath = 12f * spec.density
+                        val prefixReserve = if (prefix != null) bodyTextSize * 1.05f + 7f * spec.density else 0f
+                        val underlineReserve = 16f * spec.density
+                        blockH = topBreath + prefixReserve + titleLayout.height.toFloat() + underlineReserve
                         effectiveAlign = BlockAlign.START
-                        effectiveGapAfter = bodyTextSize * 0.78f
+                        effectiveGapAfter = bodyTextSize * 0.82f
+                    } else if (isOpening && titleStyle == com.luminaread.app.data.prefs.ChapterTitleStyle.COMPACT_NOVEL) {
+                        // 利落简排：精致章号圆角微徽标 + 紧凑清晰主标题
+                        val (prefix, bodyTitle) = ChineseTypesetter.splitChapterHeading(block.text)
+                        val titleLayout = buildStaticLayout(
+                            text = bodyTitle.ifBlank { block.text },
+                            spans = emptyList(),
+                            paint = hPaint,
+                            width = colWidth,
+                            lineSpacingMult = 1.26f,
+                            align = BlockAlign.START,
+                            indentPx = 0f,
+                            justify = false
+                        )
+                        val pillReserve = if (prefix != null) bodyTextSize * 1.12f + 8f * spec.density else 0f
+                        blockH = 4f * spec.density + pillReserve + titleLayout.height.toFloat() + 6f * spec.density
+                        effectiveAlign = BlockAlign.START
+                        effectiveGapAfter = bodyTextSize * 0.62f
                     } else {
                         val layout = buildStaticLayout(
                             text = block.text,
