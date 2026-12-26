@@ -8,7 +8,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -19,6 +21,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import com.luminaread.app.ui.glass.LocalIsActiveTab
 import com.luminaread.app.ui.glass.luminaSelectionPop
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -198,6 +201,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     val layout = LocalWindowLayoutState.current
     val palette = LocalReaderPalette.current
+    val isActiveTab = LocalIsActiveTab.current
     val scope = rememberCoroutineScope()
     val app = remember(context) { context.applicationContext as LuminaApp }
     val prefs = app.container.readerPreferences
@@ -211,7 +215,8 @@ fun SettingsScreen(
     }
     var activeSubPage by rememberSaveable { mutableStateOf<SettingsSubPage?>(null) }
 
-    BackHandler(enabled = activeSubPage != null) {
+    // 仅当前激活为设置 Tab 时才响应二级子页返回键，根治在书架/统计/书源按返回误关设置子页的跨 Tab 劫持 Bug
+    BackHandler(enabled = isActiveTab && activeSubPage != null) {
         activeSubPage = null
     }
     LaunchedEffect(selectedCategory) {
@@ -423,20 +428,39 @@ fun SettingsScreen(
                 scrollResetKey = selectedCategory to currentSubPage,
                 scrollOverlapState = mobileScrollOverlapState,
                 headerContent = { headerBackdrop ->
+                    val headerMotionDisabled = LuminaMotion.isMotionDisabled(config) || animMs <= 0
                     GlassSurface(
                         tier = GlassTier.CHROME,
                         backdrop = headerBackdrop,
                         scrollAdaptive = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (!headerMotionDisabled) {
+                                    Modifier.animateContentSize(
+                                        animationSpec = LuminaMotion.spatialSpring(config, dampingFluid = 0.86f, stiffnessBase = 480f)
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
                     ) {
                         AnimatedContent(
                             targetState = currentSubPage,
                             transitionSpec = {
-                                if (LuminaMotion.isMotionDisabled(config) || animMs <= 0) {
+                                if (headerMotionDisabled) {
                                     EnterTransition.None togetherWith ExitTransition.None
                                 } else {
-                                    fadeIn(tween(animMs, easing = LuminaMotion.StandardEasing)) togetherWith
-                                        fadeOut(tween((animMs * 0.7f).toInt().coerceAtLeast(1), easing = LuminaMotion.StandardEasing))
+                                    val enteringSub = targetState != null
+                                    val exitMs = (animMs * 0.72f).toInt().coerceAtLeast(1)
+                                    (slideInHorizontally(tween(animMs, easing = LuminaMotion.StandardEasing)) { fullW ->
+                                        if (enteringSub) fullW / 14 else -fullW / 14
+                                    } + fadeIn(tween(animMs, easing = LuminaMotion.StandardEasing)))
+                                        .togetherWith(
+                                            slideOutHorizontally(tween(exitMs, easing = LuminaMotion.ExitEasing)) { fullW ->
+                                                if (enteringSub) -fullW / 18 else fullW / 18
+                                            } + fadeOut(tween(exitMs, easing = LuminaMotion.ExitEasing))
+                                        ).using(SizeTransform(clip = false))
                                 }
                             },
                             label = "settings_header_mode"

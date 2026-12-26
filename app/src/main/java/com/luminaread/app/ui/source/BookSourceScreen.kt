@@ -9,10 +9,14 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -213,13 +217,45 @@ fun BookSourceScreen(
                     .weight(1f)
                     .fillMaxHeight(),
                 headerContent = { headerBackdrop ->
-                    // 第 1 层（真·液态玻璃悬浮顶栏）：大标题「书源」+ 轻巧小说/漫画切换 + 自适应宽屏不撞车的管理与导入
+                    // 第 1 层（真·液态玻璃悬浮顶栏）：支持三级页方向性丝滑切换与弹簧高度变形
+                    val sourceHeaderMs = LuminaMotion.durationMs(LuminaMotion.QUICK_MS, config)
+                    val sourceHeaderDisabled = LuminaMotion.isMotionDisabled(config) || sourceHeaderMs <= 0
                     GlassSurface(
                         tier = GlassTier.CHROME,
                         backdrop = headerBackdrop,
                         scrollAdaptive = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (!sourceHeaderDisabled) {
+                                    Modifier.animateContentSize(
+                                        animationSpec = LuminaMotion.spatialSpring(config, dampingFluid = 0.86f, stiffnessBase = 480f)
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
                     ) {
+                        AnimatedContent(
+                            targetState = selectedTab,
+                            transitionSpec = {
+                                if (sourceHeaderDisabled) {
+                                    EnterTransition.None togetherWith ExitTransition.None
+                                } else {
+                                    val pushForward = targetState > initialState
+                                    val exitMs = (sourceHeaderMs * 0.72f).toInt().coerceAtLeast(1)
+                                    (slideInHorizontally(tween(sourceHeaderMs, easing = LuminaMotion.StandardEasing)) { w ->
+                                        if (pushForward) w / 14 else -w / 14
+                                    } + fadeIn(tween(sourceHeaderMs, easing = LuminaMotion.StandardEasing)))
+                                        .togetherWith(
+                                            slideOutHorizontally(tween(exitMs, easing = LuminaMotion.ExitEasing)) { w ->
+                                                if (pushForward) -w / 18 else w / 18
+                                            } + fadeOut(tween(exitMs, easing = LuminaMotion.ExitEasing))
+                                        ).using(SizeTransform(clip = false))
+                                }
+                            },
+                            label = "source_header_mode"
+                        ) { headerTab ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -227,7 +263,7 @@ fun BookSourceScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                    if (selectedTab == 0) {
+                    if (headerTab == 0) {
                         Text(
                             text = "书源",
                             style = MaterialTheme.typography.headlineMedium.copy(
@@ -314,7 +350,7 @@ fun BookSourceScreen(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (selectedTab == 1) {
+                                text = if (headerTab == 1) {
                                     if (isComicMode) "搜索漫画" else "搜索小说"
                                 } else {
                                     "${if (isComicMode) "漫画" else "小说"}书源管理"
@@ -322,7 +358,7 @@ fun BookSourceScreen(
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = palette.textPrimary
                             )
-                            if (selectedTab == 2) {
+                            if (headerTab == 2) {
                                 Text(
                                     text = "已启用 $enabledCount / ${scopedSources.size}",
                                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
@@ -332,7 +368,7 @@ fun BookSourceScreen(
                         }
                     }
 
-                    if (selectedTab != 1) {
+                    if (headerTab != 1) {
                         val isCrystalGlass = !config.eInkFastMode &&
                             com.luminaread.app.data.prefs.GlassPresetProfiles.resolveActivePresetId(config) ==
                             com.luminaread.app.data.prefs.GlassPresetProfiles.PRESET_CRYSTAL
@@ -426,6 +462,7 @@ fun BookSourceScreen(
                             }
                         }
                     }
+                        }
                         }
                     }
                 },
@@ -527,13 +564,27 @@ fun BookSourceScreen(
                         if (tabAnimMs <= 0) {
                             EnterTransition.None togetherWith ExitTransition.None
                         } else {
-                            val sign = if (targetState >= initialState) 1 else -1
-                            (slideInHorizontally(tween(tabAnimMs, easing = LuminaMotion.StandardEasing)) { fullWidth -> sign * (fullWidth / 10) } +
-                                fadeIn(tween(tabAnimMs, easing = LuminaMotion.StandardEasing)))
-                                .togetherWith(
-                                    slideOutHorizontally(tween(tabAnimMs, easing = LuminaMotion.StandardEasing)) { fullWidth -> -sign * (fullWidth / 12) } +
-                                        fadeOut(tween(tabAnimMs, easing = LuminaMotion.StandardEasing))
-                                )
+                            val isPush = targetState > initialState
+                            val exitMs = (tabAnimMs * 0.78f).toInt().coerceAtLeast(1)
+                            if (isPush) {
+                                // iOS 景深 Push：新层轻滑压入，旧层柔和微退并轻缩放
+                                (slideInHorizontally(tween(tabAnimMs, easing = LuminaMotion.EmphasizedEasing)) { fullWidth -> fullWidth / 8 } +
+                                    fadeIn(tween(tabAnimMs, easing = LuminaMotion.StandardEasing)))
+                                    .togetherWith(
+                                        slideOutHorizontally(tween(exitMs, easing = LuminaMotion.StandardEasing)) { fullWidth -> -fullWidth / 16 } +
+                                            scaleOut(tween(exitMs, easing = LuminaMotion.StandardEasing), targetScale = 0.985f) +
+                                            fadeOut(tween(exitMs, easing = LuminaMotion.ExitEasing))
+                                    ).using(SizeTransform(clip = false))
+                            } else {
+                                // iOS 景深 Pop：底层轻浮回原位，顶层顺势右滑退场
+                                (slideInHorizontally(tween(tabAnimMs, easing = LuminaMotion.EmphasizedEasing)) { fullWidth -> -fullWidth / 16 } +
+                                    scaleIn(tween(tabAnimMs, easing = LuminaMotion.EmphasizedEasing), initialScale = 0.985f) +
+                                    fadeIn(tween(tabAnimMs, easing = LuminaMotion.StandardEasing)))
+                                    .togetherWith(
+                                        slideOutHorizontally(tween(exitMs, easing = LuminaMotion.ExitEasing)) { fullWidth -> fullWidth / 8 } +
+                                            fadeOut(tween(exitMs, easing = LuminaMotion.ExitEasing))
+                                    ).using(SizeTransform(clip = false))
+                            }
                         }
                     },
                     label = "source_tab_content",
@@ -542,8 +593,22 @@ fun BookSourceScreen(
                         .fillMaxWidth()
                 ) { tab ->
                     when (tab) {
-                        0 -> ExploreBooksTab(
-                        isComicMode = isComicMode,
+                        0 -> AnimatedContent(
+                            targetState = state.sourceMediaType,
+                            transitionSpec = {
+                                val mediaMs = LuminaMotion.durationMs(LuminaMotion.QUICK_MS, config)
+                                if (mediaMs <= 0) {
+                                    EnterTransition.None togetherWith ExitTransition.None
+                                } else {
+                                    fadeIn(tween(mediaMs, easing = LuminaMotion.StandardEasing)) togetherWith
+                                        fadeOut(tween((mediaMs * 0.72f).toInt().coerceAtLeast(1), easing = LuminaMotion.ExitEasing))
+                                }
+                            },
+                            label = "source_media_channel_fade",
+                            modifier = Modifier.fillMaxSize()
+                        ) { mediaType ->
+                        ExploreBooksTab(
+                        isComicMode = mediaType == 2,
                         exploreFeedMode = state.exploreFeedMode,
                         mallScrolledDown = mallScrolledDown,
                         selectedBookstorePlatformId = state.selectedBookstorePlatformId,
@@ -604,6 +669,7 @@ fun BookSourceScreen(
                         onSelectBook = viewModel::openBookDetail,
                         onGoManageSources = { setSelectedTab(2) }
                     )
+                        }
 
                     1 -> Column(modifier = Modifier.fillMaxSize()) {
                         GlassSegmentedControl(

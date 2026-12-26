@@ -24,6 +24,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -580,9 +583,12 @@ private class LuminaPressableNode(
     ): MeasureResult {
         val placeable = measurable.measure(constraints)
         return layout(placeable.width, placeable.height) {
-            placeable.placeWithLayer(0, 0) {
-                val p = pressAnim.value
-                if (p > 0.001f) {
+            val p = pressAnim.value
+            if (p <= 0.001f) {
+                // 静息态零离屏层：释放全屏几十上百个按钮/卡片的永久 RenderLayer
+                placeable.placeRelative(0, 0)
+            } else {
+                placeable.placeWithLayer(0, 0) {
                     val config = currentValueOf(LocalLuminaConfig)
                     val useScale = enabled && config.pressScaleEnabled && !LuminaMotion.isMotionDisabled(config)
                     if (useScale) {
@@ -629,6 +635,7 @@ private class StaggeredEntranceNode(
 ) : Modifier.Node(), LayoutModifierNode, CompositionLocalConsumerModifierNode {
     private val alphaAnim = Animatable(1f)
     private val offsetYAnim = Animatable(0f)
+    private var isAnimating by mutableStateOf(false)
     private var hasAnimated = false
     private var entranceJob: Job? = null
 
@@ -641,26 +648,34 @@ private class StaggeredEntranceNode(
         val density = currentValueOf(LocalDensity)
         val risePx = with(density) { riseDp.toPx() }
         entranceJob?.cancel()
+        isAnimating = true
         entranceJob = coroutineScope.launch {
-            alphaAnim.snapTo(0f)
-            offsetYAnim.snapTo(risePx)
-            val cappedIndex = index.coerceIn(0, LuminaMotion.STAGGER_LIMIT)
-            val delayMs = LuminaMotion.durationMs(cappedIndex * LuminaMotion.STAGGER_MS, config).toLong()
-            if (delayMs > 0L) delay(delayMs)
-            launch {
-                alphaAnim.animateTo(1f, LuminaMotion.alphaSpec(LuminaMotion.STANDARD_MS, config))
-            }
-            launch {
-                offsetYAnim.animateTo(
-                    0f,
-                    LuminaMotion.transformSpring(config, dampingFluid = 0.80f, stiffness = Spring.StiffnessMediumLow)
-                )
+            try {
+                alphaAnim.snapTo(0f)
+                offsetYAnim.snapTo(risePx)
+                val cappedIndex = index.coerceIn(0, LuminaMotion.STAGGER_LIMIT)
+                val delayMs = LuminaMotion.durationMs(cappedIndex * LuminaMotion.STAGGER_MS, config).toLong()
+                if (delayMs > 0L) delay(delayMs)
+                val alphaJob = launch {
+                    alphaAnim.animateTo(1f, LuminaMotion.alphaSpec(LuminaMotion.STANDARD_MS, config))
+                }
+                val offsetJob = launch {
+                    offsetYAnim.animateTo(
+                        0f,
+                        LuminaMotion.transformSpring(config, dampingFluid = 0.80f, stiffness = Spring.StiffnessMediumLow)
+                    )
+                }
+                alphaJob.join()
+                offsetJob.join()
+            } finally {
+                isAnimating = false
             }
         }
     }
 
     override fun onReset() {
         hasAnimated = false
+        isAnimating = false
         entranceJob?.cancel()
     }
 
@@ -670,9 +685,14 @@ private class StaggeredEntranceNode(
     ): MeasureResult {
         val placeable = measurable.measure(constraints)
         return layout(placeable.width, placeable.height) {
-            placeable.placeWithLayer(0, 0) {
-                alpha = alphaAnim.value
-                translationY = offsetYAnim.value
+            if (!isAnimating) {
+                // 入场完成后立刻释放 RenderNode 离屏层，根治每张卡片永久占用离屏缓冲
+                placeable.placeRelative(0, 0)
+            } else {
+                placeable.placeWithLayer(0, 0) {
+                    alpha = alphaAnim.value
+                    translationY = offsetYAnim.value
+                }
             }
         }
     }

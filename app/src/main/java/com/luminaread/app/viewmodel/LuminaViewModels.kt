@@ -185,6 +185,10 @@ data class StatsUiState(
     val summary: ReadingStatsSummary = ReadingStatsSummary(),
     val bookProgressMap: Map<String, BookEntity> = emptyMap(),
     val dailyGoalMinutes: Int = 30,
+    val weekMinutes: Int = 0,
+    val last30Days: List<com.luminaread.app.core.model.DailyReadingStat> = emptyList(),
+    val last112Days: List<com.luminaread.app.core.model.DailyReadingStat> = emptyList(),
+    val hasLoadedOnce: Boolean = false,
     val isLoading: Boolean = true
 )
 

@@ -46,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -94,12 +95,15 @@ import com.luminaread.app.viewmodel.AppServices
 import com.luminaread.app.viewmodel.StatsViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * 热力图正方形网格纯几何计算契约（消除宽屏平板被拉扁问题，支持单测锁定）。
@@ -240,18 +244,19 @@ fun ReadingStatsScreen(
     }.collectAsStateWithLifecycle(initialValue = 0)
 
     val rhythmSinceEpochDay = remember { LocalDate.now().minusDays(29).toEpochDay() }
-    val recentSessions by remember(sessionDao, rhythmSinceEpochDay) {
-        sessionDao.observeSince(rhythmSinceEpochDay).flowOn(Dispatchers.IO)
-    }.collectAsStateWithLifecycle(initialValue = emptyList())
-
-    val rhythmBuckets = remember(recentSessions) {
-        val zone = ZoneId.systemDefault()
-        val pairs = recentSessions.map { s ->
-            val hour = Instant.ofEpochMilli(s.startedAt).atZone(zone).hour
-            hour to s.durationSeconds
-        }
-        aggregateReadingRhythmBuckets(pairs)
-    }
+    val defaultRhythmBuckets = remember { aggregateReadingRhythmBuckets(emptyList()) }
+    val rhythmBuckets by remember(sessionDao, rhythmSinceEpochDay) {
+        sessionDao.observeSince(rhythmSinceEpochDay)
+            .map { sessions ->
+                val zone = ZoneId.systemDefault()
+                val pairs = sessions.map { s ->
+                    val hour = Instant.ofEpochMilli(s.startedAt).atZone(zone).hour
+                    hour to s.durationSeconds
+                }
+                aggregateReadingRhythmBuckets(pairs)
+            }
+            .flowOn(Dispatchers.IO)
+    }.collectAsStateWithLifecycle(initialValue = defaultRhythmBuckets)
 
     LaunchedEffect(Unit) {
         viewModel.refresh()
@@ -261,42 +266,9 @@ fun ReadingStatsScreen(
     val startPadding = adaptiveInsets.contentStart
     val endPadding = adaptiveInsets.contentEnd
     val summary = state.summary
-    val weekMinutes = remember(summary.weeklyDailyMinutes) {
-        summary.weeklyDailyMinutes.takeLast(7).sumOf { it.durationMinutes }
-    }
-
-    // 统一补齐近 30 天柱状图与热力图数据（真实数据缺失日期填 0）
-    val last30Days = remember(summary.weeklyDailyMinutes, summary.bookHeatmap) {
-        val merged = (summary.bookHeatmap + summary.weeklyDailyMinutes)
-            .associateBy { it.dateEpochDay }
-        val today = LocalDate.now()
-        (29 downTo 0).map { offset ->
-            val day = today.minusDays(offset.toLong())
-            val epoch = day.toEpochDay()
-            merged[epoch] ?: DailyReadingStat(
-                dateEpochDay = epoch,
-                dateLabel = "${day.monthValue}/${day.dayOfMonth}",
-                durationMinutes = 0,
-                charsRead = 0
-            )
-        }
-    }
-
-    val last112Days = remember(summary.bookHeatmap, summary.weeklyDailyMinutes) {
-        val merged = (summary.bookHeatmap + summary.weeklyDailyMinutes)
-            .associateBy { it.dateEpochDay }
-        val today = LocalDate.now()
-        (111 downTo 0).map { offset ->
-            val day = today.minusDays(offset.toLong())
-            val epoch = day.toEpochDay()
-            merged[epoch] ?: DailyReadingStat(
-                dateEpochDay = epoch,
-                dateLabel = "${day.monthValue}/${day.dayOfMonth}",
-                durationMinutes = 0,
-                charsRead = 0
-            )
-        }
-    }
+    val weekMinutes = state.weekMinutes
+    val last30Days = state.last30Days
+    val last112Days = state.last112Days
 
     val metrics = remember(summary, weekMinutes) {
         listOf(
@@ -312,17 +284,11 @@ fun ReadingStatsScreen(
         )
     }
 
-    if (state.isLoading && summary.totalMinutes == 0) {
-        Box(
-            modifier = modifier
-                .fillMaxSize()
-                .background(Color.Transparent),
-            contentAlignment = Alignment.Center
-        ) {
-            CircularProgressIndicator(color = palette.accent)
-        }
-        return
-    }
+    val bodyRevealAlpha by animateFloatAsState(
+        targetValue = if (state.hasLoadedOnce || summary.totalMinutes > 0) 1f else 0.35f,
+        animationSpec = LuminaMotion.alphaSpec(LuminaMotion.QUICK_MS, config),
+        label = "stats_body_reveal"
+    )
 
     val bottomClearance = LocalBottomBarClearance.current
 
@@ -438,6 +404,13 @@ fun ReadingStatsScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .widthIn(max = 1040.dp)
+                        .then(
+                            if (bodyRevealAlpha < 0.999f) {
+                                Modifier.graphicsLayer { alpha = bodyRevealAlpha }
+                            } else {
+                                Modifier
+                            }
+                        )
                         .background(Color.Transparent),
                     contentPadding = PaddingValues(
                         top = topHeaderClearance,
@@ -732,6 +705,7 @@ private fun ReadingDurationBarChartCard(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalReaderPalette.current
+    val config = LocalLuminaConfig.current
     val activeDaysCount = remember(days30) { days30.count { it.durationMinutes > 0 } }
     var manualRange by remember { mutableStateOf<Int?>(null) }
     val selectedRange = manualRange ?: if (activeDaysCount <= 10) 7 else 30
@@ -782,7 +756,6 @@ private fun ReadingDurationBarChartCard(
                     )
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                val config = LocalLuminaConfig.current
                 val flatTrack = config.eInkFastMode || config.glassMode == com.luminaread.app.data.prefs.GlassMode.PURE_PAPER
                 val segGlaze = remember(
                     palette.accent,
@@ -912,8 +885,18 @@ private fun ReadingDurationBarChartCard(
                     val isSelected = selectedIdx == idx
 
                     if (day.durationMinutes > 0) {
+                        if (isSelected && !config.eInkFastMode) {
+                            // 选中柱体柔和强调色外辉光，提升交互景深层次
+                            drawRoundRect(
+                                color = chartAccent.copy(alpha = if (palette.isDark) 0.28f else 0.20f),
+                                topLeft = Offset(x - 1.5.dp.toPx(), y - 1.5.dp.toPx()),
+                                size = Size(barW + 3.dp.toPx(), h + 2.dp.toPx()),
+                                cornerRadius = CornerRadius(cornerPx + 1.5.dp.toPx(), cornerPx + 1.5.dp.toPx()),
+                                style = Stroke(width = 2.6.dp.toPx())
+                            )
+                        }
                         val topAlpha = if (isSelected) 1f else 0.86f
-                        val bottomAlpha = if (isSelected) 0.54f else 0.28f
+                        val bottomAlpha = if (isSelected) 0.56f else 0.28f
                         val brush = Brush.verticalGradient(
                             colors = listOf(
                                 chartAccent.copy(alpha = topAlpha),
@@ -928,9 +911,19 @@ private fun ReadingDurationBarChartCard(
                             size = Size(barW, h),
                             cornerRadius = barCorner
                         )
+                        if (!config.eInkFastMode && h > 10.dp.toPx()) {
+                            // 顶部细微光学高光棱
+                            drawLine(
+                                color = Color.White.copy(alpha = if (isSelected) 0.55f else 0.26f),
+                                start = Offset(x + cornerPx * 0.55f, y + 1.dp.toPx()),
+                                end = Offset(x + barW - cornerPx * 0.55f, y + 1.dp.toPx()),
+                                strokeWidth = 1.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                        }
                         if (isSelected) {
                             drawRoundRect(
-                                color = palette.textPrimary.copy(alpha = 0.65f),
+                                color = Color.White.copy(alpha = if (palette.isDark) 0.55f else 0.72f),
                                 topLeft = Offset(x, y),
                                 size = Size(barW, h),
                                 cornerRadius = barCorner,
@@ -994,8 +987,17 @@ private fun ReadingDurationBarChartCard(
                         color = chartAccent,
                         topLeft = Offset(bubbleLeft, bubbleTop),
                         size = Size(bubbleW, bubbleH),
-                        cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+                        cornerRadius = CornerRadius(7.dp.toPx(), 7.dp.toPx())
                     )
+                    if (!config.eInkFastMode) {
+                        drawRoundRect(
+                            color = Color.White.copy(alpha = if (palette.isDark) 0.28f else 0.42f),
+                            topLeft = Offset(bubbleLeft + 0.5.dp.toPx(), bubbleTop + 0.5.dp.toPx()),
+                            size = Size(bubbleW - 1.dp.toPx(), bubbleH - 1.dp.toPx()),
+                            cornerRadius = CornerRadius(6.5.dp.toPx(), 6.5.dp.toPx()),
+                            style = Stroke(width = 0.8.dp.toPx())
+                        )
+                    }
                     val fm = txtPaint.fontMetrics
                     val textY = bubbleTop + bubbleH * 0.5f - (fm.ascent + fm.descent) * 0.5f
                     drawContext.canvas.nativeCanvas.drawText(label, bubbleLeft + padH, textY, txtPaint)
@@ -1128,6 +1130,15 @@ private fun DailyGoalRingCard(
                                 style = Stroke(width = strokePx, cap = StrokeCap.Round)
                             )
                         } else {
+                            val haloColor = if (achieved) semanticColors.success else palette.accent
+                            // 极柔和光学背光微晕，增强晶体立体感
+                            drawArc(
+                                color = haloColor.copy(alpha = if (palette.isDark) 0.18f else 0.12f),
+                                startAngle = -90f,
+                                sweepAngle = 360f * animatedRatio,
+                                useCenter = false,
+                                style = Stroke(width = strokePx + 6.dp.toPx(), cap = StrokeCap.Round)
+                            )
                             withTransform({ rotate(degrees = -90f, pivot = center) }) {
                                 drawArc(
                                     brush = ringArcBrush,
@@ -1135,6 +1146,25 @@ private fun DailyGoalRingCard(
                                     sweepAngle = 360f * animatedRatio,
                                     useCenter = false,
                                     style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                                )
+                            }
+                            // 弧末端光学高光微星点（仅非满环或近满环优雅点亮）
+                            if (animatedRatio >= 0.02f) {
+                                val radius = (size.minDimension - strokePx) * 0.5f
+                                val tipRad = Math.toRadians((-90.0 + 360.0 * animatedRatio))
+                                val tipCenter = Offset(
+                                    x = center.x + (cos(tipRad) * radius).toFloat(),
+                                    y = center.y + (sin(tipRad) * radius).toFloat()
+                                )
+                                drawCircle(
+                                    color = haloColor.copy(alpha = if (palette.isDark) 0.34f else 0.22f),
+                                    radius = strokePx * 0.54f,
+                                    center = tipCenter
+                                )
+                                drawCircle(
+                                    color = Color.White.copy(alpha = if (palette.isDark) 0.86f else 0.92f),
+                                    radius = strokePx * 0.24f,
+                                    center = tipCenter
                                 )
                             }
                         }
@@ -1270,6 +1300,7 @@ private fun ReadingHeatmapCard(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalReaderPalette.current
+    val config = LocalLuminaConfig.current
     val activeDaysCount = remember(days) { days.count { it.durationMinutes > 0 } }
     var selectedIdx by remember(days) { mutableStateOf<Int?>(null) }
     val cols = 16
@@ -1432,6 +1463,17 @@ private fun ReadingHeatmapCard(
                         size = Size(cell, cell),
                         cornerRadius = cellCorner
                     )
+                    if (day.durationMinutes > 0 && !config.eInkFastMode) {
+                        // 活跃打卡格极细内高光倒角，呈现琉璃微立体质感
+                        val insetPx = 0.55.dp.toPx()
+                        drawRoundRect(
+                            color = Color.White.copy(alpha = if (palette.isDark) 0.18f else 0.36f),
+                            topLeft = Offset(topLeft.x + insetPx, topLeft.y + insetPx),
+                            size = Size((cell - insetPx * 2f).coerceAtLeast(1f), (cell - insetPx * 2f).coerceAtLeast(1f)),
+                            cornerRadius = CornerRadius((cornerPx - insetPx).coerceAtLeast(0.5f), (cornerPx - insetPx).coerceAtLeast(0.5f)),
+                            style = Stroke(width = 0.6.dp.toPx())
+                        )
+                    }
                     if (selectedIdx == idx) {
                         drawRoundRect(
                             color = palette.textPrimary,

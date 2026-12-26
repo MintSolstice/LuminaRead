@@ -16,14 +16,20 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import com.luminaread.app.ui.glass.LocalFloatingHeaderScrollOverlap
 import com.luminaread.app.ui.glass.LocalIsActiveTab
 import com.luminaread.app.ui.glass.luminaSelectionPop
 import androidx.compose.foundation.background
@@ -62,6 +68,7 @@ import com.luminaread.app.ui.components.LuminaProgressBar
 import com.luminaread.app.ui.glass.LuminaAlertDialog
 import com.luminaread.app.viewmodel.AppServices
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import androidx.compose.material.icons.Icons
@@ -96,7 +103,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
@@ -378,6 +387,14 @@ class MainActivity : ComponentActivity() {
                         }
 
                         val shelfVm: BookshelfViewModel = viewModel(factory = factory)
+                        val statsVm: StatsViewModel = viewModel(factory = factory)
+                        // 书架首帧稳定后静默在 IO 预热统计数据，消除首次切入统计页的加载等待与卡顿
+                        LaunchedEffect(statsVm) {
+                            delay(420L)
+                            if (!statsVm.uiState.value.hasLoadedOnce) {
+                                statsVm.refresh()
+                            }
+                        }
 
                         LaunchedEffect(incomingWebArticleUrl) {
                             val raw = incomingWebArticleUrl ?: return@LaunchedEffect
@@ -471,7 +488,7 @@ class MainActivity : ComponentActivity() {
                         val quickMs = LuminaMotion.durationMs(LuminaMotion.QUICK_MS, effectiveConfig)
 
                         Box(modifier = Modifier.fillMaxSize()) {
-                            // 进书 / 退书 景深空间缩放转场（对齐 Apple Books 柔和景深）
+                            // 进书 / 退书 景深空间缩放转场（对齐 Apple Books 柔和景深 + 已知书籍零白屏同步命中）
                             AnimatedContent(
                                 targetState = openingBookId,
                                 transitionSpec = {
@@ -479,23 +496,23 @@ class MainActivity : ComponentActivity() {
                                         EnterTransition.None togetherWith ExitTransition.None
                                     } else if (targetState != null) {
                                         (scaleIn(
-                                            initialScale = 0.94f,
+                                            initialScale = 0.93f,
                                             animationSpec = tween(motionMs, easing = LuminaMotion.EmphasizedEasing)
                                         ) + fadeIn(LuminaMotion.alphaSpec(LuminaMotion.STANDARD_MS, effectiveConfig)))
                                             .togetherWith(
                                                 scaleOut(
-                                                    targetScale = 0.96f,
+                                                    targetScale = 0.965f,
                                                     animationSpec = tween(quickMs, easing = LuminaMotion.StandardEasing)
                                                 ) + fadeOut(LuminaMotion.alphaSpec(LuminaMotion.QUICK_MS, effectiveConfig))
                                             )
                                     } else {
                                         (scaleIn(
-                                            initialScale = 0.96f,
+                                            initialScale = 0.965f,
                                             animationSpec = tween(motionMs, easing = LuminaMotion.EmphasizedEasing)
                                         ) + fadeIn(LuminaMotion.alphaSpec(LuminaMotion.STANDARD_MS, effectiveConfig)))
                                             .togetherWith(
                                                 scaleOut(
-                                                    targetScale = 0.96f,
+                                                    targetScale = 0.95f,
                                                     animationSpec = tween(quickMs, easing = LuminaMotion.StandardEasing)
                                                 ) + fadeOut(LuminaMotion.alphaSpec(LuminaMotion.QUICK_MS, effectiveConfig))
                                             )
@@ -505,17 +522,17 @@ class MainActivity : ComponentActivity() {
                             ) { bookId ->
                                 if (bookId != null) {
                                     var isComicBook by remember(bookId) {
-                                        mutableStateOf<Boolean?>(
-                                            if (bookId.startsWith("comic_")) true else null
-                                        )
+                                        val knownOrigin = shelfVm.uiState.value.allBooks
+                                            .firstOrNull { it.bookId == bookId }
+                                            ?.originType
+                                        mutableStateOf(resolveIsComicBookSync(bookId, knownOrigin))
                                     }
                                     LaunchedEffect(bookId) {
                                         if (isComicBook == null) {
                                             val origin = withContext(Dispatchers.IO) {
                                                 app.container.database.bookDao().getById(bookId)?.originType
                                             }
-                                            isComicBook = origin == BookOriginType.LOCAL_COMIC.name ||
-                                                origin == BookOriginType.ONLINE_COMIC.name
+                                            isComicBook = resolveIsComicBookSync(bookId, origin) ?: false
                                         }
                                     }
                                     // 堵死进书异步查库空窗期按返回直接退回桌面的漏洞
@@ -599,9 +616,16 @@ class MainActivity : ComponentActivity() {
                                     val hideBottomBar = (activeTab == LuminaTab.SHELF && shelfSheetOpen) ||
                                         (activeTab == LuminaTab.SOURCE && sourceSheetOpen) ||
                                         showNotesHub
+                                    var previousTab by remember { mutableStateOf(activeTab) }
+                                    var tabDirection by remember { mutableIntStateOf(1) }
+                                    if (activeTab != previousTab) {
+                                        tabDirection = if (activeTab.ordinal >= previousTab.ordinal) 1 else -1
+                                        previousTab = activeTab
+                                    }
                                     MainAdaptiveGlassShell(
                                         isCompact = layout.isCompact,
                                         activeTab = activeTab,
+                                        tabDirection = tabDirection,
                                         onSelectTab = navigateToTab,
                                         hasAppUpdate = availableRelease != null,
                                         hideBottomBar = hideBottomBar,
@@ -644,16 +668,13 @@ class MainActivity : ComponentActivity() {
                                             )
                                         }
                                     ) {
-                                        // 120Hz 主 Tab 视图保活容器：保留已访问 Tab 状态零销毁重建，方向性微位移 + 首显入场 + 退出期禁触控 + 零 Relayout
+                                        // 120Hz 液态空间主 Tab 保活容器：
+                                        // 1. 稳定全尺寸保活（彻底取消 layout(0,0) 整树冷重测与每帧 Relayout）；
+                                        // 2. 静息激活态零全屏离屏层，隐藏后台 Tab draw 阶段跳过整树绘制 + 屏蔽语义焦点；
+                                        // 3. 切换过渡期执行 22dp 方向性景深微缩放滑移（0.986f→1.0f）与交叉淡入淡出。
                                         val density = LocalDensity.current
-                                        val tabShiftDistancePx = remember(density) { with(density) { 12.dp.toPx() } }
+                                        val tabShiftDistancePx = remember(density) { with(density) { 22.dp.toPx() } }
                                         val motionDisabled = LuminaMotion.isMotionDisabled(effectiveConfig)
-                                        var previousTab by remember { mutableStateOf(activeTab) }
-                                        var tabDirection by remember { mutableIntStateOf(1) }
-                                        if (activeTab != previousTab) {
-                                            tabDirection = if (activeTab.ordinal >= previousTab.ordinal) 1 else -1
-                                            previousTab = activeTab
-                                        }
                                         Box(modifier = Modifier.fillMaxSize()) {
                                             LuminaTab.entries.forEach { tab ->
                                                 if (tab in visitedTabs || tab == activeTab) {
@@ -665,14 +686,19 @@ class MainActivity : ComponentActivity() {
                                                     val tabShift = remember(tab) {
                                                         Animatable(if (isInitialShelf || motionDisabled) 0f else tabDirection * tabShiftDistancePx)
                                                     }
+                                                    val tabScale = remember(tab) {
+                                                        Animatable(if (isInitialShelf || motionDisabled || !isSelected) 1f else 0.986f)
+                                                    }
 
                                                     LaunchedEffect(isSelected, motionDisabled) {
                                                         if (motionDisabled) {
                                                             tabAlpha.snapTo(if (isSelected) 1f else 0f)
                                                             tabShift.snapTo(0f)
+                                                            tabScale.snapTo(1f)
                                                         } else if (isSelected) {
                                                             if (tabAlpha.value < 0.99f) {
                                                                 tabShift.snapTo(tabDirection * tabShiftDistancePx)
+                                                                tabScale.snapTo(0.986f)
                                                             }
                                                             coroutineScope {
                                                                 launch {
@@ -684,7 +710,13 @@ class MainActivity : ComponentActivity() {
                                                                 launch {
                                                                     tabShift.animateTo(
                                                                         0f,
-                                                                        LuminaMotion.spatialSpring(effectiveConfig, dampingFluid = 0.86f, stiffnessBase = 480f)
+                                                                        LuminaMotion.spatialSpring(effectiveConfig, dampingFluid = 0.88f, stiffnessBase = 520f)
+                                                                    )
+                                                                }
+                                                                launch {
+                                                                    tabScale.animateTo(
+                                                                        1f,
+                                                                        LuminaMotion.transformSpring(effectiveConfig, dampingFluid = 0.88f, stiffness = 520f)
                                                                     )
                                                                 }
                                                             }
@@ -698,7 +730,13 @@ class MainActivity : ComponentActivity() {
                                                                 }
                                                                 launch {
                                                                     tabShift.animateTo(
-                                                                        -tabDirection * tabShiftDistancePx,
+                                                                        -tabDirection * tabShiftDistancePx * 0.65f,
+                                                                        LuminaMotion.tweenSpec(LuminaMotion.QUICK_MS, effectiveConfig)
+                                                                    )
+                                                                }
+                                                                launch {
+                                                                    tabScale.animateTo(
+                                                                        0.992f,
                                                                         LuminaMotion.tweenSpec(LuminaMotion.QUICK_MS, effectiveConfig)
                                                                     )
                                                                 }
@@ -710,39 +748,54 @@ class MainActivity : ComponentActivity() {
                                                         modifier = Modifier
                                                             .fillMaxSize()
                                                             .zIndex(if (isSelected) 1f else 0f)
-                                                            .layout { measurable, constraints ->
-                                                                // 基于 tabAlpha.value > 0.005f 同步决策摆放，彻底消除首帧卸载→次帧重载的双次 Relayout
-                                                                if (!isSelected && tabAlpha.value <= 0.005f) {
-                                                                    layout(0, 0) {}
-                                                                } else {
-                                                                    val placeable = measurable.measure(constraints)
-                                                                    layout(placeable.width, placeable.height) {
-                                                                        placeable.placeRelative(0, 0)
-                                                                    }
-                                                                }
-                                                            }
                                                             .then(
                                                                 if (!isSelected) {
-                                                                    Modifier.pointerInput(Unit) {
-                                                                        awaitPointerEventScope {
-                                                                            while (true) {
-                                                                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                                                                event.changes.forEach { it.consume() }
+                                                                    Modifier
+                                                                        .clearAndSetSemantics {}
+                                                                        .pointerInput(Unit) {
+                                                                            awaitPointerEventScope {
+                                                                                while (true) {
+                                                                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                                                    event.changes.forEach { it.consume() }
+                                                                                }
                                                                             }
                                                                         }
-                                                                    }
                                                                 } else {
                                                                     Modifier
                                                                 }
                                                             )
-                                                            .graphicsLayer {
-                                                                alpha = tabAlpha.value
-                                                                if (layout.isCompact) {
-                                                                    translationX = tabShift.value
-                                                                    translationY = 0f
-                                                                } else {
-                                                                    translationX = 0f
-                                                                    translationY = tabShift.value
+                                                            .layout { measurable, constraints ->
+                                                                val placeable = measurable.measure(constraints)
+                                                                layout(placeable.width, placeable.height) {
+                                                                    val a = tabAlpha.value
+                                                                    val shift = tabShift.value
+                                                                    val sc = tabScale.value
+                                                                    val settledActive = isSelected &&
+                                                                        a >= 0.999f &&
+                                                                        kotlin.math.abs(shift) <= 0.5f &&
+                                                                        kotlin.math.abs(sc - 1f) <= 0.001f
+                                                                    val settledHidden = !isSelected && a <= 0.005f
+                                                                    if (settledActive || settledHidden) {
+                                                                        placeable.placeRelative(0, 0)
+                                                                    } else {
+                                                                        placeable.placeWithLayer(0, 0) {
+                                                                            alpha = a
+                                                                            scaleX = sc
+                                                                            scaleY = sc
+                                                                            if (layout.isCompact) {
+                                                                                translationX = shift
+                                                                                translationY = 0f
+                                                                            } else {
+                                                                                translationX = 0f
+                                                                                translationY = shift
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                            .drawWithContent {
+                                                                if (isSelected || tabAlpha.value > 0.005f) {
+                                                                    drawContent()
                                                                 }
                                                             }
                                                     ) {
@@ -758,14 +811,11 @@ class MainActivity : ComponentActivity() {
                                                                     onModalSheetVisibleChanged = { shelfSheetOpen = it }
                                                                 )
 
-                                                                LuminaTab.STATS -> {
-                                                                    val statsVm: StatsViewModel = viewModel(factory = factory)
-                                                                    ReadingStatsScreen(
-                                                                        viewModel = statsVm,
-                                                                        onOpenBook = { openingBookId = it },
-                                                                        onOpenNotesHub = { showNotesHub = true }
-                                                                    )
-                                                                }
+                                                                LuminaTab.STATS -> ReadingStatsScreen(
+                                                                    viewModel = statsVm,
+                                                                    onOpenBook = { openingBookId = it },
+                                                                    onOpenNotesHub = { showNotesHub = true }
+                                                                )
 
                                                                 LuminaTab.SOURCE -> {
                                                                     val sourceVm: SourceViewModel = viewModel(factory = factory)
@@ -1145,11 +1195,19 @@ private fun MainToastOverlayHost(
     )
 }
 
+internal fun resolveIsComicBookSync(bookId: String, knownOriginType: String?): Boolean? {
+    if (bookId.startsWith("comic_")) return true
+    if (knownOriginType.isNullOrBlank()) return null
+    return knownOriginType == BookOriginType.LOCAL_COMIC.name ||
+        knownOriginType == BookOriginType.ONLINE_COMIC.name
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MainAdaptiveGlassShell(
     isCompact: Boolean,
     activeTab: LuminaTab,
+    tabDirection: Int,
     onSelectTab: (LuminaTab) -> Unit,
     hasAppUpdate: Boolean = false,
     hideBottomBar: Boolean = false,
@@ -1251,14 +1309,131 @@ private fun MainAdaptiveGlassShell(
                     },
                     label = "nav_chrome_modal_avoidance"
                 )
-                val activeTopChrome = topChromeHost.content
-                if (activeTopChrome != null && navVisibleProgress > 0.01f) {
+                val activeTopSlot = topChromeHost.activeSlot
+                // 全出血无缝状态栏滚动护目渐隐：跨 Tab 平滑过渡 + 滚动阶段 0 Compose 重组
+                val scrimBlendAnim = remember { Animatable(1f) }
+                var previousScrimOverlap by remember { mutableStateOf(0f) }
+                var lastDrawnScrimOverlap by remember { mutableStateOf(0f) }
+                LaunchedEffect(activeTopSlot?.ownerToken, motionDisabled) {
+                    previousScrimOverlap = lastDrawnScrimOverlap
+                    if (motionDisabled) {
+                        scrimBlendAnim.snapTo(1f)
+                    } else {
+                        scrimBlendAnim.snapTo(0f)
+                        scrimBlendAnim.animateTo(1f, LuminaMotion.alphaSpec(LuminaMotion.QUICK_MS, config))
+                    }
+                }
+                val topScrimInset = activeTopSlot?.statusBarTopInset ?: safePadding.calculateTopPadding()
+                if (!config.eInkFastMode && topScrimInset > 0.dp && navVisibleProgress > 0.01f) {
+                    val scrimBg = palette.background
+                    val scrimHeight = topScrimInset + 22.dp
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer { alpha = navVisibleProgress }
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .height(scrimHeight)
+                            .drawBehind {
+                                val currentTarget = if (activeTopSlot != null && activeTopSlot.enableStatusBarScrim) {
+                                    activeTopSlot.scrollOverlapProvider()
+                                } else {
+                                    0f
+                                }
+                                val t = scrimBlendAnim.value
+                                val overlap = ((previousScrimOverlap + (currentTarget - previousScrimOverlap) * t) * navVisibleProgress)
+                                    .coerceIn(0f, 1f)
+                                lastDrawnScrimOverlap = overlap
+                                if (overlap > 0.005f) {
+                                    drawRect(
+                                        brush = Brush.verticalGradient(
+                                            0.00f to scrimBg.copy(alpha = 0.98f * overlap),
+                                            0.72f to scrimBg.copy(alpha = 0.94f * overlap),
+                                            0.88f to scrimBg.copy(alpha = 0.54f * overlap),
+                                            1.00f to Color.Transparent
+                                        )
+                                    )
+                                }
+                            }
+                    )
+                }
+                // 持久化液态顶栏变形舱（Morphing Chrome）：跨 Tab 同方向视差轻滑 + 弹簧高度衔接，共用主壳单张 mainBackdrop
+                if (navVisibleProgress > 0.01f) {
+                    val chromeAnimMs = LuminaMotion.durationMs(LuminaMotion.QUICK_MS, config)
+                    val chromeShiftPx = with(LocalDensity.current) { 8.dp.roundToPx() }
+                    val chromeDir = if (tabDirection >= 0) 1 else -1
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .fillMaxWidth()
+                            .then(
+                                if (navVisibleProgress < 0.999f) {
+                                    Modifier.graphicsLayer { alpha = navVisibleProgress }
+                                } else {
+                                    Modifier
+                                }
+                            )
                     ) {
-                        activeTopChrome(if (useAgslBackdrop) mainBackdrop else null)
+                        AnimatedContent(
+                            targetState = activeTopSlot,
+                            contentKey = { it?.ownerToken },
+                            transitionSpec = {
+                                if (motionDisabled || chromeAnimMs <= 0) {
+                                    EnterTransition.None togetherWith ExitTransition.None
+                                } else {
+                                    val enter = if (isCompact) {
+                                        slideInHorizontally(tween(chromeAnimMs, easing = LuminaMotion.StandardEasing)) { chromeDir * chromeShiftPx } +
+                                            fadeIn(tween(chromeAnimMs, easing = LuminaMotion.StandardEasing))
+                                    } else {
+                                        slideInVertically(tween(chromeAnimMs, easing = LuminaMotion.StandardEasing)) { chromeDir * chromeShiftPx } +
+                                            fadeIn(tween(chromeAnimMs, easing = LuminaMotion.StandardEasing))
+                                    }
+                                    val exitMs = (chromeAnimMs * 0.72f).toInt().coerceAtLeast(1)
+                                    val exit = if (isCompact) {
+                                        slideOutHorizontally(tween(exitMs, easing = LuminaMotion.ExitEasing)) { -chromeDir * (chromeShiftPx / 2) } +
+                                            fadeOut(tween(exitMs, easing = LuminaMotion.ExitEasing))
+                                    } else {
+                                        slideOutVertically(tween(exitMs, easing = LuminaMotion.ExitEasing)) { -chromeDir * (chromeShiftPx / 2) } +
+                                            fadeOut(tween(exitMs, easing = LuminaMotion.ExitEasing))
+                                    }
+                                    (enter togetherWith exit).using(SizeTransform(clip = false))
+                                }
+                            },
+                            label = "main_top_chrome_morph",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (!motionDisabled) {
+                                        Modifier.animateContentSize(
+                                            animationSpec = LuminaMotion.spatialSpring(config, dampingFluid = 0.88f, stiffnessBase = 520f)
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                        ) { slot ->
+                            if (slot != null) {
+                                CompositionLocalProvider(LocalFloatingHeaderScrollOverlap provides slot.scrollOverlapProvider) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(
+                                                start = slot.headerHorizontalStart,
+                                                end = slot.headerHorizontalEnd,
+                                                top = slot.effectiveHeaderTop
+                                            )
+                                            .onSizeChanged { sz ->
+                                                if (sz.height > 0) {
+                                                    slot.onMeasuredHeightPx(sz.height)
+                                                }
+                                            }
+                                    ) {
+                                        val renderHeader = slot.headerContent
+                                        renderHeader(if (useAgslBackdrop) mainBackdrop else null)
+                                    }
+                                }
+                            } else {
+                                Box(modifier = Modifier.fillMaxWidth())
+                            }
+                        }
                     }
                 }
                 if (isCompact) {

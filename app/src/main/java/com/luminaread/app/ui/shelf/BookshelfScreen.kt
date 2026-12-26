@@ -9,6 +9,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -380,11 +381,22 @@ fun BookshelfScreen(
             scrollResetKey = Triple(config.shelfLayoutStyle, state.selectedFilter, state.selectedGroup),
             headerContent = { headerBackdrop ->
                 val headerMotionMs = LuminaMotion.durationMs(180, config)
+                val headerMotionDisabled = LuminaMotion.isMotionDisabled(config) || headerMotionMs <= 0
                 GlassSurface(
                     tier = GlassTier.CHROME,
                     backdrop = headerBackdrop,
                     scrollAdaptive = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (!headerMotionDisabled) {
+                                Modifier.animateContentSize(
+                                    animationSpec = LuminaMotion.spatialSpring(config, dampingFluid = 0.86f, stiffnessBase = 480f)
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
                 ) {
                     AnimatedContent(
                         targetState = isOrganizing,

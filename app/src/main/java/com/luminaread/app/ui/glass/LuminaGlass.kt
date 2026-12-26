@@ -1685,6 +1685,7 @@ fun GlassSurface(
         return
     }
     val palette = LocalReaderPalette.current
+    val isActiveTab = LocalIsActiveTab.current
     val effectiveShape = shape ?: remember(tier, config.cornerRadiusStyle) {
         luminaTierShape(tier, config.cornerRadiusStyle)
     }
@@ -1831,13 +1832,14 @@ fun GlassSurface(
         }
         val tiltAngleProvider = LocalGlassLightAngle.current
         val lightFieldMultiplier = resolveEffectiveLightFieldMultiplier(config)
-        val useTiltSpecular = !pureFrostOnText && lightFieldMultiplier > 0.01f && !LuminaMotion.isMotionDisabled(config)
+        val useTiltSpecular = isActiveTab && !pureFrostOnText && lightFieldMultiplier > 0.01f && !LuminaMotion.isMotionDisabled(config)
         val agslSpatialAnchor = remember { SpatialWindowAnchor() }
         val agslGlintCache = remember { SpatialGlintDrawCache() }
         val agslSweepCache = remember { SpatialSweepDrawCache() }
         val agslTouchState = remember { TouchSpecularHighlightState() }
         val agslTouchScope = androidx.compose.runtime.rememberCoroutineScope()
-        val enableAgslTouchSpecular = !pureFrostOnText &&
+        val enableAgslTouchSpecular = isActiveTab &&
+            !pureFrostOnText &&
             !config.eInkFastMode &&
             config.glassMode != GlassMode.PURE_PAPER &&
             config.glassTouchSpecularEnabled &&
@@ -1902,12 +1904,14 @@ fun GlassSurface(
             Box(
                 modifier = modifier
                     .onGloballyPositioned { coords ->
-                        agslSpatialAnchor.update(
-                            coords,
-                            agslHostView.width.toFloat(),
-                            agslHostView.height.toFloat(),
-                            notifyScrollParallax = config.glassScrollParallaxStrength > 0.01f
-                        )
+                        if (isActiveTab) {
+                            agslSpatialAnchor.update(
+                                coords,
+                                agslHostView.width.toFloat(),
+                                agslHostView.height.toFloat(),
+                                notifyScrollParallax = config.glassScrollParallaxStrength > 0.01f
+                            )
+                        }
                     }
                     .glassTouchSpecular(
                         enabled = enableAgslTouchSpecular,
@@ -2211,7 +2215,8 @@ fun GlassSurface(
     ) {
         resolveCardOpticalGlintIntensity(config)
     }
-    val useCardSpatialGlint = cardGlintIntensity > 0.01f &&
+    val useCardSpatialGlint = isActiveTab &&
+        cardGlintIntensity > 0.01f &&
         tintOverride == null &&
         !pureFrostOnText &&
         tier == GlassTier.CARD &&
@@ -2314,8 +2319,16 @@ fun GlassSurface(
 }
 
 /**
+ * 将高光入射角按步进（默认 2°）量化，视觉平滑无察觉差异的同时将旋转期渐变 Brush 重建频次减半。
+ */
+internal fun quantizeLightAngleBucket(angleDeg: Float, stepDeg: Int = 2): Int {
+    val safeStep = stepDeg.coerceAtLeast(1)
+    return kotlin.math.round(angleDeg / safeStep.toFloat()).toInt() * safeStep
+}
+
+/**
  * 物理空间转角光场零每帧分配缓存（单张卡片复用一份实例）：
- * 仅当量化角度（1° 精度）、尺寸、强调色或光学参数变化时重建渐变 Brush，静息/微抖 0 堆对象分配，满血 120Hz。
+ * 仅当量化角度（2° 精度）、尺寸、强调色或光学参数变化时重建渐变 Brush，静息/微抖 0 堆对象分配，满血 120Hz。
  */
 internal class SpatialGlintDrawCache {
     private var lastW: Float = -1f
@@ -2349,7 +2362,7 @@ internal class SpatialGlintDrawCache {
         innerCausticStrength: Float,
         accentRimTintStrength: Float
     ) {
-        val angleBucket = kotlin.math.round(angleDeg).toInt()
+        val angleBucket = quantizeLightAngleBucket(angleDeg, stepDeg = 2)
         val intensityBucket = kotlin.math.round(intensity * 100f).toInt()
         val prismBucket = kotlin.math.round(prismDispersion * 100f).toInt()
         val causticBucket = kotlin.math.round(innerCausticStrength * 100f).toInt()
@@ -2536,7 +2549,7 @@ internal class SpatialSweepDrawCache {
         prismDispersion: Float,
         accentRimTintStrength: Float
     ) {
-        val angleBucket = kotlin.math.round(angleDeg).toInt()
+        val angleBucket = quantizeLightAngleBucket(angleDeg, stepDeg = 2)
         val phaseBucket = kotlin.math.round(spatialPhaseShift * 100f).toInt()
         val intensityBucket = kotlin.math.round(intensity * 100f).toInt()
         val prismBucket = kotlin.math.round(prismDispersion * 100f).toInt()

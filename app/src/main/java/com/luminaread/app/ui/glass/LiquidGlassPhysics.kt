@@ -348,24 +348,47 @@ internal class DampedDragAnimation(
 }
 
 /**
+ * 持久化顶栏状态槽位：
+ * 同一 Tab 重组仅刷新槽内局部字段，不替换槽位引用，彻底避免主壳外层无效重组或误触发跨 Tab 切换动效。
+ */
+@Stable
+class TopChromeSlot(
+    val ownerToken: Any,
+    initialHeaderHorizontalStart: Dp,
+    initialHeaderHorizontalEnd: Dp,
+    initialEffectiveHeaderTop: Dp,
+    initialStatusBarTopInset: Dp,
+    initialEnableStatusBarScrim: Boolean,
+    val scrollOverlapProvider: () -> Float,
+    val onMeasuredHeightPx: (Int) -> Unit,
+    initialHeaderContent: @Composable BoxScope.(Backdrop?) -> Unit
+) {
+    var headerHorizontalStart by mutableStateOf(initialHeaderHorizontalStart)
+    var headerHorizontalEnd by mutableStateOf(initialHeaderHorizontalEnd)
+    var effectiveHeaderTop by mutableStateOf(initialEffectiveHeaderTop)
+    var statusBarTopInset by mutableStateOf(initialStatusBarTopInset)
+    var enableStatusBarScrim by mutableStateOf(initialEnableStatusBarScrim)
+    var headerContent by mutableStateOf(initialHeaderContent)
+}
+
+/**
  * 共享主壳单张 `mainBackdrop` 顶栏宿主：
- * 让各 Tab 悬浮液态玻璃顶栏与底部导航栏**共用主壳同一张 `mainBackdrop`**（彻底消除嵌套双全屏 FBO，满血 8ms 120Hz）。
+ * 让各 Tab 悬浮液态玻璃顶栏与底部导航栏**共用主壳同一张 `mainBackdrop`**（彻底消除嵌套双全屏 FBO，满血 8ms 120Hz），
+ * 并支持跨 Tab 顶栏液态变形过渡与状态栏护目遮罩无缝衔接。
  */
 class MainTopChromeHost {
-    internal var ownerToken: Any? = null
-        private set
-    internal var content by mutableStateOf<(@Composable BoxScope.(Backdrop?) -> Unit)?>(null)
+    internal var activeSlot by mutableStateOf<TopChromeSlot?>(null)
         private set
 
-    fun publish(owner: Any, renderer: @Composable BoxScope.(Backdrop?) -> Unit) {
-        ownerToken = owner
-        content = renderer
+    fun publish(slot: TopChromeSlot) {
+        if (activeSlot?.ownerToken !== slot.ownerToken) {
+            activeSlot = slot
+        }
     }
 
     fun clearIfOwner(owner: Any) {
-        if (ownerToken === owner) {
-            ownerToken = null
-            content = null
+        if (activeSlot?.ownerToken === owner) {
+            activeSlot = null
         }
     }
 }
@@ -682,7 +705,7 @@ fun rememberLiquidGlassTiltAngleProvider(enabled: Boolean): () -> Float {
                     filteredAz = screenAz
                     initialized = true
                     val initAngle = computeTiltLightAngle(filteredAx, filteredAy, filteredAz)
-                    if (abs(initAngle - angleState.floatValue) >= 1.25f) {
+                    if (abs(initAngle - angleState.floatValue) >= 1.85f) {
                         angleState.floatValue = initAngle
                     }
                     return
@@ -693,7 +716,8 @@ fun rememberLiquidGlassTiltAngleProvider(enabled: Boolean): () -> Float {
                 val target = computeTiltLightAngle(filteredAx, filteredAy, filteredAz)
                 val nowMs = SystemClock.uptimeMillis()
                 val isActivelyTilting = (nowMs - lastMoveUptimeMs) < 280L
-                val deadzone = if (isActivelyTilting) 0.45f else 1.25f
+                // 调优滞回死区：过滤手持正常阅读微抖，保留主动倾转丝滑跟手（零特效削减）
+                val deadzone = if (isActivelyTilting) 1.35f else 1.85f
                 if (abs(target - angleState.floatValue) >= deadzone) {
                     angleState.floatValue = target
                     lastMoveUptimeMs = nowMs
@@ -849,53 +873,40 @@ fun FloatingGlassHeaderScaffold(
         { scrollOverlapState.fraction }
     }
 
-    val topHeaderOverlay: @Composable BoxScope.(Backdrop?) -> Unit = { resolvedBackdrop ->
-        // 全出血无缝状态栏滚动护目渐隐：静息态 alpha = 0 彻底 0 痕融为一体；内容上滑至顶栏背后时严密护航状态栏 2mm 缝隙 0 透字
-        if (enableFloatingGlass && !config.eInkFastMode && statusBarTopInset > 0.dp) {
-            val scrimBg = palette.background
-            val scrimHeight = statusBarTopInset + 22.dp
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .height(scrimHeight)
-                    .drawBehind {
-                        val overlap = scrollOverlapState.fraction
-                        if (overlap > 0.005f) {
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    0.00f to scrimBg.copy(alpha = 0.98f * overlap),
-                                    0.72f to scrimBg.copy(alpha = 0.94f * overlap),
-                                    0.88f to scrimBg.copy(alpha = 0.54f * overlap),
-                                    1.00f to Color.Transparent
-                                )
-                            )
-                        }
-                    }
-            )
-        }
-        CompositionLocalProvider(LocalFloatingHeaderScrollOverlap provides scrollOverlapProvider) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .fillMaxWidth()
-                    .padding(start = headerHorizontalStart, end = headerHorizontalEnd, top = effectiveHeaderTop)
-                    .onSizeChanged { sz ->
-                        if (sz.height > 0 && sz.height != measuredHeaderHeightPx) {
-                            measuredHeaderHeightPx = sz.height
-                        }
-                    }
-            ) {
-                headerContent(resolvedBackdrop)
+    val onMeasuredHeight: (Int) -> Unit = remember {
+        { h ->
+            if (h > 0 && h != measuredHeaderHeightPx) {
+                measuredHeaderHeightPx = h
             }
         }
     }
 
+    val topChromeSlot = remember(ownerToken, scrollOverlapProvider, onMeasuredHeight) {
+        TopChromeSlot(
+            ownerToken = ownerToken,
+            initialHeaderHorizontalStart = headerHorizontalStart,
+            initialHeaderHorizontalEnd = headerHorizontalEnd,
+            initialEffectiveHeaderTop = effectiveHeaderTop,
+            initialStatusBarTopInset = statusBarTopInset,
+            initialEnableStatusBarScrim = enableFloatingGlass && !config.eInkFastMode && statusBarTopInset > 0.dp,
+            scrollOverlapProvider = scrollOverlapProvider,
+            onMeasuredHeightPx = onMeasuredHeight,
+            initialHeaderContent = headerContent
+        )
+    }
+
     if (useSharedMainHost) {
         val host = sharedHost
+        val enableScrim = enableFloatingGlass && !config.eInkFastMode && statusBarTopInset > 0.dp
         if (isActiveTab) {
             SideEffect {
-                host.publish(ownerToken, topHeaderOverlay)
+                topChromeSlot.headerHorizontalStart = headerHorizontalStart
+                topChromeSlot.headerHorizontalEnd = headerHorizontalEnd
+                topChromeSlot.effectiveHeaderTop = effectiveHeaderTop
+                topChromeSlot.statusBarTopInset = statusBarTopInset
+                topChromeSlot.enableStatusBarScrim = enableScrim
+                topChromeSlot.headerContent = headerContent
+                host.publish(topChromeSlot)
             }
         }
         DisposableEffect(host, isActiveTab) {
@@ -921,7 +932,40 @@ fun FloatingGlassHeaderScaffold(
 
         // 仅非共享宿主场景在本地绘制顶栏
         if (!useSharedMainHost) {
-            topHeaderOverlay(if (useLocalHeaderBackdrop) localHeaderBackdrop else null)
+            if (enableFloatingGlass && !config.eInkFastMode && statusBarTopInset > 0.dp) {
+                val scrimBg = palette.background
+                val scrimHeight = statusBarTopInset + 22.dp
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(scrimHeight)
+                        .drawBehind {
+                            val overlap = scrollOverlapState.fraction
+                            if (overlap > 0.005f) {
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        0.00f to scrimBg.copy(alpha = 0.98f * overlap),
+                                        0.72f to scrimBg.copy(alpha = 0.94f * overlap),
+                                        0.88f to scrimBg.copy(alpha = 0.54f * overlap),
+                                        1.00f to Color.Transparent
+                                    )
+                                )
+                            }
+                        }
+                )
+            }
+            CompositionLocalProvider(LocalFloatingHeaderScrollOverlap provides scrollOverlapProvider) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .fillMaxWidth()
+                        .padding(start = headerHorizontalStart, end = headerHorizontalEnd, top = effectiveHeaderTop)
+                        .onSizeChanged { sz -> onMeasuredHeight(sz.height) }
+                ) {
+                    headerContent(if (useLocalHeaderBackdrop) localHeaderBackdrop else null)
+                }
+            }
         }
     }
 }
