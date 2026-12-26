@@ -476,7 +476,7 @@ fun LuminaThinSlider(
                             }
                         }
                         drawCircle(
-                            color = accentColor.copy(alpha = if (enabled) 1f else 0.50f),
+                            color = accentColor.copy(alpha = if (enabled) (if (isDragging && showGlaze) 0.88f else 1f) else 0.50f),
                             radius = rPx,
                             center = Offset(cx, cy)
                         )
@@ -488,16 +488,37 @@ fun LuminaThinSlider(
                                 style = lightStroke
                             )
                         }
-                        val coreAlpha = if (enabled) 1f else 0.55f
+                        val coreAlpha = if (enabled) {
+                            if (isDragging && showGlaze && !isLightAccent) 0.72f else 1f
+                        } else {
+                            0.55f
+                        }
+                        val coreRadius = (rPx - innerInsetPx).coerceAtLeast(2f)
                         drawCircle(
                             color = if (isLightAccent) {
                                 Color(0xFF27272A).copy(alpha = coreAlpha)
                             } else {
                                 Color.White.copy(alpha = coreAlpha)
                             },
-                            radius = (rPx - innerInsetPx).coerceAtLeast(2f),
+                            radius = coreRadius,
                             center = Offset(cx, cy)
                         )
+                        // iOS 26 液态滴珠高光点与玻璃内缘环（拖拽时激活，轻巧 0 离屏成本）
+                        if (showGlaze && enabled && !isLightAccent) {
+                            drawCircle(
+                                color = Color.White.copy(alpha = if (isDragging) 0.92f else 0.55f),
+                                radius = (coreRadius * 0.34f).coerceAtLeast(1.2f),
+                                center = Offset(cx - coreRadius * 0.24f, cy - coreRadius * 0.26f)
+                            )
+                            if (isDragging) {
+                                drawCircle(
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    radius = rPx - 0.5f,
+                                    center = Offset(cx, cy),
+                                    style = lightStroke
+                                )
+                            }
+                        }
                     }
                 }
         )

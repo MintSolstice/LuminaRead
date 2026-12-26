@@ -50,4 +50,17 @@ class LuminaMotionTest {
         assertEquals(999.dp, glassCornerRadius(GlassTier.PILL, CornerRadiusStyle.SOFT))
         assertEquals(10.dp, glassCornerRadius(GlassTier.PILL, CornerRadiusStyle.SHARP))
     }
+
+    @Test
+    fun exitEasing_avoidsEarlyCliffVanishComparedToStandardEnterEasing() {
+        val enterAtQuarter = LuminaMotion.StandardEasing.transform(0.25f)
+        val exitAtQuarter = LuminaMotion.ExitEasing.transform(0.25f)
+        val exitFadeAtQuarter = LuminaMotion.ExitFadeEasing.transform(0.25f)
+
+        assertTrue("StandardEasing should stay snappy on enter ($enterAtQuarter)", enterAtQuarter > 0.55f)
+        assertTrue("ExitEasing must accelerate gently without instant cliff vanish ($exitAtQuarter)", exitAtQuarter < 0.35f)
+        assertTrue("ExitFadeEasing must keep overlay visible during early slide ($exitFadeAtQuarter)", exitFadeAtQuarter < 0.30f)
+        assertEquals(1f, LuminaMotion.ExitEasing.transform(1f), 0.0001f)
+        assertEquals(1f, LuminaMotion.ExitFadeEasing.transform(1f), 0.0001f)
+    }
 }

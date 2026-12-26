@@ -241,8 +241,12 @@ fun PageTurnCanvas(
     // 拆分画布失效版本号（仅 DrawScope 内读）与 currBmp 通知版本号（纯原生计数器，不进组合期 key）
     var canvasInvalidateVersion by remember { mutableIntStateOf(0) }
     val currBmpVersion = remember { intArrayOf(0) }
+    // 前台恢复唤醒计数器：ON_STOP 释放前后页后，ON_START 立即递增触发重建，彻底根治切后台回前台首翻丢动画
+    var resumeRenderEpoch by remember { mutableIntStateOf(0) }
+    var skipNextPreloadDelay by remember { mutableStateOf(false) }
 
     var animJob by remember { mutableStateOf<Job?>(null) }
+    var urgentRenderJob by remember { mutableStateOf<Job?>(null) }
     var pendingCommitDirection by remember { mutableStateOf<Boolean?>(null) }
 
     var currBmp by remember { mutableStateOf<Bitmap?>(null) }
@@ -351,21 +355,42 @@ fun PageTurnCanvas(
         }
     }
 
+    val latestBookTitle by rememberUpdatedState(bookTitle)
+    val latestBatteryPercent by rememberUpdatedState(batteryPercent)
+    val latestTotalPagesInChapter by rememberUpdatedState(totalPagesInChapter)
+    val latestHighlights by rememberUpdatedState(highlights)
+    val latestBookId by rememberUpdatedState(bookId)
+    val latestNeighborStyleHash by rememberUpdatedState(neighborStyleHash)
+
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                // 切后台时主动释放非当前页整屏位图（保留 currBmp 保障回前台 0ms 秒显，立省 ~40MB 常驻内存）
-                val toFree = linkedSetOf<Bitmap>()
-                prevBmp?.takeIf { it !== currBmp }?.let(toFree::add)
-                nextBmp?.takeIf { it !== currBmp }?.let(toFree::add)
-                spareBmp?.takeIf { it !== currBmp }?.let(toFree::add)
-                prevBmp = null
-                nextBmp = null
-                spareBmp = null
-                prevKey = null
-                nextKey = null
-                toFree.forEach { if (!it.isRecycled) it.recycle() }
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    // 切后台时主动释放非当前页整屏位图（保留 currBmp 保障回前台 0ms 秒显，立省 ~40MB 常驻内存）
+                    urgentRenderJob?.cancel()
+                    urgentRenderJob = null
+                    val toFree = linkedSetOf<Bitmap>()
+                    prevBmp?.takeIf { it !== currBmp }?.let(toFree::add)
+                    nextBmp?.takeIf { it !== currBmp }?.let(toFree::add)
+                    spareBmp?.takeIf { it !== currBmp }?.let(toFree::add)
+                    prevBmp = null
+                    nextBmp = null
+                    spareBmp = null
+                    prevKey = null
+                    nextKey = null
+                    toFree.forEach { if (!it.isRecycled) it.recycle() }
+                }
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> {
+                    // 切回前台立刻检测是否需要重建前后页位图（0ms 跳过预加载延迟），防止首次翻页目标页为空丢失动画
+                    val missingNext = latestNext != null && (nextBmp == null || nextBmp?.isRecycled == true)
+                    val missingPrev = latestPrev != null && (prevBmp == null || prevBmp?.isRecycled == true)
+                    if (missingNext || missingPrev) {
+                        skipNextPreloadDelay = true
+                        resumeRenderEpoch++
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -374,7 +399,63 @@ fun PageTurnCanvas(
         }
     }
 
-    // 单协程串行后台渲染：优先 currBmp 立即上屏刷新，再异步预渲染 prevBmp / nextBmp（零并发竞争）
+    /**
+     * 按需急补目标页位图（用于切后台刚回前台、极速连翻或刚改样式后立刻翻页时，杜绝 targetBitmap == null 导致空跑动画瞬切）。
+     */
+    suspend fun ensureNeighborBitmapReady(forward: Boolean): Bitmap? {
+        val curSpec = latestSpec
+        if (curSpec.widthPx <= 0 || curSpec.heightPx <= 0) return null
+        val targetPage = (if (forward) latestNext else latestPrev) ?: return null
+        val curBookId = latestBookId
+        val curNeighborHash = latestNeighborStyleHash
+        val wantedKey = targetPage.toBmpKey(curBookId, curNeighborHash)
+        val existing = if (forward) nextBmp else prevBmp
+        val existingKey = if (forward) nextKey else prevKey
+        if (existing != null && !existing.isRecycled &&
+            existing.width == curSpec.widthPx && existing.height == curSpec.heightPx &&
+            existingKey == wantedKey
+        ) {
+            return existing
+        }
+        val reusable = spareBmp?.takeIf {
+            !it.isRecycled && it.width == curSpec.widthPx && it.height == curSpec.heightPx &&
+                it !== currBmp && it !== prevBmp && it !== nextBmp
+        }
+        if (reusable != null) spareBmp = null
+        val rendered = withContext(Dispatchers.Default) {
+            renderer.renderPageInto(
+                target = reusable,
+                page = targetPage,
+                spec = curSpec,
+                bookTitle = latestBookTitle,
+                batteryPercent = latestBatteryPercent,
+                totalPagesInChapter = latestTotalPagesInChapter,
+                highlights = latestHighlights,
+                selection = null
+            )
+        }
+        // 核对目标页未被并发切走
+        val stillMatching = (if (forward) latestNext else latestPrev)?.toBmpKey(latestBookId, latestNeighborStyleHash) == wantedKey
+        if (!stillMatching) {
+            recycleOrPool(rendered, curSpec.widthPx, curSpec.heightPx)
+            return if (forward) nextBmp else prevBmp
+        }
+        if (forward) {
+            val prevSlot = nextBmp
+            nextBmp = rendered
+            nextKey = wantedKey
+            if (prevSlot !== rendered) recycleOrPool(prevSlot, curSpec.widthPx, curSpec.heightPx)
+        } else {
+            val prevSlot = prevBmp
+            prevBmp = rendered
+            prevKey = wantedKey
+            if (prevSlot !== rendered) recycleOrPool(prevSlot, curSpec.widthPx, curSpec.heightPx)
+        }
+        canvasInvalidateVersion++
+        return rendered
+    }
+
+    // 单协程串行后台渲染：优先 currBmp 立即上屏刷新，再按高频方向优先异步预渲染 nextBmp → prevBmp（零并发竞争）
     LaunchedEffect(
         bookId,
         currentPage.chapterIndex,
@@ -387,7 +468,8 @@ fun PageTurnCanvas(
         nextPage?.pageIndex,
         nextPage?.startCharOffset,
         styleHash,
-        neighborStyleHash
+        neighborStyleHash,
+        resumeRenderEpoch
     ) {
         if (spec.widthPx <= 0 || spec.heightPx <= 0) return@LaunchedEffect
 
@@ -463,51 +545,15 @@ fun PageTurnCanvas(
             }
         }
 
-        // 2. 错峰预渲染相邻页：给 120Hz 翻页收尾帧让出 CPU，避免后台排版抢占帧预算
-        if (prevPage != null || nextPage != null) {
-            delay(65L)
+        // 2. 错峰预渲染相邻页：前台唤醒立即渲染；正常翻页让出 110ms 避开 120Hz 尾帧与 GPU 上传拥堵，且优先下一页
+        val shouldSkipDelay = skipNextPreloadDelay
+        skipNextPreloadDelay = false
+        if (!shouldSkipDelay && (prevPage != null || nextPage != null)) {
+            delay(110L)
             ensureActive()
         }
 
-        // 上一页异步预渲染
-        val pPage = prevPage
-        if (pPage != null) {
-            val wantedPrevKey = pPage.toBmpKey(bookId, neighborStyleHash)
-            val existingPrev = prevBmp
-            val needsPrev = existingPrev == null || existingPrev.isRecycled ||
-                existingPrev.width != spec.widthPx || existingPrev.height != spec.heightPx ||
-                prevKey != wantedPrevKey
-            if (needsPrev) {
-                val reusable = spareBmp?.takeIf { !it.isRecycled && it.width == spec.widthPx && it.height == spec.heightPx && it !== currBmp && it !== prevBmp && it !== nextBmp }
-                if (reusable != null) spareBmp = null
-                val renderedPrev = withContext(Dispatchers.Default) {
-                    renderer.renderPageInto(
-                        target = reusable,
-                        page = pPage,
-                        spec = spec,
-                        bookTitle = bookTitle,
-                        batteryPercent = batteryPercent,
-                        totalPagesInChapter = totalPagesInChapter,
-                        highlights = highlights,
-                        selection = null
-                    )
-                }
-                ensureActive()
-                prevBmp = renderedPrev
-                prevKey = wantedPrevKey
-                if (existingPrev !== renderedPrev) {
-                    recycleOrPool(existingPrev, spec.widthPx, spec.heightPx)
-                }
-                canvasInvalidateVersion++
-            }
-        } else {
-            val stalePrev = prevBmp
-            prevBmp = null
-            prevKey = null
-            recycleOrPool(stalePrev, spec.widthPx, spec.heightPx)
-        }
-
-        // 3. 下一页异步预渲染
+        // 下一页优先异步预渲染（阅读最常往后翻）
         val nPage = nextPage
         if (nPage != null) {
             val wantedNextKey = nPage.toBmpKey(bookId, neighborStyleHash)
@@ -545,6 +591,44 @@ fun PageTurnCanvas(
             recycleOrPool(staleNext, spec.widthPx, spec.heightPx)
         }
 
+        // 3. 上一页异步预渲染
+        val pPage = prevPage
+        if (pPage != null) {
+            val wantedPrevKey = pPage.toBmpKey(bookId, neighborStyleHash)
+            val existingPrev = prevBmp
+            val needsPrev = existingPrev == null || existingPrev.isRecycled ||
+                existingPrev.width != spec.widthPx || existingPrev.height != spec.heightPx ||
+                prevKey != wantedPrevKey
+            if (needsPrev) {
+                val reusable = spareBmp?.takeIf { !it.isRecycled && it.width == spec.widthPx && it.height == spec.heightPx && it !== currBmp && it !== prevBmp && it !== nextBmp }
+                if (reusable != null) spareBmp = null
+                val renderedPrev = withContext(Dispatchers.Default) {
+                    renderer.renderPageInto(
+                        target = reusable,
+                        page = pPage,
+                        spec = spec,
+                        bookTitle = bookTitle,
+                        batteryPercent = batteryPercent,
+                        totalPagesInChapter = totalPagesInChapter,
+                        highlights = highlights,
+                        selection = null
+                    )
+                }
+                ensureActive()
+                prevBmp = renderedPrev
+                prevKey = wantedPrevKey
+                if (existingPrev !== renderedPrev) {
+                    recycleOrPool(existingPrev, spec.widthPx, spec.heightPx)
+                }
+                canvasInvalidateVersion++
+            }
+        } else {
+            val stalePrev = prevBmp
+            prevBmp = null
+            prevKey = null
+            recycleOrPool(stalePrev, spec.widthPx, spec.heightPx)
+        }
+
         // 4. 空闲 1.2s 后裁剪冗余备用位图（日常只保 curr/prev/next 最小 3 页），释放 ~13~26MB Native+GL 显存
         if (spareBmp != null) {
             delay(1200L)
@@ -560,6 +644,7 @@ fun PageTurnCanvas(
     DisposableEffect(Unit) {
         onDispose {
             animJob?.cancel()
+            urgentRenderJob?.cancel()
             val pool = linkedSetOf<Bitmap>()
             currBmp?.let(pool::add)
             prevBmp?.let(pool::add)
@@ -693,15 +778,39 @@ fun PageTurnCanvas(
             PageTurnEffect.FADE -> 195 to FadeTapEasing
             else -> 240 to CrispTapEasing
         }
-        animateTo(
-            from = 0f,
-            to = 1f,
-            durationMs = tapDurationMs,
-            commitOnEnd = true,
-            forward = forward,
-            hermiteSlope = null,
-            tapEasing = tapEasing
-        )
+        val curSpec = latestSpec
+        val readyTarget = (if (forward) nextBmp else prevBmp)?.takeIf {
+            !it.isRecycled && it.width == curSpec.widthPx && it.height == curSpec.heightPx
+        }
+        if (readyTarget != null) {
+            animateTo(
+                from = 0f,
+                to = 1f,
+                durationMs = tapDurationMs,
+                commitOnEnd = true,
+                forward = forward,
+                hermiteSlope = null,
+                tapEasing = tapEasing
+            )
+        } else {
+            // 极速连翻 / 切后台刚返回时目标页位图尚未就绪：后台先急补渲染目标页再无缝起跳动画，绝不空跑瞬切
+            animJob?.cancel()
+            pendingCommitDirection = forward
+            animJob = scope.launch {
+                ensureNeighborBitmapReady(forward)
+                val startNanos = withFrameNanos { it }
+                val durationNanos = tapDurationMs.toLong() * 1_000_000L
+                var done = false
+                while (!done) {
+                    val frameNanos = withFrameNanos { it }
+                    val rawT = ((frameNanos - startNanos).toFloat() / durationNanos.toFloat()).coerceIn(0f, 1f)
+                    visualProgress = tapEasing.transform(rawT)
+                    if (rawT >= 1f) done = true
+                }
+                animJob = null
+                promoteAndCommit(forward)
+            }
+        }
     }
 
     val isDarkBg = remember(spec.backgroundColor) { PageCanvasRenderer.isDarkColor(spec.backgroundColor) }
@@ -883,6 +992,13 @@ fun PageTurnCanvas(
                                     dragOriginDx = accumDx
                                     localForward = accumDx < 0f
                                     isForward = localForward
+                                    // 若起手拖拽瞬间目标页位图尚未就绪（如切后台极速回划），立即后台急补渲染
+                                    val curTargetBmp = if (localForward) nextBmp else prevBmp
+                                    if (curTargetBmp == null || curTargetBmp.isRecycled) {
+                                        val dir = localForward
+                                        urgentRenderJob?.cancel()
+                                        urgentRenderJob = scope.launch { ensureNeighborBitmapReady(dir) }
+                                    }
                                     change.consume()
                                 } else if ((latestFocusGuide || (latestAutoReadActive && downPos.x >= widthPx * 0.80f)) && absY > touchSlop && absY > absX * 1.2f) {
                                     longPressJob?.cancel()

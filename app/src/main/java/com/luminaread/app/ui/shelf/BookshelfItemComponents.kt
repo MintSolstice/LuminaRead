@@ -315,17 +315,17 @@ internal fun ShelfBookCoverSlot(
                         end = 5.dp,
                         bottom = if (book.overallProgress > 0.005f) 6.dp else 5.dp
                     )
-                    .size(18.dp)
+                    .size(19.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF1A1E26).copy(alpha = if (palette.isDark) 0.66f else 0.52f))
-                    .border(0.5.dp, Color.White.copy(alpha = 0.36f), CircleShape),
+                    .background(Color(0xFF10141A).copy(alpha = 0.88f))
+                    .border(1.dp, Color.White.copy(alpha = 0.86f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = if (badges.isFullOffline) Icons.Outlined.DownloadDone else Icons.Outlined.Download,
                     contentDescription = if (badges.isFullOffline) "全本已离线" else "已离线缓存",
-                    tint = Color.White.copy(alpha = 0.94f),
-                    modifier = Modifier.size(10.5.dp)
+                    tint = Color.White,
+                    modifier = Modifier.size(11.dp)
                 )
             }
         }

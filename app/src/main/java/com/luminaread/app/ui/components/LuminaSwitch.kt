@@ -7,6 +7,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
@@ -18,15 +19,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -109,24 +117,59 @@ fun LuminaSwitch(
     val trackHeight = 28.dp
     val innerPad = 3.dp
     val baseThumbSize = 22.dp
-    val pressedThumbWidth = if (enabled && isPressed && !isInstant) 25.dp else baseThumbSize
+    val density = LocalDensity.current
+    val latestChecked by rememberUpdatedState(checked)
+    val latestOnCheckedChange by rememberUpdatedState(onCheckedChange)
+    var isDragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(if (checked) 1f else 0f) }
+    val activeGesture = enabled && (isPressed || isDragging) && !isInstant
+    val pressedThumbWidth = if (activeGesture) 26.dp else baseThumbSize
     val capsuleShape = remember { luminaCapsuleShape() }
 
     val thumbWidthState = animateDpAsState(
         targetValue = pressedThumbWidth,
-        animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.78f, stiffnessBase = 520f),
+        animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.74f, stiffnessBase = 520f),
         label = "lumina_switch_thumb_w"
     )
-    val targetOffset = if (checked) {
-        trackWidth - innerPad * 2 - pressedThumbWidth
+    val maxTravelDp = (trackWidth - innerPad * 2 - pressedThumbWidth).coerceAtLeast(0.dp)
+    val targetOffset = if (isDragging) {
+        maxTravelDp * dragFraction.coerceIn(0f, 1f)
+    } else if (checked) {
+        maxTravelDp
     } else {
         0.dp
     }
     val thumbOffsetState = animateDpAsState(
         targetValue = targetOffset,
-        animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.76f, stiffnessBase = 480f),
+        animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.74f, stiffnessBase = 500f),
         label = "lumina_switch_offset"
     )
+    val thumbSpecularBrush = remember(useObsidianThumb, activeGesture) {
+        if (useObsidianThumb) {
+            Brush.verticalGradient(
+                0f to Color.White.copy(alpha = if (activeGesture) 0.24f else 0.14f),
+                0.45f to Color.Transparent
+            )
+        } else {
+            Brush.verticalGradient(
+                0f to Color.White.copy(alpha = if (activeGesture) 0.92f else 0.60f),
+                0.55f to Color.White.copy(alpha = if (activeGesture) 0.26f else 0.08f),
+                1f to Color.Transparent
+            )
+        }
+    }
+    val thumbRimColor = remember(useObsidianThumb, activeGesture) {
+        when {
+            useObsidianThumb -> Color.White.copy(alpha = if (activeGesture) 0.26f else 0.14f)
+            activeGesture -> Color.White.copy(alpha = 0.96f)
+            else -> Color.White.copy(alpha = 0.65f)
+        }
+    }
+    val effectiveThumbColor = if (showElevation && activeGesture && !useObsidianThumb) {
+        thumbColor.copy(alpha = 0.78f)
+    } else {
+        thumbColor
+    }
 
     Box(
         modifier = modifier
@@ -135,6 +178,33 @@ fun LuminaSwitch(
                 toggleableState = if (checked) ToggleableState.On else ToggleableState.Off
             }
             .clip(capsuleShape)
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                val travelPx = with(density) { (trackWidth - innerPad * 2 - baseThumbSize).toPx().coerceAtLeast(1f) }
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        isDragging = true
+                        dragFraction = if (latestChecked) 1f else 0f
+                    },
+                    onDragEnd = {
+                        val targetState = dragFraction >= 0.5f
+                        isDragging = false
+                        if (targetState != latestChecked) {
+                            if (config.hapticsEnabled) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            latestOnCheckedChange(targetState)
+                        }
+                    },
+                    onDragCancel = {
+                        isDragging = false
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        dragFraction = (dragFraction + dragAmount / travelPx).coerceIn(0f, 1f)
+                    }
+                )
+            }
             .clickable(
                 enabled = enabled,
                 role = Role.Switch,
@@ -165,14 +235,16 @@ fun LuminaSwitch(
                 ),
             contentAlignment = Alignment.CenterStart
         ) {
-            // 开启态纯净强调色轨道（graphicsLayer 直读进度，120Hz 零重组淡入淡出）
+            // 开启态纯净强调色轨道（graphicsLayer 直读进度，支持拖拽实时渐变，120Hz 零重组）
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer { alpha = checkedProgressState.value }
+                    .graphicsLayer {
+                        alpha = if (isDragging) dragFraction.coerceIn(0f, 1f) else checkedProgressState.value
+                    }
                     .background(palette.accent)
             )
-            // 纯净胶囊圆钮（按压丝滑微拉长 + 极轻柔羽化阴影）
+            // iOS 26 液态晶珠圆钮（按压/拖拽丝滑拉长 + 通透晶光弧面 + 柔羽化影）
             Box(
                 modifier = Modifier
                     .padding(innerPad)
@@ -180,7 +252,7 @@ fun LuminaSwitch(
                     .size(width = thumbWidthState.value, height = baseThumbSize)
                     .graphicsLayer {
                         if (showElevation) {
-                            shadowElevation = 1.8.dp.toPx()
+                            shadowElevation = (if (activeGesture) 3.2.dp else 1.8.dp).toPx()
                             shape = capsuleShape
                             clip = false
                             ambientShadowColor = Color.Black.copy(alpha = 0.14f)
@@ -188,7 +260,16 @@ fun LuminaSwitch(
                         }
                     }
                     .clip(capsuleShape)
-                    .background(thumbColor)
+                    .background(effectiveThumbColor, capsuleShape)
+                    .then(
+                        if (showElevation) {
+                            Modifier
+                                .background(thumbSpecularBrush, capsuleShape)
+                                .border(0.65.dp, thumbRimColor, capsuleShape)
+                        } else {
+                            Modifier
+                        }
+                    )
             )
         }
     }

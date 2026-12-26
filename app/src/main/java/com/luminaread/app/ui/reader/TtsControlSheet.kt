@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
@@ -77,6 +78,7 @@ import com.luminaread.app.data.prefs.ReaderConfig
 import com.luminaread.app.data.prefs.TtsEngineType
 import com.luminaread.app.ui.adaptive.LocalWindowLayoutState
 import com.luminaread.app.ui.glass.AccentGlazeTokens
+import com.luminaread.app.ui.glass.GlassDockedEdge
 import com.luminaread.app.ui.glass.GlassPill
 import com.luminaread.app.ui.glass.GlassSlidingPillRow
 import com.luminaread.app.ui.glass.GlassSurface
@@ -188,14 +190,6 @@ fun TtsControlSheet(
             WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
         )
     } else 0.dp
-    val sheetCorner = glassCornerRadius(GlassTier.SHEET, config.cornerRadiusStyle)
-    val sheetShape = remember(layout.isExpanded, sheetCorner) {
-        if (layout.isExpanded) {
-            luminaShape(topStart = sheetCorner, topEnd = 0.dp, bottomEnd = 0.dp, bottomStart = sheetCorner)
-        } else {
-            luminaShape(topStart = sheetCorner, topEnd = sheetCorner, bottomEnd = 0.dp, bottomStart = 0.dp)
-        }
-    }
     val cardCorner = glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle)
     val islandShape = remember(config.cornerRadiusStyle) { luminaTierShape(GlassTier.CARD, config.cornerRadiusStyle) }
     val pickerBoxShape = remember(cardCorner) { luminaShape(cardCorner.coerceAtMost(12.dp)) }
@@ -712,7 +706,7 @@ fun TtsControlSheet(
         ) {
             GlassSurface(
                 tier = GlassTier.SHEET,
-                shape = sheetShape,
+                dockedEdge = if (layout.isExpanded) GlassDockedEdge.END else GlassDockedEdge.BOTTOM,
                 modifier = (if (layout.isExpanded) {
                     Modifier
                         .width(380.dp)
@@ -751,7 +745,15 @@ fun TtsControlSheet(
                     onClick = {}
                 )
             ) {
-                panelBody()
+                val safeEndInset = if (layout.isExpanded) {
+                    maxOf(
+                        WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr),
+                        WindowInsets.displayCutout.asPaddingValues().calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr)
+                    )
+                } else 0.dp
+                Box(modifier = Modifier.fillMaxSize().padding(end = safeEndInset)) {
+                    panelBody()
+                }
             }
         }
     }

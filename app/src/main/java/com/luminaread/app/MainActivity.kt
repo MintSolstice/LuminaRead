@@ -21,6 +21,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import com.luminaread.app.ui.glass.LocalIsActiveTab
 import com.luminaread.app.ui.glass.luminaSelectionPop
@@ -51,7 +52,9 @@ import androidx.compose.material3.TextButton
 import com.luminaread.app.core.model.BookOriginType
 import com.luminaread.app.core.sync.SyncProviderType
 import com.luminaread.app.core.update.AppReleaseInfo
+import com.luminaread.app.core.update.AppUpdateManager
 import com.luminaread.app.core.update.UpdateCheckResult
+import com.luminaread.app.core.update.UpdateDownloadState
 import com.luminaread.app.ui.comic.ComicReaderScreen
 import com.luminaread.app.ui.components.LuminaPrimaryButton
 import com.luminaread.app.ui.components.LuminaProgressBar
@@ -59,6 +62,7 @@ import com.luminaread.app.ui.glass.LuminaAlertDialog
 import com.luminaread.app.viewmodel.AppServices
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.BarChart
@@ -77,6 +81,7 @@ import com.luminaread.app.ui.components.LuminaToastState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -85,18 +90,21 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -118,12 +126,24 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.luminaread.app.data.prefs.ReaderPreferencesState
 import com.luminaread.app.data.prefs.StatusBarMode
+import com.luminaread.app.ui.adaptive.LocalAdaptiveContentInsets
+import com.luminaread.app.ui.adaptive.LocalWindowLayoutState
 import com.luminaread.app.ui.adaptive.ProvideWindowLayoutState
 import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.effects.lens
+import com.kyant.backdrop.highlight.Highlight
+import com.kyant.backdrop.shadow.InnerShadow
+import com.kyant.backdrop.shadow.Shadow
 import com.luminaread.app.ui.glass.AccentGlazeTokens
+import com.luminaread.app.ui.glass.DampedDragAnimation
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
+import com.luminaread.app.ui.glass.InteractiveHighlight
+import com.luminaread.app.ui.glass.LocalMainTopChromeHost
+import com.luminaread.app.ui.glass.MainTopChromeHost
 import com.luminaread.app.ui.glass.glassCornerRadius
 import com.luminaread.app.ui.glass.LocalBottomBarClearance
 import com.luminaread.app.ui.glass.LocalLuminaBackdrop
@@ -178,6 +198,7 @@ class MainActivity : ComponentActivity() {
     private val pendingOAuthDone = mutableStateOf(false)
     private val pendingSourceImportUrl = mutableStateOf<String?>(null)
     private val pendingWebArticleUrl = mutableStateOf<String?>(null)
+    private val pendingOpenUpdateDialog = mutableStateOf(false)
 
     private var lastStatusBarMode: StatusBarMode = StatusBarMode.HIDE_IN_READER
     private var lastIsInReader: Boolean = false
@@ -240,11 +261,29 @@ class MainActivity : ComponentActivity() {
             val oauthDone by pendingOAuthDone
             val incomingSourceUrl by pendingSourceImportUrl
             val incomingWebArticleUrl by pendingWebArticleUrl
+            val openUpdateRequested by pendingOpenUpdateDialog
             val services = remember { AppServices.get(this) }
+            val latestReleaseFromManager by services.appUpdateManager.latestAvailableRelease.collectAsStateWithLifecycle()
+            val updateDownloadState by services.appUpdateManager.downloadState.collectAsStateWithLifecycle()
             var availableRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
             var showUpdateDialog by remember { mutableStateOf(false) }
-            var updateDownloadPct by remember { mutableStateOf<Int?>(null) }
             var pendingInstallApk by remember { mutableStateOf<java.io.File?>(null) }
+            LaunchedEffect(latestReleaseFromManager) {
+                if (latestReleaseFromManager != null) {
+                    availableRelease = latestReleaseFromManager
+                }
+            }
+            LaunchedEffect(openUpdateRequested, availableRelease) {
+                if (openUpdateRequested) {
+                    pendingOpenUpdateDialog.value = false
+                    if (availableRelease != null) {
+                        showUpdateDialog = true
+                    } else {
+                        navigateToTab(LuminaTab.SETTINGS)
+                        savedSettingsCategoryName = "SYSTEM"
+                    }
+                }
+            }
 
             val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
             androidx.compose.runtime.DisposableEffect(lifecycleOwner, pendingInstallApk) {
@@ -386,6 +425,12 @@ class MainActivity : ComponentActivity() {
                             if (res is UpdateCheckResult.UpdateAvailable) {
                                 availableRelease = res.release
                                 showUpdateDialog = true
+                                if (cfg.updatePushNotificationEnabled) {
+                                    services.appUpdateManager.notifyUpdateAvailable(
+                                        release = res.release,
+                                        useMirrorFallback = cfg.updateUseMirrorFallback
+                                    )
+                                }
                             }
                         }
 
@@ -526,11 +571,17 @@ class MainActivity : ComponentActivity() {
                                         Box(modifier = Modifier.fillMaxSize().background(palette.background))
                                     }
                                 } else {
+                                    var shelfSheetOpen by remember { mutableStateOf(false) }
+                                    var sourceSheetOpen by remember { mutableStateOf(false) }
+                                    val hideBottomBar = (activeTab == LuminaTab.SHELF && shelfSheetOpen) ||
+                                        (activeTab == LuminaTab.SOURCE && sourceSheetOpen) ||
+                                        showNotesHub
                                     MainAdaptiveGlassShell(
                                         isCompact = layout.isCompact,
                                         activeTab = activeTab,
                                         onSelectTab = navigateToTab,
                                         hasAppUpdate = availableRelease != null,
+                                        hideBottomBar = hideBottomBar,
                                         overlay = {
                                             NotesHubSheet(
                                                 visible = showNotesHub,
@@ -680,7 +731,8 @@ class MainActivity : ComponentActivity() {
                                                                     onShowMessage = showMessage,
                                                                     onGoToSource = { navigateToTab(LuminaTab.SOURCE) },
                                                                     onGoToSettings = { navigateToTab(LuminaTab.SETTINGS) },
-                                                                    onOpenNotesHub = { showNotesHub = true }
+                                                                    onOpenNotesHub = { showNotesHub = true },
+                                                                    onModalSheetVisibleChanged = { shelfSheetOpen = it }
                                                                 )
 
                                                                 LuminaTab.STATS -> {
@@ -702,7 +754,8 @@ class MainActivity : ComponentActivity() {
                                                                             shelfVm.openWebArticleUrl(rawUrl) { bookId ->
                                                                                 openingBookId = bookId
                                                                             }
-                                                                        }
+                                                                        },
+                                                                        onModalSheetVisibleChanged = { sourceSheetOpen = it }
                                                                     )
                                                                 }
 
@@ -735,11 +788,20 @@ class MainActivity : ComponentActivity() {
 
                             val releaseToPrompt = availableRelease
                             if (showUpdateDialog && releaseToPrompt != null) {
-                                val cachedApk = remember(releaseToPrompt, updateDownloadPct) {
-                                    services.appUpdateManager.findCachedApk(releaseToPrompt)
+                                val dlState = updateDownloadState
+                                val isDownloadingThis = dlState is UpdateDownloadState.Downloading &&
+                                    dlState.release.tagName == releaseToPrompt.tagName
+                                val readyApkFromState = (dlState as? UpdateDownloadState.Ready)
+                                    ?.takeIf { it.release.tagName == releaseToPrompt.tagName }
+                                    ?.apkFile
+                                val failedMsg = (dlState as? UpdateDownloadState.Failed)
+                                    ?.takeIf { it.release.tagName == releaseToPrompt.tagName }
+                                    ?.message
+                                val cachedApk = remember(releaseToPrompt, dlState) {
+                                    readyApkFromState ?: services.appUpdateManager.findCachedApk(releaseToPrompt)
                                 }
                                 LuminaAlertDialog(
-                                    onDismissRequest = { if (updateDownloadPct == null) showUpdateDialog = false },
+                                    onDismissRequest = { showUpdateDialog = false },
                                     title = { Text("发现新版本 v${releaseToPrompt.versionName}") },
                                     text = {
                                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -758,22 +820,38 @@ class MainActivity : ComponentActivity() {
                                                     color = palette.textPrimary
                                                 )
                                             }
-                                            updateDownloadPct?.let { pct ->
+                                            if (isDownloadingThis) {
                                                 LuminaProgressBar(
-                                                    progress = { pct / 100f },
+                                                    progress = { dlState.percent / 100f },
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .height(4.dp)
                                                 )
-                                                Text("正在下载安装包… $pct%", style = MaterialTheme.typography.labelSmall, color = palette.accent)
+                                                Text(
+                                                    text = "${AppUpdateManager.formatDownloadProgress(dlState.downloadedBytes, dlState.totalBytes, dlState.percent)} · 可切后台继续阅读",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = palette.accent
+                                                )
+                                            } else if (failedMsg != null) {
+                                                val semanticDanger = com.luminaread.app.ui.theme.rememberSemanticColors(palette).danger
+                                                Text(
+                                                    text = "下载失败：$failedMsg",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = semanticDanger
+                                                )
                                             }
                                         }
                                     },
                                     confirmButton = {
                                         LuminaPrimaryButton(
-                                            enabled = updateDownloadPct == null && releaseToPrompt.apkDownloadUrl.isNotBlank(),
+                                            enabled = releaseToPrompt.apkDownloadUrl.isNotBlank(),
                                             onClick = {
-                                                val readyApk = services.appUpdateManager.findCachedApk(releaseToPrompt)
+                                                if (isDownloadingThis) {
+                                                    showUpdateDialog = false
+                                                    showMessage("正在后台下载 v${releaseToPrompt.versionName}，完成后将通知提醒")
+                                                    return@LuminaPrimaryButton
+                                                }
+                                                val readyApk = readyApkFromState ?: services.appUpdateManager.findCachedApk(releaseToPrompt)
                                                 if (readyApk != null) {
                                                     showUpdateDialog = false
                                                     if (!services.appUpdateManager.canRequestPackageInstalls()) {
@@ -785,59 +863,46 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                     return@LuminaPrimaryButton
                                                 }
-                                                scope.launch {
-                                                    updateDownloadPct = 0
-                                                    val dl = services.appUpdateManager.downloadAndPrepareApk(
-                                                        release = releaseToPrompt,
-                                                        useMirrorFallback = effectiveConfig.updateUseMirrorFallback
-                                                    ) { downloaded, total ->
-                                                        if (total > 0L) {
-                                                            updateDownloadPct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
-                                                        }
-                                                    }
-                                                    updateDownloadPct = null
-                                                    dl.fold(
-                                                        onSuccess = { apk ->
-                                                            showUpdateDialog = false
-                                                            if (!services.appUpdateManager.canRequestPackageInstalls()) {
-                                                                pendingInstallApk = apk
-                                                                showMessage("请允许「安装未知应用」，返回后将自动安装")
-                                                                startActivity(services.appUpdateManager.buildInstallPermissionIntent())
-                                                            } else {
-                                                                startActivity(services.appUpdateManager.buildInstallApkIntent(apk))
-                                                            }
-                                                        },
-                                                        onFailure = { showMessage("下载失败：${it.message}") }
-                                                    )
-                                                }
+                                                services.appUpdateManager.startBackgroundDownload(
+                                                    release = releaseToPrompt,
+                                                    useMirrorFallback = effectiveConfig.updateUseMirrorFallback
+                                                )
+                                                showMessage("已转入后台下载，通知栏可查看进度")
                                             }
                                         ) {
                                             Text(
                                                 when {
-                                                    updateDownloadPct != null -> "下载中"
+                                                    isDownloadingThis -> "后台继续"
                                                     cachedApk != null -> "已下载 · 立即安装"
-                                                    else -> "立即更新"
+                                                    else -> "后台下载更新"
                                                 }
                                             )
                                         }
                                     },
                                     dismissButton = {
                                         Row {
-                                            TextButton(
-                                                enabled = updateDownloadPct == null,
-                                                onClick = {
-                                                    showUpdateDialog = false
-                                                    scope.launch {
-                                                        app.container.readerPreferences.updateGlobalConfig {
-                                                            it.copy(updateIgnoredVersion = releaseToPrompt.versionName)
+                                            if (isDownloadingThis) {
+                                                TextButton(
+                                                    onClick = {
+                                                        services.appUpdateManager.cancelBackgroundDownload()
+                                                        showMessage("已取消更新下载")
+                                                    }
+                                                ) { Text("取消下载", color = palette.textSecondary) }
+                                            } else {
+                                                TextButton(
+                                                    onClick = {
+                                                        showUpdateDialog = false
+                                                        scope.launch {
+                                                            app.container.readerPreferences.updateGlobalConfig {
+                                                                it.copy(updateIgnoredVersion = releaseToPrompt.versionName)
+                                                            }
                                                         }
                                                     }
-                                                }
-                                            ) { Text("忽略此版", color = palette.textSecondary) }
-                                            TextButton(
-                                                enabled = updateDownloadPct == null,
-                                                onClick = { showUpdateDialog = false }
-                                            ) { Text("稍后", color = palette.textSecondary) }
+                                                ) { Text("忽略此版", color = palette.textSecondary) }
+                                                TextButton(
+                                                    onClick = { showUpdateDialog = false }
+                                                ) { Text("稍后", color = palette.textSecondary) }
+                                            }
                                         }
                                     }
                                 )
@@ -984,6 +1049,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(AppUpdateManager.EXTRA_OPEN_UPDATE_DIALOG, false) == true) {
+            pendingOpenUpdateDialog.value = true
+        }
         when (intent?.action) {
             Intent.ACTION_VIEW -> {
                 intent.data?.let { uri ->
@@ -1055,33 +1123,49 @@ private fun MainAdaptiveGlassShell(
     activeTab: LuminaTab,
     onSelectTab: (LuminaTab) -> Unit,
     hasAppUpdate: Boolean = false,
+    hideBottomBar: Boolean = false,
     overlay: @Composable BoxScope.() -> Unit = {},
     content: @Composable () -> Unit
 ) {
     val palette = LocalReaderPalette.current
     val config = LocalLuminaConfig.current
-    val useAgslBackdrop = !config.eInkFastMode &&
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+    val layout = LocalWindowLayoutState.current
+    // 稳定保持 API 33+ 非墨水屏下的单张 mainBackdrop 挂载结构，切换清透水晶/轻磨砂/纯纸面时绝不拆装全屏 4 个保活 Tab（根治 150~250ms 重建卡顿）
+    val keepStableAgslHost = !config.eInkFastMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    val useAgslBackdrop = keepStableAgslHost &&
         config.glassMode == com.luminaread.app.data.prefs.GlassMode.LIQUID_BLUR
     val useHazeFallback = !config.eInkFastMode &&
-        !useAgslBackdrop &&
+        !keepStableAgslHost &&
         config.glassMode == com.luminaread.app.data.prefs.GlassMode.LIQUID_BLUR
     val hazeState = rememberHazeState()
-    // 仅给悬浮导航栏保留单张 mainBackdrop，彻底移除冗余全屏 bgBackdrop（立省 13.23MB 显存与页内全部离屏 Pass）
     val mainBackdrop = rememberLayerBackdrop()
+    val topChromeHost = remember { MainTopChromeHost() }
     val safePadding = WindowInsets.statusBarsIgnoringVisibility
         .union(WindowInsets.navigationBarsIgnoringVisibility)
         .union(WindowInsets.displayCutout)
         .asPaddingValues()
+    val adaptiveInsets = remember(
+        layout,
+        safePadding.calculateLeftPadding(LayoutDirection.Ltr),
+        safePadding.calculateRightPadding(LayoutDirection.Ltr),
+        safePadding.calculateTopPadding(),
+        safePadding.calculateBottomPadding()
+    ) {
+        layout.computeAdaptiveInsets(
+            leftInsetDp = safePadding.calculateLeftPadding(LayoutDirection.Ltr),
+            rightInsetDp = safePadding.calculateRightPadding(LayoutDirection.Ltr),
+            topInsetDp = safePadding.calculateTopPadding(),
+            bottomInsetDp = safePadding.calculateBottomPadding()
+        )
+    }
 
     Scaffold(
         containerColor = Color.Transparent
     ) { _ ->
-        // 单轨互斥离屏捕获：API 33+ 仅挂载单张 mainBackdrop；纯纸面/墨水屏 0 离屏层
         Box(modifier = Modifier.fillMaxSize()) {
-            // (a) 内容采样容器（页面内容不走 AGSL 离屏采样，绝不访问 mainBackdrop / hazeState）
+            // (a) 内容采样容器（API 33+ 非墨水屏稳定挂载 layerBackdrop，避免切换模式触发整树重建；非 LIQUID_BLUR 时底栏零消费、无模糊耗时）
             val contentCaptureMod = when {
-                useAgslBackdrop -> Modifier.layerBackdrop(mainBackdrop)
+                keepStableAgslHost -> Modifier.layerBackdrop(mainBackdrop)
                 useHazeFallback -> Modifier.hazeSource(state = hazeState)
                 else -> Modifier
             }
@@ -1104,13 +1188,14 @@ private fun MainAdaptiveGlassShell(
                 CompositionLocalProvider(
                     LocalLuminaBackdrop provides null,
                     LocalLuminaHazeState provides null,
-                    LocalBottomBarClearance provides bottomBarClearance
+                    LocalBottomBarClearance provides bottomBarClearance,
+                    LocalAdaptiveContentInsets provides adaptiveInsets,
+                    LocalMainTopChromeHost provides topChromeHost
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(
-                                top = safePadding.calculateTopPadding(),
                                 bottom = if (isCompact) 0.dp else safePadding.calculateBottomPadding()
                             )
                     ) {
@@ -1119,143 +1204,379 @@ private fun MainAdaptiveGlassShell(
                 }
             }
 
-            // (b) 悬浮导航栏兄弟节点（专享 mainBackdrop / hazeState 折射下方滚动内容）
+            // (b) 悬浮顶栏 + 悬浮导航栏兄弟节点（共用单张 mainBackdrop 零嵌套 FBO，8ms 120Hz；打开浮层时同步柔隐）
             CompositionLocalProvider(
                 LocalLuminaBackdrop provides if (useAgslBackdrop) mainBackdrop else null,
-                LocalLuminaHazeState provides if (useHazeFallback) hazeState else null
+                LocalLuminaHazeState provides if (useHazeFallback) hazeState else null,
+                LocalAdaptiveContentInsets provides adaptiveInsets
             ) {
+                val motionDisabled = LuminaMotion.isMotionDisabled(config)
+                val navVisibleProgress by animateFloatAsState(
+                    targetValue = if (hideBottomBar) 0f else 1f,
+                    animationSpec = if (motionDisabled) {
+                        androidx.compose.animation.core.snap()
+                    } else if (hideBottomBar) {
+                        tween(LuminaMotion.durationMs(215, config), easing = LuminaMotion.ExitEasing)
+                    } else {
+                        tween(LuminaMotion.durationMs(220, config), easing = LuminaMotion.StandardEasing)
+                    },
+                    label = "nav_chrome_modal_avoidance"
+                )
+                val activeTopChrome = topChromeHost.content
+                if (activeTopChrome != null && navVisibleProgress > 0.01f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = navVisibleProgress }
+                    ) {
+                        activeTopChrome(if (useAgslBackdrop) mainBackdrop else null)
+                    }
+                }
                 if (isCompact) {
                     val bottomNavInset = 6.dp
                     val bottomSliderShape = remember(config.cornerRadiusStyle) {
-                        luminaShape((glassCornerRadius(GlassTier.CHROME, config.cornerRadiusStyle) - bottomNavInset).coerceAtLeast(6.dp))
+                        luminaShape((glassCornerRadius(GlassTier.CHROME, config.cornerRadiusStyle) - bottomNavInset).coerceAtLeast(8.dp))
                     }
-                    val motionDisabled = LuminaMotion.isMotionDisabled(config)
-                    GlassSurface(
-                        tier = GlassTier.CHROME,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(
-                                start = 16.dp,
-                                end = 16.dp,
-                                bottom = safePadding.calculateBottomPadding() + 10.dp
+                    val lightNavWellAlpha = if (!palette.isDark && config.controlSurfaceStyle == com.luminaread.app.data.prefs.ControlSurfaceStyle.FLOATING_WHITE) {
+                        if (config.glassOpacity <= 0.24f) 0.048f else 0.062f
+                    } else {
+                        0f
+                    }
+                    if (navVisibleProgress > 0.01f) {
+                        // 底部安全区全覆羽化遮罩（0 离屏 FBO）：平滑覆盖底栏下半区与左右圆角底缝，0.68..1.0 锁死 100% 实底彻底清零底缝露字/露角标
+                        val bottomFeatherBrush = remember(palette.background) {
+                            Brush.verticalGradient(
+                                0f to Color.Transparent,
+                                0.42f to palette.background.copy(alpha = 0.72f),
+                                0.62f to palette.background.copy(alpha = 0.96f),
+                                0.72f to palette.background,
+                                1f to palette.background
                             )
-                            .fillMaxWidth()
-                    ) {
-                        BoxWithConstraints(
+                        }
+                        Box(
                             modifier = Modifier
+                                .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
-                                .padding(bottomNavInset)
-                        ) {
-                            val tabCount = LuminaTab.entries.size
-                            val itemW = maxWidth / tabCount
-                            val activeIdx = LuminaTab.entries.indexOf(activeTab).coerceAtLeast(0)
-                            val targetX = itemW * activeIdx
-                            val indicatorXState = animateDpAsState(
-                                targetValue = targetX,
-                                animationSpec = LuminaMotion.detentSpring(config),
-                                label = "bottom_nav_slide_x"
+                                .height(safePadding.calculateBottomPadding() + 44.dp)
+                                .graphicsLayer { alpha = navVisibleProgress }
+                                .background(bottomFeatherBrush)
+                        )
+                        val navScope = rememberCoroutineScope()
+                        val density = LocalDensity.current
+                        val tabCount = LuminaTab.entries.size
+                        val activeIdx = LuminaTab.entries.indexOf(activeTab).coerceAtLeast(0)
+                        var navInnerWidthPx by remember { mutableIntStateOf(0) }
+                        val tabWidthPx = if (navInnerWidthPx > 0) navInnerWidthPx.toFloat() / tabCount else 0f
+                        val tabWidthDp = if (tabWidthPx > 0f) with(density) { tabWidthPx.toDp() } else 0.dp
+                        val dragAnim = remember(navScope, tabCount) {
+                            DampedDragAnimation(
+                                animationScope = navScope,
+                                initialValue = activeIdx.toFloat(),
+                                valueRange = 0f..(tabCount - 1).toFloat(),
+                                visibilityThreshold = 0.002f,
+                                initialScale = 1f,
+                                pressedScale = 1.10f,
+                                onDragStopped = {
+                                    val snapped = targetValue.roundToInt().coerceIn(0, tabCount - 1)
+                                    val snappedTab = LuminaTab.entries[snapped]
+                                    if (snappedTab != activeTab) {
+                                        onSelectTab(snappedTab)
+                                    } else {
+                                        animateToValue(snapped.toFloat(), animatePressBloom = false)
+                                    }
+                                },
+                                onDrag = { _, dragAmount ->
+                                    if (tabWidthPx > 1f) {
+                                        updateValue(targetValue + dragAmount.x / tabWidthPx)
+                                    }
+                                }
                             )
-                            val navGlaze = remember(palette.accent, palette.textPrimary, palette.isDark, palette.surface, config) {
-                                AccentGlazeTokens.navigation(
-                                    accent = palette.accent,
-                                    textPrimary = palette.textPrimary,
-                                    isDark = palette.isDark,
-                                    config = config,
-                                    surfaceColor = palette.surface
-                                )
+                        }
+                        val interactiveHighlight = remember(navScope) {
+                            InteractiveHighlight(animationScope = navScope)
+                        }
+                        LaunchedEffect(activeIdx, motionDisabled) {
+                            if (motionDisabled) {
+                                dragAnim.snapToValue(activeIdx.toFloat())
+                            } else {
+                                dragAnim.animateToValue(activeIdx.toFloat(), animatePressBloom = false)
                             }
-                            val navColorSpec = LuminaMotion.colorSpec(140, config)
-                            // Q 弹横向滑块指示器（轻盈琉璃态 + 120Hz 水银微拉伸，lambda offset + graphicsLayer 0 重组）
+                        }
+                        val tabsBackdrop = rememberLayerBackdrop()
+                        val dropletBackdrop = rememberCombinedBackdrop(mainBackdrop, tabsBackdrop)
+                        val navGlaze = remember(palette.accent, palette.textPrimary, palette.isDark, palette.surface, config) {
+                            AccentGlazeTokens.navigation(
+                                accent = palette.accent,
+                                textPrimary = palette.textPrimary,
+                                isDark = palette.isDark,
+                                config = config,
+                                surfaceColor = palette.surface
+                            )
+                        }
+                        val navColorSpec = LuminaMotion.colorSpec(140, config)
+                        val enableDropletLens = useAgslBackdrop && !motionDisabled && config.glassLensEnabled
+                        // 关键 120Hz 优化：仅在按压/拖拽水滴期间（pressProgress > 0.005f）按需挂载 Layer 2 与 Layer 4 组合透镜，静息态 0 额外 FBO 与 0 drawBackdrop
+                        val isDropletLensActive by remember(dragAnim, enableDropletLens) {
+                            derivedStateOf { enableDropletLens && dragAnim.pressProgress > 0.005f }
+                        }
+                        val idleTabContentColor = remember(palette.isDark, palette.textPrimary, palette.textSecondary) {
+                            if (palette.isDark) palette.textSecondary else palette.textPrimary.copy(alpha = 0.72f)
+                        }
+                        // 拖拽到边界时外框随手轻柔微偏移（iOS 26 橡胶阻尼感）
+                        val panelShiftPx: () -> Float = {
+                            if (motionDisabled || tabWidthPx <= 1f) {
+                                0f
+                            } else {
+                                val normalized = (dragAnim.progress - 0.5f) * 2f
+                                val damp = (dragAnim.velocity / 14f).coerceIn(-0.6f, 0.6f)
+                                (normalized * 2.5f + damp * 5f) * dragAnim.pressProgress * density.density
+                            }
+                        }
+
+                        GlassSurface(
+                            tier = GlassTier.CHROME,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(
+                                    start = adaptiveInsets.leftInset + 16.dp,
+                                    end = adaptiveInsets.rightInset + 16.dp,
+                                    bottom = safePadding.calculateBottomPadding() + 10.dp
+                                )
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    alpha = navVisibleProgress
+                                    translationY = (1f - navVisibleProgress) * 110.dp.toPx()
+                                    translationX = panelShiftPx()
+                                }
+                        ) {
                             Box(
                                 modifier = Modifier
-                                    .offset { IntOffset(indicatorXState.value.roundToPx(), 0) }
-                                    .width(itemW)
-                                    .height(50.dp)
-                                    .graphicsLayer {
-                                        if (!motionDisabled && size.width > 1f) {
-                                            val deltaPx = kotlin.math.abs(indicatorXState.value.toPx() - targetX.toPx())
-                                            if (deltaPx > 0.5f) {
-                                                val stretch = (deltaPx / (size.width * 1.4f)).coerceIn(0f, 1f)
-                                                scaleX = 1f + 0.08f * stretch
-                                                scaleY = 1f - 0.04f * stretch
-                                            }
-                                        }
-                                    }
+                                    .fillMaxWidth()
                                     .then(
-                                        if (navGlaze.shadowElevation > 0.dp) {
-                                            Modifier.shadow(
-                                                elevation = navGlaze.shadowElevation,
-                                                shape = bottomSliderShape,
-                                                clip = false,
-                                                ambientColor = navGlaze.ambientShadowColor,
-                                                spotColor = navGlaze.spotShadowColor
-                                            )
+                                        if (lightNavWellAlpha > 0f) {
+                                            Modifier.background(Color(0xFF0F172A).copy(alpha = lightNavWellAlpha))
                                         } else {
                                             Modifier
                                         }
                                     )
-                                    .clip(bottomSliderShape)
-                                    .background(navGlaze.fillBrush, bottomSliderShape)
-                                    .border(0.5.dp, navGlaze.borderBrush, bottomSliderShape)
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceEvenly,
-                                verticalAlignment = Alignment.CenterVertically
+                                    .padding(bottomNavInset)
+                                    .onSizeChanged { sz ->
+                                        if (sz.width > 0 && sz.width != navInnerWidthPx) {
+                                            navInnerWidthPx = sz.width
+                                        }
+                                    }
                             ) {
-                                LuminaTab.entries.forEach { tab ->
-                                    val selected = tab == activeTab
-                                    val navTint by animateColorAsState(
-                                        targetValue = if (selected) navGlaze.contentColor else palette.textSecondary,
-                                        animationSpec = navColorSpec,
-                                        label = "bottom_nav_tint"
-                                    )
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.Center,
+                                // Layer 1（静息态清透晶面 / 沁彩琉璃滑块，位于图标下方确保文字绝对锐利；按压拖拽开启透镜时柔和淡出交棒给 Layer 4 水滴透镜）
+                                if (tabWidthDp > 0.dp) {
+                                    Box(
                                         modifier = Modifier
-                                            .weight(1f)
+                                            .graphicsLayer {
+                                                translationX = dragAnim.value * tabWidthPx
+                                                if (!motionDisabled) {
+                                                    alpha = if (enableDropletLens) (1f - dragAnim.pressProgress).coerceIn(0f, 1f) else 1f
+                                                    scaleX = dragAnim.scaleX
+                                                    scaleY = dragAnim.scaleY
+                                                    val v = (dragAnim.velocity / 10f).coerceIn(-0.18f, 0.18f)
+                                                    scaleX /= 1f - (v * 0.65f).coerceIn(-0.14f, 0.14f)
+                                                    scaleY *= 1f - (v * 0.22f).coerceIn(-0.08f, 0.08f)
+                                                }
+                                            }
+                                            .width(tabWidthDp)
                                             .height(50.dp)
-                                            .clip(bottomSliderShape)
-                                            .luminaPressable { onSelectTab(tab) }
-                                    ) {
-                                        Box {
-                                            Icon(
-                                                imageVector = if (selected) tab.selectedIcon else tab.icon,
-                                                contentDescription = tab.label,
-                                                tint = navTint,
-                                                modifier = Modifier
-                                                    .size(22.dp)
-                                                    .luminaSelectionPop(selected)
+                                            .then(
+                                                if (navGlaze.shadowElevation > 0.dp) {
+                                                    Modifier.shadow(
+                                                        elevation = navGlaze.shadowElevation,
+                                                        shape = bottomSliderShape,
+                                                        clip = false,
+                                                        ambientColor = navGlaze.ambientShadowColor,
+                                                        spotColor = navGlaze.spotShadowColor
+                                                    )
+                                                } else {
+                                                    Modifier
+                                                }
                                             )
-                                            if (hasAppUpdate && tab == LuminaTab.SETTINGS) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .align(Alignment.TopEnd)
-                                                        .offset(x = 3.dp, y = (-2).dp)
-                                                        .size(7.dp)
-                                                        .clip(CircleShape)
-                                                        .background(Color(0xFFD9534F))
+                                            .clip(bottomSliderShape)
+                                            .background(navGlaze.fillBrush, bottomSliderShape)
+                                            .background(navGlaze.specularBrush, bottomSliderShape)
+                                            .border(0.75.dp, navGlaze.borderBrush, bottomSliderShape)
+                                    )
+                                }
+
+                                // Layer 2（按需激活双层折射源）：仅按压拖拽水滴期间录制强调色图标供色散透镜放大采样，静息态完全卸载 0 GPU 耗时
+                                if (isDropletLensActive) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clearAndSetSemantics {}
+                                            .alpha(0f)
+                                            .layerBackdrop(tabsBackdrop)
+                                            .graphicsLayer(colorFilter = ColorFilter.tint(navGlaze.contentColor)),
+                                        horizontalArrangement = Arrangement.SpaceEvenly,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        LuminaTab.entries.forEach { tab ->
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.Center,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(50.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = tab.selectedIcon,
+                                                    contentDescription = null,
+                                                    tint = navGlaze.contentColor,
+                                                    modifier = Modifier.size(22.dp)
+                                                )
+                                                Spacer(modifier = Modifier.height(2.dp))
+                                                Text(
+                                                    text = tab.label,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = navGlaze.contentColor
                                                 )
                                             }
                                         }
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        Text(
-                                            text = tab.label,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = navTint
-                                        )
                                     }
+                                }
+
+                                // Layer 3（主交互 Tab 行：图标与文字锐利清晰浮于静息滑块之上；按压态视觉完全交由 Layer 4 色散水滴透镜，杜绝全栏亮白矩形色块）
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    LuminaTab.entries.forEach { tab ->
+                                        val selected = tab == activeTab
+                                        val navTint by animateColorAsState(
+                                            targetValue = if (selected) navGlaze.contentColor else idleTabContentColor,
+                                            animationSpec = navColorSpec,
+                                            label = "bottom_nav_tint"
+                                        )
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(50.dp)
+                                                .clip(bottomSliderShape)
+                                                .luminaPressable { if (!hideBottomBar) onSelectTab(tab) }
+                                        ) {
+                                            Box {
+                                                Icon(
+                                                    imageVector = if (selected) tab.selectedIcon else tab.icon,
+                                                    contentDescription = tab.label,
+                                                    tint = navTint,
+                                                    modifier = Modifier
+                                                        .size(22.dp)
+                                                        .luminaSelectionPop(selected)
+                                                )
+                                                if (hasAppUpdate && tab == LuminaTab.SETTINGS) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopEnd)
+                                                            .offset(x = 3.dp, y = (-2).dp)
+                                                            .size(7.dp)
+                                                            .clip(CircleShape)
+                                                            .background(Color(0xFFD9534F))
+                                                    )
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = tab.label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = navTint
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Layer 4（iOS 26 按压/拖拽按需水滴透镜：静息态零 drawBackdrop 零 FBO，仅手势触达即刻唤醒色散放大水滴）
+                                if (tabWidthDp > 0.dp && !motionDisabled) {
+                                    val lensOverlayMod = if (isDropletLensActive) {
+                                        Modifier.drawBackdrop(
+                                            backdrop = dropletBackdrop,
+                                            shape = { bottomSliderShape },
+                                            effects = {
+                                                val p = dragAnim.pressProgress
+                                                if (p > 0.015f) {
+                                                    lens(
+                                                        10f.dp.toPx() * p,
+                                                        14f.dp.toPx() * p,
+                                                        chromaticAberration = true
+                                                    )
+                                                }
+                                            },
+                                            highlight = {
+                                                val p = dragAnim.pressProgress
+                                                if (p > 0.015f) Highlight.Default.copy(alpha = p) else null
+                                            },
+                                            shadow = {
+                                                val p = dragAnim.pressProgress
+                                                if (p > 0.015f) {
+                                                    Shadow(
+                                                        radius = 8.dp * p,
+                                                        color = if (palette.isDark) Color.Black.copy(alpha = 0.30f * p) else Color(0xFF0F172A).copy(alpha = 0.14f * p)
+                                                    )
+                                                } else {
+                                                    null
+                                                }
+                                            },
+                                            innerShadow = {
+                                                val p = dragAnim.pressProgress
+                                                if (p > 0.015f) {
+                                                    InnerShadow(
+                                                        radius = 7.dp * p,
+                                                        color = Color.White.copy(alpha = if (palette.isDark) 0.24f else 0.56f),
+                                                        alpha = p
+                                                    )
+                                                } else {
+                                                    null
+                                                }
+                                            },
+                                            layerBlock = {
+                                                alpha = dragAnim.pressProgress
+                                                scaleX = dragAnim.scaleX
+                                                scaleY = dragAnim.scaleY
+                                                val v = (dragAnim.velocity / 10f).coerceIn(-0.22f, 0.22f)
+                                                scaleX /= 1f - (v * 0.72f).coerceIn(-0.18f, 0.18f)
+                                                scaleY *= 1f - (v * 0.26f).coerceIn(-0.10f, 0.10f)
+                                            },
+                                            onDrawSurface = {
+                                                val p = dragAnim.pressProgress
+                                                if (p > 0.015f) {
+                                                    drawRect(
+                                                        color = if (palette.isDark) Color.White.copy(alpha = 0.06f * p) else Color.White.copy(alpha = 0.14f * p)
+                                                    )
+                                                }
+                                            }
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .graphicsLayer {
+                                                translationX = dragAnim.value * tabWidthPx
+                                            }
+                                            .width(tabWidthDp)
+                                            .height(50.dp)
+                                            .then(interactiveHighlight.gestureModifier)
+                                            .then(dragAnim.modifier)
+                                            .then(lensOverlayMod)
+                                    )
                                 }
                             }
                         }
                     }
-                } else {
+                } else if (navVisibleProgress > 0.01f) {
                     val railSliderShape = remember(config.cornerRadiusStyle) {
                         luminaShape((glassCornerRadius(GlassTier.CHROME, config.cornerRadiusStyle) - 7.dp).coerceAtLeast(6.dp))
                     }
-                    val motionDisabled = LuminaMotion.isMotionDisabled(config)
                     GlassSurface(
                         tier = GlassTier.CHROME,
                         modifier = Modifier
@@ -1267,6 +1588,10 @@ private fun MainAdaptiveGlassShell(
                             )
                             .width(66.dp)
                             .fillMaxHeight()
+                            .graphicsLayer {
+                                alpha = navVisibleProgress
+                                translationX = -(1f - navVisibleProgress) * 96.dp.toPx()
+                            }
                     ) {
                         Column(
                             modifier = Modifier
@@ -1301,7 +1626,7 @@ private fun MainAdaptiveGlassShell(
                             }
                             val railColorSpec = LuminaMotion.colorSpec(140, config)
                             Box(modifier = Modifier.width(52.dp)) {
-                                // Q 弹纵向滑块指示器（轻盈琉璃态 + 120Hz 水银微拉伸，lambda offset + graphicsLayer 0 重组）
+                                // Q 弹纵向滑块指示器（水滴晶面/沁彩琉璃 + 120Hz 水银微拉伸，lambda offset + graphicsLayer 0 重组）
                                 Box(
                                     modifier = Modifier
                                         .offset { IntOffset(0, indicatorYState.value.roundToPx()) }
@@ -1332,7 +1657,8 @@ private fun MainAdaptiveGlassShell(
                                         )
                                         .clip(railSliderShape)
                                         .background(railGlaze.fillBrush, railSliderShape)
-                                        .border(0.5.dp, railGlaze.borderBrush, railSliderShape)
+                                        .background(railGlaze.specularBrush, railSliderShape)
+                                        .border(0.65.dp, railGlaze.borderBrush, railSliderShape)
                                 )
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,

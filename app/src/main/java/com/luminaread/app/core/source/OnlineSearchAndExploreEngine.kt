@@ -357,29 +357,20 @@ internal class OnlineSearchAndExploreEngine(
         }
 
         fun buildSnapshot(isComplete: Boolean): VerifiedSourceMatchSnapshot {
-            val ordered = candidateMap.values
-                .filterNot { isComplete && it.status == VerifiedSourceStatus.VERIFYING }
-                .sortedWith(
-                    compareBy<VerifiedSourceCandidate>(
-                        {
-                            when (it.status) {
-                                VerifiedSourceStatus.VERIFIED -> 0
-                                VerifiedSourceStatus.VERIFYING -> 1
-                                VerifiedSourceStatus.FAILED -> 2
-                            }
-                        },
-                        { -it.matchScore },
-                        { if (it.elapsedMs > 0L) it.elapsedMs else Long.MAX_VALUE }
-                    )
-                )
+            val reconciled = SourceMatchQualityPolicy.reconcileCandidates(
+                rawCandidates = candidateMap.values,
+                mediaType = target.mediaType,
+                isComplete = isComplete
+            )
+            greenCount.set(reconciled.qualifiedQuotaCount)
             val scannedNow = scanned.get().coerceAtMost(total)
             val nextOff = (startOffset + cursor.get()).coerceAtMost(total)
             val paused = quotaReached.get() && nextOff < total
             return VerifiedSourceMatchSnapshot(
-                candidates = ordered,
+                candidates = reconciled.orderedCandidates,
                 scannedSources = scannedNow,
                 totalSources = total,
-                verifiedCount = greenCount.get(),
+                verifiedCount = reconciled.visibleVerifiedCount,
                 pausedByQuota = paused,
                 nextResumeOffset = nextOff,
                 hasMoreSources = nextOff < total,
@@ -454,7 +445,7 @@ internal class OnlineSearchAndExploreEngine(
                                             val bookId = service.computeOnlineBookId(detail.item)
                                             service.memoryChapterCache["$bookId:${firstCh.index}:${firstCh.url}"] = body
                                         }
-                                        sampleInfo = "首章实测 ${body.length} 字可正常阅读"
+                                        sampleInfo = "首章 ${body.length} 字"
                                     }
                                     // 沿用大厂榜单干净作者、高清封面与简介（方案 A），避免野源错抓导航栏污染作者字段
                                     val enrichedItem = detail.item.copy(
@@ -470,6 +461,7 @@ internal class OnlineSearchAndExploreEngine(
                                         matchScore = score.totalScore,
                                         status = VerifiedSourceStatus.VERIFIED,
                                         chapterCount = realChapters.size,
+                                        tocIncomplete = detail.tocIncomplete,
                                         elapsedMs = elapsed,
                                         previewSample = sampleInfo,
                                         prefetchedDetail = enrichedDetail
@@ -489,10 +481,18 @@ internal class OnlineSearchAndExploreEngine(
                                 service.goldSourceUrls[source.bookSourceUrl] = System.currentTimeMillis()
                                 service.sessionNetworkFails.remove(source.bookSourceUrl)
                                 pendingHealth[source.bookSourceUrl] = (pendingHealth[source.bookSourceUrl] ?: 0) + 5
-                                val nowGreen = greenCount.incrementAndGet()
+                                // 按动态完整度淘汰残缺源并合并同名镜像后，再计算真正有效的完整绿源配额；
+                                // 残缺 50 章源绝不占坑触发早停，引擎自动继续深挖真正完整的千章好源！
+                                val reconciledNow = SourceMatchQualityPolicy.reconcileCandidates(
+                                    rawCandidates = candidateMap.values,
+                                    mediaType = target.mediaType,
+                                    isComplete = false
+                                )
+                                val nowGreen = reconciledNow.qualifiedQuotaCount
+                                greenCount.set(nowGreen)
                                 updateSignal.trySend(Unit)
                                 if (nowGreen >= targetGreenCount && quotaReached.compareAndSet(false, true)) {
-                                    // 凑够绿源即刻硬刹：立即取消剩余在途搜索与验货 HTTP 请求，零空转省电省流量
+                                    // 凑够高完整度绿源即刻硬刹：立即取消剩余在途搜索与验货 HTTP 请求，零空转省电省流量
                                     searchJobRef.get()?.cancel()
                                     verifyChannel.close()
                                     verifyJobRef.get()?.cancel()

@@ -34,7 +34,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -105,6 +105,7 @@ import com.luminaread.app.data.db.AiChatMessageEntity
 import com.luminaread.app.data.prefs.ReaderConfig
 import com.luminaread.app.ui.components.LuminaPrimaryButton
 import com.luminaread.app.ui.glass.AccentGlazeTokens
+import com.luminaread.app.ui.glass.GlassDockedEdge
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
 import com.luminaread.app.ui.glass.LocalLuminaConfig
@@ -358,13 +359,7 @@ fun AiCompanionPanel(
         WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
         WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
     )
-
-    val sheetCorner = glassCornerRadius(GlassTier.SHEET, config.cornerRadiusStyle)
-    val panelShape = if (isWideMode) {
-        luminaShape(topStart = sheetCorner, topEnd = 0.dp, bottomEnd = 0.dp, bottomStart = sheetCorner)
-    } else {
-        luminaShape(topStart = sheetCorner, topEnd = sheetCorner, bottomEnd = 0.dp, bottomStart = 0.dp)
-    }
+    val bottomSafeInset = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
     val activeGlaze = remember(palette.accent, palette.isDark, config.glassMode, config.eInkFastMode) {
         AccentGlazeTokens.saturated(palette.accent, palette.isDark, config)
     }
@@ -512,7 +507,7 @@ fun AiCompanionPanel(
 
         GlassSurface(
             tier = GlassTier.SHEET,
-            shape = panelShape,
+            dockedEdge = if (isWideMode) GlassDockedEdge.END else GlassDockedEdge.BOTTOM,
             modifier = panelModifier.clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -524,7 +519,7 @@ fun AiCompanionPanel(
                     modifier = Modifier
                         .fillMaxSize()
                         .then(if (isWideMode) Modifier.padding(top = topSafeInset) else Modifier)
-                        .navigationBarsPadding()
+                        .padding(bottom = bottomSafeInset)
                 ) {
                     // Phone wide drag area: grabber bar + header (no conflicting clickable on grabber)
                     Column(modifier = Modifier.fillMaxWidth().then(phoneVerticalDragModifier)) {

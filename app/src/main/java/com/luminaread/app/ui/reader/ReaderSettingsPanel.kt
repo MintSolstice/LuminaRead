@@ -24,6 +24,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
@@ -90,6 +91,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -114,6 +116,7 @@ import com.luminaread.app.ui.components.LuminaSwitch
 import com.luminaread.app.ui.components.LuminaThinSlider
 import com.luminaread.app.ui.components.SafeSettingsSlider
 import com.luminaread.app.ui.glass.AccentGlazeTokens
+import com.luminaread.app.ui.glass.GlassDockedEdge
 import com.luminaread.app.ui.glass.GlassPill
 import com.luminaread.app.ui.glass.GlassSegmentedControl
 import com.luminaread.app.ui.glass.GlassSlidingPillRow
@@ -128,6 +131,7 @@ import com.luminaread.app.ui.glass.luminaShape
 import com.luminaread.app.ui.theme.FontCatalog
 import com.luminaread.app.ui.theme.FontSourceKind
 import com.luminaread.app.ui.theme.LocalReaderPalette
+import com.luminaread.app.ui.theme.rememberAsyncFontFamily
 import com.luminaread.app.ui.theme.ReaderThemes
 import com.luminaread.app.ui.theme.rememberSemanticColors
 import com.luminaread.app.viewmodel.SettingsScope
@@ -169,12 +173,15 @@ fun ReaderSettingsPanel(
     val dismissThresholdPx = with(density) { 88.dp.toPx() }
     val expandSwipeThresholdPx = with(density) { 56.dp.toPx() }
 
-    val topBarInset = if (layout.isExpanded) {
-        maxOf(
-            WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
-            WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
-        )
-    } else 0.dp
+    val rawTopInset = maxOf(
+        WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
+        WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
+    )
+    val topBarInset = if (layout.isExpanded) rawTopInset else 0.dp
+    val safeEndInset = maxOf(
+        WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr),
+        WindowInsets.displayCutout.asPaddingValues().calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr)
+    )
     val bottomInset = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
     val scope = rememberCoroutineScope()
     val sheetDragY = remember { Animatable(0f) }
@@ -187,20 +194,20 @@ fun ReaderSettingsPanel(
         }
     }
 
-    val compactHeightFraction by animateFloatAsState(
-        targetValue = if (isCompactExpanded) 0.82f else 0.54f,
+    val compactExpandProgressState = animateFloatAsState(
+        targetValue = if (isCompactExpanded) 1f else 0f,
         animationSpec = LuminaMotion.spatialSpring(config),
-        label = "reader_settings_compact_height"
+        label = "reader_settings_compact_expand"
     )
 
-    val content: @Composable () -> Unit = {
+    val renderBody: @Composable (Dp) -> Unit = { extraBottom ->
         ReaderSettingsBody(
             config = config,
             customFonts = customFonts,
             settingsScope = settingsScope,
             hasBookOverride = hasBookOverride,
             topBarInset = topBarInset,
-            bottomInset = if (layout.isCompact) bottomInset else 0.dp,
+            bottomInset = if (layout.isCompact) bottomInset + extraBottom else 0.dp,
             showDragHandle = layout.isCompact,
             showHeightToggle = layout.isCompact,
             isCompactExpanded = isCompactExpanded,
@@ -215,12 +222,8 @@ fun ReaderSettingsPanel(
         )
     }
 
-    val sheetCorner = glassCornerRadius(GlassTier.SHEET, config.cornerRadiusStyle)
     when {
         layout.isExpanded -> {
-            val endDrawerShape = remember(sheetCorner) {
-                luminaShape(topStart = sheetCorner, topEnd = 0.dp, bottomEnd = 0.dp, bottomStart = sheetCorner)
-            }
             Box(modifier = Modifier.fillMaxSize()) {
                 AnimatedVisibility(
                     visible = visible,
@@ -245,7 +248,7 @@ fun ReaderSettingsPanel(
                 ) {
                     GlassSurface(
                         tier = GlassTier.SHEET,
-                        shape = endDrawerShape,
+                        dockedEdge = GlassDockedEdge.END,
                         modifier = Modifier
                             .fillMaxHeight()
                             .width(380.dp)
@@ -255,7 +258,9 @@ fun ReaderSettingsPanel(
                                 onClick = {}
                             )
                     ) {
-                        content()
+                        Box(modifier = Modifier.fillMaxSize().padding(end = safeEndInset)) {
+                            renderBody(0.dp)
+                        }
                     }
                 }
             }
@@ -288,27 +293,32 @@ fun ReaderSettingsPanel(
                     GlassSurface(
                         tier = GlassTier.SHEET,
                         modifier = Modifier
-                            .padding(16.dp)
+                            .padding(
+                                start = 16.dp,
+                                end = safeEndInset + 16.dp,
+                                top = rawTopInset + 12.dp,
+                                bottom = bottomInset + 12.dp
+                            )
                             .widthIn(min = 340.dp, max = 420.dp)
-                            .fillMaxHeight(0.86f)
+                            .fillMaxHeight(0.88f)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
                                 onClick = {}
                             )
                     ) {
-                        content()
+                        renderBody(0.dp)
                     }
                 }
             }
         }
 
         else -> {
-            // 手机端两档智能高度液态玻璃底部抽屉（默认 0.54f 透出真实书页，可一键/上滑切换 0.82f）
-            val bottomSheetShape = remember(sheetCorner) {
-                luminaShape(topStart = sheetCorner, topEnd = sheetCorner, bottomEnd = 0.dp, bottomStart = 0.dp)
-            }
-            Box(modifier = Modifier.fillMaxSize()) {
+            // 手机端固定 73% 满高（严格落在 GPU 2048px 纹理对齐阈值内，避免跨 2048 线 FBO 显存翻倍）+ graphicsLayer 平移两档高度
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val collapsedShiftDp = maxHeight * (0.73f - 0.54f)
+                val collapsedShiftPx = with(density) { collapsedShiftDp.toPx().coerceAtLeast(0f) }
+                val extraBottomClearance = if (isCompactExpanded) 0.dp else collapsedShiftDp
                 AnimatedVisibility(
                     visible = visible,
                     enter = LuminaMotion.scrimEnter(config),
@@ -333,12 +343,15 @@ fun ReaderSettingsPanel(
                 ) {
                     GlassSurface(
                         tier = GlassTier.SHEET,
-                        shape = bottomSheetShape,
+                        dockedEdge = GlassDockedEdge.BOTTOM,
                         modifier = Modifier
                             .fillMaxWidth()
                             .widthIn(max = 560.dp)
-                            .fillMaxHeight(compactHeightFraction)
-                            .offset { IntOffset(0, sheetDragY.value.coerceAtLeast(0f).roundToInt()) }
+                            .fillMaxHeight(0.73f)
+                            .graphicsLayer {
+                                translationY = (collapsedShiftPx * (1f - compactExpandProgressState.value) + sheetDragY.value)
+                                    .coerceAtLeast(0f)
+                            }
                             .pointerInput(dismissThresholdPx, expandSwipeThresholdPx, isCompactExpanded, config) {
                                 var dragTotalY = 0f
                                 detectVerticalDragGestures(
@@ -387,7 +400,7 @@ fun ReaderSettingsPanel(
                                 onClick = {}
                             )
                     ) {
-                        content()
+                        renderBody(extraBottomClearance)
                     }
                 }
             }
@@ -1033,8 +1046,10 @@ private fun TypographyTabContent(
     val currentFont = remember(fonts, config.fontId) {
         fonts.firstOrNull { it.id == config.fontId } ?: fonts.firstOrNull()
     }
-    val currentFontFamily = remember(currentFont?.id, currentFont?.filePath) {
-        currentFont?.let { FontCatalog.resolveFontFamily(context, it) }
+    val currentFontFamily = rememberAsyncFontFamily(currentFont)
+    // 进入排版页签时即在 IO 线程静默预热字体缓存，点击「切换字体」瞬间 0ms 零掉帧
+    LaunchedEffect(customFonts) {
+        FontCatalog.warmUpAllFontsAsync(context, customFonts)
     }
     val fontPickerChevron by animateFloatAsState(
         targetValue = if (expandFontPicker) 180f else 0f,
@@ -1176,9 +1191,7 @@ private fun TypographyTabContent(
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             filteredFonts.forEach { font ->
                                 val selected = config.fontId == font.id
-                                val fontFamily = remember(font.id, font.filePath) {
-                                    FontCatalog.resolveFontFamily(context, font)
-                                }
+                                val fontFamily = rememberAsyncFontFamily(font)
                                 LuminaSubCard(
                                     selected = selected,
                                     shape = fontCardShape,

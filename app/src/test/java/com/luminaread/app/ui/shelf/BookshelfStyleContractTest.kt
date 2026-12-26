@@ -63,9 +63,9 @@ class BookshelfStyleContractTest {
         val tinyWindow = WindowLayoutState.fromDimensions(300.dp, 640.dp)
         assertEquals(2, tinyWindow.shelfColumnsFor(ShelfDensity.COMFORTABLE))
 
-        // MEDIUM 分屏（600dp）：侧边留白收紧至 86/16dp 不挤压主区，编辑列表升级双列
+        // MEDIUM 分屏（600dp）：侧边留白收紧至 88/16dp 不挤压主区且留足侧栏余量，编辑列表升级双列
         val mediumSplit = WindowLayoutState.fromDimensions(600.dp, 900.dp)
-        assertEquals(86.dp, mediumSplit.shelfContentStartPaddingDp)
+        assertEquals(88.dp, mediumSplit.shelfContentStartPaddingDp)
         assertEquals(16.dp, mediumSplit.shelfContentEndPaddingDp)
         assertEquals(2, mediumSplit.shelfEditorialListColumns)
 

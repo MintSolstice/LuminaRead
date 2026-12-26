@@ -1,5 +1,9 @@
 package com.luminaread.app.ui.settings
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -27,6 +31,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
@@ -45,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.luminaread.app.BuildConfig
 import com.luminaread.app.core.epub.ImportLogEntry
 import com.luminaread.app.core.model.DictLookupResult
@@ -53,6 +59,8 @@ import com.luminaread.app.core.tts.SystemTtsEngineInfo
 import com.luminaread.app.core.tts.SystemTtsVoiceInfo
 import com.luminaread.app.core.tts.TtsPlaybackManager
 import com.luminaread.app.core.update.AppReleaseInfo
+import com.luminaread.app.core.update.AppUpdateManager
+import com.luminaread.app.core.update.UpdateDownloadState
 import com.luminaread.app.core.update.UpdateCheckResult
 import com.luminaread.app.data.prefs.ReaderConfig
 import com.luminaread.app.data.prefs.TtsEngineType
@@ -219,17 +227,15 @@ internal fun TtsPlaybackParamsSectionContent(
 // ==================== 6. 词典系统 ====================
 
 @Composable
-internal fun SystemDictAndLogsSectionContent(
+internal fun SystemOfflineDictCard(
     dictReady: Boolean,
     testQuery: String,
     isTestingDict: Boolean,
     testResult: DictLookupResult?,
     testError: String?,
-    importEntries: List<ImportLogEntry>,
     canInteract: () -> Boolean,
     onTestQueryChange: (String) -> Unit,
-    onRunDictTest: () -> Unit,
-    onClearLogs: () -> Unit
+    onRunDictTest: () -> Unit
 ) {
     run {
         val palette = LocalReaderPalette.current
@@ -301,7 +307,14 @@ internal fun SystemDictAndLogsSectionContent(
             testError?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = semanticColors.danger) }
         }
     }
+}
 
+@Composable
+internal fun SystemImportLogsCard(
+    importEntries: List<ImportLogEntry>,
+    canInteract: () -> Boolean,
+    onClearLogs: () -> Unit
+) {
     run {
         val palette = LocalReaderPalette.current
         CollapsibleSettingsCard(
@@ -375,7 +388,7 @@ internal fun SystemStorageAndAboutSectionContent(
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column {
@@ -401,21 +414,28 @@ internal fun SystemStorageAndAboutSectionContent(
                         Text(formatBytes(legacyVoiceBytes), style = MaterialTheme.typography.titleMedium, color = semanticColors.danger)
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    LuminaSecondaryButton(
-                        onClick = { if (canInteract()) onVacuumDatabase() },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
-                        Text("整理库", style = MaterialTheme.typography.labelMedium)
-                    }
-                    LuminaSecondaryButton(
-                        onClick = { if (canInteract()) onClearCache() },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
-                        Icon(Icons.Outlined.CleaningServices, null, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("清理", style = MaterialTheme.typography.labelMedium)
-                    }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                LuminaSecondaryButton(
+                    onClick = { if (canInteract()) onVacuumDatabase() },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Outlined.Tune, null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("整理数据库", style = MaterialTheme.typography.labelMedium)
+                }
+                LuminaSecondaryButton(
+                    onClick = { if (canInteract()) onClearCache() },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Outlined.CleaningServices, null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("清理缓存", style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
@@ -426,11 +446,23 @@ internal fun SystemStorageAndAboutSectionContent(
         val palette = LocalReaderPalette.current
         val scope = rememberCoroutineScope()
         val updateManager = remember(context) { AppServices.get(context).appUpdateManager }
+        val dlState by updateManager.downloadState.collectAsStateWithLifecycle()
+        val latestCachedRelease by updateManager.latestAvailableRelease.collectAsStateWithLifecycle()
         var isChecking by remember { mutableStateOf(false) }
         var foundRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
         var statusNote by remember { mutableStateOf<String?>(null) }
-        var downloadPct by remember { mutableStateOf<Int?>(null) }
         var pendingInstallApk by remember { mutableStateOf<java.io.File?>(null) }
+
+        val notifPermissionLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            if (!granted) {
+                onShowMessage("未授予通知权限，可在系统设置中随时开启更新推送")
+            }
+        }
+
+        val activeRelease = foundRelease ?: latestCachedRelease
+        val isDownloadingAny = dlState is UpdateDownloadState.Downloading
 
         val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
         androidx.compose.runtime.DisposableEffect(lifecycleOwner, pendingInstallApk) {
@@ -461,12 +493,14 @@ internal fun SystemStorageAndAboutSectionContent(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                         Text("LuminaRead", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
                         Text(
-                            text = "v${BuildConfig.VERSION_NAME} · Apache-2.0 · ${updateManager.githubRepo}",
+                            text = "v${BuildConfig.VERSION_NAME} · Apache-2.0 开源阅读器",
                             style = MaterialTheme.typography.labelSmall,
-                            color = palette.textSecondary
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     LuminaPrimaryButton(
@@ -487,6 +521,13 @@ internal fun SystemStorageAndAboutSectionContent(
                                     is UpdateCheckResult.UpdateAvailable -> {
                                         foundRelease = res.release
                                         statusNote = "发现新版本 v${res.release.versionName}"
+                                        if (config.updatePushNotificationEnabled) {
+                                            updateManager.notifyUpdateAvailable(
+                                                release = res.release,
+                                                useMirrorFallback = config.updateUseMirrorFallback,
+                                                force = true
+                                            )
+                                        }
                                     }
                                     is UpdateCheckResult.UpToDate -> {
                                         foundRelease = null
@@ -499,7 +540,7 @@ internal fun SystemStorageAndAboutSectionContent(
                                 }
                             }
                         },
-                        enabled = !isChecking && downloadPct == null,
+                        enabled = !isChecking && !isDownloadingAny,
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                     ) {
                         if (isChecking) {
@@ -514,20 +555,79 @@ internal fun SystemStorageAndAboutSectionContent(
                     }
                 }
 
-                MiniSwitch(
-                    title = "国内加速镜像回退",
-                    checked = config.updateUseMirrorFallback,
-                    canInteract = canInteract
-                ) { v ->
-                    onUpdateGlobal { it.copy(updateUseMirrorFallback = v) }
+                androidx.compose.material3.HorizontalDivider(color = palette.divider.copy(alpha = 0.45f))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("新版本通知栏推送", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
+                        Text(
+                            text = "发现新版本或后台下完时提醒，支持通知栏一键安装",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSecondary
+                        )
+                    }
+                    com.luminaread.app.ui.components.LuminaSwitch(
+                        checked = config.updatePushNotificationEnabled,
+                        onCheckedChange = { v ->
+                            if (!canInteract()) return@LuminaSwitch
+                            onUpdateGlobal { it.copy(updatePushNotificationEnabled = v) }
+                            if (v && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !updateManager.hasNotificationPermission()) {
+                                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("国内免梯加速镜像", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
+                        Text(
+                            text = "直连 GitHub 较慢时自动切换高速镜像线路下载安装包",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSecondary
+                        )
+                    }
+                    com.luminaread.app.ui.components.LuminaSwitch(
+                        checked = config.updateUseMirrorFallback,
+                        onCheckedChange = { v ->
+                            if (!canInteract()) return@LuminaSwitch
+                            onUpdateGlobal { it.copy(updateUseMirrorFallback = v) }
+                        }
+                    )
                 }
 
                 statusNote?.let {
                     Text(it, style = MaterialTheme.typography.labelSmall, color = palette.accent)
                 }
 
-                foundRelease?.let { release ->
-                    val cachedApk = remember(release, downloadPct) { updateManager.findCachedApk(release) }
+                activeRelease?.let { release ->
+                    val curDownloading = (dlState as? UpdateDownloadState.Downloading)
+                        ?.takeIf { it.release.tagName == release.tagName }
+                    val readyApkFromState = (dlState as? UpdateDownloadState.Ready)
+                        ?.takeIf { it.release.tagName == release.tagName }
+                        ?.apkFile
+                    val failedMsg = (dlState as? UpdateDownloadState.Failed)
+                        ?.takeIf { it.release.tagName == release.tagName }
+                        ?.message
+                    val cachedApk = remember(release, dlState) {
+                        readyApkFromState ?: updateManager.findCachedApk(release)
+                    }
+                    if (curDownloading != null) {
+                        com.luminaread.app.ui.components.LuminaProgressBar(
+                            progress = { curDownloading.percent / 100f },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -535,18 +635,32 @@ internal fun SystemStorageAndAboutSectionContent(
                     ) {
                         Text(
                             text = when {
-                                downloadPct != null -> "下载中 $downloadPct%"
-                                cachedApk != null -> "安装包已就绪，点击立即安装"
-                                else -> "点击下载并安装 v${release.versionName}"
+                                curDownloading != null -> AppUpdateManager.formatDownloadProgress(
+                                    curDownloading.downloadedBytes,
+                                    curDownloading.totalBytes,
+                                    curDownloading.percent
+                                )
+                                cachedApk != null -> "v${release.versionName} 安装包已就绪，点击立即安装"
+                                failedMsg != null -> "下载失败：$failedMsg"
+                                else -> "新版本 v${release.versionName} 支持后台静默下载"
                             },
                             style = MaterialTheme.typography.labelMedium,
-                            color = palette.textPrimary
+                            color = palette.textPrimary,
+                            modifier = Modifier.weight(1f)
                         )
-                        if (release.apkDownloadUrl.isNotBlank()) {
+                        if (curDownloading != null) {
                             TextButton(
-                                enabled = downloadPct == null,
                                 onClick = {
-                                    val readyApk = updateManager.findCachedApk(release)
+                                    updateManager.cancelBackgroundDownload()
+                                    onShowMessage("已取消更新下载")
+                                }
+                            ) {
+                                Text("取消", color = palette.textSecondary)
+                            }
+                        } else if (release.apkDownloadUrl.isNotBlank()) {
+                            TextButton(
+                                onClick = {
+                                    val readyApk = readyApkFromState ?: updateManager.findCachedApk(release)
                                     if (readyApk != null) {
                                         if (!updateManager.canRequestPackageInstalls()) {
                                             pendingInstallApk = readyApk
@@ -557,33 +671,20 @@ internal fun SystemStorageAndAboutSectionContent(
                                         }
                                         return@TextButton
                                     }
-                                    scope.launch {
-                                        downloadPct = 0
-                                        val res = updateManager.downloadAndPrepareApk(
-                                            release = release,
-                                            useMirrorFallback = config.updateUseMirrorFallback
-                                        ) { downloaded, total ->
-                                            if (total > 0L) {
-                                                downloadPct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
-                                            }
-                                        }
-                                        downloadPct = null
-                                        res.fold(
-                                            onSuccess = { apk ->
-                                                if (!updateManager.canRequestPackageInstalls()) {
-                                                    pendingInstallApk = apk
-                                                    onShowMessage("请允许「安装未知应用」，返回后将自动安装")
-                                                    context.startActivity(updateManager.buildInstallPermissionIntent())
-                                                } else {
-                                                    context.startActivity(updateManager.buildInstallApkIntent(apk))
-                                                }
-                                            },
-                                            onFailure = { onShowMessage("下载失败：${it.message}") }
-                                        )
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                        config.updatePushNotificationEnabled &&
+                                        !updateManager.hasNotificationPermission()
+                                    ) {
+                                        notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                     }
+                                    updateManager.startBackgroundDownload(
+                                        release = release,
+                                        useMirrorFallback = config.updateUseMirrorFallback
+                                    )
+                                    onShowMessage("已转入后台下载，通知栏可随时查看进度")
                                 }
                             ) {
-                                Text(if (cachedApk != null) "立即安装" else "立即更新", color = palette.accent)
+                                Text(if (cachedApk != null) "立即安装" else "后台下载", color = palette.accent)
                             }
                         }
                     }

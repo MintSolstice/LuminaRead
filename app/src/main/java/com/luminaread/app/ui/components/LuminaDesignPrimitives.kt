@@ -1,6 +1,5 @@
 package com.luminaread.app.ui.components
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -44,13 +43,15 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.luminaread.app.data.prefs.GlassMode
+import com.luminaread.app.data.prefs.GlassPresetProfiles
+import com.luminaread.app.ui.glass.ControlTrackStyle
 import com.luminaread.app.ui.glass.GlassTier
 import com.luminaread.app.ui.glass.LocalLuminaConfig
-import com.luminaread.app.ui.glass.LuminaMotion
 import com.luminaread.app.ui.glass.glassCornerRadius
 import com.luminaread.app.ui.glass.luminaPressable
 import com.luminaread.app.ui.glass.luminaShape
 import com.luminaread.app.ui.glass.luminaTierShape
+import com.luminaread.app.ui.glass.resolveControlTrackStyle
 import com.luminaread.app.ui.theme.LocalReaderPalette
 import com.luminaread.app.ui.theme.ReaderThemes
 
@@ -76,18 +77,33 @@ fun LuminaSubCard(
     val cornerDp = glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle)
     val resolvedShape = shape ?: remember(cornerDp) { luminaShape(cornerDp) }
     val isGlassStyle = !config.eInkFastMode && config.glassMode != GlassMode.PURE_PAPER
+    val activePresetId = remember(config.glassMode, config.activeGlassPresetId, config.glassOpacity) {
+        GlassPresetProfiles.resolveActivePresetId(config)
+    }
+    val isCrystalPreset = isGlassStyle && activePresetId == GlassPresetProfiles.PRESET_CRYSTAL
 
     val resolvedBg = containerColor ?: when {
         selected -> palette.accent.copy(alpha = if (palette.isDark) 0.14f else 0.07f)
-        isGlassStyle -> palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.42f else 0.54f)
+        isCrystalPreset -> if (palette.isDark) Color.White.copy(alpha = 0.075f) else Color.White.copy(alpha = 0.44f)
+        isGlassStyle -> palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.44f else 0.56f)
         else -> palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.72f else 0.78f)
     }
 
-    val resolvedBorderBrush = remember(borderColor, selected, isGlassStyle, palette.isDark, palette.divider, palette.accent) {
+    val resolvedBorderBrush = remember(borderColor, selected, isGlassStyle, isCrystalPreset, palette.isDark, palette.divider, palette.accent) {
         when {
             borderColor != null -> SolidColor(borderColor)
             selected -> SolidColor(palette.accent.copy(alpha = if (palette.isDark) 0.34f else 0.24f))
             !isGlassStyle -> SolidColor(palette.divider.copy(alpha = 0.75f))
+            isCrystalPreset && palette.isDark -> Brush.verticalGradient(
+                0f to Color(0xFFEAF2FF).copy(alpha = 0.22f),
+                0.45f to Color.White.copy(alpha = 0.09f),
+                1f to Color.White.copy(alpha = 0.05f)
+            )
+            isCrystalPreset -> Brush.verticalGradient(
+                0f to Color.White.copy(alpha = 0.90f),
+                0.45f to Color.White.copy(alpha = 0.40f),
+                1f to Color(0xFF0F172A).copy(alpha = 0.08f)
+            )
             palette.isDark -> Brush.verticalGradient(
                 0f to Color.White.copy(alpha = 0.14f),
                 0.35f to palette.divider.copy(alpha = 0.48f),
@@ -229,19 +245,33 @@ fun LuminaSecondaryButton(
     val shape = remember(config.cornerRadiusStyle) {
         luminaTierShape(GlassTier.PILL, config.cornerRadiusStyle)
     }
-    val isGlassStyle = !config.eInkFastMode && config.glassMode != GlassMode.PURE_PAPER
 
-    val bgColor = when {
-        !enabled -> if (palette.isDark) Color.White.copy(alpha = 0.05f) else Color(0xFF0F172A).copy(alpha = 0.045f)
-        !isGlassStyle -> palette.surfaceVariant
-        palette.isDark -> Color.White.copy(alpha = 0.10f)
-        else -> Color(0xFF0F172A).copy(alpha = 0.065f)
-    }
-    val borderColor = when {
-        !enabled -> palette.divider.copy(alpha = 0.28f)
-        !isGlassStyle -> palette.divider.copy(alpha = 0.65f)
-        palette.isDark -> Color.White.copy(alpha = 0.10f)
-        else -> Color(0xFF0F172A).copy(alpha = 0.06f)
+    val trackStyle = remember(
+        enabled,
+        config.glassMode,
+        config.activeGlassPresetId,
+        config.glassOpacity,
+        config.eInkFastMode,
+        palette.isDark,
+        palette.surface,
+        palette.surfaceVariant,
+        palette.divider
+    ) {
+        if (!enabled) {
+            ControlTrackStyle(
+                containerBrush = SolidColor(if (palette.isDark) Color.White.copy(alpha = 0.05f) else Color(0xFF0F172A).copy(alpha = 0.045f)),
+                borderBrush = SolidColor(palette.divider.copy(alpha = 0.28f)),
+                borderWidth = 0.5.dp
+            )
+        } else {
+            resolveControlTrackStyle(
+                config = config,
+                isDark = palette.isDark,
+                surfaceColor = palette.surface,
+                surfaceVariantColor = palette.surfaceVariant,
+                dividerColor = palette.divider
+            )
+        }
     }
     val fgColor = if (enabled) palette.textPrimary else palette.textSecondary.copy(alpha = 0.45f)
 
@@ -249,8 +279,8 @@ fun LuminaSecondaryButton(
         modifier = modifier
             .heightIn(min = 36.dp)
             .clip(shape)
-            .background(bgColor, shape)
-            .border(0.5.dp, borderColor, shape)
+            .background(trackStyle.containerBrush, shape)
+            .border(trackStyle.borderWidth, trackStyle.borderBrush, shape)
             .luminaPressable(enabled = enabled, pressedScale = 0.96f, onClick = onClick)
             .padding(contentPadding),
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
@@ -296,30 +326,37 @@ fun LuminaTextField(
 
     val cornerDp = glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle).coerceAtMost(14.dp)
     val resolvedShape = shape ?: remember(cornerDp) { luminaShape(cornerDp) }
-    val isGlassStyle = !config.eInkFastMode && config.glassMode != GlassMode.PURE_PAPER
-
-    val targetContainer = when {
-        !enabled -> palette.surfaceVariant.copy(alpha = 0.30f)
-        !isGlassStyle -> if (isFocused) palette.surface else palette.surfaceVariant.copy(alpha = 0.65f)
-        isFocused -> if (palette.isDark) palette.background.copy(alpha = 0.62f) else palette.surface.copy(alpha = 0.86f)
-        else -> if (palette.isDark) palette.background.copy(alpha = 0.42f) else palette.surfaceVariant.copy(alpha = 0.54f)
+    val trackStyle = remember(
+        enabled,
+        isFocused,
+        config.glassMode,
+        config.activeGlassPresetId,
+        config.glassOpacity,
+        config.eInkFastMode,
+        palette.isDark,
+        palette.surface,
+        palette.surfaceVariant,
+        palette.divider,
+        palette.accent
+    ) {
+        if (!enabled) {
+            ControlTrackStyle(
+                containerBrush = SolidColor(palette.surfaceVariant.copy(alpha = 0.30f)),
+                borderBrush = SolidColor(palette.divider.copy(alpha = 0.45f)),
+                borderWidth = 0.6.dp
+            )
+        } else {
+            resolveControlTrackStyle(
+                config = config,
+                isDark = palette.isDark,
+                surfaceColor = palette.surface,
+                surfaceVariantColor = palette.surfaceVariant,
+                dividerColor = palette.divider,
+                focused = isFocused,
+                accentColor = palette.accent
+            )
+        }
     }
-    val targetBorder = when {
-        !enabled -> palette.divider.copy(alpha = 0.45f)
-        isFocused -> palette.accent
-        else -> palette.divider.copy(alpha = if (palette.isDark) 0.65f else 0.78f)
-    }
-
-    val containerColor by animateColorAsState(
-        targetValue = targetContainer,
-        animationSpec = LuminaMotion.colorSpec(LuminaMotion.QUICK_MS, config),
-        label = "lumina_tf_bg"
-    )
-    val borderColor by animateColorAsState(
-        targetValue = targetBorder,
-        animationSpec = LuminaMotion.colorSpec(LuminaMotion.QUICK_MS, config),
-        label = "lumina_tf_border"
-    )
 
     val effectiveMinLines = if (singleLine) 1 else minLines.coerceAtLeast(1)
     val effectiveMaxLines = if (singleLine) 1 else maxLines.coerceAtLeast(effectiveMinLines)
@@ -362,10 +399,10 @@ fun LuminaTextField(
                         .fillMaxWidth()
                         .heightIn(min = if (singleLine) 42.dp else 44.dp)
                         .clip(resolvedShape)
-                        .background(containerColor, resolvedShape)
+                        .background(trackStyle.containerBrush, resolvedShape)
                         .border(
-                            width = if (isFocused) 1.15.dp else 0.65.dp,
-                            color = borderColor,
+                            width = trackStyle.borderWidth,
+                            brush = trackStyle.borderBrush,
                             shape = resolvedShape
                         )
                         .padding(

@@ -14,6 +14,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -114,6 +115,7 @@ import com.luminaread.app.data.prefs.GlassMode
 import com.luminaread.app.data.prefs.ReaderConfig
 import com.luminaread.app.ui.adaptive.LocalWindowLayoutState
 import com.luminaread.app.ui.components.LuminaPrimaryButton
+import com.luminaread.app.ui.glass.GlassDockedEdge
 import com.luminaread.app.ui.glass.GlassPill
 import com.luminaread.app.ui.glass.GlassSegmentedControl
 import com.luminaread.app.ui.glass.GlassSurface
@@ -247,9 +249,11 @@ fun ComicReaderScreen(
         onDispose { currentOnForceDarkSurface(false) }
     }
 
-    // 状态栏联动
+    // 状态栏联动：与顶底栏动画错峰 180ms，避开 HyperOS InsetsAnimation 与 AGSL 滑入/滑出撞车触发 QueueBuffer 超时
     LaunchedEffect(showControls, showChapterDrawer) {
-        onOverlayVisibilityChanged(showControls || showChapterDrawer)
+        val visible = showControls || showChapterDrawer
+        delay(if (visible) 180L else 190L)
+        onOverlayVisibilityChanged(visible)
     }
 
     // 音量键翻页
@@ -395,15 +399,15 @@ fun ComicReaderScreen(
     )
     val bottomBarInset = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
 
-    // 单轨互斥离屏抓帧：comicAgslCapable 时常驻稳定 layerBackdrop（不随控制栏显隐动态拆装，彻底消除 FBO 1px 抖动），
-    // PURE_PAPER / FROSTED_LITE / eInkFastMode 零离屏开销
+    // 单轨互斥离屏抓帧：仅浮层可见或动态退场保活期间挂载 layerBackdrop，正常看漫 0 全屏离屏开销、退场零白闪
     val hasVisibleComicOverlay = showControls || showChapterDrawer
     var keepComicBackdropAlive by remember { mutableStateOf(hasVisibleComicOverlay) }
-    LaunchedEffect(hasVisibleComicOverlay) {
+    LaunchedEffect(hasVisibleComicOverlay, config.motionStyle, config.motionSpeedScale, config.eInkFastMode) {
         if (hasVisibleComicOverlay) {
             keepComicBackdropAlive = true
         } else {
-            delay(280L)
+            val keepMs = LuminaMotion.durationMs(280, config).toLong()
+            if (keepMs > 0L) delay(keepMs + 60L)
             keepComicBackdropAlive = false
         }
     }
@@ -411,23 +415,11 @@ fun ComicReaderScreen(
     val comicAgslCapable = !config.eInkFastMode &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
         config.glassMode == GlassMode.LIQUID_BLUR
-    val enableComicAgslBackdrop = comicAgslCapable
+    val enableComicAgslBackdrop = effectiveComicOverlayActive && comicAgslCapable
     val enableComicHazeFallback = effectiveComicOverlayActive &&
         !config.eInkFastMode &&
         !comicAgslCapable &&
         config.glassMode == GlassMode.LIQUID_BLUR
-
-    val chromeCorner = glassCornerRadius(GlassTier.CHROME, config.cornerRadiusStyle)
-    val sheetCorner = glassCornerRadius(GlassTier.SHEET, config.cornerRadiusStyle)
-    val topBarShape = remember(chromeCorner) {
-        luminaShape(topStart = 0.dp, topEnd = 0.dp, bottomEnd = chromeCorner, bottomStart = chromeCorner)
-    }
-    val bottomBarShape = remember(chromeCorner) {
-        luminaShape(topStart = chromeCorner, topEnd = chromeCorner, bottomEnd = 0.dp, bottomStart = 0.dp)
-    }
-    val drawerShape = remember(sheetCorner) {
-        luminaShape(topStart = 0.dp, topEnd = sheetCorner, bottomEnd = sheetCorner, bottomStart = 0.dp)
-    }
 
     CompositionLocalProvider(
         LocalReaderPalette provides palette,
@@ -621,7 +613,7 @@ fun ComicReaderScreen(
             ) {
                 GlassSurface(
                     tier = GlassTier.CHROME,
-                    shape = topBarShape,
+                    dockedEdge = GlassDockedEdge.TOP,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -753,43 +745,52 @@ fun ComicReaderScreen(
                 }
             }
 
-            // 底部液态玻璃控制栏
+            // 底部液态玻璃控制栏（夜间压暗条抽离至独立悬浮条，零底栏 AGSL FBO 重建）
+            val dimBarShape = remember { luminaShape(16.dp) }
             AnimatedVisibility(
                 visible = showControls,
                 enter = LuminaMotion.chromeBarEnter(fromTop = false, config = config),
                 exit = LuminaMotion.chromeBarExit(toTop = false, config = config),
                 modifier = Modifier.align(Alignment.BottomCenter)
             ) {
-                GlassSurface(
-                    tier = GlassTier.CHROME,
-                    shape = bottomBarShape,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = bottomBarInset + 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        LuminaAnimatedExpand(visible = showNightDimBar) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(Icons.Outlined.Nightlight, null, tint = palette.textSecondary, modifier = Modifier.size(16.dp))
-                                com.luminaread.app.ui.components.LuminaThinSlider(
-                                    value = nightDimAlpha,
-                                    onValueChange = { nightDimAlpha = it },
-                                    onValueChangeFinished = {
-                                        onUpdateGlobalConfig { it.copy(comicNightDimAlpha = nightDimAlpha) }
-                                    },
-                                    valueRange = 0f..0.45f,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text("${(nightDimAlpha * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
-                            }
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    LuminaAnimatedExpand(visible = showNightDimBar) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                .clip(dimBarShape)
+                                .background(palette.surface.copy(alpha = 0.92f))
+                                .border(0.6.dp, Color.White.copy(alpha = 0.14f), dimBarShape)
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Outlined.Nightlight, null, tint = palette.textSecondary, modifier = Modifier.size(16.dp))
+                            com.luminaread.app.ui.components.LuminaThinSlider(
+                                value = nightDimAlpha,
+                                onValueChange = { nightDimAlpha = it },
+                                onValueChangeFinished = {
+                                    onUpdateGlobalConfig { it.copy(comicNightDimAlpha = nightDimAlpha) }
+                                },
+                                valueRange = 0f..0.45f,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text("${(nightDimAlpha * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
                         }
+                    }
+
+                    GlassSurface(
+                        tier = GlassTier.CHROME,
+                        dockedEdge = GlassDockedEdge.BOTTOM,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = bottomBarInset + 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
 
                         // 上一话 / 页码滑条 / 下一话
                         Row(
@@ -905,6 +906,7 @@ fun ComicReaderScreen(
                             }
                         }
                     }
+                    }
                 }
             }
 
@@ -944,7 +946,7 @@ fun ComicReaderScreen(
             ) {
                 GlassSurface(
                     tier = GlassTier.SHEET,
-                    shape = drawerShape,
+                    dockedEdge = GlassDockedEdge.START,
                     modifier = Modifier
                         .fillMaxHeight()
                         .width(if (layout.isExpanded) 340.dp else 280.dp)

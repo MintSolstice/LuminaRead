@@ -168,17 +168,8 @@ fun BookCoverView(
     val context = LocalContext.current
     val config = LocalLuminaConfig.current
     val palette = LocalReaderPalette.current
-    val spineCorner = remember(cornerRadius) {
-        if (cornerRadius <= 6.dp) (cornerRadius * 0.42f).coerceIn(1.5.dp, 2.5.dp) else 3.dp
-    }
-    val shape = remember(spineCorner, cornerRadius) {
-        luminaShape(
-            topStart = spineCorner,
-            topEnd = cornerRadius,
-            bottomEnd = cornerRadius,
-            bottomStart = spineCorner
-        )
-    }
+    // 统一使用硬件等圆角 RRect（100% 走 Skia GPU 快路径，彻底消除 16 个 CPU SW Path Mask），精装书脊折痕由左侧高光压痕层表现
+    val shape = remember(cornerRadius) { luminaShape(cornerRadius) }
     val resolvedRemote = remember(coverPathOrUrl, referer) {
         com.luminaread.app.core.source.CoverUrlResolver.resolve(coverPathOrUrl, referer)
     }
@@ -306,6 +297,11 @@ fun BookCoverView(
                 }
             }
             .clip(shape)
+            .border(
+                width = 0.5.dp,
+                color = if (isDark) Color.White.copy(alpha = 0.12f) else Color(0xFF0F172A).copy(alpha = 0.08f),
+                shape = shape
+            )
     ) {
         when {
             model != null && isLowResLocal -> {

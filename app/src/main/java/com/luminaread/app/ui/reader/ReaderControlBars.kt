@@ -10,6 +10,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -72,6 +75,7 @@ import com.luminaread.app.data.db.BookEntity
 import com.luminaread.app.data.prefs.ReaderConfig
 import com.luminaread.app.ui.adaptive.LocalWindowLayoutState
 import com.luminaread.app.ui.components.LuminaThinSlider
+import com.luminaread.app.ui.glass.GlassDockedEdge
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
 import com.luminaread.app.ui.glass.LuminaAnimatedExpand
@@ -130,9 +134,6 @@ internal fun ReaderTopControlBar(
     var showMoreBooksMenu by remember(visible) { mutableStateOf(false) }
     var showTopOverflowMenu by remember(visible) { mutableStateOf(false) }
     val isOnlineBook = bookEntity?.originType == BookOriginType.ONLINE.name
-    val topBarShape = remember(chromeCorner) {
-        RoundedCornerShape(bottomStart = chromeCorner, bottomEnd = chromeCorner)
-    }
 
     AnimatedVisibility(
         visible = visible,
@@ -143,13 +144,16 @@ internal fun ReaderTopControlBar(
         Column(modifier = Modifier.fillMaxWidth()) {
             GlassSurface(
                 tier = GlassTier.CHROME,
-                shape = topBarShape,
+                dockedEdge = GlassDockedEdge.TOP,
                 modifier = Modifier.fillMaxWidth()
             ) {
+                val cutoutPadding = WindowInsets.displayCutout.asPaddingValues()
+                val leftCutout = cutoutPadding.calculateLeftPadding(androidx.compose.ui.unit.LayoutDirection.Ltr)
+                val rightCutout = cutoutPadding.calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = topBarInset, start = 4.dp, end = 6.dp)
+                        .padding(top = topBarInset, start = leftCutout + 4.dp, end = rightCutout + 6.dp)
                         .height(54.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -285,7 +289,9 @@ internal fun ReaderTopControlBar(
                 }
             }
 
-            // 顶栏下方 8.dp 独立漂浮「最近阅读」小胶囊行（纯原生硬件圆角 + 微影，严禁 AGSL drawBackdrop，0 抖动 0 掉帧）
+            // 顶栏下方独立漂浮「最近阅读」小胶囊行：
+            // 100% 保留独立小胶囊轻盈悬浮形态 + 纯硬件圆角 0 抖动，同时背后铺一层无边界极柔背景羽化渐变光幕，
+            // 温柔隐去胶囊缝隙下的正文残字，彻底杜绝缝隙卡半个黑字的视觉杂乱。
             if (orderedRecent.size > 1) {
                 val baseSurface = remember(palette.surface, palette.isDark) {
                     if (palette.isDark) {
@@ -294,138 +300,164 @@ internal fun ReaderTopControlBar(
                         lerp(palette.surface, Color(0xFFFFFCF7), 0.40f)
                     }
                 }
-                val idleBg = remember(baseSurface, palette.isDark, config.eInkFastMode) {
-                    baseSurface.copy(
-                        alpha = when {
-                            config.eInkFastMode -> 1f
-                            palette.isDark -> 0.86f
-                            else -> 0.90f
-                        }
+                val activeGlaze = remember(
+                    palette.accent,
+                    palette.textPrimary,
+                    palette.surface,
+                    palette.isDark,
+                    config.glassMode,
+                    config.eInkFastMode,
+                    config.controlSurfaceStyle
+                ) {
+                    com.luminaread.app.ui.glass.AccentGlazeTokens.selectedPill(
+                        accent = palette.accent,
+                        textPrimary = palette.textPrimary,
+                        isDark = palette.isDark,
+                        config = config,
+                        surfaceColor = baseSurface
                     )
                 }
-                val activeBg = remember(baseSurface, palette.accent, palette.isDark, config.eInkFastMode) {
-                    val mixed = lerp(baseSurface, palette.accent, if (palette.isDark) 0.22f else 0.11f)
-                    mixed.copy(
-                        alpha = when {
-                            config.eInkFastMode -> 1f
-                            palette.isDark -> 0.92f
-                            else -> 0.94f
-                        }
-                    )
+                val idleBg = remember(baseSurface, palette.isDark, config.eInkFastMode) {
+                    if (config.eInkFastMode) {
+                        baseSurface
+                    } else if (palette.isDark) {
+                        Color(0xFF1E222B).copy(alpha = 0.92f)
+                    } else {
+                        Color(0xFFF1F2F4).copy(alpha = 0.96f)
+                    }
                 }
                 val idleBorder = remember(palette.divider, palette.isDark) {
-                    if (palette.isDark) Color.White.copy(alpha = 0.14f) else palette.divider.copy(alpha = 0.55f)
+                    if (palette.isDark) Color.White.copy(alpha = 0.14f) else Color(0xFF0F172A).copy(alpha = 0.08f)
                 }
-                val activeBorder = remember(palette.accent, palette.isDark) {
-                    palette.accent.copy(alpha = if (palette.isDark) 0.42f else 0.30f)
-                }
-                val pillElevation = if (config.eInkFastMode) 0.dp else 2.5.dp
+                val pillElevation = if (config.eInkFastMode) 0.dp else 3.dp
                 val shadowColor = remember(palette.isDark) {
-                    Color.Black.copy(alpha = if (palette.isDark) 0.28f else 0.10f)
+                    Color.Black.copy(alpha = if (palette.isDark) 0.34f else 0.13f)
+                }
+                val featherBgBrush = remember(palette.background, config.eInkFastMode) {
+                    if (config.eInkFastMode) {
+                        androidx.compose.ui.graphics.SolidColor(palette.background)
+                    } else {
+                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                            0f to palette.background.copy(alpha = 0.92f),
+                            0.68f to palette.background.copy(alpha = 0.84f),
+                            1f to palette.background.copy(alpha = 0f)
+                        )
+                    }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(start = 14.dp, end = 16.dp, top = 2.dp, bottom = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .background(featherBgBrush)
+                        .padding(top = 8.dp, bottom = 10.dp)
                 ) {
-                    primaryBooks.forEach { rb ->
-                        val isCurrent = rb.bookId == bookId
-                        Box(
-                            modifier = Modifier
-                                .shadow(
-                                    elevation = pillElevation,
-                                    shape = CircleShape,
-                                    clip = false,
-                                    ambientColor = shadowColor,
-                                    spotColor = shadowColor
-                                )
-                                .clip(CircleShape)
-                                .background(if (isCurrent) activeBg else idleBg, CircleShape)
-                                .border(
-                                    width = if (isCurrent) 0.65.dp else 0.5.dp,
-                                    color = if (isCurrent) activeBorder else idleBorder,
-                                    shape = CircleShape
-                                )
-                                .luminaPressable(pressedScale = 0.95f) {
-                                    if (!isCurrent) onSwitchBook(rb.bookId)
-                                }
-                                .padding(horizontal = 12.dp, vertical = 5.5.dp)
-                        ) {
-                            Text(
-                                text = rb.title,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (isCurrent) palette.accent else palette.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 124.dp)
-                            )
-                        }
-                    }
-
-                    if (overflowBooks.isNotEmpty()) {
-                        Box {
-                            Row(
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(start = 14.dp, end = 16.dp, top = 2.dp, bottom = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        primaryBooks.forEach { rb ->
+                            val isCurrent = rb.bookId == bookId
+                            Box(
                                 modifier = Modifier
                                     .shadow(
-                                        elevation = pillElevation,
+                                        elevation = if (isCurrent) activeGlaze.shadowElevation.coerceAtLeast(pillElevation) else pillElevation,
                                         shape = CircleShape,
                                         clip = false,
-                                        ambientColor = shadowColor,
-                                        spotColor = shadowColor
+                                        ambientColor = if (isCurrent) activeGlaze.ambientShadowColor else shadowColor,
+                                        spotColor = if (isCurrent) activeGlaze.spotShadowColor else shadowColor
                                     )
                                     .clip(CircleShape)
-                                    .background(idleBg, CircleShape)
-                                    .border(0.5.dp, idleBorder, CircleShape)
-                                    .luminaPressable(pressedScale = 0.95f) { showMoreBooksMenu = true }
-                                    .padding(start = 11.dp, end = 7.dp, top = 5.5.dp, bottom = 5.5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    .then(
+                                        if (isCurrent) {
+                                            Modifier
+                                                .background(activeGlaze.fillBrush, CircleShape)
+                                                .border(0.85.dp, activeGlaze.borderBrush, CircleShape)
+                                        } else {
+                                            Modifier
+                                                .background(idleBg, CircleShape)
+                                                .border(0.65.dp, idleBorder, CircleShape)
+                                        }
+                                    )
+                                    .luminaPressable(pressedScale = 0.95f) {
+                                        if (!isCurrent) onSwitchBook(rb.bookId)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 5.5.dp)
                             ) {
                                 Text(
-                                    text = "更多 +${overflowBooks.size}",
+                                    text = rb.title,
                                     style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = if (showMoreBooksMenu) palette.accent else palette.textPrimary,
-                                    maxLines = 1
-                                )
-                                Icon(
-                                    imageVector = Icons.Outlined.KeyboardArrowDown,
-                                    contentDescription = "展开更多最近阅读书籍",
-                                    tint = if (showMoreBooksMenu) palette.accent else palette.textSecondary,
-                                    modifier = Modifier.size(16.dp)
+                                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (isCurrent) activeGlaze.contentColor else palette.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 124.dp)
                                 )
                             }
+                        }
 
-                            LuminaDropdownMenu(
-                                expanded = showMoreBooksMenu,
-                                onDismissRequest = { showMoreBooksMenu = false }
-                            ) {
-                                overflowBooks.forEach { rb ->
-                                    val progressPct = (rb.overallProgress * 100f).roundToInt().coerceIn(0, 100)
-                                    val subLabel = buildString {
-                                        if (rb.author.isNotBlank()) {
-                                            append(rb.author)
-                                            append(" · ")
-                                        }
-                                        append("已读 ")
-                                        append(progressPct)
-                                        append('%')
-                                    }
-                                    LuminaDropdownItem(
-                                        text = rb.title,
-                                        subtitle = subLabel,
-                                        onClick = {
-                                            showMoreBooksMenu = false
-                                            onSwitchBook(rb.bookId)
-                                        },
-                                        modifier = Modifier.widthIn(min = 180.dp, max = 280.dp)
+                        if (overflowBooks.isNotEmpty()) {
+                            Box {
+                                Row(
+                                    modifier = Modifier
+                                        .shadow(
+                                            elevation = pillElevation,
+                                            shape = CircleShape,
+                                            clip = false,
+                                            ambientColor = shadowColor,
+                                            spotColor = shadowColor
+                                        )
+                                        .clip(CircleShape)
+                                        .background(idleBg, CircleShape)
+                                        .border(0.65.dp, idleBorder, CircleShape)
+                                        .luminaPressable(pressedScale = 0.95f) { showMoreBooksMenu = true }
+                                        .padding(start = 11.dp, end = 7.dp, top = 5.5.dp, bottom = 5.5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = "更多 +${overflowBooks.size}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (showMoreBooksMenu) palette.accent else palette.textPrimary,
+                                        maxLines = 1
                                     )
+                                    Icon(
+                                        imageVector = Icons.Outlined.KeyboardArrowDown,
+                                        contentDescription = "展开更多最近阅读书籍",
+                                        tint = if (showMoreBooksMenu) palette.accent else palette.textSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+
+                                LuminaDropdownMenu(
+                                    expanded = showMoreBooksMenu,
+                                    onDismissRequest = { showMoreBooksMenu = false }
+                                ) {
+                                    overflowBooks.forEach { rb ->
+                                        val progressPct = (rb.overallProgress * 100f).roundToInt().coerceIn(0, 100)
+                                        val subLabel = buildString {
+                                            if (rb.author.isNotBlank()) {
+                                                append(rb.author)
+                                                append(" · ")
+                                            }
+                                            append("已读 ")
+                                            append(progressPct)
+                                            append('%')
+                                        }
+                                        LuminaDropdownItem(
+                                            text = rb.title,
+                                            subtitle = subLabel,
+                                            onClick = {
+                                                showMoreBooksMenu = false
+                                                onSwitchBook(rb.bookId)
+                                            },
+                                            modifier = Modifier.widthIn(min = 180.dp, max = 280.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -472,8 +504,18 @@ internal fun ReaderBottomControlBar(
     val layout = LocalWindowLayoutState.current
     val palette = LocalReaderPalette.current
     val lastChapterIdx = (chapterCount - 1).coerceAtLeast(0)
-    val bottomBarShape = remember(chromeCorner) {
-        RoundedCornerShape(topStart = chromeCorner, topEnd = chromeCorner)
+    val brightnessPillShape = remember { RoundedCornerShape(18.dp) }
+    val brightnessPillBg = remember(palette.surface, palette.isDark, config.glassMode) {
+        if (config.glassMode == com.luminaread.app.data.prefs.GlassMode.PURE_PAPER) {
+            palette.surface
+        } else if (palette.isDark) {
+            palette.surface.copy(alpha = 0.92f)
+        } else {
+            androidx.compose.ui.graphics.lerp(palette.surface, Color.White, 0.45f).copy(alpha = 0.94f)
+        }
+    }
+    val brightnessPillBorder = remember(palette.isDark, palette.divider) {
+        if (palette.isDark) Color.White.copy(alpha = 0.12f) else palette.divider.copy(alpha = 0.55f)
     }
 
     AnimatedVisibility(
@@ -482,43 +524,54 @@ internal fun ReaderBottomControlBar(
         exit = LuminaMotion.chromeBarExit(toTop = false, config = config),
         modifier = modifier
     ) {
-        GlassSurface(
-            tier = GlassTier.CHROME,
-            shape = bottomBarShape,
-            modifier = Modifier
-                .fillMaxWidth()
-                .onSizeChanged { onBottomBarHeightChanged(it.height) }
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 10.dp,
-                        bottom = bottomBarInset + 8.dp
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // 独立悬浮亮度条移至底栏 AGSL 容器正上方，展开/收起零 AGSL RenderTarget 重建
+            LuminaAnimatedExpand(visible = showBrightnessBar) {
+                val bVal = config.brightnessOverride ?: 0.5f
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                        .clip(brightnessPillShape)
+                        .background(brightnessPillBg)
+                        .border(0.6.dp, brightnessPillBorder, brightnessPillShape)
+                        .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
+                ) {
+                    Icon(Icons.Outlined.Brightness6, null, tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    LuminaThinSlider(
+                        value = bVal,
+                        onValueChange = { v -> onBrightnessChange(v) },
+                        valueRange = 0.05f..1.0f,
+                        modifier = Modifier.weight(1f)
                     )
-            ) {
-                // 独立亮度条展开区（统一纤细玻璃滑块）
-                LuminaAnimatedExpand(visible = showBrightnessBar) {
-                    val bVal = config.brightnessOverride ?: 0.5f
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(bottom = 6.dp)
-                    ) {
-                        Icon(Icons.Outlined.Brightness6, null, tint = palette.textSecondary, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        LuminaThinSlider(
-                            value = bVal,
-                            onValueChange = { v -> onBrightnessChange(v) },
-                            valueRange = 0.05f..1.0f,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = { onBrightnessChange(null) }) {
-                            Text("自动", style = MaterialTheme.typography.labelMedium)
-                        }
+                    TextButton(onClick = { onBrightnessChange(null) }) {
+                        Text("自动", style = MaterialTheme.typography.labelMedium)
                     }
                 }
+            }
+
+            GlassSurface(
+                tier = GlassTier.CHROME,
+                dockedEdge = GlassDockedEdge.BOTTOM,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onSizeChanged { onBottomBarHeightChanged(it.height) }
+            ) {
+                val bottomCutoutPadding = WindowInsets.displayCutout.asPaddingValues()
+                val bottomLeftCutout = bottomCutoutPadding.calculateLeftPadding(androidx.compose.ui.unit.LayoutDirection.Ltr)
+                val bottomRightCutout = bottomCutoutPadding.calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = bottomLeftCutout + 16.dp,
+                            end = bottomRightCutout + 16.dp,
+                            top = 10.dp,
+                            bottom = bottomBarInset + 8.dp
+                        )
+                ) {
 
                 // 本章进度与剩余阅读时长 ETA 信息条（零查库、纯内存计算）
                 val displayProgress = (if (isScrubbingProgress) scrubbingProgress else overallProgress).coerceIn(0f, 1f)
@@ -620,6 +673,7 @@ internal fun ReaderBottomControlBar(
                         onClick = onOpenSettings
                     )
                 }
+            }
             }
         }
     }

@@ -24,14 +24,17 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -78,11 +81,14 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.luminaread.app.core.model.OnlineBookDetail
+import com.luminaread.app.ui.adaptive.LocalAdaptiveContentInsets
 import com.luminaread.app.ui.adaptive.LocalWindowLayoutState
 import com.luminaread.app.ui.components.LuminaPrimaryButton
 import com.luminaread.app.ui.components.LuminaProgressBar
 import com.luminaread.app.ui.components.LuminaSubCard
 import com.luminaread.app.ui.components.LuminaTextField
+import com.luminaread.app.ui.glass.FloatingGlassHeaderScaffold
+import com.luminaread.app.ui.glass.GlassDockedEdge
 import com.luminaread.app.ui.glass.GlassSegmentedControl
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
@@ -114,13 +120,14 @@ internal fun splitSourceGroups(raw: String?): List<String> {
 
 internal const val UNGROUPED_SOURCE_KEY = "__UNGROUPED__"
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun BookSourceScreen(
     viewModel: SourceViewModel,
     onOpenBook: (String) -> Unit,
     onShowMessage: (String) -> Unit,
     onOpenWebArticle: ((String) -> Unit)? = null,
+    onModalSheetVisibleChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -164,8 +171,23 @@ fun BookSourceScreen(
         }
     }
 
-    val startPadding = if (layout.isCompact) 16.dp else 94.dp
-    val endPadding = if (layout.isCompact) 16.dp else 24.dp
+    val hasSourceModalSheet = state.matchingRankBook != null || (!layout.isExpanded && state.selectedBookDetail != null)
+    LaunchedEffect(hasSourceModalSheet) {
+        onModalSheetVisibleChanged(hasSourceModalSheet)
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { onModalSheetVisibleChanged(false) }
+    }
+
+    val adaptiveInsets = LocalAdaptiveContentInsets.current
+    val splitGeo = remember(layout, adaptiveInsets, state.selectedBookDetail != null) {
+        layout.computeBookSourceSplitWidths(
+            detailOpen = layout.isExpanded && state.selectedBookDetail != null,
+            adaptiveInsets = adaptiveInsets
+        )
+    }
+    val startPadding = splitGeo.leftHeaderStart
+    val endPadding = splitGeo.leftHeaderEnd
     val semanticColors = rememberSemanticColors(palette)
     val scopedSources = remember(state.sources, state.sourceMediaType) {
         state.sources.filter { it.bookSourceType == state.sourceMediaType }
@@ -180,19 +202,31 @@ fun BookSourceScreen(
             .background(Color.Transparent)
     ) {
         Row(modifier = Modifier.fillMaxSize()) {
-            Column(
+            FloatingGlassHeaderScaffold(
+                defaultHeaderHeight = 56.dp,
+                headerHorizontalStart = startPadding,
+                headerHorizontalEnd = endPadding,
+                headerTopPadding = 6.dp,
+                extraTopClearance = 6.dp,
+                scrollResetKey = Triple(selectedTab, state.exploreFeedMode, state.selectedBookstorePlatformId),
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxHeight()
-            ) {
-                // 第 1 层（Apple Books 规范大标题主栏）：大标题「书源」+ 轻巧小说/漫画切换 + 清爽管理与导入
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = startPadding, end = endPadding, top = 14.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                    .fillMaxHeight(),
+                headerContent = { headerBackdrop ->
+                    // 第 1 层（真·液态玻璃悬浮顶栏）：大标题「书源」+ 轻巧小说/漫画切换 + 自适应宽屏不撞车的管理与导入
+                    GlassSurface(
+                        tier = GlassTier.CHROME,
+                        backdrop = headerBackdrop,
+                        scrollAdaptive = true,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                     if (selectedTab == 0) {
                         Text(
                             text = "书源",
@@ -217,13 +251,29 @@ fun BookSourceScreen(
                             modifier = Modifier.width(104.dp)
                         )
                         Spacer(modifier = Modifier.weight(1f))
+                        val manageTrack = remember(
+                            config.glassMode,
+                            config.activeGlassPresetId,
+                            config.glassOpacity,
+                            config.eInkFastMode,
+                            palette.isDark,
+                            palette.surface,
+                            palette.surfaceVariant,
+                            palette.divider
+                        ) {
+                            com.luminaread.app.ui.glass.resolveControlTrackStyle(
+                                config = config,
+                                isDark = palette.isDark,
+                                surfaceColor = palette.surface,
+                                surfaceVariantColor = palette.surfaceVariant,
+                                dividerColor = palette.divider
+                            )
+                        }
                         Row(
                             modifier = Modifier
                                 .clip(capsuleShape)
-                                .background(
-                                    palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.44f else 0.62f),
-                                    capsuleShape
-                                )
+                                .background(manageTrack.containerBrush, capsuleShape)
+                                .border(manageTrack.borderWidth, manageTrack.borderBrush, capsuleShape)
                                 .luminaPressable(pressedScale = 0.96f) { setSelectedTab(2) }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -235,14 +285,16 @@ fun BookSourceScreen(
                                 tint = palette.textSecondary,
                                 modifier = Modifier.size(14.dp)
                             )
-                            Text(
-                                text = "管理 · $enabledCount",
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = FontWeight.Medium,
-                                    fontFeatureSettings = "tnum"
-                                ),
-                                color = palette.textPrimary
-                            )
+                            if (!splitGeo.compactHeaderActions) {
+                                Text(
+                                    text = "管理 · $enabledCount",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.Medium,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = palette.textPrimary
+                                )
+                            }
                         }
                     } else {
                         IconButton(
@@ -276,17 +328,33 @@ fun BookSourceScreen(
                     }
 
                     if (selectedTab != 1) {
+                        val isCrystalGlass = !config.eInkFastMode &&
+                            com.luminaread.app.data.prefs.GlassPresetProfiles.resolveActivePresetId(config) ==
+                            com.luminaread.app.data.prefs.GlassPresetProfiles.PRESET_CRYSTAL
+                        val importBorderBrush = remember(isCrystalGlass, palette.isDark, palette.accent) {
+                            if (isCrystalGlass && !palette.isDark) {
+                                androidx.compose.ui.graphics.Brush.verticalGradient(
+                                    0f to Color.White.copy(alpha = 0.85f),
+                                    0.45f to palette.accent.copy(alpha = 0.24f),
+                                    1f to palette.accent.copy(alpha = 0.32f)
+                                )
+                            } else {
+                                androidx.compose.ui.graphics.SolidColor(
+                                    palette.accent.copy(alpha = if (palette.isDark) 0.36f else 0.24f)
+                                )
+                            }
+                        }
                         Box {
                             Row(
                                 modifier = Modifier
                                     .clip(capsuleShape)
                                     .background(
-                                        palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.11f),
+                                        palette.accent.copy(alpha = if (palette.isDark) 0.14f else 0.085f),
                                         capsuleShape
                                     )
                                     .border(
-                                        0.6.dp,
-                                        palette.accent.copy(alpha = if (palette.isDark) 0.36f else 0.24f),
+                                        0.75.dp,
+                                        importBorderBrush,
                                         capsuleShape
                                     )
                                     .luminaPressable(pressedScale = 0.96f) { showImportMenu = true }
@@ -353,8 +421,19 @@ fun BookSourceScreen(
                             }
                         }
                     }
-                }
-
+                        }
+                    }
+                },
+                bodyContent = { topHeaderClearance ->
+                    val useFullBleedMallScroll = selectedTab == 0 &&
+                        state.exploreFeedMode == 0 &&
+                        !state.downloadState.isDownloading &&
+                        state.downloadState.completedBookId == null
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = if (useFullBleedMallScroll) 0.dp else topHeaderClearance)
+                    ) {
                 // 高速下载 EPUB 进度条横幅（支持一键取消）
                 LuminaAnimatedExpand(visible = state.downloadState.isDownloading || state.downloadState.completedBookId != null) {
                     val dl = state.downloadState
@@ -487,6 +566,7 @@ fun BookSourceScreen(
                         isExpanded = layout.isExpanded,
                         startPadding = startPadding,
                         endPadding = endPadding,
+                        topContentPadding = if (useFullBleedMallScroll) topHeaderClearance else 2.dp,
                         onSetExploreFeedMode = {
                             setMallScrolledDown(false)
                             viewModel.setExploreFeedMode(it)
@@ -660,9 +740,11 @@ fun BookSourceScreen(
                     )
                     }
                 }
-            }
+                    }
+                }
+            )
 
-            // EXPANDED 宽屏下右侧双栏实时玻璃预览书籍详情与目录（完整滑入/返回滑出动效）
+            // EXPANDED 宽屏下右侧双栏实时玻璃预览书籍详情与目录（响应式宽度 + 右挖孔安全区，杜绝挤压左顶栏）
             var cachedDetailForExit by remember { mutableStateOf(state.selectedBookDetail) }
             if (state.selectedBookDetail != null) {
                 cachedDetailForExit = state.selectedBookDetail
@@ -674,32 +756,37 @@ fun BookSourceScreen(
             ) {
                 val activeDetail = state.selectedBookDetail ?: cachedDetailForExit
                 if (activeDetail != null) {
-                    val wideSheetRadius = glassCornerRadius(GlassTier.SHEET, config.cornerRadiusStyle)
                     GlassSurface(
                         tier = GlassTier.SHEET,
-                        shape = RoundedCornerShape(topStart = wideSheetRadius, bottomStart = wideSheetRadius),
+                        dockedEdge = GlassDockedEdge.END,
                         modifier = Modifier
-                            .width(390.dp)
+                            .width(splitGeo.detailPaneWidth.coerceAtLeast(330.dp))
                             .fillMaxHeight()
                     ) {
-                        BookDetailPane(
-                            detail = activeDetail,
-                            isLoading = state.isLoadingDetail,
-                            downloadState = state.downloadState,
-                            canReturnToMatcher = state.matchingRankBook != null,
-                            onReadOnline = { viewModel.addOnlineBookToShelf(activeDetail, openReader = onOpenBook) },
-                            onAddToShelfOnly = { viewModel.addOnlineBookToShelf(activeDetail, openReader = null) },
-                            onOpenChapter = { idx -> viewModel.addOnlineBookToShelf(activeDetail, openReader = onOpenBook, startChapterIndex = idx) },
-                            onDownloadEpub = { viewModel.downloadAsEpub(activeDetail) },
-                            onCancelDownload = viewModel::cancelDownload,
-                            onOpenDownloadedBook = { id ->
-                                viewModel.clearCompletedDownload()
-                                viewModel.dismissBookDetail()
-                                onOpenBook(id)
-                            },
-                            onClose = viewModel::dismissBookDetail,
-                            onSwitchSource = { alt -> viewModel.openBookDetail(alt) }
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(top = adaptiveInsets.topInset, end = adaptiveInsets.rightInset)
+                        ) {
+                            BookDetailPane(
+                                detail = activeDetail,
+                                isLoading = state.isLoadingDetail,
+                                downloadState = state.downloadState,
+                                canReturnToMatcher = state.matchingRankBook != null,
+                                onReadOnline = { viewModel.addOnlineBookToShelf(activeDetail, openReader = onOpenBook) },
+                                onAddToShelfOnly = { viewModel.addOnlineBookToShelf(activeDetail, openReader = null) },
+                                onOpenChapter = { idx -> viewModel.addOnlineBookToShelf(activeDetail, openReader = onOpenBook, startChapterIndex = idx) },
+                                onDownloadEpub = { viewModel.downloadAsEpub(activeDetail) },
+                                onCancelDownload = viewModel::cancelDownload,
+                                onOpenDownloadedBook = { id ->
+                                    viewModel.clearCompletedDownload()
+                                    viewModel.dismissBookDetail()
+                                    onOpenBook(id)
+                                },
+                                onClose = viewModel::dismissBookDetail,
+                                onSwitchSource = { alt -> viewModel.openBookDetail(alt) }
+                            )
+                        }
                     }
                 }
             }
@@ -752,8 +839,7 @@ fun BookSourceScreen(
                 detailDragOffsetY.snapTo(0f)
             }
         }
-        val detailSheetCornerRadius = glassCornerRadius(GlassTier.SHEET, config.cornerRadiusStyle)
-        val detailSheetShape = RoundedCornerShape(topStart = detailSheetCornerRadius, topEnd = detailSheetCornerRadius)
+        val detailNavBottomInset = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
 
         AnimatedVisibility(
             visible = showMobileDetailSheet,
@@ -787,7 +873,7 @@ fun BookSourceScreen(
             if (activeDetail != null) {
                 GlassSurface(
                     tier = GlassTier.SHEET,
-                    shape = detailSheetShape,
+                    dockedEdge = GlassDockedEdge.BOTTOM,
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = 620.dp)
@@ -803,7 +889,7 @@ fun BookSourceScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .navigationBarsPadding()
+                            .padding(bottom = detailNavBottomInset)
                     ) {
                         // 下拉抓手（跟手拖拽 + 88dp 阈值关闭 + spatialSpring 弹性回弹）
                         Box(

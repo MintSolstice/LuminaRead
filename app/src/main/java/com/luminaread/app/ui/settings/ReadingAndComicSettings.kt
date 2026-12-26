@@ -18,6 +18,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,20 +50,17 @@ import com.luminaread.app.ui.reader.TapZoneGridEditorDialog
 import com.luminaread.app.ui.theme.FontCatalog
 import com.luminaread.app.ui.theme.FontSourceKind
 import com.luminaread.app.ui.theme.LocalReaderPalette
+import com.luminaread.app.ui.theme.rememberAsyncFontFamily
 import java.util.Locale
 import kotlin.math.roundToInt
 
-// ==================== 3. 阅读排版 ====================
+// ==================== 3. 阅读排版（拆平为 3 张独立 LazyColumn 子卡，阅读字体展开零兄弟重测） ====================
 
 @Composable
-internal fun TypographySectionContent(
-    context: android.content.Context,
+internal fun TypographyLayoutAndTurnCard(
     config: ReaderConfig,
-    customFonts: List<CustomFontEntry>,
     canInteract: () -> Boolean,
-    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit,
-    onImportFontClick: () -> Unit,
-    onRemoveFont: (CustomFontEntry) -> Unit
+    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit
 ) {
     run {
         val turnLabel = when (config.pageTurnEffect) {
@@ -142,7 +140,18 @@ internal fun TypographySectionContent(
             )
         }
     }
+}
 
+@Composable
+internal fun TypographyFontsCollapsibleCard(
+    context: android.content.Context,
+    config: ReaderConfig,
+    customFonts: List<CustomFontEntry>,
+    canInteract: () -> Boolean,
+    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit,
+    onImportFontClick: () -> Unit,
+    onRemoveFont: (CustomFontEntry) -> Unit
+) {
     run {
         val palette = LocalReaderPalette.current
         val fontItemShape = remember(config.cornerRadiusStyle) {
@@ -150,6 +159,9 @@ internal fun TypographySectionContent(
         }
         val fonts = remember(customFonts) { FontCatalog.allFonts(context, customFonts) }
         val activeFontName = fonts.firstOrNull { it.id == config.fontId }?.displayName ?: "系统衬线"
+        LaunchedEffect(customFonts) {
+            FontCatalog.warmUpAllFontsAsync(context, customFonts)
+        }
 
         CollapsibleSettingsCard(
             title = "阅读字体",
@@ -166,42 +178,44 @@ internal fun TypographySectionContent(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 fonts.forEach { font ->
-                    val selected = config.fontId == font.id
-                    val family = remember(font.id, font.filePath) { FontCatalog.resolveFontFamily(context, font) }
-                    LuminaSubCard(
-                        selected = selected,
-                        shape = fontItemShape,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
-                        onClick = {
-                            if (!canInteract()) return@LuminaSubCard
-                            onUpdateGlobal { it.copy(fontId = font.id) }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
+                    androidx.compose.runtime.key(font.id) {
+                        val selected = config.fontId == font.id
+                        val family = rememberAsyncFontFamily(font)
+                        LuminaSubCard(
+                            selected = selected,
+                            shape = fontItemShape,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+                            onClick = {
+                                if (!canInteract()) return@LuminaSubCard
+                                onUpdateGlobal { it.copy(fontId = font.id) }
+                            },
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("春风得意马蹄疾", fontFamily = family, fontSize = 16.sp, color = palette.textPrimary)
-                                Text(
-                                    font.displayName,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (selected) palette.accent else palette.textSecondary
-                                )
-                            }
-                            if (font.sourceKind == FontSourceKind.CUSTOM) {
-                                val entry = customFonts.firstOrNull { it.id == font.id }
-                                if (entry != null) {
-                                    IconButton(
-                                        onClick = { if (canInteract()) onRemoveFont(entry) },
-                                        modifier = Modifier.size(30.dp)
-                                    ) {
-                                        Icon(Icons.Outlined.DeleteOutline, "删除", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
-                                    }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("春风得意马蹄疾", fontFamily = family, fontSize = 16.sp, color = palette.textPrimary)
+                                    Text(
+                                        font.displayName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selected) palette.accent else palette.textSecondary
+                                    )
                                 }
-                            } else if (selected) {
-                                Icon(Icons.Outlined.Check, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                                if (font.sourceKind == FontSourceKind.CUSTOM) {
+                                    val entry = customFonts.firstOrNull { it.id == font.id }
+                                    if (entry != null) {
+                                        IconButton(
+                                            onClick = { if (canInteract()) onRemoveFont(entry) },
+                                            modifier = Modifier.size(30.dp)
+                                        ) {
+                                            Icon(Icons.Outlined.DeleteOutline, "删除", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                } else if (selected) {
+                                    Icon(Icons.Outlined.Check, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                                }
                             }
                         }
                     }
@@ -209,7 +223,14 @@ internal fun TypographySectionContent(
             }
         }
     }
+}
 
+@Composable
+internal fun TypographyTextAndScreenCard(
+    config: ReaderConfig,
+    canInteract: () -> Boolean,
+    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit
+) {
     run {
         val palette = LocalReaderPalette.current
         val convertLabel = when (config.chineseConvertMode) {

@@ -76,6 +76,7 @@ object TextPurifierAndFormatter {
     private val LONG_DIALOGUE_SPLIT_REGEX = Regex("([。！？!?…])\\s*(?=([“「『][^”」』]{8,}[”」』]))")
     private val ELLIPSIS_NORMALIZE_REGEX = Regex("\\.{3,}|。{3,}")
     private val TITLE_COMPARE_CLEAN_REGEX = Regex("[\\s\\u3000:：、.·\\-—_()（）【】\\[\\]]+")
+    private val BARE_U0026_REGEX = Regex("(?<![A-Za-z0-9_])u0026(?![A-Za-z0-9_])")
 
     // 预编译用户/内置净化规则正则缓存（上限 256，消除每章重复编译 24+ Regex 的 CPU 热点）
     private val compiledRuleRegexCache = ConcurrentHashMap<String, Regex>()
@@ -159,8 +160,21 @@ object TextPurifierAndFormatter {
     }
 
     fun decodeResidualHtmlEntities(text: String): String {
-        if (!text.contains('&')) return text
-        return HTML_ENTITY_REGEX.replace(text) { m ->
+        var work = text
+        if (work.contains("\\u00", ignoreCase = true)) {
+            work = work
+                .replace("\\u0026", "&", ignoreCase = true)
+                .replace("\\u003c", "<", ignoreCase = true)
+                .replace("\\u003e", ">", ignoreCase = true)
+                .replace("\\u0027", "'", ignoreCase = true)
+                .replace("\\u0022", "\"", ignoreCase = true)
+                .replace("\\u00a0", " ", ignoreCase = true)
+        }
+        if (work.contains("u0026")) {
+            work = BARE_U0026_REGEX.replace(work, "&")
+        }
+        if (!work.contains('&')) return work
+        return HTML_ENTITY_REGEX.replace(work) { m ->
             when (val token = m.groupValues[1].lowercase()) {
                 "nbsp", "emsp", "ensp", "thinsp" -> " "
                 "quot" -> "\""

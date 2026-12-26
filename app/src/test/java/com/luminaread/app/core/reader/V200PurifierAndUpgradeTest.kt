@@ -170,4 +170,11 @@ class V200PurifierAndUpgradeTest {
         val eInkCfg = ReaderConfig(eInkFastMode = true)
         assertEquals(0, LuminaMotion.durationMs(LuminaMotion.STANDARD_MS, eInkCfg))
     }
+
+    @Test
+    fun decodeResidualHtmlEntities_unescapesJsonUnicodeAndBareU0026WithoutFalsePositives() {
+        val sample = "虞清山 u0026 易秋果\\u0026苏一瞳，价格\\u003c100\\u003e，测试code_u0026_keep与&amp;保留"
+        val decoded = TextPurifierAndFormatter.decodeResidualHtmlEntities(sample)
+        assertEquals("虞清山 & 易秋果&苏一瞳，价格<100>，测试code_u0026_keep与&保留", decoded)
+    }
 }

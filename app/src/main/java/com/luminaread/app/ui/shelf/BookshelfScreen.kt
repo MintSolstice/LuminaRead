@@ -105,10 +105,12 @@ import com.luminaread.app.core.source.OfflineCacheScope
 import com.luminaread.app.core.sync.SyncEngine
 import com.luminaread.app.data.db.BookEntity
 import com.luminaread.app.data.prefs.ShelfLayoutStyle
+import com.luminaread.app.ui.adaptive.LocalAdaptiveContentInsets
 import com.luminaread.app.ui.adaptive.LocalWindowLayoutState
 import com.luminaread.app.ui.components.LuminaPrimaryButton
 import com.luminaread.app.ui.components.LuminaProgressBar
 import com.luminaread.app.ui.components.LuminaTextField
+import com.luminaread.app.ui.glass.FloatingGlassHeaderScaffold
 import com.luminaread.app.ui.glass.GlassPill
 import com.luminaread.app.ui.glass.GlassSlidingPillRow
 import com.luminaread.app.ui.glass.GlassSurface
@@ -137,7 +139,7 @@ import kotlinx.coroutines.launch
  * - 动态氛围弥散书架背景 + 顶栏一键「书架陈列美学」玻璃浮层；
  * - 整理态视觉统一（超椭圆强调描边 + 拖拽目标虚线落位框 + 显式绑定色值底栏）。
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun BookshelfScreen(
     viewModel: BookshelfViewModel,
@@ -146,6 +148,7 @@ fun BookshelfScreen(
     onGoToSource: () -> Unit,
     onGoToSettings: () -> Unit = {},
     onOpenNotesHub: () -> Unit = {},
+    onModalSheetVisibleChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -184,6 +187,13 @@ fun BookshelfScreen(
     var showMoreActionsMenu by remember { mutableStateOf(false) }
     var showAestheticsSheet by remember { mutableStateOf(false) }
     var activeMenuBook by remember { mutableStateOf<BookEntity?>(null) }
+    val hasShelfModalSheet = activeMenuBook != null || showAestheticsSheet
+    LaunchedEffect(hasShelfModalSheet) {
+        onModalSheetVisibleChanged(hasShelfModalSheet)
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { onModalSheetVisibleChanged(false) }
+    }
     var pendingCoverBook by remember { mutableStateOf<BookEntity?>(null) }
     var groupEditBook by remember { mutableStateOf<BookEntity?>(null) }
     var infoBook by remember { mutableStateOf<BookEntity?>(null) }
@@ -206,8 +216,10 @@ fun BookshelfScreen(
     var showBatchGroupDialog by remember { mutableStateOf(false) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
-    val gridState = rememberLazyGridState()
-    val editorialGridState = rememberLazyGridState()
+    val gridPrefetch = remember { androidx.compose.foundation.lazy.grid.LazyGridPrefetchStrategy(nestedPrefetchItemCount = 3) }
+    val editorialPrefetch = remember { androidx.compose.foundation.lazy.grid.LazyGridPrefetchStrategy(nestedPrefetchItemCount = 3) }
+    val gridState = rememberLazyGridState(prefetchStrategy = gridPrefetch)
+    val editorialGridState = rememberLazyGridState(prefetchStrategy = editorialPrefetch)
     val listState = rememberLazyListState()
     val boardListState = rememberLazyListState()
     val spineListState = rememberLazyListState()
@@ -327,8 +339,9 @@ fun BookshelfScreen(
         }
     }
 
-    val startPadding = layout.shelfContentStartPaddingDp
-    val endPadding = layout.shelfContentEndPaddingDp
+    val adaptiveInsets = LocalAdaptiveContentInsets.current
+    val startPadding = adaptiveInsets.contentStart
+    val endPadding = adaptiveInsets.contentEnd
 
     val recentHeroBooks = remember(state.allBooks, state.recentHeroBook) {
         val readBooks = state.allBooks
@@ -358,42 +371,51 @@ fun BookshelfScreen(
         // 动态氛围弥散书架背景（开启时 0 帧分配渲染最近阅读封面双色柔光）
         BookshelfAmbientCanvas(heroBook = recentHeroBooks.firstOrNull())
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Transparent)
-        ) {
-            val headerMotionMs = LuminaMotion.durationMs(180, config)
-            AnimatedContent(
-                targetState = isOrganizing,
-                transitionSpec = {
-                    if (headerMotionMs <= 0) {
-                        EnterTransition.None togetherWith ExitTransition.None
-                    } else {
-                        (fadeIn(tween(headerMotionMs, easing = LuminaMotion.StandardEasing)) +
-                            slideInVertically(tween(headerMotionMs, easing = LuminaMotion.StandardEasing)) {
-                                if (targetState) -it / 4 else it / 4
-                            })
-                            .togetherWith(
-                                fadeOut(
-                                    tween(
-                                        (headerMotionMs * 0.75f).toInt().coerceAtLeast(1),
-                                        easing = LuminaMotion.StandardEasing
-                                    )
-                                )
-                            ).using(SizeTransform(clip = false))
-                    }
-                },
-                label = "shelf_header_mode_transition"
-            ) { organizingHeader ->
-                if (organizingHeader) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = startPadding, end = endPadding, top = 12.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+        FloatingGlassHeaderScaffold(
+            defaultHeaderHeight = 104.dp,
+            headerHorizontalStart = startPadding,
+            headerHorizontalEnd = endPadding,
+            headerTopPadding = 6.dp,
+            extraTopClearance = 8.dp,
+            scrollResetKey = Triple(config.shelfLayoutStyle, state.selectedFilter, state.selectedGroup),
+            headerContent = { headerBackdrop ->
+                val headerMotionMs = LuminaMotion.durationMs(180, config)
+                GlassSurface(
+                    tier = GlassTier.CHROME,
+                    backdrop = headerBackdrop,
+                    scrollAdaptive = true,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    AnimatedContent(
+                        targetState = isOrganizing,
+                        transitionSpec = {
+                            if (headerMotionMs <= 0) {
+                                EnterTransition.None togetherWith ExitTransition.None
+                            } else {
+                                (fadeIn(tween(headerMotionMs, easing = LuminaMotion.StandardEasing)) +
+                                    slideInVertically(tween(headerMotionMs, easing = LuminaMotion.StandardEasing)) {
+                                        if (targetState) -it / 4 else it / 4
+                                    })
+                                    .togetherWith(
+                                        fadeOut(
+                                            tween(
+                                                (headerMotionMs * 0.75f).toInt().coerceAtLeast(1),
+                                                easing = LuminaMotion.StandardEasing
+                                            )
+                                        )
+                                    ).using(SizeTransform(clip = false))
+                            }
+                        },
+                        label = "shelf_header_mode_transition"
+                    ) { organizingHeader ->
+                        if (organizingHeader) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                         val allSelected = organizeOrderList.isNotEmpty() && selectedBookIds.size == organizeOrderList.size
                         GlassPill(
                             selected = allSelected,
@@ -431,16 +453,16 @@ fun BookshelfScreen(
                         }
                     }
                 } else {
-                    // Apple Books 风格双行顶栏：第一行大号衬线主标题 + 清爽工具图标；第二行独享整屏通栏分组筛选条
+                    // Apple Books 风格双行真液态玻璃顶栏：第一行大号衬线主标题 + 清爽工具图标；第二行独享分组筛选条
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 10.dp, bottom = 4.dp)
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = startPadding, end = endPadding, bottom = 6.dp),
+                                .padding(start = 2.dp, end = 2.dp, bottom = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
@@ -669,10 +691,27 @@ fun BookshelfScreen(
                                 }
                             }
 
-                            // 极简微强调导入圆钮（告别厚重黑药丸）
+                            // 极简微强调导入圆钮（跟随玻璃材质预设透光光学边）
                             Box {
-                                val importTintBg = palette.accent.copy(alpha = if (palette.isDark) 0.20f else 0.11f)
-                                val importBorder = palette.accent.copy(alpha = if (palette.isDark) 0.34f else 0.22f)
+                                val isCrystalGlass = !config.eInkFastMode &&
+                                    com.luminaread.app.data.prefs.GlassPresetProfiles.resolveActivePresetId(config) ==
+                                    com.luminaread.app.data.prefs.GlassPresetProfiles.PRESET_CRYSTAL
+                                val importTintBg = palette.accent.copy(
+                                    alpha = if (palette.isDark) 0.20f else if (isCrystalGlass) 0.13f else 0.11f
+                                )
+                                val importBorderBrush = remember(isCrystalGlass, palette.isDark, palette.accent) {
+                                    if (isCrystalGlass && !palette.isDark) {
+                                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                                            0f to Color.White.copy(alpha = 0.88f),
+                                            0.45f to palette.accent.copy(alpha = 0.22f),
+                                            1f to palette.accent.copy(alpha = 0.30f)
+                                        )
+                                    } else {
+                                        androidx.compose.ui.graphics.SolidColor(
+                                            palette.accent.copy(alpha = if (palette.isDark) 0.34f else 0.22f)
+                                        )
+                                    }
+                                }
                                 val importShape = if (layout.isCompact) CircleShape else remember { luminaCapsuleShape() }
                                 Box(
                                     modifier = Modifier
@@ -680,7 +719,7 @@ fun BookshelfScreen(
                                         .let { if (layout.isCompact) it.size(34.dp) else it }
                                         .clip(importShape)
                                         .background(importTintBg, importShape)
-                                        .border(0.5.dp, importBorder, importShape)
+                                        .border(0.75.dp, importBorderBrush, importShape)
                                         .luminaPressable { showImportMenu = true },
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -772,16 +811,28 @@ fun BookshelfScreen(
                                     viewModel.setGroup(if (state.selectedGroup == g) null else g)
                                 }
                             },
-                            itemHorizontalPadding = if (layout.isCompact) 12.dp else 14.dp,
-                            itemVerticalPadding = 6.dp,
+                            itemHorizontalPadding = if (layout.isCompact) 11.dp else 13.dp,
+                            itemVerticalPadding = 5.dp,
                             itemSpacing = if (layout.isCompact) 6.dp else 8.dp,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = startPadding, end = endPadding, top = 2.dp, bottom = 2.dp)
+                                .padding(top = 2.dp)
                         )
                     }
                 }
             }
+                }
+            },
+            bodyContent = { topHeaderClearance ->
+                val hasTopBanner = showSearchBar || globalDlState.isDownloading || globalDlState.completedBookId != null || state.isImporting
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Transparent)
+                ) {
+                    if (hasTopBanner) {
+                        Spacer(modifier = Modifier.height(topHeaderClearance))
+                    }
 
             if (showWebArticleDialog) {
                 BookshelfWebArticleDialog(
@@ -1004,6 +1055,7 @@ fun BookshelfScreen(
                                 .padding(
                                     start = startPadding,
                                     end = endPadding,
+                                    top = if (hasTopBanner) 0.dp else topHeaderClearance,
                                     bottom = bottomBarClearance * 0.45f
                                 )
                         )
@@ -1027,7 +1079,7 @@ fun BookshelfScreen(
                             contentPadding = PaddingValues(
                                 start = startPadding,
                                 end = endPadding,
-                                top = 6.dp,
+                                top = if (hasTopBanner) 6.dp else topHeaderClearance,
                                 bottom = bottomContentPadding
                             ),
                             horizontalArrangement = Arrangement.spacedBy(hGap),
@@ -1179,7 +1231,7 @@ fun BookshelfScreen(
                             contentPadding = PaddingValues(
                                 start = startPadding,
                                 end = endPadding,
-                                top = 6.dp,
+                                top = if (hasTopBanner) 6.dp else topHeaderClearance,
                                 bottom = bottomContentPadding
                             ),
                             verticalArrangement = Arrangement.spacedBy(vGap),
@@ -1243,7 +1295,7 @@ fun BookshelfScreen(
                                 contentPadding = PaddingValues(
                                     start = startPadding,
                                     end = endPadding,
-                                    top = 6.dp,
+                                    top = if (hasTopBanner) 6.dp else topHeaderClearance,
                                     bottom = bottomContentPadding
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(18.dp),
@@ -1304,7 +1356,7 @@ fun BookshelfScreen(
                                 contentPadding = PaddingValues(
                                     start = startPadding,
                                     end = endPadding,
-                                    top = 6.dp,
+                                    top = if (hasTopBanner) 6.dp else topHeaderClearance,
                                     bottom = bottomContentPadding
                                 ),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1438,7 +1490,7 @@ fun BookshelfScreen(
                                 contentPadding = PaddingValues(
                                     start = startPadding,
                                     end = endPadding,
-                                    top = 6.dp,
+                                    top = if (hasTopBanner) 6.dp else topHeaderClearance,
                                     bottom = bottomContentPadding
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1558,7 +1610,9 @@ fun BookshelfScreen(
                     }
                 }
             }
-        }
+                }
+            }
+        )
 
         // 整理态底部液态玻璃批量操作栏（4 按钮全部显式绑定 palette 色值、禁用透明度与无灰框按压）
         val organizeBarBottomPadding = if (layout.isCompact) {

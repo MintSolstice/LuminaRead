@@ -1,7 +1,10 @@
 package com.luminaread.app.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -393,47 +396,57 @@ fun LuminaCategorizedAccentSelector(
             }
         }
 
-        if (!expandedAll) {
-            // 紧凑态：仅 1 行 8 枚清爽纯圆点（无底行文字）
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                featuredPresets.forEach { preset ->
-                    val isSelected = customAccentHex.isNullOrBlank() && activePreset.id == preset.id
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .luminaPressable(pressedScale = 0.90f) {
-                                if (!canInteract()) return@luminaPressable
-                                if (config.hapticsEnabled) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                }
-                                onSelectPreset(preset)
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        AccentSwatchCircle(
-                            preset = preset,
-                            selected = isSelected,
-                            themeBaseAccent = themeBaseAccent,
-                            isDarkTheme = isDarkTheme,
-                            outerSize = 34.dp,
-                            dotSize = 26.dp
-                        )
+        val expandSizeModifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (LuminaMotion.isMotionDisabled(config)) {
+                    Modifier
+                } else {
+                    Modifier.animateContentSize(
+                        animationSpec = spring(dampingRatio = 0.92f, stiffness = 480f)
+                    )
+                }
+            )
+
+        Column(
+            modifier = expandSizeModifier,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (!expandedAll) {
+                // 紧凑态：仅 1 行 8 枚清爽纯圆点（无底行文字）
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    featuredPresets.forEach { preset ->
+                        val isSelected = customAccentHex.isNullOrBlank() && activePreset.id == preset.id
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .luminaPressable(pressedScale = 0.90f) {
+                                    if (!canInteract()) return@luminaPressable
+                                    if (config.hapticsEnabled) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    onSelectPreset(preset)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AccentSwatchCircle(
+                                preset = preset,
+                                selected = isSelected,
+                                themeBaseAccent = themeBaseAccent,
+                                isDarkTheme = isDarkTheme,
+                                outerSize = 34.dp,
+                                dotSize = 26.dp
+                            )
+                        }
                     }
                 }
-            }
-        }
-
-        // 展开态：6 大分类胶囊 + 22 色带名色卡矩阵 + 可选扩展区（日夜独立强调色）
-        LuminaAnimatedExpand(visible = expandedAll) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            } else {
+                // 展开态：单一 animateContentSize 弹簧平滑撑开，消除「同帧销毁紧凑行 + 嵌套 AnimatedVisibility 逐帧重排」卡顿
                 GlassSlidingPillRow(
                     options = categoryOptions,
                     selected = selectedCategory,
@@ -841,46 +854,56 @@ fun LuminaCategorizedThemeGrid(
             }
         }
 
-        if (!expandedAll) {
-            // 紧凑态：精选 6 套，手机 3 列 × 2 行（每卡 48dp + 8dp 间距 = 104dp <= 115dp）
-            val compactCols = if (columns >= 4) 6 else 3
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                featuredThemes.chunked(compactCols).forEach { rowThemes ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        rowThemes.forEach { theme ->
-                            val isSelected = selectedThemeId == theme.id
-                            CompactThemeCard(
-                                theme = theme,
-                                isSelected = isSelected,
-                                cardShape = cardShape,
-                                fallbackBorderColor = palette.divider.copy(alpha = 0.85f),
-                                onClick = {
-                                    if (!canInteract()) return@CompactThemeCard
-                                    if (config.hapticsEnabled) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    }
-                                    onSelectTheme(theme)
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        repeat((compactCols - rowThemes.size).coerceAtLeast(0)) {
-                            Spacer(modifier = Modifier.weight(1f))
+        val themeExpandModifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (LuminaMotion.isMotionDisabled(config)) {
+                    Modifier
+                } else {
+                    Modifier.animateContentSize(
+                        animationSpec = spring(dampingRatio = 0.92f, stiffness = 480f)
+                    )
+                }
+            )
+
+        Column(
+            modifier = themeExpandModifier,
+            verticalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            if (!expandedAll) {
+                // 紧凑态：精选 6 套，手机 3 列 × 2 行（每卡 48dp + 8dp 间距 = 104dp <= 115dp）
+                val compactCols = if (columns >= 4) 6 else 3
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    featuredThemes.chunked(compactCols).forEach { rowThemes ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowThemes.forEach { theme ->
+                                val isSelected = selectedThemeId == theme.id
+                                CompactThemeCard(
+                                    theme = theme,
+                                    isSelected = isSelected,
+                                    cardShape = cardShape,
+                                    fallbackBorderColor = palette.divider.copy(alpha = 0.85f),
+                                    onClick = {
+                                        if (!canInteract()) return@CompactThemeCard
+                                        if (config.hapticsEnabled) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                        onSelectTheme(theme)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            repeat((compactCols - rowThemes.size).coerceAtLeast(0)) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
                         }
                     }
                 }
-            }
-        }
-
-        // 展开态：4 大类分类胶囊 + 完整 16 套紧凑书页卡
-        LuminaAnimatedExpand(visible = expandedAll) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(9.dp)
-            ) {
+            } else {
+                // 展开态：单一 animateContentSize 弹簧平滑撑开，零双动画互搏
                 GlassSlidingPillRow(
                     options = categoryOptions,
                     selected = selectedCategory,

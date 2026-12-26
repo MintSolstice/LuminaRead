@@ -512,9 +512,12 @@ fun ReaderScreen(
     }
 
     // 屏幕常亮 + 独立亮度控制 + 同步浮层显隐状态给 MainActivity 统一管理系统栏策略
+    // 动态跟随顶底栏进出场动画时长 + 25ms 缓冲错峰，确保系统栏严格在控制栏完整滑出后切换，0 文字抖动、0 QueueBuffer 超时
     val activity = remember(context) { context.findActivity() }
     val overlayVisible = showControls || showSettingsPanel || showDrawer || showTtsSheet || showAmbientDialog || isFocusEyeBreakVisible || aiPanelMode == AiPanelMode.EXPANDED_CHAT
-    LaunchedEffect(overlayVisible, config.statusBarMode, config.extendIntoCutout, palette.isDark) {
+    LaunchedEffect(overlayVisible, config.statusBarMode, config.extendIntoCutout, palette.isDark, config.motionStyle, config.motionSpeedScale, config.eInkFastMode) {
+        val barMs = LuminaMotion.durationMs(if (overlayVisible) 240 else 235, config).toLong()
+        if (barMs > 0L) delay(barMs + 25L)
         onOverlayVisibilityChanged(overlayVisible)
     }
     LaunchedEffect(config.keepScreenOn, config.brightnessOverride) {
@@ -698,12 +701,13 @@ fun ReaderScreen(
     // 仅在 PageSnapshotBackdrop.drawBackdrop（DrawScope）内读取，绝不在 ReaderScreen 组合体读取
     val backdropSnapshotVersion = remember { mutableIntStateOf(0) }
     var keepReaderBackdropAlive by remember { mutableStateOf(hasVisibleGlassOverlay) }
-    LaunchedEffect(hasVisibleGlassOverlay) {
+    LaunchedEffect(hasVisibleGlassOverlay, config.motionStyle, config.motionSpeedScale, config.eInkFastMode) {
         if (hasVisibleGlassOverlay) {
             keepReaderBackdropAlive = true
             backdropSnapshotVersion.intValue += 1
         } else {
-            delay(280L)
+            val keepMs = LuminaMotion.durationMs(280, config).toLong()
+            if (keepMs > 0L) delay(keepMs + 60L)
             keepReaderBackdropAlive = false
         }
     }
@@ -712,7 +716,7 @@ fun ReaderScreen(
     val agslCapable = !config.eInkFastMode &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
         config.glassMode == GlassMode.LIQUID_BLUR
-    val enableScrolledAgslBackdrop = isScrolledMode && agslCapable
+    val enableScrolledAgslBackdrop = effectiveGlassOverlayActive && isScrolledMode && agslCapable
     val enableHazeReaderFallback = effectiveGlassOverlayActive &&
         !config.eInkFastMode &&
         !agslCapable &&
@@ -1126,7 +1130,7 @@ fun ReaderScreen(
                 WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
             )
 
-            // 顶部液态玻璃轻量控制栏 + 独立悬浮「最近阅读」胶囊条
+            // 顶部液态玻璃轻量控制栏 + 独立悬浮「最近阅读」胶囊条（平板 AI 分屏时严格约束在左侧正文宽度内，零重叠）
             ReaderTopControlBar(
                 visible = showControls && !showSettingsPanel && !showDrawer && !showTtsSheet && !showAmbientDialog && aiPanelMode != AiPanelMode.EXPANDED_CHAT,
                 bookId = bookId,
@@ -1169,7 +1173,9 @@ fun ReaderScreen(
                     viewModel.saveProgressNow(force = true)
                     onSwitchBook(targetId)
                 },
-                modifier = Modifier.align(Alignment.TopCenter)
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .width(readerWidthDp)
             )
 
             // 底部液态玻璃轻量控制栏（含本章剩余阅读时长 ETA，纯内存零查库）
@@ -1277,24 +1283,31 @@ fun ReaderScreen(
                     showSettingsPanel = true
                     showControls = false
                 },
-                modifier = Modifier.align(Alignment.BottomCenter)
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .width(readerWidthDp)
             )
 
-            // 解耦至底栏外层的拖动进度悬浮预览卡（bottomBarHeightPxState 延后至卡片内读取，彻底消除外层二次全屏重组）
-            ReaderScrubPreviewCard(
-                visible = bottomBarVisible && isScrubbingProgress,
-                scrubbingProgress = scrubbingProgress,
-                spine = state.parsedBook?.spine.orEmpty(),
-                totalCharCount = state.parsedBook?.totalCharCount ?: 0L,
-                config = config,
-                bottomBarHeightPxState = bottomBarHeightPxState,
-                currentChapterIndex = state.currentChapterIndex,
-                chapterEtaText = currentChapterEta.displayText,
-                readingSpeedCpm = userReadingSpeedCpm,
+            // 解耦至底栏外层的拖动进度悬浮预览卡（平板 AI 分屏时严格留在左侧正文视口居中）
+            Box(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(horizontal = 16.dp)
-            )
+                    .align(Alignment.BottomStart)
+                    .width(readerWidthDp),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                ReaderScrubPreviewCard(
+                    visible = bottomBarVisible && isScrubbingProgress,
+                    scrubbingProgress = scrubbingProgress,
+                    spine = state.parsedBook?.spine.orEmpty(),
+                    totalCharCount = state.parsedBook?.totalCharCount ?: 0L,
+                    config = config,
+                    bottomBarHeightPxState = bottomBarHeightPxState,
+                    currentChapterIndex = state.currentChapterIndex,
+                    chapterEtaText = currentChapterEta.displayText,
+                    readingSpeedCpm = userReadingSpeedCpm,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+            }
 
             // Readest 美化与排版面板（宽屏/中屏双层滑入滑出，手机原生液态玻璃抽屉）
             ReaderSettingsPanel(
@@ -1394,17 +1407,22 @@ fun ReaderScreen(
                 modifier = Modifier.align(Alignment.Center)
             )
 
-            // 听书「点文选句」引导胶囊
-            ReaderTtsPickSentenceBanner(
-                visible = ttsPickSentenceMode && !showTtsSheet,
-                config = config,
-                onCancel = { ttsPickSentenceMode = false },
+            // 听书「点文选句」引导胶囊（平板分屏居中于正文区）
+            Box(
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = topBarInset + 14.dp)
-            )
+                    .align(Alignment.TopStart)
+                    .width(readerWidthDp),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                ReaderTtsPickSentenceBanner(
+                    visible = ttsPickSentenceMode && !showTtsSheet,
+                    config = config,
+                    onCancel = { ttsPickSentenceMode = false },
+                    modifier = Modifier.padding(top = topBarInset + 14.dp)
+                )
+            }
 
-            // 听书迷你控制胶囊（内部独立收集 ttsManager.state）
+            // 听书迷你控制胶囊（内部独立收集 ttsManager.state；平板避让右侧 AI 分屏宽度）
             ReaderTtsMiniCapsule(
                 ttsManager = ttsManager,
                 canShow = !showTtsSheet && !showControls && !showSettingsPanel && !showDrawer && !isAiPanelVisible && !ttsPickSentenceMode,
@@ -1419,7 +1437,7 @@ fun ReaderScreen(
                 },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 18.dp, bottom = bottomBarInset + 74.dp)
+                    .padding(end = tabletAiWidthDp + 18.dp, bottom = bottomBarInset + 74.dp)
             )
 
             // 三轨有声听书控制面板（内部独立收集 ttsManager.state）
@@ -1570,7 +1588,7 @@ fun ReaderScreen(
                 )
             }
 
-            // 自动阅读浮空调速/暂停小胶囊
+            // 自动阅读浮空调速/暂停小胶囊（平板避让右侧 AI 分屏宽度）
             ReaderAutoReadFloatingCapsule(
                 visible = isAutoReading && !showControls && !showSettingsPanel && !showDrawer,
                 config = config,
@@ -1584,7 +1602,7 @@ fun ReaderScreen(
                 },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 18.dp, bottom = bottomBarInset + 26.dp)
+                    .padding(end = tabletAiWidthDp + 18.dp, bottom = phoneActiveSplitHeightDp + bottomBarInset + 26.dp)
             )
 
             // 跳转后「回到原位」增强毛玻璃胶囊（保留末帧缓存）
@@ -1605,17 +1623,22 @@ fun ReaderScreen(
                     )
             )
 
-            // 云同步进度冲突温和提示（内部独立收集 syncEngine.state，保留末帧缓存）
-            ReaderSyncConflictBanner(
-                bookId = bookId,
-                syncEngine = syncEngine,
-                canShow = !showControls && !showSettingsPanel && !showDrawer && aiPanelMode != AiPanelMode.EXPANDED_CHAT,
-                config = config,
-                onAcceptRemote = { chIdx, offset -> viewModel.loadChapter(chIdx, offset) },
+            // 云同步进度冲突温和提示（内部独立收集 syncEngine.state；平板分屏居中于正文区）
+            Box(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = phoneActiveSplitHeightDp + bottomBarInset + 20.dp)
-            )
+                    .align(Alignment.BottomStart)
+                    .width(readerWidthDp),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                ReaderSyncConflictBanner(
+                    bookId = bookId,
+                    syncEngine = syncEngine,
+                    canShow = !showControls && !showSettingsPanel && !showDrawer && aiPanelMode != AiPanelMode.EXPANDED_CHAT,
+                    config = config,
+                    onAcceptRemote = { chIdx, offset -> viewModel.loadChapter(chIdx, offset) },
+                    modifier = Modifier.padding(bottom = phoneActiveSplitHeightDp + bottomBarInset + 20.dp)
+                )
+            }
 
             // 阅读专注番茄钟角落悬浮液态玻璃微胶囊（倒计时流收集完全下沉至此，正文 0 重组）
             ReaderFocusTimerPill(

@@ -115,7 +115,7 @@ class DownloadForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification_lumina)
             .setContentTitle(title)
             .setContentText(content.ifBlank { "准备中..." })
             .setContentIntent(contentPi)

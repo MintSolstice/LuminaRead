@@ -4,7 +4,14 @@ import android.content.Context
 import android.graphics.Typeface
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import com.luminaread.app.data.prefs.CustomFontEntry
 import kotlinx.coroutines.Dispatchers
@@ -164,6 +171,13 @@ object FontCatalog {
         }
     }
 
+    fun getCachedFontFamily(option: ReaderFontOption): FontFamily? {
+        if (option.sourceKind == FontSourceKind.SYSTEM) {
+            return if (option.id == SYSTEM_SANS_ID) FontFamily.SansSerif else FontFamily.Serif
+        }
+        return fontFamilyCache[option.id]
+    }
+
     fun resolveFontFamily(
         context: Context,
         option: ReaderFontOption
@@ -183,6 +197,35 @@ object FontCatalog {
                         FontFamily(Typeface.createFromFile(File(option.filePath!!)))
                     }.getOrElse { FontFamily.Serif }
                 }
+            }
+        }
+    }
+
+    /**
+     * 在 IO 线程异步解码单个字体的 FontFamily 并写入缓存，杜绝主线程组合期同步读盘/解析 TTF 触发掉帧。
+     */
+    suspend fun loadFontFamilyAsync(
+        context: Context,
+        option: ReaderFontOption
+    ): FontFamily {
+        getCachedFontFamily(option)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            resolveFontFamily(context.applicationContext, option)
+        }
+    }
+
+    /**
+     * 后台静默预热全部内置与自定义字体缓存，打开字体选择器瞬间 0ms 命中内存缓存。
+     */
+    suspend fun warmUpAllFontsAsync(
+        context: Context,
+        customFonts: List<CustomFontEntry>
+    ) = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val list = allFonts(appCtx, customFonts)
+        for (option in list) {
+            if (getCachedFontFamily(option) == null) {
+                resolveFontFamily(appCtx, option)
             }
         }
     }
@@ -251,4 +294,25 @@ object FontCatalog {
         if (bytes <= 0L) return ""
         return String.format(java.util.Locale.US, "%.1f MB", bytes / (1024f * 1024f))
     }
+}
+
+/**
+ * 零主线程阻塞的异步 FontFamily 记忆钩子：
+ * - 已缓存或系统字体首帧 0ms 同步返回；
+ * - 未缓存的中文字体先用系统衬线轻量占位，在 Dispatchers.IO 解码完成后自动刷新显示真实字形。
+ */
+@Composable
+fun rememberAsyncFontFamily(option: ReaderFontOption?): FontFamily {
+    if (option == null) return FontFamily.Serif
+    val context = LocalContext.current
+    val fallback = if (option.id == FontCatalog.SYSTEM_SANS_ID) FontFamily.SansSerif else FontFamily.Serif
+    var resolved by remember(option.id, option.filePath) {
+        mutableStateOf(FontCatalog.getCachedFontFamily(option) ?: fallback)
+    }
+    LaunchedEffect(option.id, option.filePath) {
+        if (FontCatalog.getCachedFontFamily(option) == null) {
+            resolved = FontCatalog.loadFontFamilyAsync(context, option)
+        }
+    }
+    return resolved
 }

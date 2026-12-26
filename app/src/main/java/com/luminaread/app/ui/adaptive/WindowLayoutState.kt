@@ -71,7 +71,7 @@ data class WindowLayoutState(
     val shelfContentStartPaddingDp: Dp
         get() = when (widthClass) {
             WindowWidthClass.COMPACT -> 14.dp
-            WindowWidthClass.MEDIUM -> 86.dp
+            WindowWidthClass.MEDIUM -> 88.dp
             WindowWidthClass.EXPANDED -> 94.dp
         }
 
@@ -81,6 +81,78 @@ data class WindowLayoutState(
             WindowWidthClass.MEDIUM -> 16.dp
             WindowWidthClass.EXPANDED -> 24.dp
         }
+
+    /**
+     * 统一全站内容区自适应安全边距（融合左侧 NavigationRail + 横屏挖孔/三键导航条安全区）：
+     * - COMPACT：左右均为 `inset + 14.dp`；
+     * - MEDIUM：左侧避让 NavigationRail (`leftInset + 12dp + 66dp + 12dp = leftInset + 90dp`)，右侧 `rightInset + 16dp`；
+     * - EXPANDED：左侧 `leftInset + 94dp`，右侧 `rightInset + 24dp`。
+     */
+    fun computeAdaptiveInsets(
+        leftInsetDp: Dp = 0.dp,
+        rightInsetDp: Dp = 0.dp,
+        topInsetDp: Dp = 0.dp,
+        bottomInsetDp: Dp = 0.dp
+    ): AdaptiveContentInsets {
+        val safeLeft = leftInsetDp.coerceAtLeast(0.dp)
+        val safeRight = rightInsetDp.coerceAtLeast(0.dp)
+        val safeTop = topInsetDp.coerceAtLeast(0.dp)
+        val safeBottom = bottomInsetDp.coerceAtLeast(0.dp)
+        val railOuterWidth = if (isCompact) 0.dp else (safeLeft + 12.dp + 66.dp)
+        val contentStart = when (widthClass) {
+            WindowWidthClass.COMPACT -> safeLeft + 14.dp
+            WindowWidthClass.MEDIUM -> railOuterWidth + 12.dp
+            WindowWidthClass.EXPANDED -> railOuterWidth + 16.dp
+        }
+        val contentEnd = when (widthClass) {
+            WindowWidthClass.COMPACT -> safeRight + 14.dp
+            WindowWidthClass.MEDIUM -> safeRight + 16.dp
+            WindowWidthClass.EXPANDED -> safeRight + 24.dp
+        }
+        return AdaptiveContentInsets(
+            contentStart = contentStart,
+            contentEnd = contentEnd,
+            leftInset = safeLeft,
+            rightInset = safeRight,
+            topInset = safeTop,
+            bottomInset = safeBottom,
+            railTotalWidth = railOuterWidth
+        )
+    }
+
+    /** 书源宽屏双栏详情宽度与左栏净宽纯几何计算（保证 840dp+ 下顶栏按钮绝不挤压重叠） */
+    fun computeBookSourceSplitWidths(
+        detailOpen: Boolean,
+        adaptiveInsets: AdaptiveContentInsets = computeAdaptiveInsets()
+    ): BookSourceSplitGeometry {
+        val detailWidth = if (isExpanded && detailOpen) {
+            (widthDp * 0.36f).coerceIn(330.dp, 410.dp)
+        } else {
+            0.dp
+        }
+        val effectiveEnd = if (isExpanded && detailOpen && widthDp < 1040.dp) {
+            12.dp
+        } else {
+            adaptiveInsets.contentEnd
+        }
+        val leftColumnWidth = (widthDp - detailWidth).coerceAtLeast(280.dp)
+        val leftHeaderUsableWidth = (leftColumnWidth - adaptiveInsets.contentStart - effectiveEnd).coerceAtLeast(180.dp)
+        return BookSourceSplitGeometry(
+            detailPaneWidth = detailWidth,
+            leftHeaderStart = adaptiveInsets.contentStart,
+            leftHeaderEnd = effectiveEnd,
+            leftHeaderUsableWidth = leftHeaderUsableWidth,
+            compactHeaderActions = detailOpen && leftHeaderUsableWidth < 430.dp
+        )
+    }
+
+    /** 统计页双图并排门槛（>= 960dp 才并排展示柱状图与 16 周热力图，840~959dp 窄宽屏改用通栏上下排布零挤压） */
+    val shouldUseSideBySideStatsCharts: Boolean
+        get() = widthDp >= 960.dp
+
+    /** 设置页宽屏左侧分类栏自适应宽度 */
+    val settingsDualPaneNavWidthDp: Dp
+        get() = if (widthDp >= 1020.dp) 212.dp else 176.dp
 
     fun shelfHorizontalGapDp(density: ShelfDensity): Dp {
         return when (density) {
@@ -150,6 +222,30 @@ data class WindowLayoutState(
             return WindowLayoutState(widthDp = widthDp, heightDp = heightDp, widthClass = widthClass)
         }
     }
+}
+
+@Immutable
+data class AdaptiveContentInsets(
+    val contentStart: Dp,
+    val contentEnd: Dp,
+    val leftInset: Dp = 0.dp,
+    val rightInset: Dp = 0.dp,
+    val topInset: Dp = 0.dp,
+    val bottomInset: Dp = 0.dp,
+    val railTotalWidth: Dp = 0.dp
+)
+
+@Immutable
+data class BookSourceSplitGeometry(
+    val detailPaneWidth: Dp,
+    val leftHeaderStart: Dp,
+    val leftHeaderEnd: Dp,
+    val leftHeaderUsableWidth: Dp,
+    val compactHeaderActions: Boolean
+)
+
+val LocalAdaptiveContentInsets = staticCompositionLocalOf {
+    AdaptiveContentInsets(contentStart = 14.dp, contentEnd = 14.dp)
 }
 
 val LocalWindowLayoutState = staticCompositionLocalOf {

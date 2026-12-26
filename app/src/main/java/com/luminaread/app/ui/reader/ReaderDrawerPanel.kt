@@ -97,6 +97,7 @@ import com.luminaread.app.ui.components.LuminaSubCard
 import com.luminaread.app.ui.components.LuminaTextField
 import com.luminaread.app.ui.glass.AccentGlazeTokens
 import com.luminaread.app.ui.glass.GlassSegmentedControl
+import com.luminaread.app.ui.glass.GlassDockedEdge
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
 import com.luminaread.app.ui.glass.LocalLuminaConfig
@@ -379,13 +380,6 @@ internal fun ReaderDrawerPanel(
         }
     }
 
-    val drawerSheetCorner = glassCornerRadius(GlassTier.SHEET, drawerConfig.cornerRadiusStyle)
-    val expandedDrawerShape = remember(drawerSheetCorner) {
-        luminaShape(topStart = drawerSheetCorner, topEnd = 0.dp, bottomEnd = 0.dp, bottomStart = drawerSheetCorner)
-    }
-    val bottomDrawerShape = remember(drawerSheetCorner) {
-        luminaShape(topStart = drawerSheetCorner, topEnd = drawerSheetCorner, bottomEnd = 0.dp, bottomStart = 0.dp)
-    }
     if (layout.isExpanded) {
         Box(modifier = Modifier.fillMaxSize()) {
             AnimatedVisibility(
@@ -410,9 +404,13 @@ internal fun ReaderDrawerPanel(
                 exit = LuminaMotion.sheetSlideExit(toEnd = true, config = drawerConfig),
                 modifier = Modifier.align(Alignment.CenterEnd)
             ) {
+                val safeEndInset = maxOf(
+                    WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr),
+                    WindowInsets.displayCutout.asPaddingValues().calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr)
+                )
                 GlassSurface(
                     tier = GlassTier.SHEET,
-                    shape = expandedDrawerShape,
+                    dockedEdge = GlassDockedEdge.END,
                     modifier = Modifier
                         .fillMaxHeight()
                         .width(380.dp)
@@ -422,7 +420,9 @@ internal fun ReaderDrawerPanel(
                             onClick = {}
                         )
                 ) {
-                    body()
+                    Box(modifier = Modifier.fillMaxSize().padding(end = safeEndInset)) {
+                        body()
+                    }
                 }
             }
         }
@@ -461,7 +461,7 @@ internal fun ReaderDrawerPanel(
             ) {
                 GlassSurface(
                     tier = GlassTier.SHEET,
-                    shape = bottomDrawerShape,
+                    dockedEdge = GlassDockedEdge.BOTTOM,
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = 560.dp)

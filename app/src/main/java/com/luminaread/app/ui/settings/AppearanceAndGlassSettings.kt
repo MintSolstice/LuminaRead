@@ -1,5 +1,7 @@
 package com.luminaread.app.ui.settings
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
@@ -24,7 +27,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,6 +45,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,6 +55,7 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.luminaread.app.data.prefs.ControlSurfaceStyle
 import com.luminaread.app.data.prefs.CornerRadiusStyle
 import com.luminaread.app.data.prefs.GlassMode
+import com.luminaread.app.data.prefs.GlassPresetProfiles
 import com.luminaread.app.data.prefs.MotionStyle
 import com.luminaread.app.data.prefs.PageTurnEffect
 import com.luminaread.app.data.prefs.PaperTextureType
@@ -87,8 +97,11 @@ internal fun GlassRefractionPreviewCard(
 ) {
     val palette = remember(config) { ReaderThemes.resolve(config) }
     val previewBackdrop = rememberLayerBackdrop()
+    var previewHeightPx by remember { mutableIntStateOf(0) }
+    // 等待手风琴展开高度越过有效像素后再激活 AGSL lens，彻底根治手风琴展开第 1 帧 0px 冷挂载白闪；滚动期间保持常驻不变白
     val usePreviewBackdrop = !config.eInkFastMode &&
-        config.glassMode == GlassMode.LIQUID_BLUR
+        config.glassMode == GlassMode.LIQUID_BLUR &&
+        previewHeightPx > 48
     val glowS = if (config.ambientGlowEnabled) config.ambientGlowStrength.coerceIn(0f, 1f) else 0f
     val modeShort = when (config.glassMode) {
         GlassMode.LIQUID_BLUR -> "真模糊"
@@ -103,6 +116,9 @@ internal fun GlassRefractionPreviewCard(
         modifier = modifier
             .fillMaxWidth()
             .height(172.dp)
+            .onSizeChanged { sz ->
+                if (sz.height != previewHeightPx) previewHeightPx = sz.height
+            }
             .clip(cardShape)
             .border(0.75.dp, palette.divider.copy(alpha = 0.85f), cardShape)
     ) {
@@ -330,17 +346,13 @@ internal fun GlassRefractionPreviewCard(
     }
 }
 
-// ==================== 1. 视觉主题（清爽精简、零套娃边框） ====================
+// ==================== 1. 视觉主题（拆平为 4 张独立 LazyColumn 子卡，零兄弟重测） ====================
 
 @Composable
-internal fun AppearanceSectionContent(
+internal fun AppearanceAtelierRowCard(
     config: ReaderConfig,
-    isCompact: Boolean,
     canInteract: () -> Boolean,
-    onApplyAtelierPreset: (AtelierStylePreset) -> Unit,
-    onPreviewChange: ((ReaderConfig) -> ReaderConfig) -> Unit,
-    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit,
-    onPickWallpaper: () -> Unit
+    onApplyAtelierPreset: (AtelierStylePreset) -> Unit
 ) {
     // 1. 一键风格套装（极紧凑一行横滑 50dp 迷你卡，右端柔和渐隐防硬切第 4 张卡）
     Box(
@@ -367,7 +379,16 @@ internal fun AppearanceSectionContent(
             canInteract = canInteract
         )
     }
+}
 
+@Composable
+internal fun AppearanceThemeAndAccentCard(
+    config: ReaderConfig,
+    isCompact: Boolean,
+    canInteract: () -> Boolean,
+    onPreviewChange: ((ReaderConfig) -> ReaderConfig) -> Unit,
+    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit
+) {
     // 2. 主题与强调色（无内部套娃 LuminaSubCard，高频精选 + 按需展开）
     run {
         val palette = LocalReaderPalette.current
@@ -511,7 +532,16 @@ internal fun AppearanceSectionContent(
             )
         }
     }
+}
 
+@Composable
+internal fun AppearancePaperAndWallpaperCard(
+    config: ReaderConfig,
+    canInteract: () -> Boolean,
+    onPreviewChange: ((ReaderConfig) -> ReaderConfig) -> Unit,
+    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit,
+    onPickWallpaper: () -> Unit
+) {
     // 3. 纸感与壁纸（精简去掉重复 64dp 纸纹预览框，仅留紧凑纸感选择与强度滑块）
     run {
         val palette = LocalReaderPalette.current
@@ -548,74 +578,91 @@ internal fun AppearanceSectionContent(
                 },
                 modifier = Modifier.fillMaxWidth()
             )
-            LuminaAnimatedExpand(visible = config.paperTexture != PaperTextureType.NONE) {
-                SafeSettingsSlider(
-                    label = "纹理强度",
-                    value = config.paperTextureIntensity,
-                    range = 0.10f..0.85f,
-                    step = 0.05f,
-                    formatValue = { "${(it * 100f).roundToInt()}%" },
-                    canInteract = canInteract,
-                    onValuePreview = { v -> onPreviewChange { it.copy(paperTextureIntensity = v) } },
-                    onValueCommit = { v -> onUpdateGlobal { it.copy(paperTextureIntensity = v) } }
-                )
+            val paperAnimMod = if (com.luminaread.app.ui.glass.LuminaMotion.isMotionDisabled(config)) {
+                Modifier.fillMaxWidth()
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(spring(dampingRatio = 0.92f, stiffness = 480f))
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                val wpShape = remember(config.cornerRadiusStyle) {
-                    luminaShape(glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle).coerceAtMost(11.dp))
-                }
-                val isPlainWallpaperBtn = config.eInkFastMode || config.glassMode == GlassMode.PURE_PAPER
-                val wpBorderColor = if (isPlainWallpaperBtn) {
-                    palette.divider
-                } else {
-                    palette.divider.copy(alpha = if (palette.isDark) 0.72f else 0.90f)
-                }
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(38.dp)
-                        .clip(wpShape)
-                        .background(
-                            palette.surfaceVariant.copy(
-                                alpha = if (isPlainWallpaperBtn) 1f else if (palette.isDark) 0.64f else 0.78f
-                            ),
-                            wpShape
-                        )
-                        .border(0.7.dp, wpBorderColor, wpShape)
-                        .luminaPressable { if (canInteract()) onPickWallpaper() }
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(Icons.Outlined.Image, null, tint = palette.textPrimary, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (config.appWallpaperUri.isNullOrBlank()) "选择壁纸" else "更换壁纸",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = palette.textPrimary
+            Column(modifier = paperAnimMod, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (config.paperTexture != PaperTextureType.NONE) {
+                    SafeSettingsSlider(
+                        label = "纹理强度",
+                        value = config.paperTextureIntensity,
+                        range = 0.10f..0.85f,
+                        step = 0.05f,
+                        formatValue = { "${(it * 100f).roundToInt()}%" },
+                        canInteract = canInteract,
+                        onValuePreview = { v -> onPreviewChange { it.copy(paperTextureIntensity = v) } },
+                        onValueCommit = { v -> onUpdateGlobal { it.copy(paperTextureIntensity = v) } }
                     )
                 }
-                if (!config.appWallpaperUri.isNullOrBlank()) {
-                    TextButton(onClick = { if (canInteract()) onUpdateGlobal { it.copy(appWallpaperUri = null) } }) {
-                        Text("清除", color = semantic.danger)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val wpShape = remember(config.cornerRadiusStyle) {
+                        luminaShape(glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle).coerceAtMost(11.dp))
+                    }
+                    val isPlainWallpaperBtn = config.eInkFastMode || config.glassMode == GlassMode.PURE_PAPER
+                    val wpBorderColor = if (isPlainWallpaperBtn) {
+                        palette.divider
+                    } else {
+                        palette.divider.copy(alpha = if (palette.isDark) 0.72f else 0.90f)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .clip(wpShape)
+                            .background(
+                                palette.surfaceVariant.copy(
+                                    alpha = if (isPlainWallpaperBtn) 1f else if (palette.isDark) 0.64f else 0.78f
+                                ),
+                                wpShape
+                            )
+                            .border(0.7.dp, wpBorderColor, wpShape)
+                            .luminaPressable { if (canInteract()) onPickWallpaper() }
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(Icons.Outlined.Image, null, tint = palette.textPrimary, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (config.appWallpaperUri.isNullOrBlank()) "选择壁纸" else "更换壁纸",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = palette.textPrimary
+                        )
+                    }
+                    if (!config.appWallpaperUri.isNullOrBlank()) {
+                        TextButton(onClick = { if (canInteract()) onUpdateGlobal { it.copy(appWallpaperUri = null) } }) {
+                            Text("清除", color = semantic.danger)
+                        }
                     }
                 }
-            }
-            LuminaAnimatedExpand(visible = !config.appWallpaperUri.isNullOrBlank()) {
-                SafeSettingsSlider(
-                    label = "壁纸模糊",
-                    value = config.appWallpaperBlurDp,
-                    range = 0f..28f,
-                    step = 1f,
-                    formatValue = { "${it.roundToInt()} dp" },
-                    canInteract = canInteract,
-                    onValueCommit = { v -> onUpdateGlobal { it.copy(appWallpaperBlurDp = v) } }
-                )
+                if (!config.appWallpaperUri.isNullOrBlank()) {
+                    SafeSettingsSlider(
+                        label = "壁纸模糊",
+                        value = config.appWallpaperBlurDp,
+                        range = 0f..28f,
+                        step = 1f,
+                        formatValue = { "${it.roundToInt()} dp" },
+                        canInteract = canInteract,
+                        onValueCommit = { v -> onUpdateGlobal { it.copy(appWallpaperBlurDp = v) } }
+                    )
+                }
             }
         }
     }
+}
 
-    // 4. 精细调色器 (HSL / Hex)（默认折叠，且内部零套娃卡片）
+@Composable
+internal fun AppearanceHslColorPickerCard(
+    config: ReaderConfig,
+    canInteract: () -> Boolean,
+    onPreviewChange: ((ReaderConfig) -> ReaderConfig) -> Unit,
+    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit
+) {
+    // 4. 精细调色器 (HSL / Hex)（默认折叠，独立 LazyColumn Item，展开零兄弟重测）
     run {
         val palette = LocalReaderPalette.current
         val isFullCustom = config.themeId == ReaderThemes.CUSTOM_THEME_ID
@@ -703,10 +750,10 @@ internal fun AppearanceSectionContent(
     }
 }
 
-// ==================== 2. 液态玻璃 ====================
+// ==================== 2. 液态玻璃（拆平为 3 张独立 LazyColumn 子卡 + 拍平 3 层嵌套动画） ====================
 
 @Composable
-internal fun LiquidGlassSectionContent(
+internal fun LiquidGlassControlStyleCard(
     config: ReaderConfig,
     canInteract: () -> Boolean,
     onPreviewChange: ((ReaderConfig) -> ReaderConfig) -> Unit,
@@ -721,7 +768,7 @@ internal fun LiquidGlassSectionContent(
             )
         }
         val styleSummary = when (config.controlSurfaceStyle) {
-            ControlSurfaceStyle.FLOATING_WHITE -> "Apple Books 留白浮片 · 轻影纯白滑块"
+            ControlSurfaceStyle.FLOATING_WHITE -> "Apple 液态晶瓷 · 透光凝脂立体滑块"
             ControlSurfaceStyle.TINTED_GLAZE -> "轻彩琉璃 · 清透强调色微彩滑块"
         }
         SettingsSectionCard(
@@ -741,27 +788,38 @@ internal fun LiquidGlassSectionContent(
             )
         }
     }
+}
 
+@Composable
+internal fun LiquidGlassMaterialAndGlowCard(
+    config: ReaderConfig,
+    canInteract: () -> Boolean,
+    onPreviewChange: ((ReaderConfig) -> ReaderConfig) -> Unit,
+    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit,
+    onShowMessage: (String) -> Unit = {}
+) {
     run {
         val palette = LocalReaderPalette.current
-        val activeGlassStyle = remember(config.glassMode, config.glassOpacity) {
-            when {
-                config.glassMode == GlassMode.PURE_PAPER -> "paper"
-                config.glassMode == GlassMode.FROSTED_LITE -> "lite"
-                config.glassOpacity <= 0.42f -> "crystal"
-                else -> "balanced"
-            }
+        val activeGlassStyle = remember(config.glassMode, config.activeGlassPresetId, config.glassOpacity) {
+            GlassPresetProfiles.resolveActivePresetId(config)
         }
-        val styleLabel = when (activeGlassStyle) {
-            "crystal" -> "清透水晶"
-            "balanced" -> "均衡磨砂"
-            "lite" -> "轻磨砂"
-            else -> "纯纸面"
+        val isPresetModified = remember(
+            config.glassMode,
+            config.activeGlassPresetId,
+            config.glassOpacity,
+            config.glassBlurDp,
+            config.glassLensEnabled,
+            config.glassLensStrength,
+            config.ambientGlowEnabled,
+            config.ambientGlowStrength
+        ) {
+            GlassPresetProfiles.isActivePresetModified(config)
         }
+        val styleLabel = GlassPresetProfiles.labelFor(activeGlassStyle)
         val styleDesc = when (activeGlassStyle) {
-            "crystal" -> "GPU 实时背景模糊 + 边缘透镜折射，高通透水晶质感"
-            "balanced" -> "GPU 实时背景模糊 + 适度遮罩，通透与文字清晰度兼得"
-            "lite" -> "轻量半透明磨砂底色，无实时模糊开销，续航更省电"
+            GlassPresetProfiles.PRESET_CRYSTAL -> "原生 Apple 水滴水晶：清透折射底栏 + 全站透光晶莹卡片，满血 120Hz"
+            GlassPresetProfiles.PRESET_BALANCED -> "温润磨砂玻璃：12dp 柔雾实时模糊 + 柔润磨砂卡片，通透与易读兼得"
+            GlassPresetProfiles.PRESET_LITE -> "轻量半透明磨砂：零实时模糊开销，极速丝滑更省电"
             else -> "100% 不透明实体纸面卡片，彻底零透字"
         }
         val glowLabel = if (config.ambientGlowEnabled) "光晕 ${(config.ambientGlowStrength * 100).roundToInt()}%" else "无光晕"
@@ -770,17 +828,70 @@ internal fun LiquidGlassSectionContent(
         } else {
             "$styleLabel · 透 ${(config.glassOpacity * 100).roundToInt()}% · $glowLabel"
         }
+        val resetChipShape = remember(config.cornerRadiusStyle) {
+            com.luminaread.app.ui.glass.luminaTierShape(GlassTier.PILL, config.cornerRadiusStyle)
+        }
 
         SettingsSectionCard(
             title = "玻璃材质与光晕",
-            summary = summaryText
+            summary = summaryText,
+            trailing = {
+                Row(
+                    modifier = Modifier
+                        .clip(resetChipShape)
+                        .background(
+                            if (isPresetModified) {
+                                palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.09f)
+                            } else {
+                                if (palette.isDark) Color.White.copy(alpha = 0.06f)
+                                else Color(0xFF0F172A).copy(alpha = 0.055f)
+                            },
+                            resetChipShape
+                        )
+                        .border(
+                            0.5.dp,
+                            if (isPresetModified) {
+                                palette.accent.copy(alpha = if (palette.isDark) 0.24f else 0.14f)
+                            } else {
+                                Color.Transparent
+                            },
+                            resetChipShape
+                        )
+                        .luminaPressable(pressedScale = 0.95f) {
+                            if (!canInteract()) return@luminaPressable
+                            val updater: (ReaderConfig) -> ReaderConfig = {
+                                GlassPresetProfiles.resetActivePresetToDefault(it)
+                            }
+                            onPreviewChange(updater)
+                            onUpdateGlobal(updater)
+                            onShowMessage("已恢复「$styleLabel」原厂默认参数")
+                        }
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.RestartAlt,
+                        contentDescription = "恢复默认",
+                        tint = if (isPresetModified) palette.accent else palette.textSecondary.copy(alpha = 0.82f),
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = "恢复默认",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (isPresetModified) FontWeight.SemiBold else FontWeight.Medium
+                        ),
+                        color = if (isPresetModified) palette.accent else palette.textSecondary.copy(alpha = 0.82f)
+                    )
+                }
+            }
         ) {
             val glassStyleOptions = remember {
                 listOf(
-                    "crystal" to "清透水晶",
-                    "balanced" to "均衡磨砂",
-                    "lite" to "轻磨砂",
-                    "paper" to "纯纸面"
+                    GlassPresetProfiles.PRESET_CRYSTAL to "清透水晶",
+                    GlassPresetProfiles.PRESET_BALANCED to "均衡磨砂",
+                    GlassPresetProfiles.PRESET_LITE to "轻磨砂",
+                    GlassPresetProfiles.PRESET_PAPER to "纯纸面"
                 )
             }
             GlassSegmentedControl(
@@ -788,32 +899,8 @@ internal fun LiquidGlassSectionContent(
                 selected = activeGlassStyle,
                 onSelect = { style ->
                     if (!canInteract()) return@GlassSegmentedControl
-                    val updater: (ReaderConfig) -> ReaderConfig = when (style) {
-                        "crystal" -> { it ->
-                            it.copy(
-                                glassMode = GlassMode.LIQUID_BLUR,
-                                glassOpacity = 0.28f,
-                                glassBlurDp = 22f,
-                                glassLensEnabled = true,
-                                glassLensStrength = 1.25f
-                            )
-                        }
-                        "balanced" -> { it ->
-                            it.copy(
-                                glassMode = GlassMode.LIQUID_BLUR,
-                                glassOpacity = 0.54f,
-                                glassBlurDp = 18f,
-                                glassLensEnabled = true,
-                                glassLensStrength = 0.85f
-                            )
-                        }
-                        "lite" -> { it ->
-                            it.copy(
-                                glassMode = GlassMode.FROSTED_LITE,
-                                glassOpacity = it.glassOpacity.coerceIn(0.45f, 0.80f)
-                            )
-                        }
-                        else -> { it -> it.copy(glassMode = GlassMode.PURE_PAPER) }
+                    val updater: (ReaderConfig) -> ReaderConfig = {
+                        GlassPresetProfiles.switchPreset(it, style)
                     }
                     onPreviewChange(updater)
                     onUpdateGlobal(updater)
@@ -826,88 +913,133 @@ internal fun LiquidGlassSectionContent(
                 color = palette.textSecondary
             )
 
-            LuminaAnimatedExpand(visible = config.glassMode != GlassMode.PURE_PAPER) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    val opacityRange = if (config.glassMode == GlassMode.LIQUID_BLUR) 0.18f..0.88f else 0.25f..0.90f
+            // 拍平 3 层嵌套 LuminaAnimatedExpand：统一由单层阻尼弹簧 animateContentSize 驱动，切预设 120Hz 零互搏掉帧
+            val glassParamsMod = if (com.luminaread.app.ui.glass.LuminaMotion.isMotionDisabled(config)) {
+                Modifier.fillMaxWidth()
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(spring(dampingRatio = 0.92f, stiffness = 480f))
+            }
+            Column(modifier = glassParamsMod, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (config.glassMode != GlassMode.PURE_PAPER) {
+                    val opacityRange = if (config.glassMode == GlassMode.LIQUID_BLUR) 0.06f..0.88f else 0.25f..0.90f
                     SafeSettingsSlider(
                         label = "不透明度",
                         value = config.glassOpacity.coerceIn(opacityRange.start, opacityRange.endInclusive),
                         range = opacityRange,
-                        step = 0.05f,
+                        step = if (config.glassMode == GlassMode.LIQUID_BLUR) 0.02f else 0.05f,
                         formatValue = { "${(it * 100f).roundToInt()}%" },
                         canInteract = canInteract,
-                        onValuePreview = { v -> onPreviewChange { it.copy(glassOpacity = v) } },
-                        onValueCommit = { v -> onUpdateGlobal { it.copy(glassOpacity = v) } }
+                        onValuePreview = { v ->
+                            onPreviewChange { GlassPresetProfiles.updateActivePresetParams(it) { c -> c.copy(glassOpacity = v) } }
+                        },
+                        onValueCommit = { v ->
+                            onUpdateGlobal { GlassPresetProfiles.updateActivePresetParams(it) { c -> c.copy(glassOpacity = v) } }
+                        }
                     )
-                    LuminaAnimatedExpand(visible = config.glassMode == GlassMode.LIQUID_BLUR) {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            SafeSettingsSlider(
-                                label = "模糊半径",
-                                value = config.glassBlurDp.coerceIn(4f, 32f),
-                                range = 4f..32f,
-                                step = 1f,
-                                formatValue = { "${it.roundToInt()} dp" },
-                                canInteract = canInteract,
-                                onValuePreview = { v -> onPreviewChange { it.copy(glassBlurDp = v) } },
-                                onValueCommit = { v -> onUpdateGlobal { it.copy(glassBlurDp = v) } }
+                    if (config.glassMode == GlassMode.LIQUID_BLUR) {
+                        SafeSettingsSlider(
+                            label = "模糊半径",
+                            value = config.glassBlurDp.coerceIn(4f, 24f),
+                            range = 4f..24f,
+                            step = 1f,
+                            formatValue = { "${it.roundToInt()} dp" },
+                            canInteract = canInteract,
+                            onValuePreview = { v ->
+                                onPreviewChange { GlassPresetProfiles.updateActivePresetParams(it) { c -> c.copy(glassBlurDp = v) } }
+                            },
+                            onValueCommit = { v ->
+                                onUpdateGlobal { GlassPresetProfiles.updateActivePresetParams(it) { c -> c.copy(glassBlurDp = v) } }
+                            }
+                        )
+                        if (config.glassBlurDp > 16f) {
+                            Text(
+                                text = "超过 16 dp 会增加 GPU 负载，建议 4~14 dp 保 120Hz",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            MiniSwitch("边缘透镜折射", config.glassLensEnabled, canInteract) { v ->
-                                onPreviewChange { it.copy(glassLensEnabled = v) }
-                                onUpdateGlobal { it.copy(glassLensEnabled = v) }
+                        }
+                        MiniSwitch("边缘透镜折射", config.glassLensEnabled, canInteract) { v ->
+                            val updater: (ReaderConfig) -> ReaderConfig = {
+                                GlassPresetProfiles.updateActivePresetParams(it) { c -> c.copy(glassLensEnabled = v) }
                             }
-                            LuminaAnimatedExpand(visible = config.glassLensEnabled) {
-                                SafeSettingsSlider(
-                                    label = "折射强度",
-                                    value = config.glassLensStrength.coerceIn(0.3f, 1.6f),
-                                    range = 0.3f..1.6f,
-                                    step = 0.1f,
-                                    formatValue = { "${(it * 100f).roundToInt()}%" },
-                                    canInteract = canInteract,
-                                    onValuePreview = { v -> onPreviewChange { it.copy(glassLensStrength = v) } },
-                                    onValueCommit = { v -> onUpdateGlobal { it.copy(glassLensStrength = v) } }
-                                )
-                            }
+                            onPreviewChange(updater)
+                            onUpdateGlobal(updater)
+                        }
+                        if (config.glassLensEnabled) {
+                            SafeSettingsSlider(
+                                label = "折射强度",
+                                value = config.glassLensStrength.coerceIn(0.3f, 1.6f),
+                                range = 0.3f..1.6f,
+                                step = 0.1f,
+                                formatValue = { "${(it * 100f).roundToInt()}%" },
+                                canInteract = canInteract,
+                                onValuePreview = { v ->
+                                    onPreviewChange { GlassPresetProfiles.updateActivePresetParams(it) { c -> c.copy(glassLensStrength = v) } }
+                                },
+                                onValueCommit = { v ->
+                                    onUpdateGlobal { GlassPresetProfiles.updateActivePresetParams(it) { c -> c.copy(glassLensStrength = v) } }
+                                }
+                            )
                         }
                     }
                 }
-            }
-            val cornerStyleOptions = remember {
-                listOf(
-                    CornerRadiusStyle.SOFT to "柔和圆角",
-                    CornerRadiusStyle.STANDARD to "标准圆角",
-                    CornerRadiusStyle.SHARP to "利落微圆"
-                )
-            }
-            GlassSegmentedControl(
-                options = cornerStyleOptions,
-                selected = config.cornerRadiusStyle,
-                onSelect = { s ->
-                    if (canInteract()) {
-                        onPreviewChange { it.copy(cornerRadiusStyle = s) }
-                        onUpdateGlobal { it.copy(cornerRadiusStyle = s) }
-                    }
+                val cornerStyleOptions = remember {
+                    listOf(
+                        CornerRadiusStyle.SOFT to "柔和圆角",
+                        CornerRadiusStyle.STANDARD to "标准圆角",
+                        CornerRadiusStyle.SHARP to "利落微圆角"
+                    )
                 }
-            )
-            HorizontalDivider(color = palette.divider.copy(alpha = 0.40f))
-            MiniSwitch("环境光晕", config.ambientGlowEnabled, canInteract) { v ->
-                onPreviewChange { it.copy(ambientGlowEnabled = v) }
-                onUpdateGlobal { it.copy(ambientGlowEnabled = v) }
-            }
-            LuminaAnimatedExpand(visible = config.ambientGlowEnabled) {
-                SafeSettingsSlider(
-                    label = "光晕强度",
-                    value = config.ambientGlowStrength,
-                    range = 0f..1f,
-                    step = 0.05f,
-                    formatValue = { "${(it * 100f).roundToInt()}%" },
-                    canInteract = canInteract,
-                    onValuePreview = { v -> onPreviewChange { it.copy(ambientGlowStrength = v) } },
-                    onValueCommit = { v -> onUpdateGlobal { it.copy(ambientGlowStrength = v) } }
+                GlassSegmentedControl(
+                    options = cornerStyleOptions,
+                    selected = config.cornerRadiusStyle,
+                    onSelect = { s ->
+                        if (canInteract()) {
+                            onPreviewChange { it.copy(cornerRadiusStyle = s) }
+                            onUpdateGlobal { it.copy(cornerRadiusStyle = s) }
+                        }
+                    }
                 )
+                HorizontalDivider(color = palette.divider.copy(alpha = 0.40f))
+                MiniSwitch("环境光晕", config.ambientGlowEnabled, canInteract) { v ->
+                    val updater: (ReaderConfig) -> ReaderConfig = {
+                        GlassPresetProfiles.updateActivePresetParams(it) { c -> c.copy(ambientGlowEnabled = v) }
+                    }
+                    onPreviewChange(updater)
+                    onUpdateGlobal(updater)
+                }
+                if (config.ambientGlowEnabled) {
+                    SafeSettingsSlider(
+                        label = "光晕强度",
+                        value = config.ambientGlowStrength,
+                        range = 0f..1f,
+                        step = 0.05f,
+                        formatValue = { "${(it * 100f).roundToInt()}%" },
+                        canInteract = canInteract,
+                        onValuePreview = { v ->
+                            onPreviewChange { GlassPresetProfiles.updateActivePresetParams(it) { c -> c.copy(ambientGlowStrength = v) } }
+                        },
+                        onValueCommit = { v ->
+                            onUpdateGlobal { GlassPresetProfiles.updateActivePresetParams(it) { c -> c.copy(ambientGlowStrength = v) } }
+                        }
+                    )
+                }
             }
         }
     }
+}
 
+@Composable
+internal fun LiquidGlassEInkModeCard(
+    config: ReaderConfig,
+    canInteract: () -> Boolean,
+    onPreviewChange: ((ReaderConfig) -> ReaderConfig) -> Unit,
+    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit
+) {
     run {
         val palette = LocalReaderPalette.current
         SettingsSectionCard(
@@ -929,11 +1061,18 @@ internal fun LiquidGlassSectionContent(
                             volumeKeyTurnPage = true
                         )
                     } else {
-                        it.copy(
-                            eInkFastMode = false,
-                            glassMode = GlassMode.LIQUID_BLUR,
-                            motionStyle = MotionStyle.FLUID,
-                            pageTurnEffect = PageTurnEffect.CURL
+                        val restoreId = if (it.activeGlassPresetId == GlassPresetProfiles.PRESET_PAPER) {
+                            GlassPresetProfiles.PRESET_CRYSTAL
+                        } else {
+                            it.activeGlassPresetId.ifBlank { GlassPresetProfiles.PRESET_CRYSTAL }
+                        }
+                        GlassPresetProfiles.switchPreset(
+                            it.copy(
+                                eInkFastMode = false,
+                                motionStyle = MotionStyle.FLUID,
+                                pageTurnEffect = PageTurnEffect.CURL
+                            ),
+                            restoreId
                         )
                     }
                 }
@@ -949,10 +1088,10 @@ internal fun LiquidGlassSectionContent(
     }
 }
 
-// ==================== 3. 动效与书架（与书架顶栏美学浮层完全统一） ====================
+// ==================== 3. 动效与书架（拆平为 2 张独立 LazyColumn 子卡） ====================
 
 @Composable
-internal fun MotionAndShelfSectionContent(
+internal fun MotionFluidSettingsCard(
     config: ReaderConfig,
     canInteract: () -> Boolean,
     onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit
@@ -974,34 +1113,48 @@ internal fun MotionAndShelfSectionContent(
                     MotionStyle.FLUID to "流体弹性"
                 )
             }
-            GlassSegmentedControl(
-                options = motionStyleOptions,
-                selected = config.motionStyle,
-                onSelect = { s -> if (canInteract()) onUpdateGlobal { it.copy(motionStyle = s) } }
-            )
-            LuminaAnimatedExpand(visible = config.motionStyle != MotionStyle.OFF) {
-                SafeSettingsSlider(
-                    label = "速度倍率",
-                    value = config.motionSpeedScale,
-                    range = 0.6f..1.4f,
-                    step = 0.1f,
-                    formatValue = { "${String.format(Locale.US, "%.2f", it)}x" },
-                    canInteract = canInteract,
-                    onValueCommit = { v -> onUpdateGlobal { it.copy(motionSpeedScale = v) } }
+            val animMod = if (com.luminaread.app.ui.glass.LuminaMotion.isMotionDisabled(config)) {
+                Modifier.fillMaxWidth()
+            } else {
+                Modifier.fillMaxWidth().animateContentSize(spring(dampingRatio = 0.92f, stiffness = 480f))
+            }
+            Column(modifier = animMod, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                GlassSegmentedControl(
+                    options = motionStyleOptions,
+                    selected = config.motionStyle,
+                    onSelect = { s -> if (canInteract()) onUpdateGlobal { it.copy(motionStyle = s) } }
                 )
-            }
-            MiniSwitch("按压缩放", config.pressScaleEnabled, canInteract) { v ->
-                onUpdateGlobal { it.copy(pressScaleEnabled = v) }
-            }
-            MiniSwitch("错落入场", config.staggerAnimationEnabled, canInteract) { v ->
-                onUpdateGlobal { it.copy(staggerAnimationEnabled = v) }
-            }
-            MiniSwitch("触感反馈", config.hapticsEnabled, canInteract) { v ->
-                onUpdateGlobal { it.copy(hapticsEnabled = v) }
+                if (config.motionStyle != MotionStyle.OFF) {
+                    SafeSettingsSlider(
+                        label = "速度倍率",
+                        value = config.motionSpeedScale,
+                        range = 0.6f..1.4f,
+                        step = 0.1f,
+                        formatValue = { "${String.format(Locale.US, "%.2f", it)}x" },
+                        canInteract = canInteract,
+                        onValueCommit = { v -> onUpdateGlobal { it.copy(motionSpeedScale = v) } }
+                    )
+                }
+                MiniSwitch("按压缩放", config.pressScaleEnabled, canInteract) { v ->
+                    onUpdateGlobal { it.copy(pressScaleEnabled = v) }
+                }
+                MiniSwitch("错落入场", config.staggerAnimationEnabled, canInteract) { v ->
+                    onUpdateGlobal { it.copy(staggerAnimationEnabled = v) }
+                }
+                MiniSwitch("触感反馈", config.hapticsEnabled, canInteract) { v ->
+                    onUpdateGlobal { it.copy(hapticsEnabled = v) }
+                }
             }
         }
     }
+}
 
+@Composable
+internal fun ShelfShowcaseSettingsCard(
+    config: ReaderConfig,
+    canInteract: () -> Boolean,
+    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit
+) {
     run {
         val palette = LocalReaderPalette.current
         val densityLabel = when (config.shelfDensity) {
@@ -1028,6 +1181,12 @@ internal fun MotionAndShelfSectionContent(
             title = "书架陈列与界面",
             summary = "${config.shelfLayoutStyle.label} · $densityLabel · ${config.shelfBadgeLevel.label}角标"
         ) {
+            val shelfAnimMod = if (com.luminaread.app.ui.glass.LuminaMotion.isMotionDisabled(config)) {
+                Modifier.fillMaxWidth()
+            } else {
+                Modifier.fillMaxWidth().animateContentSize(spring(dampingRatio = 0.92f, stiffness = 480f))
+            }
+            Column(modifier = shelfAnimMod, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // 1. 书架陈列样式（5 选 1 紧凑横滑胶囊）
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
@@ -1060,7 +1219,7 @@ internal fun MotionAndShelfSectionContent(
             }
 
             // 2. 层板材质（仅在选中层板书柜 / 书脊典藏时显示）
-            LuminaAnimatedExpand(visible = usesBoard) {
+            if (usesBoard) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = "层板材质",
@@ -1126,7 +1285,7 @@ internal fun MotionAndShelfSectionContent(
             MiniSwitch("顶部续读区", config.showHeroBanner, canInteract) { v ->
                 onUpdateGlobal { it.copy(showHeroBanner = v) }
             }
-            LuminaAnimatedExpand(visible = config.showHeroBanner) {
+            if (config.showHeroBanner) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     GlassSegmentedControl(
                         options = heroStyleOptions,
@@ -1146,6 +1305,7 @@ internal fun MotionAndShelfSectionContent(
             }
             MiniSwitch("低清封面相框", config.smartCoverFraming, canInteract) { v ->
                 onUpdateGlobal { it.copy(smartCoverFraming = v) }
+            }
             }
         }
     }

@@ -363,7 +363,7 @@ interface ReadingSessionDao {
     @Query("SELECT COALESCE(SUM(durationSeconds), 0) FROM reading_sessions WHERE charsRead > 0")
     suspend fun getTotalTextReadSecondsAll(): Long
 
-    @Query("SELECT DISTINCT dateEpochDay FROM reading_sessions WHERE durationSeconds >= :minSeconds ORDER BY dateEpochDay DESC")
+    @Query("SELECT dateEpochDay FROM reading_sessions GROUP BY dateEpochDay HAVING SUM(durationSeconds) >= :minSeconds ORDER BY dateEpochDay DESC")
     suspend fun getActiveDaysDesc(minSeconds: Int = 60): List<Long>
 
     @Query("SELECT COALESCE(SUM(durationSeconds), 0) FROM reading_sessions WHERE bookId = :bookId")

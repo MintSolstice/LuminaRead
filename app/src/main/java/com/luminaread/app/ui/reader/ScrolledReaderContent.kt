@@ -57,6 +57,7 @@ import com.luminaread.app.data.prefs.CustomFontEntry
 import com.luminaread.app.data.prefs.ReaderConfig
 import com.luminaread.app.ui.theme.FontCatalog
 import com.luminaread.app.ui.theme.LocalReaderPalette
+import com.luminaread.app.ui.theme.rememberAsyncFontFamily
 import com.luminaread.app.ui.theme.ReaderThemes
 import kotlinx.coroutines.flow.distinctUntilChanged
 import java.io.File
@@ -102,9 +103,7 @@ internal fun ScrolledReaderContent(
     val fontOption = remember(config.fontId, customFonts) {
         FontCatalog.findFont(context, config.fontId, customFonts)
     }
-    val fontFamily = remember(fontOption.id, fontOption.filePath) {
-        FontCatalog.resolveFontFamily(context, fontOption)
-    }
+    val fontFamily = rememberAsyncFontFamily(fontOption)
     val imgColorFilter: ColorFilter? = remember(palette.isDark, config.softenImagesInDarkMode) {
         PaperTextureHelper.imageColorFilter(palette.isDark, config.softenImagesInDarkMode)?.asComposeColorFilter()
     }

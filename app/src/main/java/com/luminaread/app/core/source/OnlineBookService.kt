@@ -89,6 +89,7 @@ data class VerifiedSourceCandidate(
     val matchScore: Int,
     val status: VerifiedSourceStatus,
     val chapterCount: Int = 0,
+    val tocIncomplete: Boolean = false,
     val elapsedMs: Long = 0L,
     val previewSample: String? = null,
     val failReason: String? = null,

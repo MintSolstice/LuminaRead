@@ -171,16 +171,12 @@ class LuminaApp : Application(), SingletonImageLoader.Factory {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            // 退后台立即释放纸面纹理与 Coil 位图内存缓存，压降后台 Bitmap 驻留峰值（对齐 bitmap-memory-analyzer 最佳实践）
             runCatching {
                 com.luminaread.app.core.reader.PaperTextureHelper.clearCache()
             }
-            if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
-                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
-                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
-            ) {
-                runCatching {
-                    SingletonImageLoader.get(this).memoryCache?.clear()
-                }
+            runCatching {
+                SingletonImageLoader.get(this).memoryCache?.clear()
             }
         }
     }

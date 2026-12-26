@@ -182,6 +182,205 @@ data class CustomFontEntry(
 )
 
 /**
+ * 单个液态玻璃风格预设的独立参数快照（支持清透水晶 / 均衡磨砂 / 轻磨砂 / 纯纸面各自独立记忆）。
+ */
+@Serializable
+data class GlassStylePresetParams(
+    val opacity: Float,
+    val blurDp: Float,
+    val lensEnabled: Boolean,
+    val lensStrength: Float,
+    val ambientGlowEnabled: Boolean = true,
+    val ambientGlowStrength: Float = 0.85f
+)
+
+/**
+ * 四套官方液态玻璃预设原厂配方与独立记忆存取引擎（纯 JVM 可测，Room 0 迁移）。
+ * - 「清透水晶」参照 Apple iOS 26 Liquid Glass：8% 不透明度 + 5dp 轻盈水波模糊 + 100% 透镜折射（GPU ~2.5ms，满血 120Hz）；
+ * - 「均衡磨砂」参照 Apple systemThinMaterial：42% 不透明度 + 12dp 柔雾模糊 + 72% 透镜折射（120Hz 甜点）；
+ * - 「轻磨砂」零实时模糊柔和半透，极速省电；
+ * - 「纯纸面」100% 实体纸面零干扰。
+ */
+object GlassPresetProfiles {
+    const val PRESET_CRYSTAL = "crystal"
+    const val PRESET_BALANCED = "balanced"
+    const val PRESET_LITE = "lite"
+    const val PRESET_PAPER = "paper"
+
+    private val codec = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    fun defaultParamsFor(presetId: String): GlassStylePresetParams = when (presetId) {
+        PRESET_CRYSTAL -> GlassStylePresetParams(
+            opacity = 0.08f,
+            blurDp = 5f,
+            lensEnabled = true,
+            lensStrength = 1.0f,
+            ambientGlowEnabled = true,
+            ambientGlowStrength = 0.88f
+        )
+        PRESET_BALANCED -> GlassStylePresetParams(
+            opacity = 0.42f,
+            blurDp = 12f,
+            lensEnabled = true,
+            lensStrength = 0.72f,
+            ambientGlowEnabled = true,
+            ambientGlowStrength = 0.72f
+        )
+        PRESET_LITE -> GlassStylePresetParams(
+            opacity = 0.54f,
+            blurDp = 12f,
+            lensEnabled = false,
+            lensStrength = 0.72f,
+            ambientGlowEnabled = true,
+            ambientGlowStrength = 0.65f
+        )
+        else -> GlassStylePresetParams(
+            opacity = 0.90f,
+            blurDp = 0f,
+            lensEnabled = false,
+            lensStrength = 0.72f,
+            ambientGlowEnabled = false,
+            ambientGlowStrength = 0f
+        )
+    }
+
+    fun glassModeFor(presetId: String): GlassMode = when (presetId) {
+        PRESET_CRYSTAL, PRESET_BALANCED -> GlassMode.LIQUID_BLUR
+        PRESET_LITE -> GlassMode.FROSTED_LITE
+        else -> GlassMode.PURE_PAPER
+    }
+
+    fun labelFor(presetId: String): String = when (presetId) {
+        PRESET_CRYSTAL -> "清透水晶"
+        PRESET_BALANCED -> "均衡磨砂"
+        PRESET_LITE -> "轻磨砂"
+        else -> "纯纸面"
+    }
+
+    /**
+     * 解析当前生效的预设 ID：优先尊重显式记录的 `activeGlassPresetId`（防止用户在均衡磨砂里调低透明度时乱跳预设），
+     * 并兼容旧版本尚未写入该字段的 DataStore 配置。
+     */
+    fun resolveActivePresetId(config: ReaderConfig): String {
+        val explicit = config.activeGlassPresetId.trim()
+        return when (config.glassMode) {
+            GlassMode.PURE_PAPER -> PRESET_PAPER
+            GlassMode.FROSTED_LITE -> PRESET_LITE
+            GlassMode.LIQUID_BLUR -> when (explicit) {
+                PRESET_CRYSTAL, PRESET_BALANCED -> explicit
+                else -> if (config.glassOpacity <= 0.30f) PRESET_CRYSTAL else PRESET_BALANCED
+            }
+        }
+    }
+
+    fun decodeProfiles(rawJson: String): Map<String, GlassStylePresetParams> {
+        if (rawJson.isBlank()) return emptyMap()
+        return runCatching {
+            codec.decodeFromString<Map<String, GlassStylePresetParams>>(rawJson)
+        }.getOrDefault(emptyMap())
+    }
+
+    fun encodeProfiles(map: Map<String, GlassStylePresetParams>): String {
+        if (map.isEmpty()) return ""
+        return runCatching { codec.encodeToString(map) }.getOrDefault("")
+    }
+
+    private fun snapshotOf(config: ReaderConfig): GlassStylePresetParams = GlassStylePresetParams(
+        opacity = config.glassOpacity.coerceIn(0.06f, 0.90f),
+        blurDp = config.glassBlurDp.coerceIn(4f, 32f),
+        lensEnabled = config.glassLensEnabled,
+        lensStrength = config.glassLensStrength.coerceIn(0.3f, 1.6f),
+        ambientGlowEnabled = config.ambientGlowEnabled,
+        ambientGlowStrength = config.ambientGlowStrength.coerceIn(0f, 1f)
+    )
+
+    /**
+     * 切换玻璃材质预设：先保存当前预设的参数快照，再恢复目标预设此前保存的参数（若未改过则用原厂默认）。
+     */
+    fun switchPreset(config: ReaderConfig, targetPresetId: String): ReaderConfig {
+        val normalizedTarget = when (targetPresetId) {
+            PRESET_CRYSTAL, PRESET_BALANCED, PRESET_LITE, PRESET_PAPER -> targetPresetId
+            else -> PRESET_CRYSTAL
+        }
+        val currentId = resolveActivePresetId(config)
+        val profiles = decodeProfiles(config.glassPresetProfilesJson).toMutableMap()
+        profiles[currentId] = snapshotOf(config)
+
+        val targetParams = profiles[normalizedTarget] ?: defaultParamsFor(normalizedTarget)
+        val targetMode = glassModeFor(normalizedTarget)
+        return config.copy(
+            glassMode = targetMode,
+            activeGlassPresetId = normalizedTarget,
+            glassOpacity = targetParams.opacity.coerceIn(0.06f, 0.90f),
+            glassBlurDp = if (targetMode == GlassMode.LIQUID_BLUR) targetParams.blurDp.coerceIn(4f, 32f) else config.glassBlurDp,
+            glassLensEnabled = if (targetMode == GlassMode.LIQUID_BLUR) targetParams.lensEnabled else config.glassLensEnabled,
+            glassLensStrength = if (targetMode == GlassMode.LIQUID_BLUR) targetParams.lensStrength.coerceIn(0.3f, 1.6f) else config.glassLensStrength,
+            ambientGlowEnabled = targetParams.ambientGlowEnabled,
+            ambientGlowStrength = targetParams.ambientGlowStrength.coerceIn(0f, 1f),
+            glassPresetProfilesJson = encodeProfiles(profiles)
+        )
+    }
+
+    /**
+     * 在当前预设下微调滑块或开关时调用：同步写入当前预设独立存档，且绝不改变 `activeGlassPresetId`。
+     */
+    fun updateActivePresetParams(
+        config: ReaderConfig,
+        transform: (ReaderConfig) -> ReaderConfig
+    ): ReaderConfig {
+        val activeId = resolveActivePresetId(config)
+        val updated = transform(config).copy(activeGlassPresetId = activeId)
+        val profiles = decodeProfiles(updated.glassPresetProfilesJson).toMutableMap()
+        profiles[activeId] = snapshotOf(updated)
+        return updated.copy(glassPresetProfilesJson = encodeProfiles(profiles))
+    }
+
+    /**
+     * 将当前激活的预设一键恢复至原厂官方默认参数，不影响其他 3 套预设的已存自定义参数。
+     */
+    fun resetActivePresetToDefault(config: ReaderConfig): ReaderConfig {
+        val activeId = resolveActivePresetId(config)
+        val defaults = defaultParamsFor(activeId)
+        val profiles = decodeProfiles(config.glassPresetProfilesJson).toMutableMap()
+        profiles.remove(activeId)
+        val mode = glassModeFor(activeId)
+        return config.copy(
+            glassMode = mode,
+            activeGlassPresetId = activeId,
+            glassOpacity = defaults.opacity,
+            glassBlurDp = if (mode == GlassMode.LIQUID_BLUR) defaults.blurDp else config.glassBlurDp,
+            glassLensEnabled = if (mode == GlassMode.LIQUID_BLUR) defaults.lensEnabled else config.glassLensEnabled,
+            glassLensStrength = if (mode == GlassMode.LIQUID_BLUR) defaults.lensStrength else config.glassLensStrength,
+            ambientGlowEnabled = defaults.ambientGlowEnabled,
+            ambientGlowStrength = defaults.ambientGlowStrength,
+            glassPresetProfilesJson = encodeProfiles(profiles)
+        )
+    }
+
+    /**
+     * 判断当前预设是否偏离原厂官方默认参数（供设置页「恢复默认」按钮高亮判定）。
+     */
+    fun isActivePresetModified(config: ReaderConfig): Boolean {
+        val activeId = resolveActivePresetId(config)
+        val def = defaultParamsFor(activeId)
+        val glowChanged = config.ambientGlowEnabled != def.ambientGlowEnabled ||
+            (config.ambientGlowEnabled && kotlin.math.abs(config.ambientGlowStrength - def.ambientGlowStrength) >= 0.015f)
+        return when (activeId) {
+            PRESET_PAPER -> glowChanged
+            PRESET_LITE -> kotlin.math.abs(config.glassOpacity - def.opacity) >= 0.015f || glowChanged
+            else -> kotlin.math.abs(config.glassOpacity - def.opacity) >= 0.015f ||
+                kotlin.math.abs(config.glassBlurDp - def.blurDp) >= 0.5f ||
+                config.glassLensEnabled != def.lensEnabled ||
+                (config.glassLensEnabled && kotlin.math.abs(config.glassLensStrength - def.lensStrength) >= 0.04f) ||
+                glowChanged
+        }
+    }
+}
+
+/**
  * 阅读器完整排版与外观配置（Readest 风格）。
  * 全局默认值与单书覆盖层合并后的最终生效配置。
  */
@@ -231,10 +430,10 @@ data class ReaderConfig(
     val statusBarMode: StatusBarMode = StatusBarMode.HIDE_IN_READER,
     val extendIntoCutout: Boolean = true,
     val glassMode: GlassMode = GlassMode.LIQUID_BLUR,
-    val glassBlurDp: Float = 22f,
-    val glassOpacity: Float = 0.52f,
+    val glassBlurDp: Float = 5f,
+    val glassOpacity: Float = 0.08f,
     val ambientGlowEnabled: Boolean = true,
-    val ambientGlowStrength: Float = 0.78f,
+    val ambientGlowStrength: Float = 0.88f,
     val appWallpaperUri: String? = null,
     val appWallpaperBlurDp: Float = 12f,
     val cornerRadiusStyle: CornerRadiusStyle = CornerRadiusStyle.SOFT,
@@ -381,7 +580,12 @@ data class ReaderConfig(
     val ambientShelfCanvas: Boolean = false,
 
     // v3.2.2 Apple 双流派控件表面风格（留白浮片 / 轻彩琉璃，纯 DataStore 持久化，向后兼容旧 JSON）
-    val controlSurfaceStyle: ControlSurfaceStyle = ControlSurfaceStyle.FLOATING_WHITE
+    val controlSurfaceStyle: ControlSurfaceStyle = ControlSurfaceStyle.FLOATING_WHITE,
+
+    // v3.2.5 四套玻璃预设显式 ID、独立参数存档与新版本通知栏推送开关（纯 DataStore 持久化，向后兼容旧 JSON）
+    val activeGlassPresetId: String = GlassPresetProfiles.PRESET_CRYSTAL,
+    val glassPresetProfilesJson: String = "",
+    val updatePushNotificationEnabled: Boolean = true
 )
 
 /**

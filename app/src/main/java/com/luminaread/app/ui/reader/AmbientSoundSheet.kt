@@ -80,6 +80,7 @@ import com.luminaread.app.ui.adaptive.LocalWindowLayoutState
 import com.luminaread.app.ui.components.LuminaSwitch
 import com.luminaread.app.ui.components.LuminaThinSlider
 import com.luminaread.app.ui.glass.AccentGlazeTokens
+import com.luminaread.app.ui.glass.GlassDockedEdge
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
 import com.luminaread.app.ui.glass.LuminaAnimatedExpand
@@ -149,6 +150,12 @@ fun AmbientAndEyeCareDialog(
         )
     } else 0.dp
     val bottomInset = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
+    val safeEndInset = if (layout.isExpanded) {
+        maxOf(
+            WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr),
+            WindowInsets.displayCutout.asPaddingValues().calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr)
+        )
+    } else 0.dp
 
     val sheetDragY = remember { Animatable(0f) }
     LaunchedEffect(visible) {
@@ -181,11 +188,7 @@ fun AmbientAndEyeCareDialog(
         ) {
             GlassSurface(
                 tier = GlassTier.SHEET,
-                shape = if (layout.isExpanded) {
-                    luminaShape(topStart = sheetCorner, topEnd = 0.dp, bottomEnd = 0.dp, bottomStart = sheetCorner)
-                } else {
-                    luminaShape(topStart = sheetCorner, topEnd = sheetCorner, bottomEnd = 0.dp, bottomStart = 0.dp)
-                },
+                dockedEdge = if (layout.isExpanded) GlassDockedEdge.END else GlassDockedEdge.BOTTOM,
                 modifier = (if (layout.isExpanded) {
                     Modifier
                         .width(380.dp)
@@ -229,7 +232,7 @@ fun AmbientAndEyeCareDialog(
                         .fillMaxSize()
                         .padding(
                             start = 18.dp,
-                            end = 18.dp,
+                            end = 18.dp + safeEndInset,
                             top = if (layout.isExpanded) topBarInset + 14.dp else 10.dp,
                             bottom = bottomInset + 12.dp
                         )

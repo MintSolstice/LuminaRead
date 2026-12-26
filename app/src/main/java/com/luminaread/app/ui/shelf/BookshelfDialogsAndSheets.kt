@@ -11,14 +11,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -73,6 +76,7 @@ import com.luminaread.app.ui.components.LuminaSecondaryButton
 import com.luminaread.app.ui.components.LuminaSubCard
 import com.luminaread.app.ui.components.LuminaSwitch
 import com.luminaread.app.ui.components.LuminaTextField
+import com.luminaread.app.ui.glass.GlassDockedEdge
 import com.luminaread.app.ui.glass.GlassPill
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
@@ -98,6 +102,7 @@ import kotlin.math.roundToInt
  * - 精简次级列表（单卡聚合 + 语义色）；
  * - 严格保留双层 AnimatedVisibility + 末帧缓存防退场闪空 + LocalIsActiveTab 门控 BackHandler + 88dp 拖拽回弹。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun BoxScope.BookshelfBookActionGlassSheet(
     activeMenuBook: BookEntity?,
@@ -134,15 +139,7 @@ internal fun BoxScope.BookshelfBookActionGlassSheet(
             menuDragOffsetY.snapTo(0f)
         }
     }
-    val sheetCornerRadius = glassCornerRadius(GlassTier.SHEET, config.cornerRadiusStyle)
-    val sheetShape = remember(sheetCornerRadius) {
-        luminaShape(
-            topStart = sheetCornerRadius,
-            topEnd = sheetCornerRadius,
-            bottomEnd = 0.dp,
-            bottomStart = 0.dp
-        )
-    }
+    val navBottomInset = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
 
     AnimatedVisibility(
         visible = activeMenuBook != null,
@@ -179,7 +176,7 @@ internal fun BoxScope.BookshelfBookActionGlassSheet(
 
             GlassSurface(
                 tier = GlassTier.SHEET,
-                shape = sheetShape,
+                dockedEdge = GlassDockedEdge.BOTTOM,
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 560.dp)
@@ -191,7 +188,7 @@ internal fun BoxScope.BookshelfBookActionGlassSheet(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .navigationBarsPadding()
+                        .padding(bottom = navBottomInset)
                 ) {
                     // 下拉抓手（跟手拖拽 + 88dp 阈值关闭 + spatialSpring 弹性回弹）
                     Box(

@@ -18,37 +18,43 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.SuspendingPointerInputModifierNode
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.DelegatingNode
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.SemanticsModifierNode
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.SemanticsPropertyReceiver
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.luminaread.app.data.prefs.MotionStyle
 import com.luminaread.app.data.prefs.ReaderConfig
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
@@ -76,6 +82,12 @@ object LuminaMotion {
 
     val StandardEasing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
     val EmphasizedEasing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
+
+    /** 退场位移专用曲线（起手柔和带出、尾段从容收束，根治原缓出曲线前 30ms 断崖消失的「傻快」感） */
+    val ExitEasing = CubicBezierEasing(0.32f, 0.0f, 0.18f, 1.0f)
+
+    /** 退场透明度专用曲线（透明度在中后段柔和散去，确保人眼清晰看见菜单滑离边缘） */
+    val ExitFadeEasing = CubicBezierEasing(0.40f, 0.0f, 0.60f, 1.0f)
 
     fun isMotionDisabled(config: ReaderConfig): Boolean =
         config.eInkFastMode || config.motionStyle == MotionStyle.OFF
@@ -108,9 +120,20 @@ object LuminaMotion {
         return if (ms <= 0) snap() else tween(durationMillis = ms, easing = StandardEasing)
     }
 
+    /** 退场透明度专用规格（柔和淡出，不前 30ms 断崖隐身） */
+    fun exitAlphaSpec(baseMs: Int, config: ReaderConfig): FiniteAnimationSpec<Float> {
+        val ms = durationMs(baseMs, config)
+        return if (ms <= 0) snap() else tween(durationMillis = ms, easing = ExitFadeEasing)
+    }
+
     fun tweenSpec(baseMs: Int, config: ReaderConfig): FiniteAnimationSpec<Float> {
         val ms = durationMs(baseMs, config)
         return if (ms <= 0) snap() else tween(durationMillis = ms, easing = StandardEasing)
+    }
+
+    fun exitTweenSpec(baseMs: Int, config: ReaderConfig): FiniteAnimationSpec<Float> {
+        val ms = durationMs(baseMs, config)
+        return if (ms <= 0) snap() else tween(durationMillis = ms, easing = ExitEasing)
     }
 
     /** 颜色过渡专用规格（绝不使用弹簧，禁用动效或时长归零时返回 snap） */
@@ -179,58 +202,58 @@ object LuminaMotion {
         )
     }
 
-    /** 顶/底控制栏入场：确定性 200ms StandardEasing，彻底消除弹簧末尾亚像素拖尾抖动 */
+    /** 顶/底控制栏入场：确定性 240ms StandardEasing，柔和落位且零亚像素拖尾抖动 */
     fun chromeBarEnter(fromTop: Boolean, config: ReaderConfig): EnterTransition {
         if (isMotionDisabled(config)) return EnterTransition.None
-        val slideMs = durationMs(200, config)
+        val slideMs = durationMs(240, config)
         val slideSpec: FiniteAnimationSpec<IntOffset> =
             if (slideMs <= 0) snap() else tween(durationMillis = slideMs, easing = StandardEasing)
         return slideInVertically(
             animationSpec = slideSpec,
             initialOffsetY = { if (fromTop) -it else it }
-        ) + fadeIn(animationSpec = alphaSpec(QUICK_MS, config))
+        ) + fadeIn(animationSpec = alphaSpec(180, config))
     }
 
-    /** 顶/底控制栏退场：位移与透明度均走克制缓动，不回弹 */
+    /** 顶/底控制栏退场：Apple Books 级从容滑出 + 中后段柔缓淡出，快而不傻快 */
     fun chromeBarExit(toTop: Boolean, config: ReaderConfig): ExitTransition {
         if (isMotionDisabled(config)) return ExitTransition.None
-        val slideMs = durationMs(QUICK_MS, config)
+        val slideMs = durationMs(235, config)
         val slideSpec: FiniteAnimationSpec<IntOffset> =
-            if (slideMs <= 0) snap() else tween(durationMillis = slideMs, easing = StandardEasing)
+            if (slideMs <= 0) snap() else tween(durationMillis = slideMs, easing = ExitEasing)
         return slideOutVertically(
             animationSpec = slideSpec,
             targetOffsetY = { if (toTop) -it else it }
-        ) + fadeOut(animationSpec = alphaSpec(130, config))
+        ) + fadeOut(animationSpec = exitAlphaSpec(200, config))
     }
 
-    /** 轻浮层/胶囊入场：缩放走弹簧，透明度走 140ms tween */
+    /** 轻浮层/胶囊入场：缩放走弹簧，透明度走 160ms tween */
     fun pillEnter(config: ReaderConfig): EnterTransition {
         if (isMotionDisabled(config)) return EnterTransition.None
         return scaleIn(
             initialScale = 0.92f,
             animationSpec = transformSpring(config, dampingFluid = 0.76f, stiffness = 460f)
-        ) + fadeIn(animationSpec = alphaSpec(140, config))
+        ) + fadeIn(animationSpec = alphaSpec(160, config))
     }
 
-    /** 轻浮层/胶囊退场：缩放与透明度均走 140ms tween */
+    /** 轻浮层/胶囊退场：柔和缩放与中后段淡出，不瞬闪消失 */
     fun pillExit(config: ReaderConfig): ExitTransition {
         if (isMotionDisabled(config)) return ExitTransition.None
         return scaleOut(
-            targetScale = 0.92f,
-            animationSpec = tweenSpec(140, config)
-        ) + fadeOut(animationSpec = alphaSpec(140, config))
+            targetScale = 0.93f,
+            animationSpec = exitTweenSpec(195, config)
+        ) + fadeOut(animationSpec = exitAlphaSpec(180, config))
     }
 
     /** 双层抽屉底层遮罩淡入 */
     fun scrimEnter(config: ReaderConfig): EnterTransition {
         if (isMotionDisabled(config)) return EnterTransition.None
-        return fadeIn(animationSpec = alphaSpec(QUICK_MS, config))
+        return fadeIn(animationSpec = alphaSpec(200, config))
     }
 
     /** 双层抽屉底层遮罩淡出 */
     fun scrimExit(config: ReaderConfig): ExitTransition {
         if (isMotionDisabled(config)) return ExitTransition.None
-        return fadeOut(animationSpec = alphaSpec(QUICK_MS, config))
+        return fadeOut(animationSpec = exitAlphaSpec(230, config))
     }
 
     /** 双层抽屉面板滑入：`fromEnd = true` 从右侧滑入（大屏侧栏），`false` 从底部滑入（手机底抽屉） */
@@ -244,23 +267,24 @@ object LuminaMotion {
         }
     }
 
-    /** 双层抽屉面板滑出：`toEnd = true` 向右侧滑出，`false` 向底部滑出（退场严禁回弹） */
+    /** 双层抽屉面板滑出：`toEnd = true` 向右侧滑出，`false` 向底部滑出（退场走 ExitEasing + 轻柔淡出） */
     fun sheetSlideExit(toEnd: Boolean = false, config: ReaderConfig): ExitTransition {
         if (isMotionDisabled(config)) return ExitTransition.None
-        val ms = durationMs(QUICK_MS, config)
+        val ms = durationMs(260, config)
         val spec: FiniteAnimationSpec<IntOffset> =
-            if (ms <= 0) snap() else tween(durationMillis = ms, easing = StandardEasing)
+            if (ms <= 0) snap() else tween(durationMillis = ms, easing = ExitEasing)
         return if (toEnd) {
-            slideOutHorizontally(animationSpec = spec) { it }
+            slideOutHorizontally(animationSpec = spec) { it } + fadeOut(animationSpec = exitAlphaSpec(210, config))
         } else {
-            slideOutVertically(animationSpec = spec) { it }
+            slideOutVertically(animationSpec = spec) { it } + fadeOut(animationSpec = exitAlphaSpec(210, config))
         }
     }
 }
 
 /**
  * 统一条件展开/收起容器：
- * 位移走弹簧、透明度走标准缓动（严禁弹簧喂给 alpha），完全遵循 motionStyle、eInkFastMode 与 speedScale。
+ * 展开走 StandardEasing 柔缓舒展，收起走 ExitEasing + ExitFadeEasing 优雅收拢，
+ * 完全遵循 motionStyle、eInkFastMode 与 speedScale。
  */
 @Composable
 fun LuminaAnimatedExpand(
@@ -273,23 +297,28 @@ fun LuminaAnimatedExpand(
     val enter = if (disabled) {
         EnterTransition.None
     } else {
+        val expandMs = LuminaMotion.durationMs(255, config)
         expandVertically(
-            animationSpec = LuminaMotion.spatialSpring(config, dampingFluid = 0.88f, stiffnessBase = 420f),
+            animationSpec = if (expandMs <= 0) {
+                snap()
+            } else {
+                tween(durationMillis = expandMs, easing = LuminaMotion.StandardEasing)
+            },
             expandFrom = Alignment.Top
-        ) + fadeIn(animationSpec = LuminaMotion.alphaSpec(170, config))
+        ) + fadeIn(animationSpec = LuminaMotion.alphaSpec(185, config))
     }
     val exit = if (disabled) {
         ExitTransition.None
     } else {
-        val collapseMs = LuminaMotion.durationMs(210, config)
+        val collapseMs = LuminaMotion.durationMs(220, config)
         shrinkVertically(
             animationSpec = if (collapseMs <= 0) {
                 snap()
             } else {
-                tween(durationMillis = collapseMs, easing = LuminaMotion.StandardEasing)
+                tween(durationMillis = collapseMs, easing = LuminaMotion.ExitEasing)
             },
             shrinkTowards = Alignment.Top
-        ) + fadeOut(animationSpec = LuminaMotion.alphaSpec(130, config))
+        ) + fadeOut(animationSpec = LuminaMotion.exitAlphaSpec(175, config))
     }
     AnimatedVisibility(
         visible = visible,
@@ -301,187 +330,350 @@ fun LuminaAnimatedExpand(
 }
 
 /**
- * 选中瞬态微弹（1.0f -> 1.10f -> 1.0f），仅操作 graphicsLayer scale，零重组开销。
+ * 选中瞬态微弹（1.0f -> 1.10f -> 1.0f），持久化 `Modifier.Node` 零 `composed` 作用域分配与零重组。
  */
-fun Modifier.luminaSelectionPop(selected: Boolean): Modifier = composed {
-    val config = LocalLuminaConfig.current
-    val motionDisabled = LuminaMotion.isMotionDisabled(config)
-    val scale = remember { Animatable(1f) }
-    var wasSelected by remember { mutableStateOf(selected) }
+fun Modifier.luminaSelectionPop(selected: Boolean): Modifier =
+    this then SelectionPopElement(selected)
 
-    LaunchedEffect(selected, motionDisabled) {
+private data class SelectionPopElement(
+    val selected: Boolean
+) : ModifierNodeElement<SelectionPopNode>() {
+    override fun create(): SelectionPopNode = SelectionPopNode(selected)
+    override fun update(node: SelectionPopNode) {
+        node.updateSelection(selected)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "luminaSelectionPop"
+        properties["selected"] = selected
+    }
+}
+
+private class SelectionPopNode(
+    initialSelected: Boolean
+) : Modifier.Node(), LayoutModifierNode, CompositionLocalConsumerModifierNode {
+    private var wasSelected: Boolean = initialSelected
+    private val scaleAnim = Animatable(1f)
+    private var popJob: Job? = null
+
+    fun updateSelection(selected: Boolean) {
+        if (!isAttached) {
+            wasSelected = selected
+            return
+        }
+        val config = currentValueOf(LocalLuminaConfig)
+        val motionDisabled = LuminaMotion.isMotionDisabled(config)
         if (motionDisabled) {
-            scale.snapTo(1f)
+            if (scaleAnim.value != 1f) {
+                popJob?.cancel()
+                popJob = coroutineScope.launch { scaleAnim.snapTo(1f) }
+            }
         } else if (selected && !wasSelected) {
-            scale.snapTo(1f)
-            val popMs = LuminaMotion.durationMs(95, config)
-            if (popMs > 0) {
-                scale.animateTo(
-                    targetValue = 1.10f,
-                    animationSpec = tween(
-                        durationMillis = popMs,
-                        easing = LuminaMotion.StandardEasing
+            popJob?.cancel()
+            popJob = coroutineScope.launch {
+                scaleAnim.snapTo(1f)
+                val popMs = LuminaMotion.durationMs(95, config)
+                if (popMs > 0) {
+                    scaleAnim.animateTo(
+                        targetValue = 1.10f,
+                        animationSpec = tween(durationMillis = popMs, easing = LuminaMotion.StandardEasing)
                     )
-                )
-                scale.animateTo(
-                    targetValue = 1f,
-                    animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.68f, stiffnessBase = 480f)
-                )
+                    scaleAnim.animateTo(
+                        targetValue = 1f,
+                        animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.68f, stiffnessBase = 480f)
+                    )
+                }
             }
         }
         wasSelected = selected
     }
 
-    this.graphicsLayer {
-        scaleX = scale.value
-        scaleY = scale.value
+    override fun MeasureScope.measure(
+        measurable: Measurable,
+        constraints: Constraints
+    ): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        return layout(placeable.width, placeable.height) {
+            placeable.placeWithLayer(0, 0) {
+                val s = scaleAnim.value
+                scaleX = s
+                scaleY = s
+            }
+        }
     }
 }
 
 /**
- * 统一按压回弹 + 可选轻触感反馈修饰符（单动画状态，0 额外 drawWithContent 开销）。
+ * 统一按压回弹 + 轻触感反馈修饰符（持久化 `Modifier.Node` 架构：0 `composed` 分配、0 重组、原生兼容列表滚动）。
  */
 fun Modifier.luminaPressable(
     enabled: Boolean = true,
     pressedScale: Float = 0.97f,
     onClick: () -> Unit
-): Modifier = composed {
-    val config = LocalLuminaConfig.current
-    val haptic = LocalHapticFeedback.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-
-    val useScale = enabled && config.pressScaleEnabled && !LuminaMotion.isMotionDisabled(config)
-    val useAlphaFallback = enabled && !useScale && !config.eInkFastMode
-    // 单一动画状态直读于 graphicsLayer 渲染阶段：点击动效全程 0 重组、0 额外绘制节点
-    val pressProgressState = animateFloatAsState(
-        targetValue = if (isPressed && (useScale || useAlphaFallback)) 1f else 0f,
-        animationSpec = if (isPressed) {
-            LuminaMotion.tweenSpec(65, config)
-        } else if (useScale) {
-            LuminaMotion.transformSpring(config, dampingFluid = 0.76f, stiffness = 460f)
-        } else {
-            LuminaMotion.alphaSpec(120, config)
-        },
-        label = "lumina_press"
-    )
-
-    this
-        .graphicsLayer {
-            val p = pressProgressState.value
-            if (useScale) {
-                val s = 1f - (1f - pressedScale) * p
-                scaleX = s
-                scaleY = s
-            } else if (useAlphaFallback) {
-                alpha = 1f - 0.14f * p.coerceIn(0f, 1f)
-            }
-        }
-        .clickable(
-            enabled = enabled,
-            interactionSource = interactionSource,
-            indication = null,
-            onClick = {
-                if (config.hapticsEnabled) {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                }
-                onClick()
-            }
-        )
-}
+): Modifier = this then LuminaPressableElement(
+    enabled = enabled,
+    pressedScale = pressedScale,
+    onClick = onClick,
+    onLongClick = null
+)
 
 /**
- * 支持长按的统一按压回弹 + 轻触感修饰符（用于书架封面卡片）。
+ * 支持长按的统一按压回弹 + 轻触感修饰符（用于书架封面卡片，持久化 `Modifier.Node` 架构）。
  */
-@OptIn(ExperimentalFoundationApi::class)
 fun Modifier.luminaCombinedPressable(
     enabled: Boolean = true,
     pressedScale: Float = 0.97f,
     onClick: () -> Unit,
     onLongClick: () -> Unit
-): Modifier = composed {
-    val config = LocalLuminaConfig.current
-    val haptic = LocalHapticFeedback.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
+): Modifier = this then LuminaPressableElement(
+    enabled = enabled,
+    pressedScale = pressedScale,
+    onClick = onClick,
+    onLongClick = onLongClick
+)
 
-    val targetScale = if (enabled && config.pressScaleEnabled && !LuminaMotion.isMotionDisabled(config) && isPressed) {
-        pressedScale
-    } else {
-        1f
-    }
-    val scaleState = animateFloatAsState(
-        targetValue = targetScale,
-        animationSpec = if (isPressed) {
-            LuminaMotion.tweenSpec(65, config)
-        } else {
-            LuminaMotion.transformSpring(config, dampingFluid = 0.76f, stiffness = 460f)
-        },
-        label = "lumina_combined_press_scale"
+private data class LuminaPressableElement(
+    val enabled: Boolean,
+    val pressedScale: Float,
+    val onClick: () -> Unit,
+    val onLongClick: (() -> Unit)?
+) : ModifierNodeElement<LuminaPressableNode>() {
+    override fun create(): LuminaPressableNode = LuminaPressableNode(
+        enabled = enabled,
+        pressedScale = pressedScale,
+        onClick = onClick,
+        onLongClick = onLongClick
     )
 
-    this
-        .graphicsLayer {
-            val s = scaleState.value
-            scaleX = s
-            scaleY = s
+    override fun update(node: LuminaPressableNode) {
+        node.updateParams(enabled, pressedScale, onClick, onLongClick)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = if (onLongClick == null) "luminaPressable" else "luminaCombinedPressable"
+        properties["enabled"] = enabled
+        properties["pressedScale"] = pressedScale
+    }
+}
+
+private class LuminaPressableNode(
+    var enabled: Boolean,
+    var pressedScale: Float,
+    var onClick: () -> Unit,
+    var onLongClick: (() -> Unit)?
+) : DelegatingNode(), LayoutModifierNode, SemanticsModifierNode, CompositionLocalConsumerModifierNode {
+    private val pressAnim = Animatable(0f)
+    private var pressJob: Job? = null
+
+    private val pointerInputNode = delegate(
+        SuspendingPointerInputModifierNode {
+            detectTapGestures(
+                onPress = {
+                    if (!enabled) return@detectTapGestures
+                    animatePress(true)
+                    try {
+                        tryAwaitRelease()
+                    } finally {
+                        animatePress(false)
+                    }
+                },
+                onLongPress = if (onLongClick != null) {
+                    {
+                        if (enabled) {
+                            val config = currentValueOf(LocalLuminaConfig)
+                            if (config.hapticsEnabled) {
+                                currentValueOf(LocalHapticFeedback).performHapticFeedback(HapticFeedbackType.LongPress)
+                            }
+                            onLongClick?.invoke()
+                        }
+                    }
+                } else {
+                    null
+                },
+                onTap = {
+                    if (enabled) {
+                        val config = currentValueOf(LocalLuminaConfig)
+                        if (config.hapticsEnabled) {
+                            currentValueOf(LocalHapticFeedback).performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        onClick()
+                    }
+                }
+            )
         }
-        .combinedClickable(
-            enabled = enabled,
-            interactionSource = interactionSource,
-            indication = null,
-            onClick = {
-                if (config.hapticsEnabled) {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                }
-                onClick()
-            },
-            onLongClick = {
-                if (config.hapticsEnabled) {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                }
-                onLongClick()
+    )
+
+    fun updateParams(
+        enabled: Boolean,
+        pressedScale: Float,
+        onClick: () -> Unit,
+        onLongClick: (() -> Unit)?
+    ) {
+        val hadLong = this.onLongClick != null
+        val hasLong = onLongClick != null
+        this.enabled = enabled
+        this.pressedScale = pressedScale
+        this.onClick = onClick
+        this.onLongClick = onLongClick
+        if (hadLong != hasLong) {
+            pointerInputNode.resetPointerInputHandler()
+        }
+        if (!enabled && pressAnim.value > 0f && isAttached) {
+            animatePress(false)
+        }
+    }
+
+    private fun animatePress(pressed: Boolean) {
+        if (!isAttached) return
+        val config = currentValueOf(LocalLuminaConfig)
+        val useScale = enabled && config.pressScaleEnabled && !LuminaMotion.isMotionDisabled(config)
+        val useAlphaFallback = enabled && !useScale && !config.eInkFastMode && onLongClick == null
+        if (!useScale && !useAlphaFallback) {
+            if (pressAnim.value != 0f) {
+                pressJob?.cancel()
+                pressJob = coroutineScope.launch { pressAnim.snapTo(0f) }
             }
-        )
+            return
+        }
+        pressJob?.cancel()
+        pressJob = coroutineScope.launch {
+            val target = if (pressed) 1f else 0f
+            val spec = if (pressed) {
+                LuminaMotion.tweenSpec(65, config)
+            } else if (useScale) {
+                LuminaMotion.transformSpring(config, dampingFluid = 0.76f, stiffness = 460f)
+            } else {
+                LuminaMotion.alphaSpec(120, config)
+            }
+            pressAnim.animateTo(target, spec)
+        }
+    }
+
+    override fun SemanticsPropertyReceiver.applySemantics() {
+        if (!enabled) {
+            disabled()
+        }
+        onClick(label = null) {
+            if (enabled) {
+                onClick()
+                true
+            } else {
+                false
+            }
+        }
+        val longHandler = onLongClick
+        if (longHandler != null) {
+            onLongClick(label = null) {
+                if (enabled) {
+                    longHandler()
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    override fun MeasureScope.measure(
+        measurable: Measurable,
+        constraints: Constraints
+    ): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        return layout(placeable.width, placeable.height) {
+            placeable.placeWithLayer(0, 0) {
+                val p = pressAnim.value
+                if (p > 0.001f) {
+                    val config = currentValueOf(LocalLuminaConfig)
+                    val useScale = enabled && config.pressScaleEnabled && !LuminaMotion.isMotionDisabled(config)
+                    if (useScale) {
+                        val s = 1f - (1f - pressedScale) * p
+                        scaleX = s
+                        scaleY = s
+                    } else if (enabled && !config.eInkFastMode && onLongClick == null) {
+                        alpha = 1f - 0.14f * p.coerceIn(0f, 1f)
+                    }
+                }
+            }
+        }
+    }
 }
 
 /**
- * 首显错落上浮入场（仅 8dp + fadeIn，透明度绝不使用回弹弹簧；全程 graphicsLayer 0 重组）。
+ * 首显错落上浮入场（仅 8dp + fadeIn，持久化 `Modifier.Node` 零 `composed` 分配与零重组）。
  */
 fun Modifier.staggeredEntrance(
     index: Int,
     riseDp: Dp = LuminaMotion.RISE_DP
-): Modifier = composed {
-    val config = LocalLuminaConfig.current
-    val density = LocalDensity.current
-    val enabled = config.staggerAnimationEnabled && !LuminaMotion.isMotionDisabled(config)
+): Modifier = this then StaggeredEntranceElement(index = index, riseDp = riseDp)
 
-    var visible by remember { mutableStateOf(!enabled) }
-    LaunchedEffect(enabled) {
-        if (!enabled) {
-            visible = true
-            return@LaunchedEffect
-        }
-        val cappedIndex = index.coerceIn(0, LuminaMotion.STAGGER_LIMIT)
-        val delayMs = LuminaMotion.durationMs(cappedIndex * LuminaMotion.STAGGER_MS, config).toLong()
-        if (delayMs > 0L) delay(delayMs)
-        visible = true
+private data class StaggeredEntranceElement(
+    val index: Int,
+    val riseDp: Dp
+) : ModifierNodeElement<StaggeredEntranceNode>() {
+    override fun create(): StaggeredEntranceNode = StaggeredEntranceNode(index, riseDp)
+    override fun update(node: StaggeredEntranceNode) {
+        node.index = index
+        node.riseDp = riseDp
     }
 
-    val alphaState = animateFloatAsState(
-        targetValue = if (visible) 1f else 0f,
-        animationSpec = LuminaMotion.alphaSpec(LuminaMotion.STANDARD_MS, config),
-        label = "lumina_stagger_alpha"
-    )
-    val risePx = with(density) { riseDp.toPx() }
-    val offsetYState = animateFloatAsState(
-        targetValue = if (visible) 0f else risePx,
-        animationSpec = LuminaMotion.transformSpring(config, dampingFluid = 0.80f, stiffness = Spring.StiffnessMediumLow),
-        label = "lumina_stagger_rise"
-    )
+    override fun InspectorInfo.inspectableProperties() {
+        name = "staggeredEntrance"
+        properties["index"] = index
+        properties["riseDp"] = riseDp
+    }
+}
 
-    this.graphicsLayer {
-        alpha = alphaState.value
-        translationY = offsetYState.value
+private class StaggeredEntranceNode(
+    var index: Int,
+    var riseDp: Dp
+) : Modifier.Node(), LayoutModifierNode, CompositionLocalConsumerModifierNode {
+    private val alphaAnim = Animatable(1f)
+    private val offsetYAnim = Animatable(0f)
+    private var hasAnimated = false
+    private var entranceJob: Job? = null
+
+    override fun onAttach() {
+        if (hasAnimated) return
+        hasAnimated = true
+        val config = currentValueOf(LocalLuminaConfig)
+        val enabled = config.staggerAnimationEnabled && !LuminaMotion.isMotionDisabled(config)
+        if (!enabled) return
+        val density = currentValueOf(LocalDensity)
+        val risePx = with(density) { riseDp.toPx() }
+        entranceJob?.cancel()
+        entranceJob = coroutineScope.launch {
+            alphaAnim.snapTo(0f)
+            offsetYAnim.snapTo(risePx)
+            val cappedIndex = index.coerceIn(0, LuminaMotion.STAGGER_LIMIT)
+            val delayMs = LuminaMotion.durationMs(cappedIndex * LuminaMotion.STAGGER_MS, config).toLong()
+            if (delayMs > 0L) delay(delayMs)
+            launch {
+                alphaAnim.animateTo(1f, LuminaMotion.alphaSpec(LuminaMotion.STANDARD_MS, config))
+            }
+            launch {
+                offsetYAnim.animateTo(
+                    0f,
+                    LuminaMotion.transformSpring(config, dampingFluid = 0.80f, stiffness = Spring.StiffnessMediumLow)
+                )
+            }
+        }
+    }
+
+    override fun onReset() {
+        hasAnimated = false
+        entranceJob?.cancel()
+    }
+
+    override fun MeasureScope.measure(
+        measurable: Measurable,
+        constraints: Constraints
+    ): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        return layout(placeable.width, placeable.height) {
+            placeable.placeWithLayer(0, 0) {
+                alpha = alphaAnim.value
+                translationY = offsetYAnim.value
+            }
+        }
     }
 }

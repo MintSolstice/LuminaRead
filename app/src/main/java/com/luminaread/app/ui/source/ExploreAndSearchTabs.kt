@@ -102,6 +102,7 @@ internal fun ExploreBooksTab(
     isExpanded: Boolean,
     startPadding: Dp,
     endPadding: Dp,
+    topContentPadding: Dp = 2.dp,
     onSetExploreFeedMode: (Int) -> Unit,
     onMallScrolledDownChanged: (Boolean) -> Unit,
     onSelectBookstorePlatform: (String) -> Unit,
@@ -168,18 +169,16 @@ internal fun ExploreBooksTab(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // 第 2 层（搜索与视角合并紧凑区）：单行融合搜索框与「精选书城 / 我的书源」，下滑柔和收起释放全屏书单
+        // 第 2 层（搜索与视角合并紧凑区）：单行融合搜索框与「精选书城 / 我的书源」
         val exploreFeedOptions = remember {
             listOf(
                 0 to "精选书城",
                 1 to "我的书源"
             )
         }
-        LuminaAnimatedExpand(visible = !mallScrolledDown || exploreFeedMode != 0) {
+        val searchAndFeedRow: @Composable (Modifier) -> Unit = { rowMod ->
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = startPadding, end = endPadding, top = 2.dp, bottom = 6.dp),
+                modifier = rowMod.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -221,6 +220,8 @@ internal fun ExploreBooksTab(
                 isExpanded = isExpanded,
                 startPadding = startPadding,
                 endPadding = endPadding,
+                topContentPadding = topContentPadding,
+                searchHeaderSlot = { searchAndFeedRow(Modifier.padding(bottom = 4.dp)) },
                 onSelectPlatform = onSelectBookstorePlatform,
                 onSelectTab = onSelectUnifiedMallTab,
                 onSelectRegion = onSelectBookstoreRegion,
@@ -233,6 +234,12 @@ internal fun ExploreBooksTab(
                 onScrolledDownChanged = onMallScrolledDownChanged
             )
             return
+        }
+
+        LuminaAnimatedExpand(visible = !mallScrolledDown || exploreFeedMode != 0) {
+            searchAndFeedRow(
+                Modifier.padding(start = startPadding, end = endPadding, top = 2.dp, bottom = 6.dp)
+            )
         }
 
         // 第一排：一级大类条（小说：榜单/男频/女频/轻小说/专题；漫画：榜单/地区/题材/专题）+ 按源 + 换一批
@@ -281,10 +288,29 @@ internal fun ExploreBooksTab(
                     }
                     if (categories.isNotEmpty() && primaryGroups.isNotEmpty()) {
                         Spacer(modifier = Modifier.width(4.dp))
+                        val modeTrack = remember(
+                            config.glassMode,
+                            config.activeGlassPresetId,
+                            config.glassOpacity,
+                            config.eInkFastMode,
+                            palette.isDark,
+                            palette.surface,
+                            palette.surfaceVariant,
+                            palette.divider
+                        ) {
+                            com.luminaread.app.ui.glass.resolveControlTrackStyle(
+                                config = config,
+                                isDark = palette.isDark,
+                                surfaceColor = palette.surface,
+                                surfaceVariantColor = palette.surfaceVariant,
+                                dividerColor = palette.divider
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .clip(modeChipShape)
-                                .background(palette.surfaceVariant.copy(alpha = 0.5f))
+                                .background(modeTrack.containerBrush, modeChipShape)
+                                .border(modeTrack.borderWidth, modeTrack.borderBrush, modeChipShape)
                                 .luminaPressable(pressedScale = 0.96f) {
                                     showRawBySource = !showRawBySource
                                     if (showRawBySource) {

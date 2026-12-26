@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -44,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -68,10 +70,13 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.luminaread.app.core.model.BookReadingStat
 import com.luminaread.app.core.model.DailyReadingStat
+import com.luminaread.app.ui.adaptive.LocalAdaptiveContentInsets
 import com.luminaread.app.ui.adaptive.LocalWindowLayoutState
 import com.luminaread.app.ui.components.BookCoverView
 import com.luminaread.app.ui.components.LuminaProgressBar
 import com.luminaread.app.ui.components.LuminaSubCard
+import com.luminaread.app.ui.glass.AccentGlazeTokens
+import com.luminaread.app.ui.glass.FloatingGlassHeaderScaffold
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
 import com.luminaread.app.ui.glass.LocalBottomBarClearance
@@ -252,8 +257,9 @@ fun ReadingStatsScreen(
         viewModel.refresh()
     }
 
-    val startPadding = if (layout.isCompact) 16.dp else 94.dp
-    val endPadding = if (layout.isCompact) 16.dp else 24.dp
+    val adaptiveInsets = LocalAdaptiveContentInsets.current
+    val startPadding = adaptiveInsets.contentStart
+    val endPadding = adaptiveInsets.contentEnd
     val summary = state.summary
     val weekMinutes = remember(summary.weeklyDailyMinutes) {
         summary.weeklyDailyMinutes.takeLast(7).sumOf { it.durationMinutes }
@@ -294,7 +300,7 @@ fun ReadingStatsScreen(
 
     val metrics = remember(summary, weekMinutes) {
         listOf(
-            MetricData("今日阅读", formatMinutes(summary.todayMinutes), "分钟/小时", Icons.Outlined.Schedule),
+            MetricData("今日阅读", formatMinutes(summary.todayMinutes), "今日专注累计", Icons.Outlined.Schedule),
             MetricData("本周累计", formatMinutes(weekMinutes), "近 7 日活跃", Icons.AutoMirrored.Outlined.TrendingUp),
             MetricData("总计阅读", formatMinutes(summary.totalMinutes), "已读完 ${summary.totalBooksFinished} 本", Icons.Outlined.AutoStories),
             MetricData(
@@ -320,97 +326,123 @@ fun ReadingStatsScreen(
 
     val bottomClearance = LocalBottomBarClearance.current
 
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Color.Transparent),
-        contentPadding = PaddingValues(
-            start = startPadding,
-            end = endPadding,
-            top = 16.dp,
-            bottom = bottomClearance
-        ),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        // 顶部 Apple Books 规范大标题 + 轻盈柔和连续天数胶囊
-        item(key = "stats_header", contentType = "stats_header") {
-            Row(
+    FloatingGlassHeaderScaffold(
+        modifier = modifier,
+        defaultHeaderHeight = 68.dp,
+        headerHorizontalStart = startPadding,
+        headerHorizontalEnd = endPadding,
+        headerTopPadding = 8.dp,
+        extraTopClearance = 8.dp,
+        headerContent = { headerBackdrop ->
+            Box(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                contentAlignment = Alignment.TopCenter
             ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = "阅读统计",
-                        style = MaterialTheme.typography.headlineMedium.copy(
-                            fontFamily = FontFamily.Serif,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.3).sp
-                        ),
-                        color = palette.textPrimary
-                    )
-                    Text(
-                        text = "仅计入前台活跃阅读时长",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.textSecondary
-                    )
-                }
-                val isStreakActive = summary.streakDays >= 1
-                val streakShape = remember(config.cornerRadiusStyle) {
-                    luminaTierShape(GlassTier.PILL, config.cornerRadiusStyle)
-                }
-                val warmStreakAccent = remember(palette.accent, palette.isDark) {
-                    lerp(
-                        palette.accent,
-                        if (palette.isDark) Color(0xFFFFB26B) else Color(0xFFD97224),
-                        0.36f
-                    )
-                }
-                val streakBg = if (isStreakActive) {
-                    warmStreakAccent.copy(alpha = if (palette.isDark) 0.18f else 0.11f)
-                } else {
-                    palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.48f else 0.72f)
-                }
-                val streakBorder = if (isStreakActive) {
-                    warmStreakAccent.copy(alpha = if (palette.isDark) 0.38f else 0.26f)
-                } else {
-                    palette.divider.copy(alpha = 0.65f)
-                }
-                val streakIconTint = if (isStreakActive) {
-                    warmStreakAccent
-                } else {
-                    palette.textSecondary.copy(alpha = 0.78f)
-                }
-                val streakTextColor = if (isStreakActive) warmStreakAccent else palette.textSecondary
-                Row(
+                GlassSurface(
+                    tier = GlassTier.CHROME,
+                    backdrop = headerBackdrop,
+                    scrollAdaptive = true,
                     modifier = Modifier
-                        .clip(streakShape)
-                        .background(streakBg, streakShape)
-                        .border(if (isStreakActive) 0.65.dp else 0.5.dp, streakBorder, streakShape)
-                        .padding(horizontal = 11.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        .fillMaxWidth()
+                        .widthIn(max = 1040.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.LocalFireDepartment,
-                        contentDescription = null,
-                        tint = streakIconTint,
-                        modifier = Modifier.size(if (isStreakActive) 16.dp else 15.dp)
-                    )
-                    Text(
-                        text = "连续 ${summary.streakDays} 天",
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = if (isStreakActive) FontWeight.SemiBold else FontWeight.Medium,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        color = streakTextColor
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                        ) {
+                            Text(
+                                text = "阅读统计",
+                                style = MaterialTheme.typography.headlineMedium.copy(
+                                    fontFamily = FontFamily.Serif,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 23.sp,
+                                    lineHeight = 27.sp,
+                                    letterSpacing = (-0.3).sp
+                                ),
+                                color = palette.textPrimary
+                            )
+                            Text(
+                                text = "仅计入前台活跃阅读时长",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary
+                            )
+                        }
+                        val isStreakActive = summary.streakDays >= 1
+                        val streakShape = remember(config.cornerRadiusStyle) {
+                            luminaTierShape(GlassTier.PILL, config.cornerRadiusStyle)
+                        }
+                        val warmStreakAccent = remember(palette.isDark) {
+                            if (palette.isDark) Color(0xFFFFA959) else Color(0xFFD96B27)
+                        }
+                        val streakBg = if (isStreakActive) {
+                            warmStreakAccent.copy(alpha = if (palette.isDark) 0.18f else 0.11f)
+                        } else {
+                            palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.48f else 0.72f)
+                        }
+                        val streakBorder = if (isStreakActive) {
+                            warmStreakAccent.copy(alpha = if (palette.isDark) 0.38f else 0.26f)
+                        } else {
+                            palette.divider.copy(alpha = 0.65f)
+                        }
+                        val streakIconTint = if (isStreakActive) {
+                            warmStreakAccent
+                        } else {
+                            palette.textSecondary.copy(alpha = 0.78f)
+                        }
+                        val streakTextColor = if (isStreakActive) warmStreakAccent else palette.textSecondary
+                        Row(
+                            modifier = Modifier
+                                .clip(streakShape)
+                                .background(streakBg, streakShape)
+                                .border(if (isStreakActive) 0.65.dp else 0.5.dp, streakBorder, streakShape)
+                                .padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.LocalFireDepartment,
+                                contentDescription = null,
+                                tint = streakIconTint,
+                                modifier = Modifier.size(if (isStreakActive) 16.dp else 15.dp)
+                            )
+                            Text(
+                                text = "连续 ${summary.streakDays} 天",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (isStreakActive) FontWeight.SemiBold else FontWeight.Medium,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = streakTextColor
+                            )
+                        }
+                    }
                 }
             }
-        }
+        },
+        bodyContent = { topHeaderClearance ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = startPadding, end = endPadding),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = 1040.dp)
+                        .background(Color.Transparent),
+                    contentPadding = PaddingValues(
+                        top = topHeaderClearance,
+                        bottom = bottomClearance
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
 
         // 全书笔记与金句液态玻璃入口卡
         item(key = "notes_hub_entry", contentType = "notes_hub_entry") {
@@ -461,9 +493,9 @@ fun ReadingStatsScreen(
             }
         }
 
-        // 近 7/30 天柔光渐变柱状图 + 16 周正方形热力图（宽屏并排）
+        // 近 7/30 天柔光渐变柱状图 + 16 周正方形热力图（>= 960dp 宽屏舒朗并排，840~959dp 窄宽屏通栏上下排布零挤压）
         item(key = "charts_row", contentType = "charts_row") {
-            if (layout.isExpanded) {
+            if (layout.shouldUseSideBySideStatsCharts) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
@@ -532,7 +564,10 @@ fun ReadingStatsScreen(
                 )
             }
         }
-    }
+                }
+            }
+        }
+    )
 }
 
 private data class MetricData(
@@ -735,7 +770,7 @@ private fun ReadingDurationBarChartCard(
                         text = if (selected != null) {
                             "${selected.dateLabel} · ${selected.durationMinutes} 分钟"
                         } else {
-                            "${if (selectedRange == 7) "日均" else "7 日日均"} ${avgMinutes.roundToInt()} 分钟 · 峰值 ${maxMinutes}分"
+                            "${if (selectedRange == 7) "日均" else "7 日日均"} ${avgMinutes.roundToInt()} 分钟 · 峰值 ${maxMinutes} 分钟"
                         },
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = if (selected != null) chartAccent else palette.textSecondary,
@@ -744,34 +779,65 @@ private fun ReadingDurationBarChartCard(
                     )
                 }
                 Spacer(modifier = Modifier.width(8.dp))
+                val config = LocalLuminaConfig.current
+                val flatTrack = config.eInkFastMode || config.glassMode == com.luminaread.app.data.prefs.GlassMode.PURE_PAPER
+                val segGlaze = remember(
+                    palette.accent,
+                    palette.textPrimary,
+                    palette.surface,
+                    palette.isDark,
+                    config.glassMode,
+                    config.eInkFastMode,
+                    config.controlSurfaceStyle
+                ) {
+                    AccentGlazeTokens.segmentedThumb(
+                        accent = palette.accent,
+                        textPrimary = palette.textPrimary,
+                        isDark = palette.isDark,
+                        config = config,
+                        surfaceColor = palette.surface
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .clip(capsuleShape)
                         .background(
-                            palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.52f else 0.68f),
+                            if (palette.isDark) Color.White.copy(alpha = if (flatTrack) 0.12f else 0.10f)
+                            else Color(0xFF0F172A).copy(alpha = if (flatTrack) 0.10f else 0.09f),
                             capsuleShape
                         )
-                        .border(0.5.dp, palette.divider.copy(alpha = 0.55f), capsuleShape)
-                        .padding(2.dp),
+                        .border(
+                            0.5.dp,
+                            if (palette.isDark) Color.White.copy(alpha = 0.09f)
+                            else Color(0xFF0F172A).copy(alpha = 0.07f),
+                            capsuleShape
+                        )
+                        .padding(2.5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     listOf(7 to "7天", 30 to "30天").forEach { (rangeValue, label) ->
                         val active = selectedRange == rangeValue
                         Box(
                             modifier = Modifier
+                                .then(
+                                    if (active && segGlaze.shadowElevation > 0.dp) {
+                                        Modifier.shadow(
+                                            elevation = segGlaze.shadowElevation,
+                                            shape = capsuleShape,
+                                            clip = false,
+                                            ambientColor = segGlaze.ambientShadowColor,
+                                            spotColor = segGlaze.spotShadowColor
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .clip(capsuleShape)
                                 .then(
                                     if (active) {
                                         Modifier
-                                            .background(
-                                                if (palette.isDark) Color(0xFF2C313A) else Color.White,
-                                                capsuleShape
-                                            )
-                                            .border(
-                                                0.5.dp,
-                                                if (palette.isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.06f),
-                                                capsuleShape
-                                            )
+                                            .background(segGlaze.fillBrush, capsuleShape)
+                                            .border(0.75.dp, segGlaze.borderBrush, capsuleShape)
                                     } else {
                                         Modifier
                                     }
@@ -786,7 +852,7 @@ private fun ReadingDurationBarChartCard(
                                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                     fontFeatureSettings = "tnum"
                                 ),
-                                color = if (active) palette.textPrimary else palette.textSecondary
+                                color = if (active) segGlaze.contentColor else palette.textSecondary
                             )
                         }
                     }
@@ -1118,6 +1184,29 @@ private fun DailyGoalRingCard(
                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     color = palette.textSecondary
                 )
+                val goalConfig = LocalLuminaConfig.current
+                val goalSelectedGlaze = remember(
+                    palette.accent,
+                    palette.textPrimary,
+                    palette.surface,
+                    palette.isDark,
+                    goalConfig.glassMode,
+                    goalConfig.eInkFastMode,
+                    goalConfig.controlSurfaceStyle
+                ) {
+                    AccentGlazeTokens.selectedPill(
+                        accent = palette.accent,
+                        textPrimary = palette.textPrimary,
+                        isDark = palette.isDark,
+                        config = goalConfig,
+                        surfaceColor = palette.surface
+                    )
+                }
+                val goalUnselectedBg = if (palette.isDark) {
+                    Color.White.copy(alpha = 0.08f)
+                } else {
+                    Color(0xFF0F172A).copy(alpha = 0.06f)
+                }
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1126,31 +1215,36 @@ private fun DailyGoalRingCard(
                         val selected = safeGoal == preset
                         Box(
                             modifier = Modifier
-                                .clip(presetShape)
-                                .background(
-                                    if (selected) {
-                                        palette.accent.copy(alpha = if (palette.isDark) 0.20f else 0.12f)
+                                .then(
+                                    if (selected && goalSelectedGlaze.shadowElevation > 0.dp) {
+                                        Modifier.shadow(
+                                            elevation = goalSelectedGlaze.shadowElevation,
+                                            shape = presetShape,
+                                            clip = false,
+                                            ambientColor = goalSelectedGlaze.ambientShadowColor,
+                                            spotColor = goalSelectedGlaze.spotShadowColor
+                                        )
                                     } else {
-                                        palette.surface.copy(alpha = if (palette.isDark) 0.42f else 0.58f)
-                                    },
-                                    presetShape
+                                        Modifier
+                                    }
                                 )
-                                .border(
-                                    width = if (selected) 0.7.dp else 0.5.dp,
-                                    color = if (selected) {
-                                        palette.accent.copy(alpha = if (palette.isDark) 0.42f else 0.30f)
+                                .clip(presetShape)
+                                .then(
+                                    if (selected) {
+                                        Modifier
+                                            .background(goalSelectedGlaze.fillBrush, presetShape)
+                                            .border(0.75.dp, goalSelectedGlaze.borderBrush, presetShape)
                                     } else {
-                                        palette.divider.copy(alpha = 0.72f)
-                                    },
-                                    shape = presetShape
+                                        Modifier.background(goalUnselectedBg, presetShape)
+                                    }
                                 )
                                 .luminaPressable(pressedScale = 0.96f) { onSelectGoal(preset) }
-                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                                .padding(horizontal = 10.dp, vertical = 4.5.dp)
                         ) {
                             Text(
                                 text = "${preset}分",
                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                color = if (selected) palette.accent else palette.textSecondary,
+                                color = if (selected) goalSelectedGlaze.contentColor else palette.textSecondary,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
                             )
                         }

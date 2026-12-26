@@ -13,15 +13,18 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -87,6 +90,7 @@ import com.luminaread.app.ui.components.LuminaPrimaryButton
 import com.luminaread.app.ui.components.LuminaProgressBar
 import com.luminaread.app.ui.components.LuminaSubCard
 import com.luminaread.app.ui.components.LuminaSwitch
+import com.luminaread.app.ui.glass.GlassDockedEdge
 import com.luminaread.app.ui.glass.GlassSlidingPillRow
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
@@ -683,7 +687,7 @@ private fun ExpandedRecentSecondaryCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(cardHeight)
+                    .heightIn(min = cardHeight)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.Center
             ) {
@@ -719,7 +723,7 @@ private fun ExpandedRecentSecondaryCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(cardHeight)
+                    .heightIn(min = cardHeight)
                     .luminaPressable { onOpenBook(second) }
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -763,9 +767,9 @@ private fun ExpandedRecentSecondaryCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(cardHeight)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.SpaceBetween
+                    .heightIn(min = cardHeight)
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
                     text = "最近在看",
@@ -1350,6 +1354,7 @@ private fun BookSpineItem(
  * 顶栏一键「书架陈列美学」同窗口玻璃浮层：
  * 实时切换 5 套样式 × 书架密度 × 层板材质 × 角标档位 × Hero 形态 × 动态氛围弥散背景。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun BoxScope.BookshelfAestheticsSheet(
     visible: Boolean,
@@ -1364,6 +1369,8 @@ internal fun BoxScope.BookshelfAestheticsSheet(
 ) {
     val palette = LocalReaderPalette.current
     val config = LocalLuminaConfig.current
+    val layout = com.luminaread.app.ui.adaptive.LocalWindowLayoutState.current
+    val adaptiveInsets = com.luminaread.app.ui.adaptive.LocalAdaptiveContentInsets.current
     val isActiveTab = LocalIsActiveTab.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -1377,15 +1384,8 @@ internal fun BoxScope.BookshelfAestheticsSheet(
     LaunchedEffect(visible) {
         if (visible) dragOffsetY.snapTo(0f)
     }
-    val sheetCornerRadius = glassCornerRadius(GlassTier.SHEET, config.cornerRadiusStyle)
-    val sheetShape = remember(sheetCornerRadius) {
-        luminaShape(
-            topStart = sheetCornerRadius,
-            topEnd = sheetCornerRadius,
-            bottomEnd = 0.dp,
-            bottomStart = 0.dp
-        )
-    }
+    val navBottomInset = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
+    val useSideSheet = layout.isExpanded
 
     AnimatedVisibility(
         visible = visible,
@@ -1405,64 +1405,75 @@ internal fun BoxScope.BookshelfAestheticsSheet(
 
     AnimatedVisibility(
         visible = visible,
-        enter = LuminaMotion.sheetSlideEnter(fromEnd = false, config = config),
-        exit = LuminaMotion.sheetSlideExit(toEnd = false, config = config),
+        enter = LuminaMotion.sheetSlideEnter(fromEnd = useSideSheet, config = config),
+        exit = LuminaMotion.sheetSlideExit(toEnd = useSideSheet, config = config),
         modifier = Modifier
-            .align(Alignment.BottomCenter)
+            .align(if (useSideSheet) Alignment.CenterEnd else Alignment.BottomCenter)
             .zIndex(23f)
     ) {
         GlassSurface(
             tier = GlassTier.SHEET,
-            shape = sheetShape,
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 580.dp)
-                .graphicsLayer {
-                    translationY = dragOffsetY.value.coerceAtLeast(0f)
-                }
-                .pointerInput(Unit) { detectTapGestures {} }
+            dockedEdge = if (useSideSheet) GlassDockedEdge.END else GlassDockedEdge.BOTTOM,
+            modifier = (if (useSideSheet) {
+                Modifier
+                    .width(400.dp)
+                    .fillMaxHeight()
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 580.dp)
+                    .graphicsLayer {
+                        translationY = dragOffsetY.value.coerceAtLeast(0f)
+                    }
+            }).pointerInput(Unit) { detectTapGestures {} }
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
+                    .padding(
+                        top = if (useSideSheet) 12.dp else 0.dp,
+                        end = if (useSideSheet) adaptiveInsets.rightInset else 0.dp,
+                        bottom = navBottomInset
+                    )
             ) {
-                // 下拉抓手
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .pointerInput(dismissThresholdPx, config) {
-                            detectVerticalDragGestures(
-                                onDragEnd = {
-                                    if (dragOffsetY.value >= dismissThresholdPx) {
-                                        onDismiss()
-                                    } else {
+                // 下拉抓手（手机/中屏底部抽屉展示）
+                if (!useSideSheet) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .pointerInput(dismissThresholdPx, config) {
+                                detectVerticalDragGestures(
+                                    onDragEnd = {
+                                        if (dragOffsetY.value >= dismissThresholdPx) {
+                                            onDismiss()
+                                        } else {
+                                            scope.launch {
+                                                dragOffsetY.animateTo(0f, LuminaMotion.spatialSpring(config))
+                                            }
+                                        }
+                                    },
+                                    onDragCancel = {
                                         scope.launch {
                                             dragOffsetY.animateTo(0f, LuminaMotion.spatialSpring(config))
                                         }
+                                    },
+                                    onVerticalDrag = { _, dragAmount ->
+                                        val next = (dragOffsetY.value + dragAmount).coerceAtLeast(0f)
+                                        scope.launch { dragOffsetY.snapTo(next) }
                                     }
-                                },
-                                onDragCancel = {
-                                    scope.launch {
-                                        dragOffsetY.animateTo(0f, LuminaMotion.spatialSpring(config))
-                                    }
-                                },
-                                onVerticalDrag = { _, dragAmount ->
-                                    val next = (dragOffsetY.value + dragAmount).coerceAtLeast(0f)
-                                    scope.launch { dragOffsetY.snapTo(next) }
-                                }
-                            )
-                        }
-                        .padding(top = 10.dp, bottom = 4.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(36.dp)
-                            .height(4.dp)
-                            .clip(luminaCapsuleShape())
-                            .background(palette.textSecondary.copy(alpha = 0.34f))
-                    )
+                                )
+                            }
+                            .padding(top = 10.dp, bottom = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(36.dp)
+                                .height(4.dp)
+                                .clip(luminaCapsuleShape())
+                                .background(palette.textSecondary.copy(alpha = 0.34f))
+                        )
+                    }
                 }
 
                 // 标题栏
@@ -1545,12 +1556,14 @@ internal fun BoxScope.BookshelfAestheticsSheet(
                         }
                     }
 
-                    // 2. 层板材质（层板书柜 / 书脊典藏专属高亮）
+                    // 2. 层板材质（层板书柜 / 书脊典藏专属高亮；非书柜样式自动淡化提示）
                     val usesBoard = config.shelfLayoutStyle == ShelfLayoutStyle.SHELF_BOARD ||
                         config.shelfLayoutStyle == ShelfLayoutStyle.SPINE_LIBRARY
                     LuminaSubCard(
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer { alpha = if (usesBoard) 1f else 0.58f }
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(
@@ -1569,12 +1582,11 @@ internal fun BoxScope.BookshelfAestheticsSheet(
                                     color = if (usesBoard) palette.accent else palette.textSecondary
                                 )
                             }
-                            GlassSlidingPillRow(
+                            com.luminaread.app.ui.glass.GlassSegmentedControl(
                                 options = ShelfBoardMaterial.entries.map { it to it.label },
                                 selected = config.shelfBoardMaterial,
                                 onSelect = onSelectBoardMaterial,
-                                itemHorizontalPadding = 14.dp,
-                                itemVerticalPadding = 6.dp
+                                height = 34.dp
                             )
                         }
                     }
@@ -1591,7 +1603,7 @@ internal fun BoxScope.BookshelfAestheticsSheet(
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = palette.textPrimary
                                 )
-                                GlassSlidingPillRow(
+                                com.luminaread.app.ui.glass.GlassSegmentedControl(
                                     options = listOf(
                                         ShelfDensity.COMPACT to "紧凑",
                                         ShelfDensity.COMFORTABLE to "均衡",
@@ -1599,8 +1611,7 @@ internal fun BoxScope.BookshelfAestheticsSheet(
                                     ),
                                     selected = config.shelfDensity,
                                     onSelect = onSelectDensity,
-                                    itemHorizontalPadding = 16.dp,
-                                    itemVerticalPadding = 6.dp
+                                    height = 34.dp
                                 )
                             }
 
@@ -1624,12 +1635,11 @@ internal fun BoxScope.BookshelfAestheticsSheet(
                                         modifier = Modifier.padding(start = 8.dp)
                                     )
                                 }
-                                GlassSlidingPillRow(
+                                com.luminaread.app.ui.glass.GlassSegmentedControl(
                                     options = ShelfBadgeLevel.entries.map { it to it.label },
                                     selected = config.shelfBadgeLevel,
                                     onSelect = onSelectBadgeLevel,
-                                    itemHorizontalPadding = 16.dp,
-                                    itemVerticalPadding = 6.dp
+                                    height = 34.dp
                                 )
                             }
                         }
@@ -1665,12 +1675,11 @@ internal fun BoxScope.BookshelfAestheticsSheet(
                             }
 
                             if (config.showHeroBanner) {
-                                GlassSlidingPillRow(
+                                com.luminaread.app.ui.glass.GlassSegmentedControl(
                                     options = ShelfHeroStyle.entries.map { it to it.label },
                                     selected = config.shelfHeroStyle,
                                     onSelect = onSelectHeroStyle,
-                                    itemHorizontalPadding = 14.dp,
-                                    itemVerticalPadding = 6.dp
+                                    height = 34.dp
                                 )
                             }
 
