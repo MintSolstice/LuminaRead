@@ -372,7 +372,7 @@ fun BookshelfScreen(
         BookshelfAmbientCanvas(heroBook = recentHeroBooks.firstOrNull())
 
         FloatingGlassHeaderScaffold(
-            defaultHeaderHeight = 104.dp,
+            defaultHeaderHeight = 114.dp,
             headerHorizontalStart = startPadding,
             headerHorizontalEnd = endPadding,
             headerTopPadding = 6.dp,
@@ -488,16 +488,31 @@ fun BookshelfScreen(
                                     } else {
                                         "${state.allBooks.size} 册"
                                     }
-                                    Text(
-                                        text = countText,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium
-                                        ),
-                                        color = palette.textSecondary.copy(alpha = 0.72f),
-                                        maxLines = 1,
-                                        modifier = Modifier.padding(bottom = 4.dp)
+                                    val countPillShape = remember { luminaCapsuleShape() }
+                                    val countAccent = com.luminaread.app.ui.glass.readableAccentOnGlass(
+                                        palette.accent,
+                                        palette.isDark,
+                                        palette.textSecondary
                                     )
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(bottom = 3.dp)
+                                            .clip(countPillShape)
+                                            .background(palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.10f), countPillShape)
+                                            .border(0.55.dp, palette.accent.copy(alpha = if (palette.isDark) 0.30f else 0.18f), countPillShape)
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = countText,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontFeatureSettings = "tnum"
+                                            ),
+                                            color = countAccent,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
 
@@ -1016,6 +1031,31 @@ fun BookshelfScreen(
             val bottomBarClearance = LocalBottomBarClearance.current
             val bottomContentPadding = if (isOrganizing) bottomBarClearance + 76.dp else bottomBarClearance
             val viewSwitchMs = LuminaMotion.durationMs(200, config)
+
+            // 彻底根治书架顶栏与续读卡片顶部重叠：
+            // 1) 当筛选切回「全部」动态插入 hero_bar、退出整理模式或顶栏实测高度变化且当前处于顶部附近时，自动归位锚点 (0, 0)；
+            LaunchedEffect(showHero, state.selectedFilter, state.selectedGroup, isOrganizing, topHeaderClearance) {
+                val nearTopGrid = gridState.firstVisibleItemIndex <= 1 && gridState.firstVisibleItemScrollOffset < 180
+                if (nearTopGrid && (gridState.firstVisibleItemIndex != 0 || gridState.firstVisibleItemScrollOffset != 0)) {
+                    gridState.scrollToItem(0, 0)
+                }
+                val nearTopEditorial = editorialGridState.firstVisibleItemIndex <= 1 && editorialGridState.firstVisibleItemScrollOffset < 180
+                if (nearTopEditorial && (editorialGridState.firstVisibleItemIndex != 0 || editorialGridState.firstVisibleItemScrollOffset != 0)) {
+                    editorialGridState.scrollToItem(0, 0)
+                }
+                val nearTopList = listState.firstVisibleItemIndex <= 1 && listState.firstVisibleItemScrollOffset < 180
+                if (nearTopList && (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)) {
+                    listState.scrollToItem(0, 0)
+                }
+                val nearTopBoard = boardListState.firstVisibleItemIndex <= 1 && boardListState.firstVisibleItemScrollOffset < 180
+                if (nearTopBoard && (boardListState.firstVisibleItemIndex != 0 || boardListState.firstVisibleItemScrollOffset != 0)) {
+                    boardListState.scrollToItem(0, 0)
+                }
+                val nearTopSpine = spineListState.firstVisibleItemIndex <= 1 && spineListState.firstVisibleItemScrollOffset < 180
+                if (nearTopSpine && (spineListState.firstVisibleItemIndex != 0 || spineListState.firstVisibleItemScrollOffset != 0)) {
+                    spineListState.scrollToItem(0, 0)
+                }
+            }
 
             AnimatedContent(
                 targetState = if (state.allBooks.isEmpty()) null else config.shelfLayoutStyle,

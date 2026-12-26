@@ -3,6 +3,7 @@ package com.luminaread.app.viewmodel
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.luminaread.app.core.ai.AiContextScope
@@ -74,6 +75,7 @@ enum class ShelfSort(val label: String) {
     PROGRESS("阅读进度")
 }
 
+@Immutable
 data class BookshelfUiState(
     val allBooks: List<BookEntity> = emptyList(),
     val filteredBooks: List<BookEntity> = emptyList(),
@@ -103,6 +105,7 @@ enum class SettingsScope {
     BOOK
 }
 
+@Immutable
 data class ReaderViewport(
     val widthPx: Int = 0,
     val heightPx: Int = 0,
@@ -112,6 +115,7 @@ data class ReaderViewport(
     val useDoubleColumn: Boolean = false
 )
 
+@Immutable
 data class ReaderUiState(
     val bookId: String = "",
     val bookEntity: BookEntity? = null,
@@ -176,6 +180,7 @@ data class ReaderUiState(
 
 // ========================= 统计 ViewModel =========================
 
+@Immutable
 data class StatsUiState(
     val summary: ReadingStatsSummary = ReadingStatsSummary(),
     val bookProgressMap: Map<String, BookEntity> = emptyMap(),
@@ -186,6 +191,7 @@ data class StatsUiState(
 
 // ========================= 在线书源 ViewModel =========================
 
+@Immutable
 data class DownloadTaskState(
     val isDownloading: Boolean = false,
     val bookKey: String? = null,
@@ -197,6 +203,7 @@ data class DownloadTaskState(
     val completedBookTitle: String? = null
 )
 
+@Immutable
 data class SourceUiState(
     val sources: List<BookSourceSummary> = emptyList(),
     val sourceMediaType: Int = 0, // 0=小说, 2=漫画

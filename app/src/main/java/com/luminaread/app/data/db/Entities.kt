@@ -1,10 +1,12 @@
 package com.luminaread.app.data.db
 
+import androidx.compose.runtime.Immutable
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
+@Immutable
 @Entity(
     tableName = "books",
     indices = [
@@ -73,6 +75,7 @@ data class ChapterCacheEntity(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
+@Immutable
 @Entity(
     tableName = "bookmarks",
     foreignKeys = [
@@ -99,6 +102,7 @@ data class BookmarkEntity(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+@Immutable
 @Entity(
     tableName = "highlights",
     foreignKeys = [
@@ -130,6 +134,7 @@ data class HighlightEntity(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
+@Immutable
 @Entity(
     tableName = "reading_sessions",
     foreignKeys = [
@@ -158,6 +163,7 @@ data class ReadingSessionEntity(
     val pagesTurned: Int = 0
 )
 
+@Immutable
 @Entity(
     tableName = "book_sources",
     indices = [
@@ -181,6 +187,7 @@ data class BookSourceEntity(
     val healthScore: Int = 0
 )
 
+@Immutable
 @Entity(
     tableName = "ai_chat_messages",
     foreignKeys = [

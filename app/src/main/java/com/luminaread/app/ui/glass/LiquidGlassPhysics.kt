@@ -1,7 +1,19 @@
 package com.luminaread.app.ui.glass
 
+import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.os.Build
 import android.os.SystemClock
+import android.view.Surface
+import android.view.WindowManager
+import kotlin.math.hypot
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.VisibilityThreshold
@@ -19,12 +31,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -50,7 +68,9 @@ import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
@@ -227,6 +247,8 @@ internal class DampedDragAnimation(
 
     private val mutatorMutex = MutatorMutex()
     private val velocityTracker = VelocityTracker()
+    @Volatile
+    private var syncedTargetValue: Float = initialValue
 
     val value: Float get() = valueAnimation.value
     val progress: Float
@@ -234,7 +256,7 @@ internal class DampedDragAnimation(
             val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
             return ((value - valueRange.start) / span).coerceIn(0f, 1f)
         }
-    val targetValue: Float get() = valueAnimation.targetValue
+    val targetValue: Float get() = syncedTargetValue
     val pressProgress: Float get() = pressProgressAnimation.value
     val scaleX: Float get() = scaleXAnimation.value
     val scaleY: Float get() = scaleYAnimation.value
@@ -288,6 +310,7 @@ internal class DampedDragAnimation(
 
     fun updateValue(newValue: Float) {
         val target = newValue.coerceIn(valueRange)
+        syncedTargetValue = target
         animationScope.launch {
             valueAnimation.animateTo(target, valueSpec) { updateVelocity() }
         }
@@ -295,16 +318,18 @@ internal class DampedDragAnimation(
 
     fun snapToValue(newValue: Float) {
         val target = newValue.coerceIn(valueRange)
+        syncedTargetValue = target
         animationScope.launch {
             valueAnimation.snapTo(target)
         }
     }
 
     fun animateToValue(newValue: Float, animatePressBloom: Boolean = true) {
+        val target = newValue.coerceIn(valueRange)
+        syncedTargetValue = target
         animationScope.launch {
             mutatorMutex.mutate {
                 if (animatePressBloom) press()
-                val target = newValue.coerceIn(valueRange)
                 launch { valueAnimation.animateTo(target, valueSpec) { updateVelocity() } }
                 if (velocity != 0f) {
                     launch { velocityAnimation.animateTo(0f, velocitySpec) }
@@ -352,6 +377,365 @@ val LocalMainTopChromeHost = staticCompositionLocalOf<MainTopChromeHost?> { null
  * 仅在渲染阶段读取，全程 0 Compose 重组。
  */
 val LocalFloatingHeaderScrollOverlap = staticCompositionLocalOf<() -> Float> { { 0f } }
+
+/** 无重力传感器或平放桌面时的经典左上 42° 黄金摄影天光定格角 */
+internal const val GOLDEN_STATIC_LIGHT_ANGLE = 42f
+
+/**
+ * 全站共享的液态玻璃镜面高光入射角提供者（默认 42f 黄金角；开启「手持微倾流动高光」后随设备倾斜平滑游走）。
+ * 仅在渲染回调阶段读取，全程 0 Compose 重组。
+ */
+val LocalGlassLightAngle = staticCompositionLocalOf<() -> Float> { { GOLDEN_STATIC_LIGHT_ANGLE } }
+
+/**
+ * 零重组窗口空间坐标锚点（仅供 DrawScope 物理空间光场读取）：
+ * - `drawTick` 仅在 DrawScope 渲染回调中读取，绝不在 Composition / Layout 阶段读取；
+ * - 列表滚动移动 >= 6px 时仅触发精确局部 Draw 失效，实现 0 Compose 重组、0 重新布局的 120Hz 滚动视差流光。
+ */
+internal class SpatialWindowAnchor {
+    var centerX: Float = -1f
+    var centerY: Float = -1f
+    var viewportWidth: Float = 0f
+    var viewportHeight: Float = 0f
+
+    private var lastPublishedX: Float = -1000f
+    private var lastPublishedY: Float = -1000f
+    private val drawTick = mutableIntStateOf(0)
+
+    fun observeDrawTick(): Int = drawTick.intValue
+
+    fun update(
+        coordinates: LayoutCoordinates,
+        windowWidthPx: Float,
+        windowHeightPx: Float,
+        notifyScrollParallax: Boolean = true
+    ) {
+        if (!coordinates.isAttached) return
+        val pos = coordinates.positionInWindow()
+        val sz = coordinates.size
+        val nextX = pos.x + sz.width * 0.5f
+        val nextY = pos.y + sz.height * 0.5f
+        centerX = nextX
+        centerY = nextY
+        if (windowWidthPx > 1f) viewportWidth = windowWidthPx
+        if (windowHeightPx > 1f) viewportHeight = windowHeightPx
+        if (notifyScrollParallax &&
+            (abs(nextX - lastPublishedX) >= 6f || abs(nextY - lastPublishedY) >= 6f)
+        ) {
+            lastPublishedX = nextX
+            lastPublishedY = nextY
+            drawTick.intValue = drawTick.intValue + 1
+        }
+    }
+
+    val isValid: Boolean
+        get() = centerX >= 0f && centerY >= 0f && viewportWidth > 1f && viewportHeight > 1f
+}
+
+/**
+ * 零拦截指尖触控聚光反光状态与渲染（不消费指针事件，绝不阻塞点击与滚动）：
+ * 手指按下/划过玻璃卡片或胶囊时，在触点绽放柔和镜面反光并沿玻璃边缘扩散一圈微亮轮廓。
+ */
+internal class TouchSpecularHighlightState {
+    var touchPoint: Offset by mutableStateOf(Offset.Unspecified)
+        private set
+    val progressAnim = Animatable(0f, 0.005f)
+
+    fun onTouchAt(pos: Offset, scope: CoroutineScope) {
+        touchPoint = pos
+        scope.launch {
+            progressAnim.animateTo(1f, spring(dampingRatio = 0.85f, stiffness = 700f))
+        }
+    }
+
+    fun onMove(pos: Offset) {
+        touchPoint = pos
+    }
+
+    fun onRelease(scope: CoroutineScope) {
+        scope.launch {
+            progressAnim.animateTo(0f, spring(dampingRatio = 0.92f, stiffness = 360f))
+        }
+    }
+}
+
+internal fun Modifier.glassTouchSpecular(
+    enabled: Boolean,
+    state: TouchSpecularHighlightState,
+    scope: CoroutineScope
+): Modifier {
+    if (!enabled) return this
+    return this.pointerInput(state, scope) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            state.onTouchAt(down.position, scope)
+            while (true) {
+                val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                val active = event.changes.firstOrNull { it.id == down.id }
+                if (active == null || active.changedToUpIgnoreConsumed() || !active.pressed) {
+                    state.onRelease(scope)
+                    break
+                } else if (active.position != state.touchPoint) {
+                    state.onMove(active.position)
+                }
+            }
+        }
+    }
+}
+
+internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawGlassTouchSpecularOverlay(
+    state: TouchSpecularHighlightState,
+    cornerRadiusPx: Float,
+    isDark: Boolean,
+    accent: Color,
+    accentTintStrength: Float,
+    intensity: Float
+) {
+    val p = state.progressAnim.value
+    val pos = state.touchPoint
+    if (p <= 0.01f || pos == Offset.Unspecified || size.minDimension <= 4f) return
+    val clampedInt = intensity.coerceIn(0.35f, 1.8f)
+    val radius = (size.maxDimension * 0.42f).coerceIn(48.dp.toPx(), 168.dp.toPx())
+    val tintFactor = accentTintStrength.coerceIn(0f, 1f)
+    val coreColor = if (isDark) {
+        lerp(Color(0xFFF4F9FF), lerp(accent, Color.White, 0.55f), tintFactor * 0.35f)
+    } else {
+        lerp(Color.White, lerp(accent, Color.White, 0.62f), tintFactor * 0.28f)
+    }
+    val peakAlpha = ((if (isDark) 0.16f else 0.34f) * p * clampedInt).coerceAtMost(if (isDark) 0.24f else 0.46f)
+    drawCircle(
+        brush = Brush.radialGradient(
+            0.00f to coreColor.copy(alpha = peakAlpha),
+            0.46f to coreColor.copy(alpha = peakAlpha * 0.34f),
+            1.00f to Color.Transparent,
+            center = pos,
+            radius = radius
+        ),
+        radius = radius,
+        center = pos,
+        blendMode = if (isDark) BlendMode.Plus else BlendMode.SrcOver
+    )
+    // 沿玻璃圆角边缘轻闪一圈镜面涟漪
+    val rimAlpha = ((if (isDark) 0.28f else 0.52f) * p * clampedInt).coerceAtMost(0.68f)
+    val strokePx = 1.1.dp.toPx()
+    val half = strokePx * 0.5f
+    drawRoundRect(
+        brush = Brush.radialGradient(
+            0.00f to coreColor.copy(alpha = rimAlpha),
+            0.65f to coreColor.copy(alpha = rimAlpha * 0.28f),
+            1.00f to Color.Transparent,
+            center = pos,
+            radius = radius * 1.15f
+        ),
+        topLeft = Offset(half, half),
+        size = androidx.compose.ui.geometry.Size(
+            (size.width - strokePx).coerceAtLeast(1f),
+            (size.height - strokePx).coerceAtLeast(1f)
+        ),
+        cornerRadius = CornerRadius(
+            (cornerRadiusPx - half).coerceAtLeast(0f),
+            (cornerRadiusPx - half).coerceAtLeast(0f)
+        ),
+        style = Stroke(width = strokePx)
+    )
+}
+
+/**
+ * 物理空间坐标视差光角（World-Space Lighting，参考 Apple iOS 26 / visionOS 真实空间光源）：
+ * - 同一盏随手腕微倾的虚拟天光主灯照在整块屏幕的玻璃阵列上，不同 (x, y) 位置的组件天然拥有错落的局部入射角；
+ * - 上下滚动列表时卡片圆角高光随之缓缓游走，平放桌面不倾斜也有活的玻璃空间质感；
+ * - 彻底告别「满屏 6 块玻璃复制粘贴完全相同的平行光条」。
+ */
+internal fun computeSpatialGlassLightAngle(
+    globalLightAngleDeg: Float,
+    centerX: Float,
+    centerY: Float,
+    viewportWidthPx: Float,
+    viewportHeightPx: Float,
+    parallaxStrength: Float = 1.0f
+): Float {
+    if (centerX < 0f || centerY < 0f || viewportWidthPx <= 1f || viewportHeightPx <= 1f || parallaxStrength <= 0.01f) {
+        return globalLightAngleDeg
+    }
+    val nx = ((centerX / viewportWidthPx) - 0.5f).coerceIn(-0.6f, 0.6f)
+    val ny = ((centerY / viewportHeightPx) - 0.5f).coerceIn(-0.6f, 0.6f)
+    // 水平左右错落（双列卡片/书架自然分化）+ 垂直上下递进（顶栏→中卡→底栏顺滑流转）
+    val p = parallaxStrength.coerceIn(0f, 1.5f)
+    val spatialOffset = ((-nx * 28f) + (ny * 42f)) * p
+    return (globalLightAngleDeg + spatialOffset).coerceIn(-65f, 165f)
+}
+
+/**
+ * 悬浮玻璃（顶栏 / 底栏 / 弹窗）空间扫光错相偏移量 `[-0.26f..0.26f]`，
+ * 让顶栏与底栏切光斑位天然错开、彼此呼应而不机械重叠。
+ */
+internal fun computeSpatialPhaseShift(
+    centerX: Float,
+    centerY: Float,
+    viewportWidthPx: Float,
+    viewportHeightPx: Float,
+    parallaxStrength: Float = 1.0f
+): Float {
+    if (centerX < 0f || centerY < 0f || viewportWidthPx <= 1f || viewportHeightPx <= 1f || parallaxStrength <= 0.01f) return 0f
+    val nx = ((centerX / viewportWidthPx) - 0.5f).coerceIn(-0.6f, 0.6f)
+    val ny = ((centerY / viewportHeightPx) - 0.5f).coerceIn(-0.6f, 0.6f)
+    return ((ny * 0.30f - nx * 0.14f) * parallaxStrength.coerceIn(0f, 1.5f)).coerceIn(-0.26f, 0.26f)
+}
+
+/**
+ * 将传感器硬件坐标系的重力分量 (rawX, rawY) 按当前屏幕旋转方向重映射到屏幕视觉坐标系：
+ * 彻底修复平板 / 手机横屏（ROTATION_90 / ROTATION_270）握持时倾斜流光方向错乱或反向的 Bug。
+ */
+internal fun remapGravityToDisplay(
+    rawX: Float,
+    rawY: Float,
+    displayRotation: Int
+): Pair<Float, Float> = when (displayRotation) {
+    Surface.ROTATION_90 -> (-rawY) to rawX
+    Surface.ROTATION_180 -> (-rawX) to (-rawY)
+    Surface.ROTATION_270 -> rawY to (-rawX)
+    else -> rawX to rawY
+}
+
+/**
+ * 纯函数重力分量 → 玻璃高光角映射（支持手持、横屏与平放桌面黄金角自回正）：
+ * - 平放桌面（屏幕近水平，平面重力 < 1.6 m/s² 且 |az| > 8.6）：平滑回归 42° 黄金定格角，绝不歪斜；
+ * - 正常手持（竖屏或平板横屏）：以经典 42°~45° 为中心，随手腕轻倾在 [-40°..+130°] 柔顺流转。
+ */
+internal fun computeTiltLightAngle(
+    ax: Float,
+    ay: Float,
+    az: Float = 7.4f,
+    baseAngle: Float = GOLDEN_STATIC_LIGHT_ANGLE
+): Float {
+    val rollShift = (ax * 12.5f).coerceIn(-80f, 80f)
+    val pitchShift = ((ay - 6.5f) * 3.6f).coerceIn(-18f, 18f)
+    val dynamicAngle = (baseAngle + rollShift + pitchShift).coerceIn(-40f, 130f)
+
+    // 平放桌面检测：当平面倾斜分量很小且重力主要垂直于屏幕时，平滑融合回归黄金角（平板放桌上也始终处于最佳光位）
+    val planarMag = hypot(ax.toDouble(), ay.toDouble()).toFloat()
+    val flatBlend = if (abs(az) > 7.8f && planarMag < 2.6f) {
+        ((2.6f - planarMag) / 1.4f).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    return dynamicAngle * (1f - flatBlend) + baseAngle * flatBlend
+}
+
+private fun resolveDisplayRotation(context: Context): Int = runCatching {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val display: android.view.Display? = context.display
+        display?.rotation ?: Surface.ROTATION_0
+    } else {
+        @Suppress("DEPRECATION")
+        (context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.defaultDisplay?.rotation
+            ?: Surface.ROTATION_0
+    }
+}.getOrDefault(Surface.ROTATION_0)
+
+/**
+ * 低功耗生命周期感知「手持微倾流动高光」传感器驱动器：
+ * - 无重力/加速度传感器的平板或外设：零注册、零耗电，优雅定格于 42° 黄金摄影天光角；
+ * - 仅在 `enabled == true` 且宿主处于 `ON_RESUME` 时注册 `TYPE_GRAVITY`（回退 `TYPE_ACCELEROMETER`）；
+ * - 自动按 `Display.rotation` 校正平板横屏坐标，并内置低通滤波 + 滞回死区（平放桌面 0 帧空转）。
+ */
+@Composable
+fun rememberLiquidGlassTiltAngleProvider(enabled: Boolean): () -> Float {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val angleState = remember { mutableFloatStateOf(GOLDEN_STATIC_LIGHT_ANGLE) }
+
+    DisposableEffect(context, lifecycleOwner, enabled) {
+        if (!enabled) {
+            angleState.floatValue = GOLDEN_STATIC_LIGHT_ANGLE
+            return@DisposableEffect onDispose {}
+        }
+        val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+            ?: run {
+                angleState.floatValue = GOLDEN_STATIC_LIGHT_ANGLE
+                return@DisposableEffect onDispose {}
+            }
+        val sensor = sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY)
+            ?: sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+            ?: run {
+                angleState.floatValue = GOLDEN_STATIC_LIGHT_ANGLE
+                return@DisposableEffect onDispose {}
+            }
+
+        var filteredAx = 0f
+        var filteredAy = 6.5f
+        var filteredAz = 7.4f
+        var initialized = false
+        var lastMoveUptimeMs = 0L
+        var registered = false
+
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+                val values = event.values
+                if (values.size < 2) return
+                val rot = resolveDisplayRotation(context)
+                val (screenAx, screenAy) = remapGravityToDisplay(values[0], values[1], rot)
+                val screenAz = if (values.size >= 3) values[2] else 7.4f
+                if (!initialized) {
+                    filteredAx = screenAx
+                    filteredAy = screenAy
+                    filteredAz = screenAz
+                    initialized = true
+                    val initAngle = computeTiltLightAngle(filteredAx, filteredAy, filteredAz)
+                    if (abs(initAngle - angleState.floatValue) >= 1.25f) {
+                        angleState.floatValue = initAngle
+                    }
+                    return
+                }
+                filteredAx += (screenAx - filteredAx) * 0.24f
+                filteredAy += (screenAy - filteredAy) * 0.24f
+                filteredAz += (screenAz - filteredAz) * 0.24f
+                val target = computeTiltLightAngle(filteredAx, filteredAy, filteredAz)
+                val nowMs = SystemClock.uptimeMillis()
+                val isActivelyTilting = (nowMs - lastMoveUptimeMs) < 280L
+                val deadzone = if (isActivelyTilting) 0.45f else 1.25f
+                if (abs(target - angleState.floatValue) >= deadzone) {
+                    angleState.floatValue = target
+                    lastMoveUptimeMs = nowMs
+                }
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+        }
+
+        fun startListening() {
+            if (!registered) {
+                registered = sensorManager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
+            }
+        }
+
+        fun stopListening() {
+            if (registered) {
+                sensorManager.unregisterListener(listener)
+                registered = false
+            }
+        }
+
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> startListening()
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> stopListening()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            startListening()
+        }
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            stopListening()
+        }
+    }
+
+    return remember(angleState) { { angleState.floatValue } }
+}
 
 /**
  * 通用零重组滚动重叠追踪器：
@@ -466,10 +850,10 @@ fun FloatingGlassHeaderScaffold(
     }
 
     val topHeaderOverlay: @Composable BoxScope.(Backdrop?) -> Unit = { resolvedBackdrop ->
-        // 全出血无缝状态栏滚动护目渐隐：静息态 alpha = 0 彻底 0 痕融为一体；内容上滑至顶栏背后时平滑升起柔羽护航时钟/电量图标 0 重叠
+        // 全出血无缝状态栏滚动护目渐隐：静息态 alpha = 0 彻底 0 痕融为一体；内容上滑至顶栏背后时严密护航状态栏 2mm 缝隙 0 透字
         if (enableFloatingGlass && !config.eInkFastMode && statusBarTopInset > 0.dp) {
             val scrimBg = palette.background
-            val scrimHeight = statusBarTopInset + 18.dp
+            val scrimHeight = statusBarTopInset + 22.dp
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -480,10 +864,10 @@ fun FloatingGlassHeaderScaffold(
                         if (overlap > 0.005f) {
                             drawRect(
                                 brush = Brush.verticalGradient(
-                                    0f to scrimBg.copy(alpha = 0.96f * overlap),
-                                    0.58f to scrimBg.copy(alpha = 0.86f * overlap),
-                                    0.82f to scrimBg.copy(alpha = 0.40f * overlap),
-                                    1f to Color.Transparent
+                                    0.00f to scrimBg.copy(alpha = 0.98f * overlap),
+                                    0.72f to scrimBg.copy(alpha = 0.94f * overlap),
+                                    0.88f to scrimBg.copy(alpha = 0.54f * overlap),
+                                    1.00f to Color.Transparent
                                 )
                             )
                         }

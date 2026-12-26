@@ -26,8 +26,8 @@ android {
         applicationId = "com.luminaread.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 53
-        versionName = "3.2.8"
+        versionCode = 54
+        versionName = "3.2.9"
 
         buildConfigField("String", "BAIDU_APP_KEY", "\"$baiduAppKey\"")
         buildConfigField("String", "UPDATE_GITHUB_REPO", "\"MintSolstice/LuminaRead\"")
@@ -53,6 +53,14 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+        // 25 秒级极速真机预览构建：关 R8 提速 10x、关 debuggable 保 120Hz 流畅、可同 keystore 签装保留数据
+        create("preview") {
+            initWith(getByName("release"))
+            isMinifyEnabled = false
+            isShrinkResources = false
+            isDebuggable = false
+            matchingFallbacks += listOf("release")
         }
         debug {
             isMinifyEnabled = false

@@ -269,11 +269,16 @@ fun BookSourceScreen(
                                 dividerColor = palette.divider
                             )
                         }
+                        val manageAccent = com.luminaread.app.ui.glass.readableAccentOnGlass(
+                            palette.accent,
+                            palette.isDark,
+                            palette.textPrimary
+                        )
                         Row(
                             modifier = Modifier
                                 .clip(capsuleShape)
-                                .background(manageTrack.containerBrush, capsuleShape)
-                                .border(manageTrack.borderWidth, manageTrack.borderBrush, capsuleShape)
+                                .background(palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.10f), capsuleShape)
+                                .border(0.65.dp, palette.accent.copy(alpha = if (palette.isDark) 0.32f else 0.22f), capsuleShape)
                                 .luminaPressable(pressedScale = 0.96f) { setSelectedTab(2) }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -282,17 +287,17 @@ fun BookSourceScreen(
                             Icon(
                                 imageVector = Icons.Outlined.Tune,
                                 contentDescription = "书源管理",
-                                tint = palette.textSecondary,
+                                tint = manageAccent,
                                 modifier = Modifier.size(14.dp)
                             )
                             if (!splitGeo.compactHeaderActions) {
                                 Text(
                                     text = "管理 · $enabledCount",
                                     style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = FontWeight.Medium,
+                                        fontWeight = FontWeight.SemiBold,
                                         fontFeatureSettings = "tnum"
                                     ),
-                                    color = palette.textPrimary
+                                    color = manageAccent
                                 )
                             }
                         }

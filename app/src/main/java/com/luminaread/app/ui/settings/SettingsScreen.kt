@@ -1,6 +1,7 @@
 package com.luminaread.app.ui.settings
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -8,10 +9,8 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -20,7 +19,6 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import com.luminaread.app.ui.glass.LuminaAnimatedExpand
 import com.luminaread.app.ui.glass.luminaSelectionPop
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -29,6 +27,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -43,9 +43,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListPrefetchStrategy
-import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Animation
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -73,12 +75,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
+import kotlin.math.roundToInt
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -119,8 +125,10 @@ import com.luminaread.app.ui.glass.LocalBottomBarClearance
 import com.luminaread.app.ui.glass.LocalLuminaConfig
 import com.luminaread.app.ui.glass.LuminaMotion
 import com.luminaread.app.ui.glass.glassCornerRadius
+import com.luminaread.app.ui.glass.luminaCapsuleShape
 import com.luminaread.app.ui.glass.luminaPressable
 import com.luminaread.app.ui.glass.luminaShape
+import com.luminaread.app.ui.glass.readableAccentOnGlass
 import com.luminaread.app.ui.reader.TtsCustomProfileDialogs
 import com.luminaread.app.ui.reader.decodeCustomTtsProfiles
 import com.luminaread.app.ui.theme.AccentPresets
@@ -135,11 +143,10 @@ import java.io.File
 import java.util.Locale
 
 /**
- * LuminaRead v1.8.0 统一设置页：
- * - 五大清晰分类（外观 / 阅读 / 听书 / 伴读 / 系统），手机端一屏排开无横滑截断；
- * - 液态玻璃折射预览卡按需置于「外观」内，不再霸占手机首屏；
- * - 防误触：滚动停止冷却锁 + 水平意图锁滑动条（松手落盘 DataStore）+ 精确 −/+ 步进按钮；
- * - 听书设置严格随引擎自洽显隐，内置漫画默认阅读偏好。
+ * LuminaRead v3.2.9 统一设置页（iOS 风格二级子页推入导航）：
+ * - 彻底摒弃多卡手风琴动态改高导致的卡顿与跳动；
+ * - 一级页为疏密舒展的状态概览卡 + 强调色琉璃图标入口卡，点击后 120Hz 视差横滑推入独立二级子页；
+ * - 支持系统侧滑手势返回（`BackHandler`）与顶栏返回钮。
  */
 private enum class SettingsCategory(
     val title: String,
@@ -150,6 +157,32 @@ private enum class SettingsCategory(
     TTS("听书", Icons.Outlined.Headphones),
     AI_COMPANION("伴读", Icons.Outlined.AutoAwesome),
     SYSTEM("系统", Icons.Outlined.CloudSync)
+}
+
+internal enum class SettingsSubPage(
+    val categoryName: String,
+    val title: String,
+    val subtitle: String,
+    val icon: ImageVector
+) {
+    APPEARANCE_THEME("APPEARANCE", "视觉主题与配色", "纸韵主题、现代旗舰强调色、纸张肌理与自定义调色", Icons.Outlined.Palette),
+    APPEARANCE_GLASS("APPEARANCE", "液态玻璃与光场", "实时折射预览、双控件流派、材质参数与空间光场工坊", Icons.Outlined.BlurOn),
+    APPEARANCE_MOTION_SHELF("APPEARANCE", "动效与书架陈列", "流体弹性动效、触感反馈、书架样式与续读区形态", Icons.Outlined.Animation),
+
+    READING_TYPO("READING", "小说排版与字体", "字号行距、仿真翻页、自定义字体与护眼暖光", Icons.AutoMirrored.Outlined.MenuBook),
+    READING_PURIFY("READING", "净化、分段与热区", "智能分段预设、防盗净化与 9 宫格自定义手势", Icons.Outlined.AutoFixHigh),
+    READING_CONTROL("READING", "操控与屏幕沉浸", "点击翻页方案、音量键、状态栏与屏幕常亮", Icons.Outlined.TouchApp),
+    READING_COMIC("READING", "漫画阅读偏好", "条漫 / 单页 / 日漫方向、平板双页与夜间柔暗", Icons.Outlined.ViewCarousel),
+
+    TTS_ENGINE("TTS", "朗读引擎与音色", "微软神经高清、多角色剧场、系统本地与自定义接口", Icons.Outlined.Headphones),
+    TTS_PARAMS("TTS", "播报参数与交互", "语速音调调节、点字跳读与听书交互习惯", Icons.Outlined.Tune),
+
+    AI_IDENTITY_MODEL("AI_COMPANION", "伴读形象与模型", "自定义伴读昵称头像与 BYOK 大模型接口", Icons.Outlined.AutoAwesome),
+    AI_PERSONA_TOKEN("AI_COMPANION", "人设口吻与省 Token", "对话人格设定、本地回忆检索与上下文轮数", Icons.Outlined.Tune),
+
+    SYS_STORAGE_ABOUT("SYSTEM", "存储与版本更新", "书库缓存清理、数据库压缩整理与新版本检测", Icons.Outlined.Storage),
+    SYS_CLOUD_SYNC("SYSTEM", "云同步与备份", "百度网盘 / WebDAV 多端同步与本地备份恢复", Icons.Outlined.CloudSync),
+    SYS_DICT_LOGS("SYSTEM", "离线词典与导入诊断", "双语离线词典查词测试与最近导入错误日志", Icons.Outlined.Translate)
 }
 
 @Composable
@@ -176,8 +209,16 @@ fun SettingsScreen(
                 ?: SettingsCategory.APPEARANCE
         )
     }
+    var activeSubPage by rememberSaveable { mutableStateOf<SettingsSubPage?>(null) }
+
+    BackHandler(enabled = activeSubPage != null) {
+        activeSubPage = null
+    }
     LaunchedEffect(selectedCategory) {
         onCategoryChanged(selectedCategory.name)
+        if (activeSubPage != null && activeSubPage?.categoryName != selectedCategory.name) {
+            activeSubPage = null
+        }
     }
     val updateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit = remember {
         { transform -> scope.launch { prefs.updateGlobalConfig(transform) } }
@@ -288,15 +329,18 @@ fun SettingsScreen(
                                     animationSpec = sideColorSpec,
                                     label = "settings_nav_text"
                                 )
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(itemH)
-                                        .clip(sideItemShape)
-                                        .luminaPressable { selectedCategory = cat }
-                                        .padding(horizontal = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(itemH)
+                                            .clip(sideItemShape)
+                                            .luminaPressable {
+                                                selectedCategory = cat
+                                                activeSubPage = null
+                                            }
+                                            .padding(horizontal = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
                                     Icon(
                                         imageVector = cat.icon,
                                         contentDescription = null,
@@ -344,6 +388,10 @@ fun SettingsScreen(
                     ) {
                         SettingsCategoryPane(
                             category = cat,
+                            activeSubPage = activeSubPage?.takeIf { it.categoryName == cat.name },
+                            onOpenSubPage = { activeSubPage = it },
+                            onCloseSubPage = { activeSubPage = null },
+                            showInlineSubPageHeader = true,
                             config = config,
                             customFonts = prefState.customFonts,
                             contentPadding = PaddingValues(bottom = bottomClearance.coerceAtLeast(36.dp)),
@@ -362,13 +410,18 @@ fun SettingsScreen(
             }
         } else {
             val categoryOptions = remember { SettingsCategory.entries.map { it to it.title } }
+            val currentSubPage = activeSubPage?.takeIf { it.categoryName == selectedCategory.name }
+            val mobileScrollOverlapState = com.luminaread.app.ui.glass.rememberHeaderScrollOverlapState(
+                resetKey = selectedCategory to currentSubPage
+            )
             FloatingGlassHeaderScaffold(
-                defaultHeaderHeight = 104.dp,
+                defaultHeaderHeight = if (currentSubPage != null) 64.dp else 104.dp,
                 headerHorizontalStart = startPad,
                 headerHorizontalEnd = endPad,
                 headerTopPadding = 6.dp,
                 extraTopClearance = 8.dp,
-                scrollResetKey = selectedCategory,
+                scrollResetKey = selectedCategory to currentSubPage,
+                scrollOverlapState = mobileScrollOverlapState,
                 headerContent = { headerBackdrop ->
                     GlassSurface(
                         tier = GlassTier.CHROME,
@@ -376,44 +429,112 @@ fun SettingsScreen(
                         scrollAdaptive = true,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "设置",
-                                    style = MaterialTheme.typography.headlineMedium.copy(
-                                        fontFamily = FontFamily.Serif,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 24.sp,
-                                        lineHeight = 28.sp,
-                                        letterSpacing = (-0.3).sp
-                                    ),
-                                    color = palette.textPrimary
-                                )
-                                Text(
-                                    text = "v${BuildConfig.VERSION_NAME}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.textSecondary.copy(alpha = 0.78f)
-                                )
-                            }
+                        AnimatedContent(
+                            targetState = currentSubPage,
+                            transitionSpec = {
+                                if (LuminaMotion.isMotionDisabled(config) || animMs <= 0) {
+                                    EnterTransition.None togetherWith ExitTransition.None
+                                } else {
+                                    fadeIn(tween(animMs, easing = LuminaMotion.StandardEasing)) togetherWith
+                                        fadeOut(tween((animMs * 0.7f).toInt().coerceAtLeast(1), easing = LuminaMotion.StandardEasing))
+                                }
+                            },
+                            label = "settings_header_mode"
+                        ) { subPage ->
+                            if (subPage != null) {
+                                val backPillShape = remember { CircleShape }
+                                val catBadgeShape = remember { luminaCapsuleShape() }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(backPillShape)
+                                            .background(palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.11f), backPillShape)
+                                            .border(0.65.dp, palette.accent.copy(alpha = if (palette.isDark) 0.34f else 0.22f), backPillShape)
+                                            .luminaPressable(pressedScale = 0.92f) { activeSubPage = null },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                            contentDescription = "返回设置",
+                                            tint = readableAccentOnGlass(palette.accent, palette.isDark, palette.textPrimary),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = subPage.title,
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 18.sp
+                                        ),
+                                        color = palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(catBadgeShape)
+                                            .background(palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.10f), catBadgeShape)
+                                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = selectedCategory.title,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = readableAccentOnGlass(palette.accent, palette.isDark, palette.textPrimary)
+                                        )
+                                    }
+                                }
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "设置",
+                                            style = MaterialTheme.typography.headlineMedium.copy(
+                                                fontFamily = FontFamily.Serif,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 24.sp,
+                                                lineHeight = 28.sp,
+                                                letterSpacing = (-0.3).sp
+                                            ),
+                                            color = palette.textPrimary
+                                        )
+                                        Text(
+                                            text = "v${BuildConfig.VERSION_NAME}",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = readableAccentOnGlass(palette.accent, palette.isDark, palette.textSecondary)
+                                        )
+                                    }
 
-                            GlassSegmentedControl(
-                                options = categoryOptions,
-                                selected = selectedCategory,
-                                onSelect = { selectedCategory = it },
-                                height = 38.dp,
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                                    GlassSegmentedControl(
+                                        options = categoryOptions,
+                                        selected = selectedCategory,
+                                        onSelect = {
+                                            selectedCategory = it
+                                            activeSubPage = null
+                                        },
+                                        height = 38.dp,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
                         }
                     }
                 },
@@ -438,6 +559,10 @@ fun SettingsScreen(
                     ) { cat ->
                         SettingsCategoryPane(
                             category = cat,
+                            activeSubPage = activeSubPage?.takeIf { it.categoryName == cat.name },
+                            onOpenSubPage = { activeSubPage = it },
+                            onCloseSubPage = { activeSubPage = null },
+                            showInlineSubPageHeader = false,
                             config = config,
                             customFonts = prefState.customFonts,
                             contentPadding = PaddingValues(
@@ -446,9 +571,11 @@ fun SettingsScreen(
                                 top = topHeaderClearance,
                                 bottom = bottomClearance
                             ),
-                            headerHorizontalPadding = startPad to endPad,
                             initialScroll = getCategoryScroll(cat.name),
                             onSaveScroll = { i, o -> saveCategoryScroll(cat.name, i, o) },
+                            onSyncHeaderOverlap = { idx, off ->
+                                mobileScrollOverlapState.updateFromScroll(idx, off)
+                            },
                             onUpdateGlobal = updateGlobal,
                             onImportFont = onImportFont,
                             onRemoveFont = onRemoveFont,
@@ -461,16 +588,20 @@ fun SettingsScreen(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsCategoryPane(
     category: SettingsCategory,
+    activeSubPage: SettingsSubPage?,
+    onOpenSubPage: (SettingsSubPage) -> Unit,
+    onCloseSubPage: () -> Unit,
+    showInlineSubPageHeader: Boolean,
     config: ReaderConfig,
     customFonts: List<CustomFontEntry>,
     contentPadding: PaddingValues,
-    headerHorizontalPadding: Pair<androidx.compose.ui.unit.Dp, androidx.compose.ui.unit.Dp> = 0.dp to 0.dp,
     initialScroll: Pair<Int, Int> = 0 to 0,
     onSaveScroll: (Int, Int) -> Unit = { _, _ -> },
+    onSyncHeaderOverlap: ((Int, Int) -> Unit)? = null,
     onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit,
     onImportFont: (Uri) -> Unit,
     onRemoveFont: (CustomFontEntry) -> Unit,
@@ -478,20 +609,20 @@ private fun SettingsCategoryPane(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val palette = LocalReaderPalette.current
     val services = remember(context) { AppServices.get(context) }
     val ttsManager = services.ttsManager
     val prefetchStrategy = remember { LazyListPrefetchStrategy(nestedPrefetchItemCount = 3) }
-    val listState = rememberLazyListState(
+    val hubListState = rememberLazyListState(
         initialFirstVisibleItemIndex = initialScroll.first,
         initialFirstVisibleItemScrollOffset = initialScroll.second,
         prefetchStrategy = prefetchStrategy
     )
-    androidx.compose.runtime.DisposableEffect(category, listState) {
+    androidx.compose.runtime.DisposableEffect(category, hubListState) {
         onDispose {
-            onSaveScroll(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+            onSaveScroll(hubListState.firstVisibleItemIndex, hubListState.firstVisibleItemScrollOffset)
         }
     }
-    val canInteract = rememberScrollSettledGuard(listState)
     val scope = rememberCoroutineScope()
     val isCompact = LocalWindowLayoutState.current.isCompact
 
@@ -545,7 +676,6 @@ private fun SettingsCategoryPane(
         }
     }
 
-    // System tab state lifted outside LazyColumn so collapsed cards stay zero-cost
     val importEntries by ImportDiagnostics.entriesFlow.collectAsStateWithLifecycle()
     var dictReady by remember { mutableStateOf(services.offlineDictManager.isReady()) }
     var testQuery by remember { mutableStateOf("") }
@@ -573,144 +703,260 @@ private fun SettingsCategoryPane(
 
     var glassPreviewConfig by remember(config) { mutableStateOf(config) }
 
-    // 5 大分类手风琴零闪现零跳变单展聚焦状态（v3.2.7）：
-    // 「先柔滑滚顶、离屏静默收旧」协议：展开下方新组时暂留上方旧组不动，仅执行唯一一次平滑滚顶，
-    // 等旧组完全滑出视口顶部后再在同帧静默收旧并锚定新组于 index 0，0px 跳动、0 闪现、0 重测掉帧！
-    var expandedAppearanceGroup by rememberSaveable { mutableStateOf<String?>("appearance_theme") }
-    var expandedReadingGroup by rememberSaveable { mutableStateOf<String?>("reading_typo") }
-    var expandedTtsGroup by rememberSaveable { mutableStateOf<String?>("tts_engine_group") }
-    var expandedAiGroup by rememberSaveable { mutableStateOf<String?>("ai_identity_model") }
-    var expandedSystemGroup by rememberSaveable { mutableStateOf<String?>("sys_storage_about") }
-
-    var keepAboveDuringScrollKey by remember(category) { mutableStateOf<String?>(null) }
-    var pendingScrollHeaderIndex by remember(category) { mutableIntStateOf(-1) }
-    var pendingCollapsedHeaderIndex by remember(category) { mutableIntStateOf(-1) }
-    var scrollTriggerSeq by remember(category) { mutableIntStateOf(0) }
-
-    val categoryGroupMetas = remember(category) {
-        when (category) {
-            SettingsCategory.APPEARANCE -> listOf(
-                SettingsAccordionGroupMeta("appearance_theme", childCardCount = 4),
-                SettingsAccordionGroupMeta("appearance_glass", childCardCount = 4),
-                SettingsAccordionGroupMeta("appearance_motion_shelf", childCardCount = 2)
-            )
-            SettingsCategory.READING -> listOf(
-                SettingsAccordionGroupMeta("reading_typo", childCardCount = 3),
-                SettingsAccordionGroupMeta("reading_purify", childCardCount = 1),
-                SettingsAccordionGroupMeta("reading_control", childCardCount = 1),
-                SettingsAccordionGroupMeta("reading_comic", childCardCount = 1)
-            )
-            SettingsCategory.TTS -> listOf(
-                SettingsAccordionGroupMeta("tts_engine_group", childCardCount = 1),
-                SettingsAccordionGroupMeta("tts_params_group", childCardCount = 1)
-            )
-            SettingsCategory.AI_COMPANION -> listOf(
-                SettingsAccordionGroupMeta("ai_identity_model", childCardCount = 1),
-                SettingsAccordionGroupMeta("ai_persona_token", childCardCount = 1)
-            )
-            SettingsCategory.SYSTEM -> listOf(
-                SettingsAccordionGroupMeta("sys_storage_about", childCardCount = 1),
-                SettingsAccordionGroupMeta("sys_cloud_sync", childCardCount = 1),
-                SettingsAccordionGroupMeta("sys_dict_logs", childCardCount = 2)
-            )
-        }
+    // 各板块实时状态摘要（供一级总览与入口卡展示）
+    val themeName = if (config.themeId == ReaderThemes.CUSTOM_THEME_ID) "自定义" else ReaderThemes.byId(config.themeId).name
+    val currentPaletteIsDark = ReaderThemes.resolve(config).isDark
+    val effectiveAccentId = if (config.separateDayNightAccent) {
+        if (currentPaletteIsDark) config.darkAccentPresetId else config.lightAccentPresetId
+    } else {
+        config.accentPresetId
+    }
+    val accentName = if (config.customAccentColorHex != null) {
+        "自定义色"
+    } else {
+        AccentPresets.findById(effectiveAccentId)?.name ?: "跟随主题"
+    }
+    val paperLabel = when (config.paperTexture) {
+        PaperTextureType.NONE -> "纯色无纹"
+        PaperTextureType.RICE_PAPER -> "宣纸"
+        PaperTextureType.COTTON -> "棉纸"
+        PaperTextureType.NEWSPRINT -> "新闻纸"
+        PaperTextureType.LINEN -> "亚麻"
+    }
+    val activeGlassId = com.luminaread.app.data.prefs.GlassPresetProfiles.resolveActivePresetId(config)
+    val glassModeLabel = com.luminaread.app.data.prefs.GlassPresetProfiles.labelFor(activeGlassId)
+    val glassSummary = if (config.eInkFastMode) {
+        "极速 / 墨水屏模式已开启"
+    } else {
+        "$glassModeLabel · ${config.controlSurfaceStyle.label} · 光场${config.glassLightFieldTier.label}"
+    }
+    val motionLabel = when (config.motionStyle) {
+        MotionStyle.OFF -> "无动效"
+        MotionStyle.STANDARD -> "克制标准"
+        MotionStyle.FLUID -> "流体弹性"
+    }
+    val densityLabel = when (config.shelfDensity) {
+        ShelfDensity.COMPACT -> "紧凑"
+        ShelfDensity.COMFORTABLE -> "均衡"
+        ShelfDensity.SPACIOUS -> "宽松"
+    }
+    val turnLabel = when (config.pageTurnEffect) {
+        PageTurnEffect.CURL -> "仿真翻页"
+        PageTurnEffect.COVER -> "覆盖翻页"
+        PageTurnEffect.SLIDE -> "平移翻页"
+        PageTurnEffect.FADE -> "淡入翻页"
+        PageTurnEffect.NONE -> "瞬切"
+    }
+    val tapLabel = when (config.tapZoneScheme) {
+        TapZoneScheme.STANDARD_THREE_COL -> "标准三区"
+        TapZoneScheme.LEFT_HAND -> "左手模式"
+        TapZoneScheme.RIGHT_HAND -> "右手模式"
+        TapZoneScheme.EDGE_ONLY -> "仅边缘"
+    }
+    val statusLabel = when (config.statusBarMode) {
+        StatusBarMode.HIDE_IN_READER -> "阅读隐藏"
+        StatusBarMode.ALWAYS_HIDE -> "全屏沉浸"
+        StatusBarMode.ALWAYS_SHOW -> "始终显示"
+    }
+    val comicModeLabel = when (config.comicReadingMode) {
+        "PAGED_LTR" -> "左→右单页"
+        "PAGED_RTL" -> "日漫右→左"
+        else -> "条漫模式"
+    }
+    val ttsEngineSummary = when (config.ttsEngineType) {
+        TtsEngineType.EDGE_NEURAL -> "微软神经 · ${if (config.ttsEdgeHighQuality) "96k 高清" else "48k 省流"}"
+        TtsEngineType.SYSTEM_LOCAL -> "系统本地引擎"
+        TtsEngineType.CUSTOM_HTTP -> "自定义接口（${customTtsProfiles.size} 项）"
+    }
+    val activeAiProfile = AiProfileCodec.resolveActiveProfile(aiProfiles, config.aiActiveProfileId)
+    val aiModelSummary = buildString {
+        append(config.aiCompanionName.ifBlank { "伴读" })
+        if (activeAiProfile != null) append(" · ${activeAiProfile.name}")
+        else append(" · 尚未配置模型")
+    }
+    val personaLabel = AiProfileCodec.parsePersona(config.aiPersona).label
+    val syncProviderLabel = when (config.syncProvider) {
+        com.luminaread.app.core.sync.SyncProviderType.BAIDU_NETDISK.name -> "百度网盘"
+        com.luminaread.app.core.sync.SyncProviderType.WEBDAV.name -> if (config.webDavUrl.isNotBlank()) "WebDAV 已配置" else "WebDAV 未配置"
+        else -> "本地备份 / 未启用"
     }
 
-    LaunchedEffect(scrollTriggerSeq) {
-        val targetHeaderLazyIdx = pendingScrollHeaderIndex
-        val collapsedHeaderLazyIdx = pendingCollapsedHeaderIndex
-        if (scrollTriggerSeq <= 0 || targetHeaderLazyIdx < 0) return@LaunchedEffect
-        val aboveKey = keepAboveDuringScrollKey
-        if (LuminaMotion.isMotionDisabled(config)) {
-            keepAboveDuringScrollKey = null
-            listState.scrollToItem(collapsedHeaderLazyIdx.coerceAtLeast(0), 0)
-        } else {
-            androidx.compose.runtime.withFrameNanos {}
-            listState.animateScrollToItem(targetHeaderLazyIdx, 0)
-            if (aboveKey != null) {
-                keepAboveDuringScrollKey = null
-                androidx.compose.runtime.withFrameNanos {}
-                listState.scrollToItem(collapsedHeaderLazyIdx.coerceAtLeast(0), 0)
-            }
-        }
-    }
+    val navAnimMs = LuminaMotion.durationMs(260, config)
 
-    val toggleCategoryGroup: (current: String?, groupKey: String, groupOrder: Int, assign: (String?) -> Unit) -> Unit =
-        { current, groupKey, groupOrder, assign ->
-            if (current == groupKey) {
-                keepAboveDuringScrollKey = null
-                assign(null)
+    AnimatedContent(
+        targetState = activeSubPage,
+        transitionSpec = {
+            if (LuminaMotion.isMotionDisabled(config) || navAnimMs <= 0) {
+                EnterTransition.None togetherWith ExitTransition.None
+            } else if (targetState != null) {
+                // iOS 风格推入：子页从右侧平滑滑入，一级页轻微左移淡出（0 布局抖动、满血 120Hz）
+                (slideInHorizontally(tween(navAnimMs, easing = LuminaMotion.StandardEasing)) { it / 3 } +
+                    fadeIn(tween((navAnimMs * 0.85f).toInt().coerceAtLeast(1))))
+                    .togetherWith(
+                        slideOutHorizontally(tween(navAnimMs, easing = LuminaMotion.StandardEasing)) { -it / 6 } +
+                            fadeOut(tween((navAnimMs * 0.65f).toInt().coerceAtLeast(1)))
+                    )
             } else {
-                val prevOrder = current?.let { key -> categoryGroupMetas.indexOfFirst { it.groupKey == key } } ?: -1
-                val keepAbove = if (current != null && prevOrder in 0 until groupOrder) current else null
-                keepAboveDuringScrollKey = keepAbove
-                assign(groupKey)
-                val expandedDuringScroll = buildSet {
-                    add(groupKey)
-                    if (keepAbove != null) add(keepAbove)
-                }
-                pendingScrollHeaderIndex = computeAccordionHeaderLazyIndex(
-                    groups = categoryGroupMetas,
-                    targetGroupKey = groupKey,
-                    expandedKeys = expandedDuringScroll
-                )
-                pendingCollapsedHeaderIndex = computeAccordionHeaderLazyIndex(
-                    groups = categoryGroupMetas,
-                    targetGroupKey = groupKey,
-                    expandedKeys = setOf(groupKey)
-                )
-                scrollTriggerSeq++
+                // iOS 风格返回：一级页从左侧柔和滑回，子页向右滑出淡隐
+                (slideInHorizontally(tween(navAnimMs, easing = LuminaMotion.StandardEasing)) { -it / 6 } +
+                    fadeIn(tween((navAnimMs * 0.85f).toInt().coerceAtLeast(1))))
+                    .togetherWith(
+                        slideOutHorizontally(tween(navAnimMs, easing = LuminaMotion.StandardEasing)) { it / 3 } +
+                            fadeOut(tween((navAnimMs * 0.65f).toInt().coerceAtLeast(1)))
+                    )
             }
-        }
+        },
+        label = "settings_subpage_nav",
+        modifier = modifier.fillMaxSize()
+    ) { subPage ->
+        if (subPage == null) {
+            LaunchedEffect(hubListState, onSyncHeaderOverlap) {
+                val sync = onSyncHeaderOverlap ?: return@LaunchedEffect
+                snapshotFlow { hubListState.firstVisibleItemIndex to hubListState.firstVisibleItemScrollOffset }
+                    .collect { (idx, off) -> sync(idx, off) }
+            }
+            val hubCanInteract = rememberScrollSettledGuard(hubListState)
 
-    fun isGroupExpanded(activeKey: String?, groupKey: String): Boolean =
-        activeKey == groupKey || keepAboveDuringScrollKey == groupKey
+            val entries: List<Pair<SettingsSubPage, String>> = when (category) {
+                SettingsCategory.APPEARANCE -> listOf(
+                    SettingsSubPage.APPEARANCE_THEME to "$themeName · $accentName · $paperLabel",
+                    SettingsSubPage.APPEARANCE_GLASS to glassSummary,
+                    SettingsSubPage.APPEARANCE_MOTION_SHELF to "$motionLabel · ${config.shelfLayoutStyle.label} · ${densityLabel}书架"
+                )
+                SettingsCategory.READING -> listOf(
+                    SettingsSubPage.READING_TYPO to "${String.format(Locale.US, "%.0f", config.fontSizeSp)}sp · ${String.format(Locale.US, "%.1f", config.lineHeightMultiplier)}x · $turnLabel",
+                    SettingsSubPage.READING_PURIFY to "${config.textLayoutPreset.label} · ${if (config.textPurifyEnabled) "净化开" else "净化关"} · ${if (config.useCustomTapGrid) "自定义热区" else "默认热区"}",
+                    SettingsSubPage.READING_CONTROL to "$tapLabel · ${if (config.volumeKeyTurnPage) "音量翻页开" else "触控翻页"} · $statusLabel",
+                    SettingsSubPage.READING_COMIC to "$comicModeLabel · ${if (config.comicDoublePageOnTablet) "平板双页开" else "单页"}"
+                )
+                SettingsCategory.TTS -> listOf(
+                    SettingsSubPage.TTS_ENGINE to ttsEngineSummary,
+                    SettingsSubPage.TTS_PARAMS to "语速 ${String.format(Locale.US, "%.2fx", config.ttsSpeechRate)} · 音调 ${String.format(Locale.US, "%.2fx", config.ttsPitch)} · ${if (config.ttsTapToJumpEnabled) "点字跳读开" else "点字跳读关"}"
+                )
+                SettingsCategory.AI_COMPANION -> listOf(
+                    SettingsSubPage.AI_IDENTITY_MODEL to aiModelSummary,
+                    SettingsSubPage.AI_PERSONA_TOKEN to "$personaLabel · ${if (config.aiLocalRecallEnabled) "本地回忆开" else "本地回忆关"} · ${config.aiMaxHistoryTurns} 轮上下文"
+                )
+                SettingsCategory.SYSTEM -> listOf(
+                    SettingsSubPage.SYS_STORAGE_ABOUT to "书库 ${formatBytes(booksBytes)} · 缓存 ${formatBytes(cacheBytes)} · v${BuildConfig.VERSION_NAME}",
+                    SettingsSubPage.SYS_CLOUD_SYNC to syncProviderLabel,
+                    SettingsSubPage.SYS_DICT_LOGS to "${if (dictReady) "双词典已就绪" else "按需解压"} · ${importEntries.size}/20 条导入日志"
+                )
+            }
 
-    Column(modifier = modifier.fillMaxSize()) {
-        LazyColumn(
-            state = listState,
-            contentPadding = contentPadding,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-        ) {
+            val overviewTitle: String
+            val overviewChips: List<String>
             when (category) {
                 SettingsCategory.APPEARANCE -> {
-                    val themeName = if (config.themeId == ReaderThemes.CUSTOM_THEME_ID) "自定义" else ReaderThemes.byId(config.themeId).name
-                    val currentPaletteIsDark = ReaderThemes.resolve(config).isDark
-                    val effectiveAccentId = if (config.separateDayNightAccent) {
-                        if (currentPaletteIsDark) config.darkAccentPresetId else config.lightAccentPresetId
-                    } else {
-                        config.accentPresetId
+                    overviewTitle = "当前外观状态"
+                    overviewChips = listOf(themeName, accentName, glassModeLabel, config.controlSurfaceStyle.label, "光场 · ${config.glassLightFieldTier.label}")
+                }
+                SettingsCategory.READING -> {
+                    overviewTitle = "当前阅读配置"
+                    overviewChips = listOf("${String.format(Locale.US, "%.0f", config.fontSizeSp)}sp", "${String.format(Locale.US, "%.1f", config.lineHeightMultiplier)}x 行距", turnLabel, config.textLayoutPreset.label)
+                }
+                SettingsCategory.TTS -> {
+                    overviewTitle = "当前听书配置"
+                    overviewChips = listOf(ttsEngineSummary, "语速 ${String.format(Locale.US, "%.2fx", config.ttsSpeechRate)}", if (config.ttsMultiRoleEnabled) "多角色剧场" else "单声线朗读")
+                }
+                SettingsCategory.AI_COMPANION -> {
+                    overviewTitle = "当前伴读状态"
+                    overviewChips = listOf(config.aiCompanionName.ifBlank { "Lumina" }, personaLabel, activeAiProfile?.name ?: "待配置模型")
+                }
+                SettingsCategory.SYSTEM -> {
+                    overviewTitle = "存储与同步概览"
+                    overviewChips = listOf("v${BuildConfig.VERSION_NAME}", "书库 ${formatBytes(booksBytes)}", syncProviderLabel)
+                }
+            }
+
+            LazyColumn(
+                state = hubListState,
+                contentPadding = contentPadding,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                item(key = "overview_${category.name}", contentType = "settings_overview") {
+                    SettingsCategoryOverviewBanner(
+                        title = overviewTitle,
+                        icon = category.icon,
+                        chips = overviewChips
+                    )
+                }
+                entries.forEach { (page, statusText) ->
+                    item(key = "entry_${page.name}", contentType = "settings_hub_entry") {
+                        SettingsHubEntryCard(
+                            page = page,
+                            statusSummary = statusText,
+                            canInteract = hubCanInteract,
+                            onClick = { onOpenSubPage(page) }
+                        )
                     }
-                    val accentName = if (config.customAccentColorHex != null) {
-                        "自定义色"
-                    } else {
-                        AccentPresets.findById(effectiveAccentId)?.name ?: "跟随主题"
-                    }
-                    val paperLabel = when (config.paperTexture) {
-                        PaperTextureType.NONE -> "纯色无纹"
-                        PaperTextureType.RICE_PAPER -> "宣纸"
-                        PaperTextureType.COTTON -> "棉纸"
-                        PaperTextureType.NEWSPRINT -> "新闻纸"
-                        PaperTextureType.LINEN -> "亚麻"
-                    }
-                    settingsAccordionGroupCards(
-                        groupKey = "appearance_theme",
-                        title = "视觉主题",
-                        summary = "$themeName · $accentName · $paperLabel",
-                        icon = Icons.Outlined.Palette,
-                        expanded = isGroupExpanded(expandedAppearanceGroup, "appearance_theme"),
-                        first = true,
-                        canInteract = canInteract,
-                        onToggle = {
-                            toggleCategoryGroup(expandedAppearanceGroup, "appearance_theme", 0) {
-                                expandedAppearanceGroup = it
+                }
+            }
+        } else {
+            val subListState = rememberLazyListState(prefetchStrategy = prefetchStrategy)
+            LaunchedEffect(subListState, onSyncHeaderOverlap) {
+                val sync = onSyncHeaderOverlap ?: return@LaunchedEffect
+                snapshotFlow { subListState.firstVisibleItemIndex to subListState.firstVisibleItemScrollOffset }
+                    .collect { (idx, off) -> sync(idx, off) }
+            }
+            val canInteract = rememberScrollSettledGuard(subListState)
+
+            LazyColumn(
+                state = subListState,
+                contentPadding = contentPadding,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                if (showInlineSubPageHeader) {
+                    item(key = "inline_back_${subPage.name}", contentType = "settings_inline_header") {
+                        val backPillShape = remember { CircleShape }
+                        GlassSurface(tier = GlassTier.CARD, modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(backPillShape)
+                                        .background(palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.11f), backPillShape)
+                                        .border(0.65.dp, palette.accent.copy(alpha = if (palette.isDark) 0.34f else 0.22f), backPillShape)
+                                        .luminaPressable(pressedScale = 0.92f) { onCloseSubPage() },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                        contentDescription = "返回",
+                                        tint = readableAccentOnGlass(palette.accent, palette.isDark, palette.textPrimary),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = subPage.title,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = palette.textPrimary
+                                    )
+                                    Text(
+                                        text = subPage.subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
-                    ) {
-                        card("atelier_presets", "settings_atelier_row") {
+                    }
+                }
+
+                when (subPage) {
+                    SettingsSubPage.APPEARANCE_THEME -> {
+                        item(key = "atelier_presets", contentType = "settings_atelier_row") {
                             AppearanceAtelierRowCard(
                                 config = config,
                                 canInteract = canInteract,
@@ -721,7 +967,7 @@ private fun SettingsCategoryPane(
                                 }
                             )
                         }
-                        card("theme_accent", "settings_theme_accent") {
+                        item(key = "theme_accent", contentType = "settings_theme_accent") {
                             AppearanceThemeAndAccentCard(
                                 config = config,
                                 isCompact = isCompact,
@@ -730,7 +976,7 @@ private fun SettingsCategoryPane(
                                 onUpdateGlobal = onUpdateGlobal
                             )
                         }
-                        card("paper_wallpaper", "settings_paper_wallpaper") {
+                        item(key = "paper_wallpaper", contentType = "settings_paper_wallpaper") {
                             AppearancePaperAndWallpaperCard(
                                 config = config,
                                 canInteract = canInteract,
@@ -739,7 +985,7 @@ private fun SettingsCategoryPane(
                                 onPickWallpaper = { wallpaperPicker.launch(arrayOf("image/*")) }
                             )
                         }
-                        card("hsl_picker", "settings_collapsible_card") {
+                        item(key = "hsl_picker", contentType = "settings_collapsible_card") {
                             AppearanceHslColorPickerCard(
                                 config = config,
                                 canInteract = canInteract,
@@ -749,34 +995,11 @@ private fun SettingsCategoryPane(
                         }
                     }
 
-                    val glassSummary = if (config.eInkFastMode) {
-                        "极速 / 墨水屏模式已开启"
-                    } else {
-                        val activeGlassId = com.luminaread.app.data.prefs.GlassPresetProfiles.resolveActivePresetId(config)
-                        val modeLabel = com.luminaread.app.data.prefs.GlassPresetProfiles.labelFor(activeGlassId)
-                        if (config.glassMode == GlassMode.PURE_PAPER) {
-                            "$modeLabel · ${if (config.ambientGlowEnabled) "光晕开" else "光晕关"}"
-                        } else {
-                            "$modeLabel · ${if (config.glassLensEnabled) "透镜开" else "透镜关"} · ${if (config.ambientGlowEnabled) "光晕开" else "光晕关"}"
-                        }
-                    }
-                    settingsAccordionGroupCards(
-                        groupKey = "appearance_glass",
-                        title = "液态玻璃",
-                        summary = glassSummary,
-                        icon = Icons.Outlined.BlurOn,
-                        expanded = isGroupExpanded(expandedAppearanceGroup, "appearance_glass"),
-                        canInteract = canInteract,
-                        onToggle = {
-                            toggleCategoryGroup(expandedAppearanceGroup, "appearance_glass", 1) {
-                                expandedAppearanceGroup = it
-                            }
-                        }
-                    ) {
-                        card("glass_preview", "settings_glass_preview") {
+                    SettingsSubPage.APPEARANCE_GLASS -> {
+                        item(key = "glass_preview", contentType = "settings_glass_preview") {
                             GlassRefractionPreviewCard(config = glassPreviewConfig)
                         }
-                        card("glass_control_style", "settings_card") {
+                        item(key = "glass_control_style", contentType = "settings_card") {
                             LiquidGlassControlStyleCard(
                                 config = config,
                                 canInteract = canInteract,
@@ -784,7 +1007,7 @@ private fun SettingsCategoryPane(
                                 onUpdateGlobal = onUpdateGlobal
                             )
                         }
-                        card("glass_material_glow", "settings_glass_params") {
+                        item(key = "glass_material_glow", contentType = "settings_glass_params") {
                             LiquidGlassMaterialAndGlowCard(
                                 config = config,
                                 canInteract = canInteract,
@@ -793,7 +1016,16 @@ private fun SettingsCategoryPane(
                                 onShowMessage = onShowMessage
                             )
                         }
-                        card("glass_eink", "settings_card") {
+                        item(key = "glass_light_field", contentType = "settings_glass_params") {
+                            LiquidGlassLightFieldCard(
+                                config = config,
+                                canInteract = canInteract,
+                                onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
+                                onUpdateGlobal = onUpdateGlobal,
+                                onShowMessage = onShowMessage
+                            )
+                        }
+                        item(key = "glass_eink", contentType = "settings_card") {
                             LiquidGlassEInkModeCard(
                                 config = config,
                                 canInteract = canInteract,
@@ -803,37 +1035,15 @@ private fun SettingsCategoryPane(
                         }
                     }
 
-                    val motionLabel = when (config.motionStyle) {
-                        MotionStyle.OFF -> "无动效"
-                        MotionStyle.STANDARD -> "克制标准"
-                        MotionStyle.FLUID -> "流体弹性"
-                    }
-                    val densityLabel = when (config.shelfDensity) {
-                        ShelfDensity.COMPACT -> "紧凑书架"
-                        ShelfDensity.COMFORTABLE -> "舒适书架"
-                        ShelfDensity.SPACIOUS -> "宽松书架"
-                    }
-                    settingsAccordionGroupCards(
-                        groupKey = "appearance_motion_shelf",
-                        title = "动效与书架",
-                        summary = "$motionLabel · ${config.shelfLayoutStyle.label} · $densityLabel",
-                        icon = Icons.Outlined.Animation,
-                        expanded = isGroupExpanded(expandedAppearanceGroup, "appearance_motion_shelf"),
-                        canInteract = canInteract,
-                        onToggle = {
-                            toggleCategoryGroup(expandedAppearanceGroup, "appearance_motion_shelf", 2) {
-                                expandedAppearanceGroup = it
-                            }
-                        }
-                    ) {
-                        card("motion_fluid", "settings_card") {
+                    SettingsSubPage.APPEARANCE_MOTION_SHELF -> {
+                        item(key = "motion_fluid", contentType = "settings_card") {
                             MotionFluidSettingsCard(
                                 config = config,
                                 canInteract = canInteract,
                                 onUpdateGlobal = onUpdateGlobal
                             )
                         }
-                        card("shelf_showcase", "settings_card") {
+                        item(key = "shelf_showcase", contentType = "settings_card") {
                             ShelfShowcaseSettingsCard(
                                 config = config,
                                 canInteract = canInteract,
@@ -841,38 +1051,16 @@ private fun SettingsCategoryPane(
                             )
                         }
                     }
-                }
 
-                SettingsCategory.READING -> {
-                    val turnLabel = when (config.pageTurnEffect) {
-                        PageTurnEffect.CURL -> "仿真翻页"
-                        PageTurnEffect.COVER -> "覆盖翻页"
-                        PageTurnEffect.SLIDE -> "平移翻页"
-                        PageTurnEffect.FADE -> "淡入翻页"
-                        PageTurnEffect.NONE -> "瞬切"
-                    }
-                    settingsAccordionGroupCards(
-                        groupKey = "reading_typo",
-                        title = "小说排版与字体",
-                        summary = "${String.format(Locale.US, "%.0f", config.fontSizeSp)}sp · ${String.format(Locale.US, "%.1f", config.lineHeightMultiplier)}x · $turnLabel",
-                        icon = Icons.AutoMirrored.Outlined.MenuBook,
-                        expanded = isGroupExpanded(expandedReadingGroup, "reading_typo"),
-                        first = true,
-                        canInteract = canInteract,
-                        onToggle = {
-                            toggleCategoryGroup(expandedReadingGroup, "reading_typo", 0) {
-                                expandedReadingGroup = it
-                            }
-                        }
-                    ) {
-                        card("typo_layout", "settings_card") {
+                    SettingsSubPage.READING_TYPO -> {
+                        item(key = "typo_layout", contentType = "settings_card") {
                             TypographyLayoutAndTurnCard(
                                 config = config,
                                 canInteract = canInteract,
                                 onUpdateGlobal = onUpdateGlobal
                             )
                         }
-                        card("typo_fonts", "settings_collapsible_card") {
+                        item(key = "typo_fonts", contentType = "settings_collapsible_card") {
                             TypographyFontsCollapsibleCard(
                                 context = context,
                                 config = config,
@@ -883,7 +1071,7 @@ private fun SettingsCategoryPane(
                                 onRemoveFont = onRemoveFont
                             )
                         }
-                        card("typo_text_screen", "settings_card") {
+                        item(key = "typo_text_screen", contentType = "settings_card") {
                             TypographyTextAndScreenCard(
                                 config = config,
                                 canInteract = canInteract,
@@ -892,347 +1080,220 @@ private fun SettingsCategoryPane(
                         }
                     }
 
-                    settingsAccordionGroup(
-                        groupKey = "reading_purify",
-                        title = "净化、分段与 9 宫格手势",
-                        summary = "${config.textLayoutPreset.label} · ${if (config.textPurifyEnabled) "净化开" else "净化关"} · ${if (config.useCustomTapGrid) "自定义热区" else "默认热区"}",
-                        icon = Icons.Outlined.AutoFixHigh,
-                        expanded = isGroupExpanded(expandedReadingGroup, "reading_purify"),
-                        canInteract = canInteract,
-                        onToggle = {
-                            toggleCategoryGroup(expandedReadingGroup, "reading_purify", 1) {
-                                expandedReadingGroup = it
-                            }
-                        }
-                    ) {
-                        PurifyAndGestureSectionContent(
-                            config = config,
-                            canInteract = canInteract,
-                            onUpdateGlobal = onUpdateGlobal
-                        )
-                    }
-
-                    val tapLabel = when (config.tapZoneScheme) {
-                        TapZoneScheme.STANDARD_THREE_COL -> "标准三区"
-                        TapZoneScheme.LEFT_HAND -> "左手模式"
-                        TapZoneScheme.RIGHT_HAND -> "右手模式"
-                        TapZoneScheme.EDGE_ONLY -> "仅边缘"
-                    }
-                    val statusLabel = when (config.statusBarMode) {
-                        StatusBarMode.HIDE_IN_READER -> "阅读隐藏"
-                        StatusBarMode.ALWAYS_HIDE -> "全屏沉浸"
-                        StatusBarMode.ALWAYS_SHOW -> "始终显示"
-                    }
-                    settingsAccordionGroup(
-                        groupKey = "reading_control",
-                        title = "操控与屏幕",
-                        summary = "$tapLabel · ${if (config.volumeKeyTurnPage) "音量翻页开" else "触控翻页"} · $statusLabel",
-                        icon = Icons.Outlined.TouchApp,
-                        expanded = isGroupExpanded(expandedReadingGroup, "reading_control"),
-                        canInteract = canInteract,
-                        onToggle = {
-                            toggleCategoryGroup(expandedReadingGroup, "reading_control", 2) {
-                                expandedReadingGroup = it
-                            }
-                        }
-                    ) {
-                        ReadingInteractionSectionContent(
-                            config = config,
-                            canInteract = canInteract,
-                            onUpdateGlobal = onUpdateGlobal
-                        )
-                    }
-
-                    val comicModeLabel = when (config.comicReadingMode) {
-                        "PAGED_LTR" -> "左→右单页"
-                        "PAGED_RTL" -> "日漫右→左"
-                        else -> "条漫模式"
-                    }
-                    settingsAccordionGroup(
-                        groupKey = "reading_comic",
-                        title = "漫画阅读",
-                        summary = "$comicModeLabel · ${if (config.comicDoublePageOnTablet) "平板双页开" else "单页"}",
-                        icon = Icons.Outlined.ViewCarousel,
-                        expanded = isGroupExpanded(expandedReadingGroup, "reading_comic"),
-                        canInteract = canInteract,
-                        onToggle = {
-                            toggleCategoryGroup(expandedReadingGroup, "reading_comic", 3) {
-                                expandedReadingGroup = it
-                            }
-                        }
-                    ) {
-                        ComicSettingsSectionContent(
-                            config = config,
-                            canInteract = canInteract,
-                            onUpdateGlobal = onUpdateGlobal
-                        )
-                    }
-                }
-
-                SettingsCategory.TTS -> {
-                    val ttsEngineSummary = when (config.ttsEngineType) {
-                        TtsEngineType.EDGE_NEURAL -> "免费微软神经 · ${if (config.ttsEdgeHighQuality) "96k 高清" else "48k 省流"}"
-                        TtsEngineType.SYSTEM_LOCAL -> "系统本地引擎"
-                        TtsEngineType.CUSTOM_HTTP -> "外置自定义接口（${customTtsProfiles.size} 项）"
-                    }
-                    settingsAccordionGroup(
-                        groupKey = "tts_engine_group",
-                        title = "朗读引擎与音色",
-                        summary = ttsEngineSummary,
-                        icon = Icons.Outlined.Headphones,
-                        expanded = isGroupExpanded(expandedTtsGroup, "tts_engine_group"),
-                        first = true,
-                        canInteract = canInteract,
-                        onToggle = {
-                            toggleCategoryGroup(expandedTtsGroup, "tts_engine_group", 0) {
-                                expandedTtsGroup = it
-                            }
-                        }
-                    ) {
-                        TtsSettingsSectionContent(
-                            config = config,
-                            ttsManager = ttsManager,
-                            systemEngines = systemEngines,
-                            systemVoices = systemVoices,
-                            customProfiles = customTtsProfiles,
-                            previewingKey = previewingTtsKey,
-                            isTestingProfile = isTestingTtsProfile,
-                            canInteract = canInteract,
-                            onPreviewKeyChange = { previewingTtsKey = it },
-                            onApplyConfig = applyTtsConfig,
-                            onUpdateGlobal = onUpdateGlobal,
-                            onTestProfile = { profile ->
-                                scope.launch {
-                                    isTestingTtsProfile = true
-                                    val res = ttsManager.testCustomProfile(profile, "你好，这是 LuminaRead 试听语音。", config.ttsSpeechRate, config.ttsPitch)
-                                    isTestingTtsProfile = false
-                                    res.onSuccess { onShowMessage("试听成功") }
-                                        .onFailure { onShowMessage("试听失败：${it.message}") }
-                                }
-                            },
-                            onOpenAddDialog = { tpl ->
-                                pendingTtsTemplate = tpl
-                                showAddTtsDialog = true
-                            },
-                            onOpenImportDialog = { showImportTtsDialog = true },
-                            onShowMessage = onShowMessage
-                        )
-                    }
-
-                    settingsAccordionGroup(
-                        groupKey = "tts_params_group",
-                        title = "播报参数与交互",
-                        summary = "语速 ${String.format(Locale.US, "%.2fx", config.ttsSpeechRate)} · 音调 ${String.format(Locale.US, "%.2fx", config.ttsPitch)} · ${if (config.ttsTapToJumpEnabled) "点字跳读开" else "点字跳读关"}",
-                        icon = Icons.Outlined.Tune,
-                        expanded = isGroupExpanded(expandedTtsGroup, "tts_params_group"),
-                        canInteract = canInteract,
-                        onToggle = {
-                            toggleCategoryGroup(expandedTtsGroup, "tts_params_group", 1) {
-                                expandedTtsGroup = it
-                            }
-                        }
-                    ) {
-                        TtsPlaybackParamsSectionContent(
-                            config = config,
-                            canInteract = canInteract,
-                            onApplyConfig = applyTtsConfig
-                        )
-                    }
-                }
-
-                SettingsCategory.AI_COMPANION -> {
-                    val activeAiProfile = AiProfileCodec.resolveActiveProfile(aiProfiles, config.aiActiveProfileId)
-                    val aiModelSummary = buildString {
-                        append(config.aiCompanionName.ifBlank { "伴读" })
-                        if (activeAiProfile != null) append(" · ${activeAiProfile.name}")
-                        else append(" · 尚未配置模型")
-                    }
-                    settingsAccordionGroup(
-                        groupKey = "ai_identity_model",
-                        title = "伴读形象与模型",
-                        summary = aiModelSummary,
-                        icon = Icons.Outlined.AutoAwesome,
-                        expanded = isGroupExpanded(expandedAiGroup, "ai_identity_model"),
-                        first = true,
-                        canInteract = canInteract,
-                        onToggle = {
-                            toggleCategoryGroup(expandedAiGroup, "ai_identity_model", 0) {
-                                expandedAiGroup = it
-                            }
-                        }
-                    ) {
-                        AiCompanionSettingsContent(
-                            config = config,
-                            profiles = aiProfiles,
-                            canInteract = canInteract,
-                            onUpdateGlobal = onUpdateGlobal,
-                            onPickAvatarClick = {
-                                aiAvatarPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    SettingsSubPage.READING_PURIFY -> {
+                        item(key = "body_reading_purify", contentType = "settings_sub_body") {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                PurifyAndGestureSectionContent(
+                                    config = config,
+                                    canInteract = canInteract,
+                                    onUpdateGlobal = onUpdateGlobal
                                 )
-                            },
-                            onResetAvatarClick = {
-                                deleteAiAvatarFile(config.aiCompanionAvatarPath)
-                                onUpdateGlobal { it.copy(aiCompanionAvatarPath = null) }
-                                onShowMessage("已恢复默认头像")
-                            },
-                            onOpenAddProfile = {
-                                editingAiProfile = null
-                                showAiProfileDialog = true
-                            },
-                            onOpenEditProfile = { profile ->
-                                editingAiProfile = profile
-                                showAiProfileDialog = true
-                            },
-                            onDeleteProfile = { target ->
-                                val updated = aiProfiles.filterNot { it.id == target.id }
-                                val nextActive = if (config.aiActiveProfileId == target.id) {
-                                    updated.firstOrNull()?.id.orEmpty()
-                                } else {
-                                    config.aiActiveProfileId
-                                }
-                                onUpdateGlobal {
-                                    it.copy(
-                                        aiProfilesJson = AiProfileCodec.encodeProfiles(updated),
-                                        aiActiveProfileId = nextActive
-                                    )
-                                }
-                                onShowMessage("已删除「${target.name}」")
-                            },
-                            onShowMessage = onShowMessage,
-                            includeIdentityAndModel = true,
-                            includePersonaAndToken = false
-                        )
-                    }
-
-                    val personaLabel = AiProfileCodec.parsePersona(config.aiPersona).label
-                    settingsAccordionGroup(
-                        groupKey = "ai_persona_token",
-                        title = "人设口吻与省 Token 策略",
-                        summary = "$personaLabel · ${if (config.aiLocalRecallEnabled) "本地回忆开" else "本地回忆关"} · ${config.aiMaxHistoryTurns} 轮上下文",
-                        icon = Icons.Outlined.Tune,
-                        expanded = isGroupExpanded(expandedAiGroup, "ai_persona_token"),
-                        canInteract = canInteract,
-                        onToggle = {
-                            toggleCategoryGroup(expandedAiGroup, "ai_persona_token", 1) {
-                                expandedAiGroup = it
                             }
                         }
-                    ) {
-                        AiCompanionSettingsContent(
-                            config = config,
-                            profiles = aiProfiles,
-                            canInteract = canInteract,
-                            onUpdateGlobal = onUpdateGlobal,
-                            onPickAvatarClick = {},
-                            onResetAvatarClick = {},
-                            onOpenAddProfile = {},
-                            onOpenEditProfile = {},
-                            onDeleteProfile = {},
-                            onShowMessage = onShowMessage,
-                            includeIdentityAndModel = false,
-                            includePersonaAndToken = true
-                        )
                     }
-                }
 
-                SettingsCategory.SYSTEM -> {
-                    val storageSummary = "书库 ${formatBytes(booksBytes)} · 缓存 ${formatBytes(cacheBytes)} · v${BuildConfig.VERSION_NAME}"
-                    settingsAccordionGroup(
-                        groupKey = "sys_storage_about",
-                        title = "存储与版本更新",
-                        summary = storageSummary,
-                        icon = Icons.Outlined.Storage,
-                        expanded = isGroupExpanded(expandedSystemGroup, "sys_storage_about"),
-                        first = true,
-                        canInteract = canInteract,
-                        onToggle = {
-                            toggleCategoryGroup(expandedSystemGroup, "sys_storage_about", 0) {
-                                expandedSystemGroup = it
+                    SettingsSubPage.READING_CONTROL -> {
+                        item(key = "body_reading_control", contentType = "settings_sub_body") {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                ReadingInteractionSectionContent(
+                                    config = config,
+                                    canInteract = canInteract,
+                                    onUpdateGlobal = onUpdateGlobal
+                                )
                             }
                         }
-                    ) {
-                        SystemStorageAndAboutSectionContent(
-                            booksBytes = booksBytes,
-                            legacyVoiceBytes = legacyVoiceBytes,
-                            cacheBytes = cacheBytes,
-                            canInteract = canInteract,
-                            onClearCache = {
-                                scope.launch {
-                                    withContext(Dispatchers.IO) {
-                                        context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
-                                        File(context.filesDir, "books").listFiles()?.forEach { dir ->
-                                            File(dir, "comic_cache").deleteRecursively()
+                    }
+
+                    SettingsSubPage.READING_COMIC -> {
+                        item(key = "body_reading_comic", contentType = "settings_sub_body") {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                ComicSettingsSectionContent(
+                                    config = config,
+                                    canInteract = canInteract,
+                                    onUpdateGlobal = onUpdateGlobal
+                                )
+                            }
+                        }
+                    }
+
+                    SettingsSubPage.TTS_ENGINE -> {
+                        item(key = "body_tts_engine", contentType = "settings_sub_body") {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                TtsSettingsSectionContent(
+                                    config = config,
+                                    ttsManager = ttsManager,
+                                    systemEngines = systemEngines,
+                                    systemVoices = systemVoices,
+                                    customProfiles = customTtsProfiles,
+                                    previewingKey = previewingTtsKey,
+                                    isTestingProfile = isTestingTtsProfile,
+                                    canInteract = canInteract,
+                                    onPreviewKeyChange = { previewingTtsKey = it },
+                                    onApplyConfig = applyTtsConfig,
+                                    onUpdateGlobal = onUpdateGlobal,
+                                    onTestProfile = { profile ->
+                                        scope.launch {
+                                            isTestingTtsProfile = true
+                                            val res = ttsManager.testCustomProfile(profile, "你好，这是 LuminaRead 试听语音。", config.ttsSpeechRate, config.ttsPitch)
+                                            isTestingTtsProfile = false
+                                            res.onSuccess { onShowMessage("试听成功") }
+                                                .onFailure { onShowMessage("试听失败：${it.message}") }
                                         }
-                                        File(context.filesDir, "sherpa_tts").deleteRecursively()
-                                    }
-                                    storageRefreshKey++
-                                    onShowMessage("缓存、漫画离线图片与旧语音残留已清理")
-                                }
-                            },
-                            onVacuumDatabase = {
-                                scope.launch {
-                                    onShowMessage("正在压缩整理数据库，请稍候…")
-                                    val result = withContext(Dispatchers.IO) {
-                                        runCatching {
-                                            (context.applicationContext as LuminaApp).container.database.vacuumAndOptimize(context)
+                                    },
+                                    onOpenAddDialog = { tpl ->
+                                        pendingTtsTemplate = tpl
+                                        showAddTtsDialog = true
+                                    },
+                                    onOpenImportDialog = { showImportTtsDialog = true },
+                                    onShowMessage = onShowMessage
+                                )
+                            }
+                        }
+                    }
+
+                    SettingsSubPage.TTS_PARAMS -> {
+                        item(key = "body_tts_params", contentType = "settings_sub_body") {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                TtsPlaybackParamsSectionContent(
+                                    config = config,
+                                    canInteract = canInteract,
+                                    onApplyConfig = applyTtsConfig
+                                )
+                            }
+                        }
+                    }
+
+                    SettingsSubPage.AI_IDENTITY_MODEL -> {
+                        item(key = "body_ai_identity", contentType = "settings_sub_body") {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                AiCompanionSettingsContent(
+                                    config = config,
+                                    profiles = aiProfiles,
+                                    canInteract = canInteract,
+                                    onUpdateGlobal = onUpdateGlobal,
+                                    onPickAvatarClick = {
+                                        aiAvatarPicker.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                    onResetAvatarClick = {
+                                        deleteAiAvatarFile(config.aiCompanionAvatarPath)
+                                        onUpdateGlobal { it.copy(aiCompanionAvatarPath = null) }
+                                        onShowMessage("已恢复默认头像")
+                                    },
+                                    onOpenAddProfile = {
+                                        editingAiProfile = null
+                                        showAiProfileDialog = true
+                                    },
+                                    onOpenEditProfile = { profile ->
+                                        editingAiProfile = profile
+                                        showAiProfileDialog = true
+                                    },
+                                    onDeleteProfile = { target ->
+                                        val updated = aiProfiles.filterNot { it.id == target.id }
+                                        val nextActive = if (config.aiActiveProfileId == target.id) {
+                                            updated.firstOrNull()?.id.orEmpty()
+                                        } else {
+                                            config.aiActiveProfileId
                                         }
-                                    }
-                                    storageRefreshKey++
-                                    result.onSuccess { (before, after) ->
-                                        val saved = (before - after).coerceAtLeast(0L)
-                                        onShowMessage("数据库已整理：${formatBytes(before)} → ${formatBytes(after)}（释放 ${formatBytes(saved)}）")
-                                    }.onFailure { err ->
-                                        onShowMessage("数据库整理失败：${err.message}")
-                                    }
-                                }
-                            },
-                            config = config,
-                            onUpdateGlobal = onUpdateGlobal,
-                            onShowMessage = onShowMessage
-                        )
-                    }
-
-                    val syncProviderLabel = when (config.syncProvider) {
-                        com.luminaread.app.core.sync.SyncProviderType.BAIDU_NETDISK.name -> "百度网盘"
-                        com.luminaread.app.core.sync.SyncProviderType.WEBDAV.name -> if (config.webDavUrl.isNotBlank()) "WebDAV 已配置" else "WebDAV 未配置"
-                        else -> "本地备份 / 未启用"
-                    }
-                    settingsAccordionGroup(
-                        groupKey = "sys_cloud_sync",
-                        title = "云同步与备份",
-                        summary = syncProviderLabel,
-                        icon = Icons.Outlined.CloudSync,
-                        expanded = isGroupExpanded(expandedSystemGroup, "sys_cloud_sync"),
-                        canInteract = canInteract,
-                        onToggle = {
-                            toggleCategoryGroup(expandedSystemGroup, "sys_cloud_sync", 1) {
-                                expandedSystemGroup = it
+                                        onUpdateGlobal {
+                                            it.copy(
+                                                aiProfilesJson = AiProfileCodec.encodeProfiles(updated),
+                                                aiActiveProfileId = nextActive
+                                            )
+                                        }
+                                        onShowMessage("已删除「${target.name}」")
+                                    },
+                                    onShowMessage = onShowMessage,
+                                    includeIdentityAndModel = true,
+                                    includePersonaAndToken = false
+                                )
                             }
                         }
-                    ) {
-                        CloudSyncSettingsContent(
-                            config = config,
-                            canInteract = canInteract,
-                            onUpdateGlobal = onUpdateGlobal,
-                            onShowMessage = onShowMessage
-                        )
                     }
 
-                    settingsAccordionGroupCards(
-                        groupKey = "sys_dict_logs",
-                        title = "离线词典与导入诊断",
-                        summary = "${if (dictReady) "双词典已就绪" else "按需解压"} · ${importEntries.size}/20 条导入日志",
-                        icon = Icons.Outlined.Translate,
-                        expanded = isGroupExpanded(expandedSystemGroup, "sys_dict_logs"),
-                        canInteract = canInteract,
-                        onToggle = {
-                            toggleCategoryGroup(expandedSystemGroup, "sys_dict_logs", 2) {
-                                expandedSystemGroup = it
+                    SettingsSubPage.AI_PERSONA_TOKEN -> {
+                        item(key = "body_ai_persona", contentType = "settings_sub_body") {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                AiCompanionSettingsContent(
+                                    config = config,
+                                    profiles = aiProfiles,
+                                    canInteract = canInteract,
+                                    onUpdateGlobal = onUpdateGlobal,
+                                    onPickAvatarClick = {},
+                                    onResetAvatarClick = {},
+                                    onOpenAddProfile = {},
+                                    onOpenEditProfile = {},
+                                    onDeleteProfile = {},
+                                    onShowMessage = onShowMessage,
+                                    includeIdentityAndModel = false,
+                                    includePersonaAndToken = true
+                                )
                             }
                         }
-                    ) {
-                        card("sys_dict", "settings_collapsible_card") {
+                    }
+
+                    SettingsSubPage.SYS_STORAGE_ABOUT -> {
+                        item(key = "body_sys_storage", contentType = "settings_sub_body") {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                SystemStorageAndAboutSectionContent(
+                                    booksBytes = booksBytes,
+                                    legacyVoiceBytes = legacyVoiceBytes,
+                                    cacheBytes = cacheBytes,
+                                    canInteract = canInteract,
+                                    onClearCache = {
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+                                                File(context.filesDir, "books").listFiles()?.forEach { dir ->
+                                                    File(dir, "comic_cache").deleteRecursively()
+                                                }
+                                                File(context.filesDir, "sherpa_tts").deleteRecursively()
+                                            }
+                                            storageRefreshKey++
+                                            onShowMessage("缓存、漫画离线图片与旧语音残留已清理")
+                                        }
+                                    },
+                                    onVacuumDatabase = {
+                                        scope.launch {
+                                            onShowMessage("正在压缩整理数据库，请稍候…")
+                                            val result = withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    (context.applicationContext as LuminaApp).container.database.vacuumAndOptimize(context)
+                                                }
+                                            }
+                                            storageRefreshKey++
+                                            result.onSuccess { (before, after) ->
+                                                val saved = (before - after).coerceAtLeast(0L)
+                                                onShowMessage("数据库已整理：${formatBytes(before)} → ${formatBytes(after)}（释放 ${formatBytes(saved)}）")
+                                            }.onFailure { err ->
+                                                onShowMessage("数据库整理失败：${err.message}")
+                                            }
+                                        }
+                                    },
+                                    config = config,
+                                    onUpdateGlobal = onUpdateGlobal,
+                                    onShowMessage = onShowMessage
+                                )
+                            }
+                        }
+                    }
+
+                    SettingsSubPage.SYS_CLOUD_SYNC -> {
+                        item(key = "body_sys_cloud", contentType = "settings_sub_body") {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                CloudSyncSettingsContent(
+                                    config = config,
+                                    canInteract = canInteract,
+                                    onUpdateGlobal = onUpdateGlobal,
+                                    onShowMessage = onShowMessage
+                                )
+                            }
+                        }
+                    }
+
+                    SettingsSubPage.SYS_DICT_LOGS -> {
+                        item(key = "sys_dict", contentType = "settings_collapsible_card") {
                             SystemOfflineDictCard(
                                 dictReady = dictReady,
                                 testQuery = testQuery,
@@ -1262,7 +1323,7 @@ private fun SettingsCategoryPane(
                                 }
                             )
                         }
-                        card("sys_logs", "settings_collapsible_card") {
+                        item(key = "sys_logs", contentType = "settings_collapsible_card") {
                             SystemImportLogsCard(
                                 importEntries = importEntries,
                                 canInteract = canInteract,
@@ -1316,6 +1377,175 @@ private fun SettingsCategoryPane(
     }
 }
 
+// ==================== 一级设置状态总览卡 & 强调色琉璃入口卡 ====================
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SettingsCategoryOverviewBanner(
+    title: String,
+    icon: ImageVector,
+    chips: List<String>
+) {
+    val palette = LocalReaderPalette.current
+    val badgeShape = remember { luminaShape(11.dp) }
+    val chipShape = remember { luminaCapsuleShape() }
+    val readableAccent = readableAccentOnGlass(palette.accent, palette.isDark, palette.textPrimary)
+
+    GlassSurface(tier = GlassTier.CARD, modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(badgeShape)
+                        .background(palette.accent.copy(alpha = if (palette.isDark) 0.20f else 0.12f), badgeShape)
+                        .border(0.65.dp, palette.accent.copy(alpha = if (palette.isDark) 0.34f else 0.22f), badgeShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = readableAccent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.textPrimary
+                )
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                chips.forEachIndexed { idx, label ->
+                    val isLead = idx == 0 || idx == 1
+                    Box(
+                        modifier = Modifier
+                            .clip(chipShape)
+                            .background(
+                                if (isLead) {
+                                    palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.11f)
+                                } else {
+                                    if (palette.isDark) androidx.compose.ui.graphics.Color.White.copy(alpha = 0.08f)
+                                    else androidx.compose.ui.graphics.Color(0xFF0F172A).copy(alpha = 0.055f)
+                                },
+                                chipShape
+                            )
+                            .border(
+                                0.55.dp,
+                                if (isLead) palette.accent.copy(alpha = if (palette.isDark) 0.30f else 0.20f) else palette.divider.copy(alpha = 0.45f),
+                                chipShape
+                            )
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (isLead) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = if (isLead) readableAccent else palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsHubEntryCard(
+    page: SettingsSubPage,
+    statusSummary: String,
+    canInteract: () -> Boolean,
+    onClick: () -> Unit
+) {
+    val palette = LocalReaderPalette.current
+    val badgeShape = remember { luminaShape(12.dp) }
+    val readableAccent = readableAccentOnGlass(palette.accent, palette.isDark, palette.textPrimary)
+
+    GlassSurface(
+        tier = GlassTier.CARD,
+        modifier = Modifier
+            .fillMaxWidth()
+            .luminaPressable(pressedScale = 0.985f) {
+                if (canInteract()) onClick()
+            }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(badgeShape)
+                    .background(palette.accent.copy(alpha = if (palette.isDark) 0.20f else 0.12f), badgeShape)
+                    .border(0.7.dp, palette.accent.copy(alpha = if (palette.isDark) 0.36f else 0.24f), badgeShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = page.icon,
+                    contentDescription = null,
+                    tint = readableAccent,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = page.title,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.15.sp
+                    ),
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = page.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (statusSummary.isNotBlank()) {
+                    Text(
+                        text = statusSummary,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = readableAccent.copy(alpha = 0.90f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                contentDescription = "进入${page.title}",
+                tint = palette.textSecondary.copy(alpha = 0.72f),
+                modifier = Modifier.size(21.dp)
+            )
+        }
+    }
+}
+
 // ==================== 可复用防误触组件 ====================
 
 internal data class SettingsAccordionGroupMeta(
@@ -1323,10 +1553,6 @@ internal data class SettingsAccordionGroupMeta(
     val childCardCount: Int
 )
 
-/**
- * 计算按子卡片拆平后的大类 Header 在 `LazyColumn` 中的精确索引，
- * 确保展开下方大类滚顶与离屏收旧后精准锁顶（0px 跳动）。
- */
 internal fun computeAccordionHeaderLazyIndex(
     groups: List<SettingsAccordionGroupMeta>,
     targetGroupKey: String,
@@ -1335,7 +1561,7 @@ internal fun computeAccordionHeaderLazyIndex(
     var index = 0
     for (group in groups) {
         if (group.groupKey == targetGroupKey) return index
-        index += 1 // header item
+        index += 1
         if (group.groupKey in expandedKeys) {
             index += group.childCardCount.coerceAtLeast(0)
         }
@@ -1343,203 +1569,31 @@ internal fun computeAccordionHeaderLazyIndex(
     return 0
 }
 
-private class SettingsAccordionCardScope {
-    data class CardEntry(
-        val id: String,
-        val contentType: String,
-        val content: @Composable () -> Unit
-    )
-
-    val entries = mutableListOf<CardEntry>()
-
-    fun card(
-        cardId: String,
-        contentType: String = "settings_card",
-        content: @Composable () -> Unit
-    ) {
-        entries.add(CardEntry(cardId, contentType, content))
-    }
+internal fun computeExactAccordionCushionPx(
+    viewportHeightPx: Int,
+    beforePaddingPx: Int,
+    afterPaddingPx: Int,
+    targetAndBelowHeightPx: Int
+): Int {
+    if (viewportHeightPx <= 0) return 0
+    val neededNetViewport = (viewportHeightPx - beforePaddingPx - afterPaddingPx).coerceAtLeast(0)
+    return (neededNetViewport - targetAndBelowHeightPx.coerceAtLeast(0)).coerceAtLeast(0)
 }
 
-private fun LazyListScope.settingsAccordionHeaderItem(
-    groupKey: String,
-    title: String,
-    summary: String,
-    icon: ImageVector,
-    expanded: Boolean,
-    first: Boolean,
-    canInteract: () -> Boolean,
-    onToggle: () -> Unit
-) {
-    item(key = "hdr_$groupKey", contentType = "group_accordion_header") {
-        val palette = LocalReaderPalette.current
-        val config = LocalLuminaConfig.current
-        val chevronRotationState = animateFloatAsState(
-            targetValue = if (expanded) 180f else 0f,
-            animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.78f, stiffnessBase = 440f),
-            label = "grp_chevron_$groupKey"
-        )
-        val badgeColorSpec = LuminaMotion.colorSpec(160, config)
-        val badgeBg by animateColorAsState(
-            targetValue = if (expanded) {
-                palette.accent.copy(alpha = if (palette.isDark) 0.22f else 0.13f)
-            } else {
-                if (palette.isDark) androidx.compose.ui.graphics.Color.White.copy(alpha = 0.09f)
-                else androidx.compose.ui.graphics.Color(0xFF0F172A).copy(alpha = 0.065f)
-            },
-            animationSpec = badgeColorSpec,
-            label = "grp_badge_$groupKey"
-        )
-        val accentOrSecondary by animateColorAsState(
-            targetValue = if (expanded) palette.accent else palette.textSecondary,
-            animationSpec = badgeColorSpec,
-            label = "grp_tint_$groupKey"
-        )
-        val badgeShape = remember { luminaShape(10.dp) }
-
-        GlassSurface(
-            tier = GlassTier.CARD,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = if (first) 2.dp else 4.dp)
-                .luminaPressable(pressedScale = 0.985f) {
-                    if (canInteract()) onToggle()
-                }
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(badgeShape)
-                        .background(badgeBg),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = accentOrSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.2.sp
-                        ),
-                        color = palette.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (summary.isNotBlank()) {
-                        Text(
-                            text = summary,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                Text(
-                    text = if (expanded) "收起" else "展开",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = accentOrSecondary
-                )
-                Icon(
-                    imageVector = Icons.Outlined.KeyboardArrowDown,
-                    contentDescription = if (expanded) "收起" else "展开",
-                    tint = accentOrSecondary,
-                    modifier = Modifier
-                        .size(20.dp)
-                        .graphicsLayer { rotationZ = chevronRotationState.value }
-                )
-            }
-        }
-    }
-}
-
-/**
- * 拆平子卡片版 120Hz 手风琴大类（v3.2.8）：
- * - 展开时将大类下每张子卡片注册为独立 `LazyColumn` Item，展开/收起任意小类零兄弟重测重组；
- * - 折叠态不挂载任何子卡片节点，彻底消除隐藏节点占位与嵌套 `LuminaAnimatedExpand` 卡顿。
- */
-private fun LazyListScope.settingsAccordionGroupCards(
-    groupKey: String,
-    title: String,
-    summary: String,
-    icon: ImageVector,
-    expanded: Boolean,
-    first: Boolean = false,
-    canInteract: () -> Boolean,
-    onToggle: () -> Unit,
-    cardsBuilder: SettingsAccordionCardScope.() -> Unit
-) {
-    settingsAccordionHeaderItem(
-        groupKey = groupKey,
-        title = title,
-        summary = summary,
-        icon = icon,
-        expanded = expanded,
-        first = first,
-        canInteract = canInteract,
-        onToggle = onToggle
-    )
-    if (expanded) {
-        val scope = SettingsAccordionCardScope().apply(cardsBuilder)
-        scope.entries.forEach { entry ->
-            item(key = "card_${groupKey}_${entry.id}", contentType = entry.contentType) {
-                entry.content()
-            }
-        }
-    }
-}
-
-/**
- * 单卡片兜底手风琴大类（折叠态零挂载，展开态作为独立 Item 直接渲染）。
- */
-private fun LazyListScope.settingsAccordionGroup(
-    groupKey: String,
-    title: String,
-    summary: String,
-    icon: ImageVector,
-    expanded: Boolean,
-    first: Boolean = false,
-    canInteract: () -> Boolean,
-    onToggle: () -> Unit,
-    content: @Composable ColumnScope.() -> Unit
-) {
-    settingsAccordionHeaderItem(
-        groupKey = groupKey,
-        title = title,
-        summary = summary,
-        icon = icon,
-        expanded = expanded,
-        first = first,
-        canInteract = canInteract,
-        onToggle = onToggle
-    )
-    if (expanded) {
-        item(key = "body_$groupKey", contentType = "group_accordion_body") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 2.dp, bottom = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                content = content
-            )
-        }
-    }
+internal fun computeAccordionCollapseStartCushionPx(
+    viewportHeightPx: Int,
+    beforePaddingPx: Int,
+    afterPaddingPx: Int,
+    firstVisibleScrollOffsetPx: Int,
+    keptFromFirstVisibleHeightPx: Int,
+    existingSettledCushionPx: Int,
+    scrolledPastTop: Boolean
+): Int {
+    if (!scrolledPastTop || viewportHeightPx <= 0) return 0
+    val neededPx = (viewportHeightPx - beforePaddingPx - afterPaddingPx).coerceAtLeast(0) +
+        firstVisibleScrollOffsetPx.coerceAtLeast(0)
+    val deficitPx = (neededPx - keptFromFirstVisibleHeightPx.coerceAtLeast(0)).coerceAtLeast(0)
+    return maxOf(existingSettledCushionPx.coerceAtLeast(0), deficitPx)
 }
 
 @Composable
@@ -1599,25 +1653,35 @@ internal fun CollapsibleSettingsCard(
 ) {
     val palette = LocalReaderPalette.current
     val config = LocalLuminaConfig.current
+    val motionDisabled = LuminaMotion.isMotionDisabled(config)
     var expanded by rememberSaveable(title) { mutableStateOf(defaultExpanded) }
     val chevronRotationState = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.78f, stiffnessBase = 420f),
         label = "settings_chevron"
     )
-
-    val cardAnimModifier = if (LuminaMotion.isMotionDisabled(config)) {
-        Modifier.fillMaxWidth()
-    } else {
-        Modifier
-            .fillMaxWidth()
-            .animateContentSize(
-                animationSpec = spring(dampingRatio = 0.90f, stiffness = 480f)
+    // 彻底弃用会导致收起首帧内容瞬间白闪顿挫的 animateContentSize + if(expanded)：
+    // 改为单层物理高度裁剪 Animatable，收起全程保持内容柔顺卷起渐隐至 0px 后再卸载，展开与收起同等丝滑！
+    val expandProgress = remember(title) {
+        androidx.compose.animation.core.Animatable(if (expanded) 1f else 0f)
+    }
+    LaunchedEffect(expanded, motionDisabled) {
+        if (motionDisabled) {
+            expandProgress.snapTo(if (expanded) 1f else 0f)
+        } else {
+            val ms = LuminaMotion.durationMs(if (expanded) 270 else 260, config).coerceAtLeast(1)
+            expandProgress.animateTo(
+                targetValue = if (expanded) 1f else 0f,
+                animationSpec = tween(
+                    durationMillis = ms,
+                    easing = androidx.compose.animation.core.CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+                )
             )
+        }
     }
 
     GlassSurface(tier = GlassTier.CARD, modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = cardAnimModifier) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1657,14 +1721,32 @@ internal fun CollapsibleSettingsCard(
                 )
             }
 
-            if (expanded) {
-                Column(
+            if (expanded || expandProgress.value > 0.005f) {
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, bottom = 15.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    content = content
-                )
+                        .clipToBounds()
+                        .layout { measurable, constraints ->
+                            val placeable = measurable.measure(constraints)
+                            val p = expandProgress.value.coerceIn(0f, 1f)
+                            val h = (placeable.height * p).roundToInt().coerceAtLeast(0)
+                            layout(placeable.width, h) {
+                                if (h > 0) {
+                                    placeable.placeWithLayer(0, h - placeable.height) {
+                                        alpha = ((p - 0.04f) / 0.96f).coerceIn(0f, 1f)
+                                    }
+                                }
+                            }
+                        }
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, bottom = 15.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        content = content
+                    )
+                }
             }
         }
     }

@@ -72,8 +72,15 @@ enum class GlassMode {
 
 @Serializable
 enum class ControlSurfaceStyle(val label: String) {
-    FLOATING_WHITE("留白浮片"),
-    TINTED_GLAZE("轻彩琉璃")
+    FLOATING_WHITE("清透水滴"),
+    TINTED_GLAZE("沁彩宝石")
+}
+
+@Serializable
+enum class GlassLightFieldTier(val label: String, val multiplier: Float) {
+    SOFT("柔和", 0.68f),
+    STANDARD("标准", 1.0f),
+    VIVID("璀璨", 1.38f)
 }
 
 @Serializable
@@ -174,6 +181,7 @@ enum class ChapterTitleStyle(val label: String, val desc: String) {
     COMPACT_NOVEL("利落简排", "精致章号微徽标 + 紧凑清晰主标题，省空间又耐看")
 }
 
+@androidx.compose.runtime.Immutable
 @Serializable
 data class CustomFontEntry(
     val id: String,
@@ -184,14 +192,15 @@ data class CustomFontEntry(
 /**
  * 单个液态玻璃风格预设的独立参数快照（支持清透水晶 / 均衡磨砂 / 轻磨砂 / 纯纸面各自独立记忆）。
  */
+@androidx.compose.runtime.Immutable
 @Serializable
 data class GlassStylePresetParams(
     val opacity: Float,
     val blurDp: Float,
     val lensEnabled: Boolean,
     val lensStrength: Float,
-    val ambientGlowEnabled: Boolean = true,
-    val ambientGlowStrength: Float = 0.85f
+    val ambientGlowEnabled: Boolean = false,
+    val ambientGlowStrength: Float = 0f
 )
 
 /**
@@ -218,24 +227,24 @@ object GlassPresetProfiles {
             blurDp = 5f,
             lensEnabled = true,
             lensStrength = 1.0f,
-            ambientGlowEnabled = true,
-            ambientGlowStrength = 0.88f
+            ambientGlowEnabled = false,
+            ambientGlowStrength = 0f
         )
         PRESET_BALANCED -> GlassStylePresetParams(
             opacity = 0.42f,
             blurDp = 12f,
             lensEnabled = true,
             lensStrength = 0.72f,
-            ambientGlowEnabled = true,
-            ambientGlowStrength = 0.72f
+            ambientGlowEnabled = false,
+            ambientGlowStrength = 0f
         )
         PRESET_LITE -> GlassStylePresetParams(
             opacity = 0.54f,
             blurDp = 12f,
             lensEnabled = false,
             lensStrength = 0.72f,
-            ambientGlowEnabled = true,
-            ambientGlowStrength = 0.65f
+            ambientGlowEnabled = false,
+            ambientGlowStrength = 0f
         )
         else -> GlassStylePresetParams(
             opacity = 0.90f,
@@ -384,6 +393,7 @@ object GlassPresetProfiles {
  * 阅读器完整排版与外观配置（Readest 风格）。
  * 全局默认值与单书覆盖层合并后的最终生效配置。
  */
+@androidx.compose.runtime.Immutable
 @Serializable
 data class ReaderConfig(
     // 主题与色彩
@@ -432,8 +442,9 @@ data class ReaderConfig(
     val glassMode: GlassMode = GlassMode.LIQUID_BLUR,
     val glassBlurDp: Float = 5f,
     val glassOpacity: Float = 0.08f,
-    val ambientGlowEnabled: Boolean = true,
-    val ambientGlowStrength: Float = 0.88f,
+    val ambientGlowEnabled: Boolean = false,
+    val ambientGlowStrength: Float = 0f,
+    val pureBackgroundMigratedV329: Boolean = false,
     val appWallpaperUri: String? = null,
     val appWallpaperBlurDp: Float = 12f,
     val cornerRadiusStyle: CornerRadiusStyle = CornerRadiusStyle.SOFT,
@@ -453,6 +464,8 @@ data class ReaderConfig(
     // v0.4.0 AGSL 折射玻璃 / 繁简转换 / 多引擎 TTS 朗读偏好（向后兼容旧 DataStore JSON）
     val glassLensEnabled: Boolean = true,
     val glassLensStrength: Float = 1.0f,
+    // v3.2.9 玻璃边缘手持微倾流动高光（低频重力传感器驱动，息屏/纯看书自动零耗电停用）
+    val glassTiltHighlightEnabled: Boolean = true,
     val chineseConvertMode: ChineseConvertMode = ChineseConvertMode.NONE,
     val ttsEngineType: TtsEngineType = TtsEngineType.EDGE_NEURAL,
     val ttsEdgeVoice: String = "zh-CN-YunxiNeural",
@@ -585,12 +598,22 @@ data class ReaderConfig(
     // v3.2.5 四套玻璃预设显式 ID、独立参数存档与新版本通知栏推送开关（纯 DataStore 持久化，向后兼容旧 JSON）
     val activeGlassPresetId: String = GlassPresetProfiles.PRESET_CRYSTAL,
     val glassPresetProfilesJson: String = "",
-    val updatePushNotificationEnabled: Boolean = true
+    val updatePushNotificationEnabled: Boolean = true,
+
+    // v3.2.9 物理空间光场四重进阶可调参数（纯 DataStore 持久化，0 额外 FBO，向后兼容旧 JSON）
+    val glassLightFieldTier: GlassLightFieldTier = GlassLightFieldTier.STANDARD,
+    val glassLightIntensity: Float = 1.0f,
+    val glassPrismDispersion: Float = 0.90f,
+    val glassInnerCausticStrength: Float = 0.85f,
+    val glassScrollParallaxStrength: Float = 1.0f,
+    val glassTouchSpecularEnabled: Boolean = true,
+    val glassAccentRimTintStrength: Float = 0.55f
 )
 
 /**
  * 按 bookId 覆盖的局部配置层：null 表示继承全局 [ReaderConfig]。
  */
+@androidx.compose.runtime.Immutable
 @Serializable
 data class BookReaderOverrides(
     val themeId: String? = null,
@@ -687,6 +710,7 @@ data class BookReaderOverrides(
     }
 }
 
+@androidx.compose.runtime.Immutable
 @Serializable
 data class ReaderPreferencesState(
     val globalConfig: ReaderConfig = ReaderConfig(),
@@ -713,10 +737,36 @@ class ReaderPreferences(private val context: Context) {
     private val keyCustomFonts = stringPreferencesKey("custom_fonts_json")
     private val keyBookOverrides = stringPreferencesKey("book_overrides_json")
 
+    companion object {
+        /**
+         * v3.2.9 一次性纯净本色背景迁移：
+         * 将旧版默认开启的蓝/黄背景染色光晕收敛为关闭（含已保存预设快照），
+         * 迁移后若用户主动开启微光则永久尊重用户选择。
+         */
+        internal fun normalizeV329PureBackground(raw: ReaderConfig): ReaderConfig {
+            if (raw.pureBackgroundMigratedV329) return raw
+            val existingProfiles = GlassPresetProfiles.decodeProfiles(raw.glassPresetProfilesJson)
+            val cleanedProfilesJson = if (existingProfiles.isEmpty()) {
+                raw.glassPresetProfilesJson
+            } else {
+                val cleaned = existingProfiles.mapValues { (_, p) ->
+                    p.copy(ambientGlowEnabled = false, ambientGlowStrength = 0f)
+                }
+                GlassPresetProfiles.encodeProfiles(cleaned)
+            }
+            return raw.copy(
+                ambientGlowEnabled = false,
+                ambientGlowStrength = 0f,
+                glassPresetProfilesJson = cleanedProfilesJson,
+                pureBackgroundMigratedV329 = true
+            )
+        }
+    }
+
     val stateFlow: Flow<ReaderPreferencesState> = context.readerPrefsDataStore.data.map { prefs ->
         val globalConfig = prefs[keyGlobalConfig]?.let {
             runCatching { json.decodeFromString<ReaderConfig>(it) }.getOrNull()
-        } ?: ReaderConfig()
+        }?.let { normalizeV329PureBackground(it) } ?: ReaderConfig(pureBackgroundMigratedV329 = true)
 
         val customFonts = prefs[keyCustomFonts]?.let {
             runCatching { json.decodeFromString<List<CustomFontEntry>>(it) }.getOrNull()
@@ -746,8 +796,8 @@ class ReaderPreferences(private val context: Context) {
         context.readerPrefsDataStore.edit { prefs ->
             val current = prefs[keyGlobalConfig]?.let {
                 runCatching { json.decodeFromString<ReaderConfig>(it) }.getOrNull()
-            } ?: ReaderConfig()
-            val updated = transform(current)
+            }?.let { normalizeV329PureBackground(it) } ?: ReaderConfig(pureBackgroundMigratedV329 = true)
+            val updated = transform(current).copy(pureBackgroundMigratedV329 = true)
             prefs[keyGlobalConfig] = json.encodeToString(updated)
         }
     }

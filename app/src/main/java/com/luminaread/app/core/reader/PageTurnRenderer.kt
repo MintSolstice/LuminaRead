@@ -983,8 +983,13 @@ class PageTurnRenderer {
     private val srcPoly = FloatArray(8)
     private val dstPoly = FloatArray(8)
 
-    // 标准化单位 Shader 模板（0..1），每帧仅改 shaderMatrix 与 paint.alpha，实现真正 0 GC 分配
-    private val unitShadowShader = LinearGradient(
+    // 标准化单位 Shader 模板（0..1），单帧不同绘制通道各持独立实例，杜绝同帧多次 setLocalMatrix 触发 SkShader 状态冲突与分配
+    private val unitShadowShader = createUnitShadowShader()
+    private val unitSpineLeftShader = createUnitShadowShader()
+    private val unitSpineRightShader = createUnitShadowShader()
+    private val unitCastShadowShader = createUnitShadowShader()
+
+    private fun createUnitShadowShader(): LinearGradient = LinearGradient(
         0f, 0f, 1f, 0f,
         intArrayOf(
             Color.argb(255, 0, 0, 0),
@@ -1060,6 +1065,46 @@ class PageTurnRenderer {
             isDualColumn: Boolean,
             effect: PageTurnEffect
         ): Boolean = isDualColumn && effect == PageTurnEffect.CURL
+
+        /**
+         * 双栏仿真翻页（CURL）单条带纯硬件矩形裁剪范围计算：
+         * 严格把第 i 个弧面条带锁死在自身 [stripLeft, stripRight] 并钳制于当前半屏 [clipLeft, clipRight]，
+         * 彻底根治 `drawBitmap(bitmap, flipMatrix)` 未按条带裁剪导致左半页文字倒灌串台至书脊右侧的 Bug。
+         */
+        internal fun computeDualCurveStripClipBounds(
+            x0: Float,
+            padX1: Float,
+            clipLeft: Float,
+            clipRight: Float
+        ): Pair<Float, Float> {
+            val left = min(x0, padX1).coerceIn(clipLeft, clipRight)
+            val right = max(x0, padX1).coerceIn(clipLeft, clipRight)
+            return left to right
+        }
+
+        /**
+         * 双栏仿真翻页（CURL）跨 90° 中线 $C^1$ 连续阴影权重：
+         * - `halfPageWeight = |sin(2πp)|`：0°→0、45°→1、**90° 中线精确归零**、135°→1、180°→0，
+         *   彻底消除翻越中缝瞬间左右半屏暗度从 100% 跳变到另一侧的闪屏 Bug；
+         * - `centerSpineWeight = sin(πp)`：独立控制中缝竖页对称脊影，90° 竖起瞬间自然无缝接力，不受 `halfSpan < 2f` 提前返回丢帧影响。
+         */
+        internal fun computeDualFlipShadowWeights(progress: Float): Pair<Float, Float> {
+            val p = progress.coerceIn(0f, 1f)
+            val halfPageWeight = abs(sin(p * 2.0 * PI)).toFloat()
+            val centerSpineWeight = sin(p * PI).toFloat()
+            return halfPageWeight to centerSpineWeight
+        }
+
+        /**
+         * 双栏仿真翻页按当前半页投影宽度自适应细分条带数：
+         * 在 90° 中线附近半页极窄时自动降段，避免 8 条 1~2px 亚像素透视梯形互相重叠闪烁。
+         */
+        internal fun computeDualCurveStripCount(halfSpanPx: Float): Int = when {
+            halfSpanPx < 10f -> 1
+            halfSpanPx < 24f -> 2
+            halfSpanPx < 56f -> 4
+            else -> DUAL_CURVE_STRIPS
+        }
 
         /**
          * 仅在双栏仿真翻页（CURL）下于左右外页口绘制 3 层极淡纸页叠线；
@@ -1306,6 +1351,11 @@ class PageTurnRenderer {
         val safeY = if (rawTouchY > 0f) rawTouchY.coerceIn(height * 0.10f, height * 0.90f) else height * 0.56f
         val yBias = ((safeY / height) - 0.5f) * 2f
 
+        val theta = progress * PI
+        val sinT = sin(theta).toFloat()
+        val cosT = cos(theta).toFloat()
+        val (halfPageWeight, centerSpineWeight) = computeDualFlipShadowWeights(progress)
+
         bitmapPaint.alpha = 255
         if (isForward) {
             canvas.save()
@@ -1318,9 +1368,16 @@ class PageTurnRenderer {
             canvas.drawBitmap(targetBitmap, 0f, 0f, bitmapPaint)
             canvas.restore()
 
-            val theta = progress * PI
-            val sinT = sin(theta).toFloat()
-            val cosT = cos(theta).toFloat()
+            drawDualFlipContinuousCenterShadow(
+                canvas = canvas,
+                midX = midX,
+                width = width,
+                height = height,
+                centerSpineWeight = centerSpineWeight,
+                isDark = isDark,
+                density = density
+            )
+
             if (progress < 0.5f) {
                 drawCurvedHalfPage(
                     canvas = canvas,
@@ -1331,6 +1388,7 @@ class PageTurnRenderer {
                     height = height,
                     cosT = cosT,
                     sinT = sinT,
+                    halfPageShadowWeight = halfPageWeight,
                     yBias = yBias,
                     isDark = isDark,
                     density = density
@@ -1345,6 +1403,7 @@ class PageTurnRenderer {
                     height = height,
                     cosT = -cosT, // cosT < 0 -> 取正映射到左半屏宽度 [0..midX]
                     sinT = sinT,
+                    halfPageShadowWeight = halfPageWeight,
                     yBias = yBias,
                     isDark = isDark,
                     density = density
@@ -1361,9 +1420,16 @@ class PageTurnRenderer {
             canvas.drawBitmap(currentBitmap, 0f, 0f, bitmapPaint)
             canvas.restore()
 
-            val theta = progress * PI
-            val sinT = sin(theta).toFloat()
-            val cosT = cos(theta).toFloat()
+            drawDualFlipContinuousCenterShadow(
+                canvas = canvas,
+                midX = midX,
+                width = width,
+                height = height,
+                centerSpineWeight = centerSpineWeight,
+                isDark = isDark,
+                density = density
+            )
+
             if (progress < 0.5f) {
                 drawCurvedHalfPage(
                     canvas = canvas,
@@ -1374,6 +1440,7 @@ class PageTurnRenderer {
                     height = height,
                     cosT = cosT,
                     sinT = sinT,
+                    halfPageShadowWeight = halfPageWeight,
                     yBias = yBias,
                     isDark = isDark,
                     density = density
@@ -1388,12 +1455,43 @@ class PageTurnRenderer {
                     height = height,
                     cosT = -cosT,
                     sinT = sinT,
+                    halfPageShadowWeight = halfPageWeight,
                     yBias = yBias,
                     isDark = isDark,
                     density = density
                 )
             }
         }
+    }
+
+    /**
+     * 独立于半页切片的中缝连续对称柔影（零每帧分配）：
+     * 在纸张翻过 90° 中线、半页宽度趋近 0 时无缝接管书脊阴影，彻底消除白帧与左右暗度瞬间跳变闪烁。
+     */
+    private fun drawDualFlipContinuousCenterShadow(
+        canvas: Canvas,
+        midX: Float,
+        width: Float,
+        height: Float,
+        centerSpineWeight: Float,
+        isDark: Boolean,
+        density: Float
+    ) {
+        if (centerSpineWeight <= 0.01f) return
+        val band = min(midX, (26f * density) * (0.45f + 0.55f * centerSpineWeight))
+        val spineAlpha = ((if (isDark) 76f else 44f) * centerSpineWeight).toInt().coerceIn(0, 96)
+        if (spineAlpha <= 0 || band <= 1f) return
+
+        val leftEnd = (midX - band).coerceAtLeast(0f)
+        if (applyUnitLinearGradient(shadowPaint, unitSpineLeftShader, midX, 0f, leftEnd, 0f, spineAlpha)) {
+            canvas.drawRect(leftEnd, 0f, midX, height, shadowPaint)
+        }
+        val rightEnd = (midX + band).coerceAtMost(width)
+        if (applyUnitLinearGradient(shadowPaint, unitSpineRightShader, midX, 0f, rightEnd, 0f, spineAlpha)) {
+            canvas.drawRect(midX, 0f, rightEnd, height, shadowPaint)
+        }
+        shadowPaint.shader = null
+        shadowPaint.alpha = 255
     }
 
     /**
@@ -1408,21 +1506,22 @@ class PageTurnRenderer {
         height: Float,
         cosT: Float,
         sinT: Float,
+        halfPageShadowWeight: Float,
         yBias: Float,
         isDark: Boolean,
         density: Float
     ) {
-        val openFrac = cosT.coerceIn(0.004f, 1f)
+        val openFrac = cosT.coerceIn(0.002f, 1f)
         val halfSpan = midX * openFrac
-        if (halfSpan < 2f) return
+        if (halfSpan < 1.2f) return
 
         val dir = if (isRightHalf) 1f else -1f
         val clipLeft = if (isRightHalf) midX else 0f
         val clipRight = if (isRightHalf) width else midX
         val outerEdgeX = midX + dir * halfSpan
 
-        // 1. 下层书页环境遮蔽 + 页缘柔影（零分配复用 unitShadowShader）
-        val aoAlpha = ((if (isDark) 42f else 22f) * sinT).toInt().coerceIn(0, 56)
+        // 1. 下层书页环境遮蔽 + 页缘柔影（按 halfPageShadowWeight = |sin(2θ)| 驱动，在 90° 中线平滑归零绝不闪烁）
+        val aoAlpha = ((if (isDark) 34f else 18f) * halfPageShadowWeight).toInt().coerceIn(0, 44)
         if (aoAlpha > 0) {
             overlayPaint.shader = null
             overlayPaint.style = Paint.Style.FILL
@@ -1434,32 +1533,35 @@ class PageTurnRenderer {
             }
         }
 
-        val castBand = min(midX, (46f * density) * (0.35f + 0.65f * sinT))
-        val castAlpha = ((if (isDark) 136f else 84f) * sinT).toInt().coerceIn(0, 155)
+        val castBand = min(midX, (42f * density) * (0.35f + 0.65f * halfPageShadowWeight))
+        val castAlpha = ((if (isDark) 118f else 72f) * halfPageShadowWeight).toInt().coerceIn(0, 136)
         val castEnd = (outerEdgeX + dir * castBand).coerceIn(clipLeft, clipRight)
-        if (applyUnitLinearGradient(shadowPaint, unitShadowShader, outerEdgeX, 0f, castEnd, 0f, castAlpha)) {
+        if (castAlpha > 0 && applyUnitLinearGradient(shadowPaint, unitCastShadowShader, outerEdgeX, 0f, castEnd, 0f, castAlpha)) {
             canvas.drawRect(min(outerEdgeX, castEnd), 0f, max(outerEdgeX, castEnd), height, shadowPaint)
             shadowPaint.shader = null
             shadowPaint.alpha = 255
         }
 
-        // 2. 8 段细分软纸弧面切片（预分配 srcPoly/dstPoly，零 clipPath）
-        val maxArchLift = height * 0.044f * sinT
+        // 2. 自适应软纸弧面切片（预分配 srcPoly/dstPoly，零 clipPath；90° 中线附近平滑收拱并降段杜绝透视闪烁）
+        val archSmooth = halfPageShadowWeight * halfPageShadowWeight * (3f - 2f * halfPageShadowWeight)
+        val maxArchLift = height * 0.040f * archSmooth
         val topFactor = 1f - yBias * 0.34f
         val botFactor = 1f + yBias * 0.34f
         val srcBase = if (isRightHalf) midX else 0f
-        val overlap = 0.75f
+        val stripCount = computeDualCurveStripCount(halfSpan)
+        val overlap = if (stripCount > 1) 0.75f else 0f
 
         canvas.save()
         canvas.clipRect(clipLeft, 0f, clipRight, height)
 
-        for (i in 0 until DUAL_CURVE_STRIPS) {
-            val u0 = i.toFloat() / DUAL_CURVE_STRIPS
-            val u1 = (i + 1).toFloat() / DUAL_CURVE_STRIPS
+        for (i in 0 until stripCount) {
+            val u0 = i.toFloat() / stripCount
+            val u1 = (i + 1).toFloat() / stripCount
 
-            // 柔性悬臂弯曲：自由端略带柔和弧长收弯，中段自然拱起
-            val bend0 = sin(u0 * PI * 0.88).toFloat() * 0.08f * sinT * (1f - openFrac)
-            val bend1 = sin(u1 * PI * 0.88).toFloat() * 0.08f * sinT * (1f - openFrac)
+            // 柔性悬臂弯曲：在 90° 中线平滑归零避免窄条带反转或叠影
+            val bendScale = 0.075f * archSmooth * (1f - openFrac)
+            val bend0 = sin(u0 * PI * 0.88).toFloat() * bendScale
+            val bend1 = sin(u1 * PI * 0.88).toFloat() * bendScale
             val x0 = midX + dir * (halfSpan * (u0 + bend0).coerceIn(0f, 1f))
             val x1 = midX + dir * (halfSpan * (u1 + bend1).coerceIn(0f, 1f))
 
@@ -1475,7 +1577,7 @@ class PageTurnRenderer {
             val s0 = if (isRightHalf) srcBase + midX * u0 else midX * (1f - u0)
             val s1 = if (isRightHalf) srcBase + midX * u1 else midX * (1f - u1)
 
-            val padX1 = if (i < DUAL_CURVE_STRIPS - 1) x1 + dir * overlap else x1
+            val padX1 = if (i < stripCount - 1) x1 + dir * overlap else x1
 
             if (isRightHalf) {
                 srcPoly[0] = s0; srcPoly[1] = 0f
@@ -1499,17 +1601,29 @@ class PageTurnRenderer {
                 dstPoly[6] = padX1; dstPoly[7] = botY1
             }
 
-            flipMatrix.reset()
-            if (flipMatrix.setPolyToPoly(srcPoly, 0, dstPoly, 0, 4)) {
-                canvas.drawBitmap(bitmap, flipMatrix, bitmapPaint)
+            val (stripClipLeft, stripClipRight) = computeDualCurveStripClipBounds(
+                x0 = x0,
+                padX1 = padX1,
+                clipLeft = clipLeft,
+                clipRight = clipRight
+            )
+            if (stripClipRight - stripClipLeft > 0.25f) {
+                flipMatrix.reset()
+                if (flipMatrix.setPolyToPoly(srcPoly, 0, dstPoly, 0, 4)) {
+                    // 每条带独立纯硬件矩形裁剪（SW Path Mask = 0），彻底阻断跨中缝倒灌左页文字与相邻条带重影
+                    canvas.save()
+                    canvas.clipRect(stripClipLeft, 0f, stripClipRight, height)
+                    canvas.drawBitmap(bitmap, flipMatrix, bitmapPaint)
+                    canvas.restore()
+                }
             }
         }
 
-        // 3. 弧面柱状光照（复用预分配 unitCylinderShader，零分配）
+        // 3. 弧面柱状光照（同步按 halfPageShadowWeight 平滑归零于中线，零分配）
         val pageLeft = min(midX, outerEdgeX)
         val pageRight = max(midX, outerEdgeX)
         val cylShader = if (isDark) unitCylinderDarkShader else unitCylinderLightShader
-        val cylAlpha = (sinT * 215f).toInt().coerceIn(0, 225)
+        val cylAlpha = (halfPageShadowWeight * 195f).toInt().coerceIn(0, 205)
         val gStartX = if (isRightHalf) pageLeft else pageRight
         val gEndX = if (isRightHalf) pageRight else pageLeft
         creasePaint.style = Paint.Style.FILL

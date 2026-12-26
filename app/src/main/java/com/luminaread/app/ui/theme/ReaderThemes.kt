@@ -28,11 +28,9 @@ import kotlin.math.pow
 
 enum class AccentCategory(val label: String) {
     DYNAMIC("智能动态"),
+    MODERN_UI("旗舰潮流"),
     MONOCHROME("极简黑白"),
-    ORIENTAL("东方雅色"),
-    NATURE("自然森系"),
-    MORANDI("莫兰迪雾"),
-    JEWEL("琉璃宝石")
+    ORIENTAL("清雅书卷")
 }
 
 enum class ThemeCategory(val label: String) {
@@ -62,8 +60,8 @@ data class AccentPreset(
 }
 
 /**
- * 6 大美学分类 × 22 枚 Apple 级双轨强调色库。
- * 每枚色值均独立调校日间/暗夜双轨：霜白 CR >= 5.0、深空炭灰 CR >= 6.0、OLED 纯黑 CR >= 7.6。
+ * 4 大美学分类 × 17 枚现代主流 UI 旗舰双轨强调色库（对标 iOS / Linear / Arc / Craft 清亮通透色系）。
+ * 每枚色值均独立调校日间/暗夜双轨：霜白 CR >= 4.8、深空炭灰 CR >= 6.8、OLED 纯黑 CR >= 7.6。
  */
 object AccentPresets {
     const val THEME_DEFAULT_ID = "theme_default"
@@ -75,20 +73,102 @@ object AccentPresets {
             id = THEME_DEFAULT_ID,
             name = "跟随主题",
             category = AccentCategory.DYNAMIC,
-            lightColor = Color(0xFF2F6658),
-            darkColor = Color(0xFF6BC7AE),
-            glowColor = Color(0xFF4A9984)
+            lightColor = Color(0xFF0066DB),
+            darkColor = Color(0xFF58A6FF),
+            glowColor = Color(0xFF2B87FF)
         ),
         AccentPreset(
             id = COVER_DYNAMIC_ID,
             name = "随书流光",
             category = AccentCategory.DYNAMIC,
-            lightColor = Color(0xFF2F6658),
-            darkColor = Color(0xFF6BC7AE),
-            glowColor = Color(0xFF4A9984)
+            lightColor = Color(0xFF0066DB),
+            darkColor = Color(0xFF58A6FF),
+            glowColor = Color(0xFF2B87FF)
         ),
 
-        // 极简黑白 (3)
+        // 旗舰潮流 (10)
+        AccentPreset(
+            id = "ios_blue",
+            name = "晴空蓝",
+            category = AccentCategory.MODERN_UI,
+            lightColor = Color(0xFF0066DB),
+            darkColor = Color(0xFF58A6FF),
+            glowColor = Color(0xFF2B87FF)
+        ),
+        AccentPreset(
+            id = "linear_indigo",
+            name = "靛青蓝",
+            category = AccentCategory.MODERN_UI,
+            lightColor = Color(0xFF4F46E5),
+            darkColor = Color(0xFF9EA0FF),
+            glowColor = Color(0xFF7B77FF)
+        ),
+        AccentPreset(
+            id = "arc_violet",
+            name = "鸢尾紫",
+            category = AccentCategory.MODERN_UI,
+            lightColor = Color(0xFF7038E8),
+            darkColor = Color(0xFFB388FF),
+            glowColor = Color(0xFF9260FF)
+        ),
+        AccentPreset(
+            id = "coral_sunset",
+            name = "珊瑚橘",
+            category = AccentCategory.MODERN_UI,
+            lightColor = Color(0xFFC23B12),
+            darkColor = Color(0xFFFF8C66),
+            glowColor = Color(0xFFF26538)
+        ),
+        AccentPreset(
+            id = "berry_rose",
+            name = "莓果粉",
+            category = AccentCategory.MODERN_UI,
+            lightColor = Color(0xFFC72368),
+            darkColor = Color(0xFFFF75AC),
+            glowColor = Color(0xFFEB4B8C)
+        ),
+        AccentPreset(
+            id = "crimson_sakura",
+            name = "绯樱红",
+            category = AccentCategory.MODERN_UI,
+            lightColor = Color(0xFFC92A38),
+            darkColor = Color(0xFFFF7882),
+            glowColor = Color(0xFFEE4E5B)
+        ),
+        AccentPreset(
+            id = "emerald_teal",
+            name = "翡翠青",
+            category = AccentCategory.MODERN_UI,
+            lightColor = Color(0xFF057863),
+            darkColor = Color(0xFF3ADCB8),
+            glowColor = Color(0xFF17B394)
+        ),
+        AccentPreset(
+            id = "ocean_sky",
+            name = "湖水蓝",
+            category = AccentCategory.MODERN_UI,
+            lightColor = Color(0xFF0369A1),
+            darkColor = Color(0xFF4CC3FF),
+            glowColor = Color(0xFF1898DC)
+        ),
+        AccentPreset(
+            id = "forest_mint",
+            name = "森屿绿",
+            category = AccentCategory.MODERN_UI,
+            lightColor = Color(0xFF157A3C),
+            darkColor = Color(0xFF4CE083),
+            glowColor = Color(0xFF26B35E)
+        ),
+        AccentPreset(
+            id = "warm_amber",
+            name = "琥珀金",
+            category = AccentCategory.MODERN_UI,
+            lightColor = Color(0xFFA85700),
+            darkColor = Color(0xFFFFB940),
+            glowColor = Color(0xFFE68A19)
+        ),
+
+        // 极简黑白 (2)
         AccentPreset(
             id = "ink_mono",
             name = "砚墨/霜雪",
@@ -99,169 +179,43 @@ object AccentPresets {
         ),
         AccentPreset(
             id = "titanium",
-            name = "钛金灰",
+            name = "星光钛灰",
             category = AccentCategory.MONOCHROME,
-            lightColor = Color(0xFF52565E),
-            darkColor = Color(0xFFA8AEB8),
-            glowColor = Color(0xFF7E848E)
-        ),
-        AccentPreset(
-            id = "warm_stone",
-            name = "暖岩灰",
-            category = AccentCategory.MONOCHROME,
-            lightColor = Color(0xFF645E58),
-            darkColor = Color(0xFFB8B0A6),
-            glowColor = Color(0xFF8E867D)
+            lightColor = Color(0xFF4E5563),
+            darkColor = Color(0xFFB0B8C7),
+            glowColor = Color(0xFF7E8799)
         ),
 
-        // 东方雅色 (5)
+        // 清雅书卷 (3 枚提亮去灰精选)
         AccentPreset(
             id = "songyan",
-            name = "松烟青",
+            name = "青瓷松烟",
             category = AccentCategory.ORIENTAL,
-            lightColor = Color(0xFF2F6658),
-            darkColor = Color(0xFF6BC7AE),
-            glowColor = Color(0xFF4BA38B)
+            lightColor = Color(0xFF1B6E5C),
+            darkColor = Color(0xFF58D5B8),
+            glowColor = Color(0xFF34A88E)
         ),
         AccentPreset(
             id = "ru_celadon",
             name = "汝窑天青",
             category = AccentCategory.ORIENTAL,
-            lightColor = Color(0xFF2B697A),
-            darkColor = Color(0xFF6EC4DB),
-            glowColor = Color(0xFF4B9CB0)
+            lightColor = Color(0xFF1B6780),
+            darkColor = Color(0xFF64CBE8),
+            glowColor = Color(0xFF3B9DBB)
         ),
         AccentPreset(
             id = "cinnabar",
-            name = "朱砂印",
+            name = "朱砂印红",
             category = AccentCategory.ORIENTAL,
-            lightColor = Color(0xFFB33F34),
-            darkColor = Color(0xFFF07A6E),
-            glowColor = Color(0xFFD45D51)
-        ),
-        AccentPreset(
-            id = "amber_tea",
-            name = "琥珀茶",
-            category = AccentCategory.ORIENTAL,
-            lightColor = Color(0xFF8F5624),
-            darkColor = Color(0xFFE5A35E),
-            glowColor = Color(0xFFBE7D41)
-        ),
-        AccentPreset(
-            id = "obsidian_gold",
-            name = "赤金琉璃",
-            category = AccentCategory.ORIENTAL,
-            lightColor = Color(0xFF8A6518),
-            darkColor = Color(0xFFE5BD63),
-            glowColor = Color(0xFFBA923C)
-        ),
-
-        // 自然森系 (4)
-        AccentPreset(
-            id = "moss_green",
-            name = "青苔森绿",
-            category = AccentCategory.NATURE,
-            lightColor = Color(0xFF3B6E3A),
-            darkColor = Color(0xFF7CC979),
-            glowColor = Color(0xFF5AA058)
-        ),
-        AccentPreset(
-            id = "sage_leaf",
-            name = "鼠尾草绿",
-            category = AccentCategory.NATURE,
-            lightColor = Color(0xFF4A6B53),
-            darkColor = Color(0xFF8CC29B),
-            glowColor = Color(0xFF6A9776)
-        ),
-        AccentPreset(
-            id = "terracotta",
-            name = "陶土暖橘",
-            category = AccentCategory.NATURE,
-            lightColor = Color(0xFFB04E2B),
-            darkColor = Color(0xFFF08E65),
-            glowColor = Color(0xFFD46E47)
-        ),
-        AccentPreset(
-            id = "deep_ocean",
-            name = "沧海蓝",
-            category = AccentCategory.NATURE,
-            lightColor = Color(0xFF245B8A),
-            darkColor = Color(0xFF6AB0EB),
-            glowColor = Color(0xFF4586BD)
-        ),
-
-        // 莫兰迪雾 (4)
-        AccentPreset(
-            id = "mist_slate",
-            name = "雾凇灰蓝",
-            category = AccentCategory.MORANDI,
-            lightColor = Color(0xFF4B617A),
-            darkColor = Color(0xFF93AFCF),
-            glowColor = Color(0xFF6E87A4)
-        ),
-        AccentPreset(
-            id = "rose_ash",
-            name = "烟灰玫瑰",
-            category = AccentCategory.MORANDI,
-            lightColor = Color(0xFF9E4F64),
-            darkColor = Color(0xFFE391A6),
-            glowColor = Color(0xFFC27086)
-        ),
-        AccentPreset(
-            id = "wisteria_mist",
-            name = "暮烟紫藤",
-            category = AccentCategory.MORANDI,
-            lightColor = Color(0xFF64518E),
-            darkColor = Color(0xFFAE99DB),
-            glowColor = Color(0xFF8874B6)
-        ),
-        AccentPreset(
-            id = "oat_mocha",
-            name = "燕麦摩卡",
-            category = AccentCategory.MORANDI,
-            lightColor = Color(0xFF785A46),
-            darkColor = Color(0xFFC9A58D),
-            glowColor = Color(0xFFA27F68)
-        ),
-
-        // 琉璃宝石 (4)
-        AccentPreset(
-            id = "sapphire",
-            name = "琉璃湛蓝",
-            category = AccentCategory.JEWEL,
-            lightColor = Color(0xFF1D56C9),
-            darkColor = Color(0xFF649BFF),
-            glowColor = Color(0xFF4179E8)
-        ),
-        AccentPreset(
-            id = "emerald",
-            name = "翡翠碧绿",
-            category = AccentCategory.JEWEL,
-            lightColor = Color(0xFF0D7359),
-            darkColor = Color(0xFF3ED4AC),
-            glowColor = Color(0xFF24A885)
-        ),
-        AccentPreset(
-            id = "amethyst",
-            name = "电光紫晶",
-            category = AccentCategory.JEWEL,
-            lightColor = Color(0xFF6D3CC9),
-            darkColor = Color(0xFFB185FF),
-            glowColor = Color(0xFF9062E8)
-        ),
-        AccentPreset(
-            id = "ruby_berry",
-            name = "石榴绯红",
-            category = AccentCategory.JEWEL,
-            lightColor = Color(0xFFBF2C58),
-            darkColor = Color(0xFFFF709A),
-            glowColor = Color(0xFFE24E7A)
+            lightColor = Color(0xFFB8362B),
+            darkColor = Color(0xFFFF7E73),
+            glowColor = Color(0xFFE0564A)
         )
     )
 
     private val byIdMap: Map<String, AccentPreset> = all.associateBy { it.id }
 
-    /** 老版本单轨强调色 ID 全量平滑迁移映射表 */
+    /** 老版本单轨/旧版 22 色 ID 全量平滑迁移映射表 */
     private val legacyIdMigration: Map<String, String> = mapOf(
         "pure_black" to "ink_mono",
         "pure_white" to "ink_mono",
@@ -269,24 +223,39 @@ object AccentPresets {
         "snow_white" to "ink_mono",
         "graphite" to "titanium",
         "graphite_gray" to "titanium",
-        "wulan" to "deep_ocean",
-        "mist_blue" to "mist_slate",
-        "moon" to "mist_slate",
-        "moonlight_silver" to "mist_slate",
-        "amber" to "amber_tea",
-        "amber_brown" to "amber_tea",
-        "sakura" to "rose_ash",
-        "sakura_pink" to "rose_ash",
-        "dusk" to "wisteria_mist",
-        "dusk_purple" to "wisteria_mist",
-        "moss" to "moss_green",
-        "jade_green" to "emerald",
+        "warm_stone" to "titanium",
+        "mist_slate" to "titanium",
+        "wulan" to "ocean_sky",
+        "deep_ocean" to "ocean_sky",
+        "mist_blue" to "ocean_sky",
+        "moon" to "titanium",
+        "moonlight_silver" to "titanium",
+        "amber" to "warm_amber",
+        "amber_brown" to "warm_amber",
+        "amber_tea" to "warm_amber",
+        "obsidian_gold" to "warm_amber",
+        "oat_mocha" to "warm_amber",
+        "sakura" to "berry_rose",
+        "sakura_pink" to "berry_rose",
+        "rose_ash" to "berry_rose",
+        "dusk" to "arc_violet",
+        "dusk_purple" to "arc_violet",
+        "wisteria_mist" to "arc_violet",
+        "amethyst" to "arc_violet",
+        "moss" to "forest_mint",
+        "moss_green" to "forest_mint",
+        "sage_leaf" to "songyan",
+        "jade_green" to "emerald_teal",
+        "emerald" to "emerald_teal",
         "vermilion" to "cinnabar",
         "vermilion_red" to "cinnabar",
-        "indigo" to "sapphire",
-        "deep_indigo" to "sapphire",
-        "peach" to "terracotta",
-        "peach_orange" to "terracotta",
+        "ruby_berry" to "crimson_sakura",
+        "indigo" to "linear_indigo",
+        "deep_indigo" to "linear_indigo",
+        "sapphire" to "ios_blue",
+        "peach" to "coral_sunset",
+        "peach_orange" to "coral_sunset",
+        "terracotta" to "coral_sunset",
         "aurora" to "ru_celadon",
         "aurora_cyan" to "ru_celadon"
     )
@@ -361,7 +330,8 @@ object AtelierStylePresets {
                     activeGlassPresetId = com.luminaread.app.data.prefs.GlassPresetProfiles.PRESET_CRYSTAL,
                     paperTexture = PaperTextureType.RICE_PAPER,
                     eInkFastMode = false,
-                    ambientGlowEnabled = true,
+                    ambientGlowEnabled = false,
+                    ambientGlowStrength = 0f,
                     motionStyle = MotionStyle.FLUID,
                     lastLightThemeId = ReaderThemes.FrostWhite.id,
                     lastLightCustomBgHex = null,
@@ -373,15 +343,15 @@ object AtelierStylePresets {
         AtelierStylePreset(
             id = "parchment_study",
             name = "羊皮书房",
-            subtitle = "古典羊皮 · 琥珀茶 · 棉纸肌理",
+            subtitle = "古典羊皮 · 琥珀金 · 棉纸肌理",
             previewBg = Color(0xFFECE2C9),
             previewSurface = Color(0xFFF3EBDA),
             previewText = Color(0xFF362A1B),
-            previewAccent = Color(0xFF8F5624),
+            previewAccent = Color(0xFFA85700),
             applyTo = { cfg ->
                 cfg.copy(
                     themeId = ReaderThemes.Parchment.id,
-                    accentPresetId = "amber_tea",
+                    accentPresetId = "warm_amber",
                     separateDayNightAccent = false,
                     customBgColorHex = null,
                     customTextColorHex = null,
@@ -390,7 +360,8 @@ object AtelierStylePresets {
                     activeGlassPresetId = com.luminaread.app.data.prefs.GlassPresetProfiles.PRESET_CRYSTAL,
                     paperTexture = PaperTextureType.COTTON,
                     eInkFastMode = false,
-                    ambientGlowEnabled = true,
+                    ambientGlowEnabled = false,
+                    ambientGlowStrength = 0f,
                     motionStyle = MotionStyle.FLUID,
                     lastLightThemeId = ReaderThemes.Parchment.id,
                     lastLightCustomBgHex = null,
@@ -402,15 +373,15 @@ object AtelierStylePresets {
         AtelierStylePreset(
             id = "obsidian_night",
             name = "暗夜曜石",
-            subtitle = "OLED 纯黑 · 赤金琉璃 · 静谧暗房",
+            subtitle = "OLED 纯黑 · 琥珀金 · 静谧暗房",
             previewBg = Color(0xFF000000),
             previewSurface = Color(0xFF0E0F11),
             previewText = Color(0xFFBFBDBA),
-            previewAccent = Color(0xFFE5BD63),
+            previewAccent = Color(0xFFFFB940),
             applyTo = { cfg ->
                 cfg.copy(
                     themeId = ReaderThemes.OledBlack.id,
-                    accentPresetId = "obsidian_gold",
+                    accentPresetId = "warm_amber",
                     separateDayNightAccent = false,
                     customBgColorHex = null,
                     customTextColorHex = null,
@@ -419,7 +390,8 @@ object AtelierStylePresets {
                     activeGlassPresetId = com.luminaread.app.data.prefs.GlassPresetProfiles.PRESET_CRYSTAL,
                     paperTexture = PaperTextureType.NONE,
                     eInkFastMode = false,
-                    ambientGlowEnabled = true,
+                    ambientGlowEnabled = false,
+                    ambientGlowStrength = 0f,
                     motionStyle = MotionStyle.FLUID,
                     lastDarkThemeId = ReaderThemes.OledBlack.id,
                     lastDarkCustomBgHex = null,
@@ -889,7 +861,7 @@ object ReaderThemes {
             base.divider
         }
 
-        val primaryGlow = when {
+        val rawPrimaryGlow = when {
             customAccent != null -> accent
             effectivePresetId == com.luminaread.app.ui.theme.AccentPresets.COVER_DYNAMIC_ID && dynamicCoverAccent != null -> accent
             matchedPreset != null &&
@@ -897,12 +869,7 @@ object ReaderThemes {
                 effectivePresetId != com.luminaread.app.ui.theme.AccentPresets.COVER_DYNAMIC_ID -> matchedPreset.glowColor
             else -> accent
         }
-        val secondaryGlow = shiftHue(
-            primaryGlow,
-            deltaHue = 34f,
-            satScale = 0.85f,
-            lumScale = if (isDark) 0.94f else 1.04f
-        )
+        val (primaryGlow, secondaryGlow) = resolveAmbientSkyGlow(rawPrimaryGlow, isDark)
 
         return ReaderThemePalette(
             id = if (config.themeId == CUSTOM_THEME_ID) CUSTOM_THEME_ID else base.id,
@@ -921,6 +888,22 @@ object ReaderThemes {
             category = base.category,
             isEInkRecommended = if (isCustomPaper) false else base.isEInkRecommended
         )
+    }
+
+    /**
+     * 液态玻璃背景微光解析器（v3.2.9 纯净无色偏重塑）：
+     * - 彻底废除 `+34°` 跨色相蓝/黄撞色算法，避免任何主题被染出蓝色或黄色块；
+     * - 仅在用户主动开启「微光」或用于玻璃预览台时，提供 100% 零色偏纯中性光影（浅色纯白/素灰、深色冷曜石微光）。
+     */
+    internal fun resolveAmbientSkyGlow(
+        rawPrimary: Color,
+        isDark: Boolean
+    ): Pair<Color, Color> {
+        return if (isDark) {
+            Color(0xFF9498A0) to Color(0xFF52565E)
+        } else {
+            Color(0xFFFFFFFF) to Color(0xFFE6E6E6)
+        }
     }
 
     /**

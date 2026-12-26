@@ -19,16 +19,22 @@ import java.io.File
 import kotlin.math.abs
 
 /**
- * 书籍封面莫兰迪氛围双色（用于「沉浸大书房」Hero 卡与莫兰迪金句书摘海报）。
+ * 书籍封面氛围双色与高保真满溢色（用于 Apple Music × Apple Books 级续读色彩满溢与莫兰迪金句书摘海报）：
+ * - `primaryGlow / secondaryGlow`：柔和克制的低饱和氛围色；
+ * - `bleedPrimary / bleedSecondary`：保留封面真实色彩张力的通透溢彩色，在纯白霜白与暗夜玻璃卡上均惊艳不洗白。
  */
 data class MorandiCoverMood(
     val primaryGlowArgb: Int,
     val secondaryGlowArgb: Int,
-    val accentArgb: Int
+    val accentArgb: Int,
+    val bleedPrimaryArgb: Int = primaryGlowArgb,
+    val bleedSecondaryArgb: Int = secondaryGlowArgb
 ) {
     val primaryGlow: Color get() = Color(primaryGlowArgb)
     val secondaryGlow: Color get() = Color(secondaryGlowArgb)
     val accent: Color get() = Color(accentArgb)
+    val bleedPrimary: Color get() = Color(bleedPrimaryArgb)
+    val bleedSecondary: Color get() = Color(bleedSecondaryArgb)
 }
 
 /**
@@ -265,25 +271,32 @@ object CoverPaletteExtractor {
     }
 
     /**
-     * 纯算法函数（JVM 可直接单测）：将任意 RGB 主色调制成高雅低饱和莫兰迪双层氛围光色。
+     * 纯算法函数（JVM 可直接单测）：将任意 RGB 主色调制成高雅莫兰迪氛围色 + 续读区通透色彩满溢双色。
+     * - 浅色满溢色保留真实水彩彩度（S 0.36..0.64, V 0.72..0.88），告别洗白成几乎透明的旧算法；
+     * - 深色满溢色保留深邃宝石彩度（S 0.48..0.76, V 0.40..0.58），打造暗夜剧院级封面溢光。
      */
     fun toMorandiMood(seedArgb: Int, isDark: Boolean): MorandiCoverMood {
         val r = ((seedArgb ushr 16) and 0xFF) / 255f
         val g = ((seedArgb ushr 8) and 0xFF) / 255f
         val b = (seedArgb and 0xFF) / 255f
         val (h, s, _) = rgbToHsvPure(r, g, b)
-        val hue2 = (h + 28f) % 360f
+        val hue2 = (h + 32f) % 360f
+        val hueComplementSoft = (h + 52f) % 360f
 
         return if (isDark) {
             val primary = hsvToArgbPure(h, (s * 0.55f).coerceIn(0.24f, 0.42f), 0.27f)
             val secondary = hsvToArgbPure(hue2, (s * 0.48f).coerceIn(0.18f, 0.34f), 0.20f)
             val accent = hsvToArgbPure(h, (s * 0.65f).coerceIn(0.32f, 0.56f), 0.78f)
-            MorandiCoverMood(primary, secondary, accent)
+            val bleedPrimary = hsvToArgbPure(h, (s * 0.85f).coerceIn(0.46f, 0.74f), 0.52f)
+            val bleedSecondary = hsvToArgbPure(hueComplementSoft, (s * 0.72f).coerceIn(0.36f, 0.62f), 0.44f)
+            MorandiCoverMood(primary, secondary, accent, bleedPrimary, bleedSecondary)
         } else {
             val primary = hsvToArgbPure(h, (s * 0.40f).coerceIn(0.14f, 0.28f), 0.93f)
             val secondary = hsvToArgbPure(hue2, (s * 0.34f).coerceIn(0.10f, 0.22f), 0.96f)
             val accent = hsvToArgbPure(h, (s * 0.68f).coerceIn(0.34f, 0.58f), 0.52f)
-            MorandiCoverMood(primary, secondary, accent)
+            val bleedPrimary = hsvToArgbPure(h, (s * 0.78f).coerceIn(0.38f, 0.66f), 0.82f)
+            val bleedSecondary = hsvToArgbPure(hueComplementSoft, (s * 0.66f).coerceIn(0.30f, 0.56f), 0.86f)
+            MorandiCoverMood(primary, secondary, accent, bleedPrimary, bleedSecondary)
         }
     }
 

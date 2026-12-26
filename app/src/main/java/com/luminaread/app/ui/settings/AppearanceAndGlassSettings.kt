@@ -54,6 +54,7 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.luminaread.app.data.prefs.ControlSurfaceStyle
 import com.luminaread.app.data.prefs.CornerRadiusStyle
+import com.luminaread.app.data.prefs.GlassLightFieldTier
 import com.luminaread.app.data.prefs.GlassMode
 import com.luminaread.app.data.prefs.GlassPresetProfiles
 import com.luminaread.app.data.prefs.MotionStyle
@@ -768,8 +769,8 @@ internal fun LiquidGlassControlStyleCard(
             )
         }
         val styleSummary = when (config.controlSurfaceStyle) {
-            ControlSurfaceStyle.FLOATING_WHITE -> "Apple 液态晶瓷 · 透光凝脂立体滑块"
-            ControlSurfaceStyle.TINTED_GLAZE -> "轻彩琉璃 · 清透强调色微彩滑块"
+            ControlSurfaceStyle.FLOATING_WHITE -> "清透水滴 · 无色高透水晶凝珠与强调色点亮"
+            ControlSurfaceStyle.TINTED_GLAZE -> "沁彩宝石 · 光学提亮通透宝石与内部彩光辉晕"
         }
         SettingsSectionCard(
             title = "控件表面风格",
@@ -1005,16 +1006,21 @@ internal fun LiquidGlassMaterialAndGlowCard(
                     }
                 )
                 HorizontalDivider(color = palette.divider.copy(alpha = 0.40f))
-                MiniSwitch("环境光晕", config.ambientGlowEnabled, canInteract) { v ->
+                MiniSwitch("纸面柔和微光", config.ambientGlowEnabled, canInteract) { v ->
                     val updater: (ReaderConfig) -> ReaderConfig = {
-                        GlassPresetProfiles.updateActivePresetParams(it) { c -> c.copy(ambientGlowEnabled = v) }
+                        GlassPresetProfiles.updateActivePresetParams(it) { c ->
+                            c.copy(
+                                ambientGlowEnabled = v,
+                                ambientGlowStrength = if (v && c.ambientGlowStrength < 0.1f) 0.65f else c.ambientGlowStrength
+                            )
+                        }
                     }
                     onPreviewChange(updater)
                     onUpdateGlobal(updater)
                 }
                 if (config.ambientGlowEnabled) {
                     SafeSettingsSlider(
-                        label = "光晕强度",
+                        label = "微光强度",
                         value = config.ambientGlowStrength,
                         range = 0f..1f,
                         step = 0.05f,
@@ -1028,6 +1034,197 @@ internal fun LiquidGlassMaterialAndGlowCard(
                         }
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun LiquidGlassLightFieldCard(
+    config: ReaderConfig,
+    canInteract: () -> Boolean,
+    onPreviewChange: ((ReaderConfig) -> ReaderConfig) -> Unit,
+    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit,
+    onShowMessage: (String) -> Unit = {}
+) {
+    val palette = LocalReaderPalette.current
+    val disabled = config.eInkFastMode || config.glassMode == GlassMode.PURE_PAPER
+    val isModified = remember(
+        config.glassLightFieldTier,
+        config.glassLightIntensity,
+        config.glassPrismDispersion,
+        config.glassInnerCausticStrength,
+        config.glassScrollParallaxStrength,
+        config.glassTiltHighlightEnabled,
+        config.glassTouchSpecularEnabled,
+        config.glassAccentRimTintStrength
+    ) {
+        config.glassLightFieldTier != GlassLightFieldTier.STANDARD ||
+            kotlin.math.abs(config.glassLightIntensity - 1.0f) >= 0.02f ||
+            kotlin.math.abs(config.glassPrismDispersion - 0.90f) >= 0.02f ||
+            kotlin.math.abs(config.glassInnerCausticStrength - 0.85f) >= 0.02f ||
+            kotlin.math.abs(config.glassScrollParallaxStrength - 1.0f) >= 0.02f ||
+            !config.glassTiltHighlightEnabled ||
+            !config.glassTouchSpecularEnabled ||
+            kotlin.math.abs(config.glassAccentRimTintStrength - 0.55f) >= 0.02f
+    }
+    val resetChipShape = remember(config.cornerRadiusStyle) {
+        com.luminaread.app.ui.glass.luminaTierShape(GlassTier.PILL, config.cornerRadiusStyle)
+    }
+    val summaryText = if (disabled) {
+        "纯纸面 / 墨水屏模式下自动静默零耗电"
+    } else {
+        "${config.glassLightFieldTier.label} · 强度 ${(config.glassLightIntensity * 100f).roundToInt()}% · 色散 ${(config.glassPrismDispersion * 100f).roundToInt()}%"
+    }
+
+    SettingsSectionCard(
+        title = "物理空间光场工坊",
+        summary = summaryText,
+        trailing = {
+            Row(
+                modifier = Modifier
+                    .clip(resetChipShape)
+                    .background(
+                        if (isModified) {
+                            palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.09f)
+                        } else {
+                            if (palette.isDark) Color.White.copy(alpha = 0.06f)
+                            else Color(0xFF0F172A).copy(alpha = 0.055f)
+                        },
+                        resetChipShape
+                    )
+                    .border(
+                        0.5.dp,
+                        if (isModified) palette.accent.copy(alpha = if (palette.isDark) 0.28f else 0.18f) else Color.Transparent,
+                        resetChipShape
+                    )
+                    .luminaPressable(pressedScale = 0.95f) {
+                        if (!canInteract()) return@luminaPressable
+                        val updater: (ReaderConfig) -> ReaderConfig = {
+                            it.copy(
+                                glassLightFieldTier = GlassLightFieldTier.STANDARD,
+                                glassLightIntensity = 1.0f,
+                                glassPrismDispersion = 0.90f,
+                                glassInnerCausticStrength = 0.85f,
+                                glassScrollParallaxStrength = 1.0f,
+                                glassTiltHighlightEnabled = true,
+                                glassTouchSpecularEnabled = true,
+                                glassAccentRimTintStrength = 0.55f
+                            )
+                        }
+                        onPreviewChange(updater)
+                        onUpdateGlobal(updater)
+                        onShowMessage("已恢复物理空间光场默认参数")
+                    }
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.RestartAlt,
+                    contentDescription = "恢复默认",
+                    tint = if (isModified) palette.accent else palette.textSecondary.copy(alpha = 0.82f),
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = "重置光场",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = if (isModified) FontWeight.SemiBold else FontWeight.Medium
+                    ),
+                    color = if (isModified) palette.accent else palette.textSecondary.copy(alpha = 0.82f)
+                )
+            }
+        }
+    ) {
+        if (disabled) {
+            Text(
+                text = "当前为纯纸面或墨水屏模式，切至「清透水晶 / 均衡磨砂 / 轻磨砂」即可实时精调全套物理空间光场参数。",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary
+            )
+        } else {
+            val tierOptions = remember {
+                GlassLightFieldTier.entries.map { it to it.label }
+            }
+            GlassSegmentedControl(
+                options = tierOptions,
+                selected = config.glassLightFieldTier,
+                onSelect = { tier ->
+                    if (!canInteract()) return@GlassSegmentedControl
+                    val updater: (ReaderConfig) -> ReaderConfig = { it.copy(glassLightFieldTier = tier) }
+                    onPreviewChange(updater)
+                    onUpdateGlobal(updater)
+                },
+                height = 38.dp
+            )
+
+            SafeSettingsSlider(
+                label = "光场总强度",
+                value = config.glassLightIntensity.coerceIn(0.40f, 1.65f),
+                range = 0.40f..1.65f,
+                step = 0.05f,
+                formatValue = { "${(it * 100f).roundToInt()}%" },
+                canInteract = canInteract,
+                onValuePreview = { v -> onPreviewChange { it.copy(glassLightIntensity = v) } },
+                onValueCommit = { v -> onUpdateGlobal { it.copy(glassLightIntensity = v) } }
+            )
+
+            SafeSettingsSlider(
+                label = "微棱镜光谱色散",
+                value = config.glassPrismDispersion.coerceIn(0f, 1.50f),
+                range = 0f..1.50f,
+                step = 0.05f,
+                formatValue = { "${(it * 100f).roundToInt()}%" },
+                canInteract = canInteract,
+                onValuePreview = { v -> onPreviewChange { it.copy(glassPrismDispersion = v) } },
+                onValueCommit = { v -> onUpdateGlobal { it.copy(glassPrismDispersion = v) } }
+            )
+
+            SafeSettingsSlider(
+                label = "内侧焦散回光",
+                value = config.glassInnerCausticStrength.coerceIn(0f, 1.50f),
+                range = 0f..1.50f,
+                step = 0.05f,
+                formatValue = { "${(it * 100f).roundToInt()}%" },
+                canInteract = canInteract,
+                onValuePreview = { v -> onPreviewChange { it.copy(glassInnerCausticStrength = v) } },
+                onValueCommit = { v -> onUpdateGlobal { it.copy(glassInnerCausticStrength = v) } }
+            )
+
+            SafeSettingsSlider(
+                label = "滚动视差流光",
+                value = config.glassScrollParallaxStrength.coerceIn(0f, 1.50f),
+                range = 0f..1.50f,
+                step = 0.05f,
+                formatValue = { "${(it * 100f).roundToInt()}%" },
+                canInteract = canInteract,
+                onValuePreview = { v -> onPreviewChange { it.copy(glassScrollParallaxStrength = v) } },
+                onValueCommit = { v -> onUpdateGlobal { it.copy(glassScrollParallaxStrength = v) } }
+            )
+
+            SafeSettingsSlider(
+                label = "受光边强调色微光",
+                value = config.glassAccentRimTintStrength.coerceIn(0f, 1.0f),
+                range = 0f..1.0f,
+                step = 0.05f,
+                formatValue = { "${(it * 100f).roundToInt()}%" },
+                canInteract = canInteract,
+                onValuePreview = { v -> onPreviewChange { it.copy(glassAccentRimTintStrength = v) } },
+                onValueCommit = { v -> onUpdateGlobal { it.copy(glassAccentRimTintStrength = v) } }
+            )
+
+            HorizontalDivider(color = palette.divider.copy(alpha = 0.40f))
+
+            MiniSwitch("手持微倾流动高光", config.glassTiltHighlightEnabled, canInteract) { v ->
+                val updater: (ReaderConfig) -> ReaderConfig = { it.copy(glassTiltHighlightEnabled = v) }
+                onPreviewChange(updater)
+                onUpdateGlobal(updater)
+            }
+
+            MiniSwitch("指尖触控聚光反光", config.glassTouchSpecularEnabled, canInteract) { v ->
+                val updater: (ReaderConfig) -> ReaderConfig = { it.copy(glassTouchSpecularEnabled = v) }
+                onPreviewChange(updater)
+                onUpdateGlobal(updater)
             }
         }
     }

@@ -378,25 +378,27 @@ fun ReadingStatsScreen(
                         val streakShape = remember(config.cornerRadiusStyle) {
                             luminaTierShape(GlassTier.PILL, config.cornerRadiusStyle)
                         }
-                        val warmStreakAccent = remember(palette.isDark) {
-                            if (palette.isDark) Color(0xFFFFA959) else Color(0xFFD96B27)
-                        }
+                        val streakAccent = com.luminaread.app.ui.glass.readableAccentOnGlass(
+                            palette.accent,
+                            palette.isDark,
+                            palette.textPrimary
+                        )
                         val streakBg = if (isStreakActive) {
-                            warmStreakAccent.copy(alpha = if (palette.isDark) 0.18f else 0.11f)
+                            palette.accent.copy(alpha = if (palette.isDark) 0.20f else 0.11f)
                         } else {
                             palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.48f else 0.72f)
                         }
                         val streakBorder = if (isStreakActive) {
-                            warmStreakAccent.copy(alpha = if (palette.isDark) 0.38f else 0.26f)
+                            palette.accent.copy(alpha = if (palette.isDark) 0.38f else 0.24f)
                         } else {
                             palette.divider.copy(alpha = 0.65f)
                         }
                         val streakIconTint = if (isStreakActive) {
-                            warmStreakAccent
+                            streakAccent
                         } else {
                             palette.textSecondary.copy(alpha = 0.78f)
                         }
-                        val streakTextColor = if (isStreakActive) warmStreakAccent else palette.textSecondary
+                        val streakTextColor = if (isStreakActive) streakAccent else palette.textSecondary
                         Row(
                             modifier = Modifier
                                 .clip(streakShape)
@@ -689,9 +691,10 @@ private fun MetricCard(
                 )
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(30.dp)
                         .clip(CircleShape)
-                        .background(palette.accent.copy(alpha = 0.12f)),
+                        .background(palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.11f))
+                        .border(0.6.dp, palette.accent.copy(alpha = if (palette.isDark) 0.32f else 0.20f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(data.icon, null, tint = palette.accent, modifier = Modifier.size(16.dp))

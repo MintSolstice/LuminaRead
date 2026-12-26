@@ -485,9 +485,26 @@ private fun StudyHeroSingleCard(
     val coverMood = rememberBookCoverMood(book = book, isDark = isDark, enabled = showCoverGlow)
     val pct = (book.overallProgress * 100f).coerceIn(0f, 100f)
 
-    val borderColor = remember(palette.accent, isDark, config.glassMode) {
+    val bleedPrimary = coverMood?.bleedPrimary
+    val bleedSecondary = coverMood?.bleedSecondary
+    val heroAccent = remember(coverMood, palette.accent, palette.surface, isDark, showCoverGlow) {
+        if (showCoverGlow && coverMood != null) {
+            val tuned = CoverPaletteExtractor.adjustCoverAccentForTheme(coverMood.accent, isDark)
+            ReaderThemes.ensureContrast(tuned, palette.surface, isDark, minRatio = 4.6)
+        } else {
+            palette.accent
+        }
+    }
+
+    val borderColor = remember(heroAccent, bleedPrimary, isDark, config.glassMode) {
         if (config.glassMode == GlassMode.PURE_PAPER) {
             null
+        } else if (bleedPrimary != null) {
+            if (isDark) {
+                lerp(Color.White.copy(alpha = 0.22f), bleedPrimary.copy(alpha = 0.58f), 0.46f)
+            } else {
+                lerp(Color.White.copy(alpha = 0.88f), bleedPrimary.copy(alpha = 0.48f), 0.42f)
+            }
         } else if (isDark) {
             lerp(Color.White.copy(alpha = 0.22f), palette.accent.copy(alpha = 0.45f), 0.35f)
         } else {
@@ -519,35 +536,48 @@ private fun StudyHeroSingleCard(
                 .fillMaxWidth()
                 .height(164.dp)
         ) {
-            if (showCoverGlow && coverMood != null) {
-                val primaryGlow = coverMood.primaryGlow
-                val secondaryGlow = lerp(coverMood.secondaryGlow, palette.accent, 0.28f)
+            if (showCoverGlow && bleedPrimary != null && bleedSecondary != null) {
+                // Apple Music × Apple Books 级三层封面色彩满溢（严格锁定在续读卡内，绝不染脏全屏纯白底色）：
+                // 1) 左侧封面背后浓郁反光 Aura；2) 右上角封面副色微彩柔雾；3) 右下极轻护读透明底纱保字锐利
+                val surfaceProtect = palette.surface
                 Spacer(
                     modifier = Modifier
                         .matchParentSize()
                         .drawWithCache {
-                            val r1 = (size.width * 0.56f).coerceAtLeast(160f)
-                            val r2 = (size.width * 0.44f).coerceAtLeast(120f)
-                            val b1 = Brush.radialGradient(
-                                colors = listOf(
-                                    primaryGlow.copy(alpha = if (isDark) 0.30f else 0.20f),
-                                    primaryGlow.copy(alpha = if (isDark) 0.10f else 0.06f),
-                                    Color.Transparent
-                                ),
-                                center = Offset(size.width * 0.16f, size.height * 0.50f),
-                                radius = r1
+                            val auraRadius = (size.width * 0.62f).coerceAtLeast(180f)
+                            val spillRadius = (size.width * 0.56f).coerceAtLeast(160f)
+                            val coverAura = Brush.radialGradient(
+                                0.00f to bleedPrimary.copy(alpha = if (isDark) 0.52f else 0.40f),
+                                0.38f to bleedPrimary.copy(alpha = if (isDark) 0.28f else 0.22f),
+                                0.72f to bleedPrimary.copy(alpha = if (isDark) 0.09f else 0.07f),
+                                1.00f to Color.Transparent,
+                                center = Offset(size.width * 0.17f, size.height * 0.52f),
+                                radius = auraRadius
                             )
-                            val b2 = Brush.radialGradient(
-                                colors = listOf(
-                                    secondaryGlow.copy(alpha = if (isDark) 0.18f else 0.12f),
-                                    Color.Transparent
-                                ),
-                                center = Offset(size.width * 0.88f, size.height * 0.18f),
-                                radius = r2
+                            val secondarySpill = Brush.radialGradient(
+                                0.00f to bleedSecondary.copy(alpha = if (isDark) 0.32f else 0.24f),
+                                0.52f to bleedSecondary.copy(alpha = if (isDark) 0.11f else 0.09f),
+                                1.00f to Color.Transparent,
+                                center = Offset(size.width * 0.86f, size.height * 0.16f),
+                                radius = spillRadius
+                            )
+                            val horizontalFlow = Brush.horizontalGradient(
+                                0.00f to bleedPrimary.copy(alpha = if (isDark) 0.22f else 0.16f),
+                                0.34f to bleedPrimary.copy(alpha = if (isDark) 0.12f else 0.08f),
+                                0.72f to bleedSecondary.copy(alpha = if (isDark) 0.06f else 0.05f),
+                                1.00f to surfaceProtect.copy(alpha = if (isDark) 0.08f else 0.16f)
+                            )
+                            val topRimGlow = Brush.verticalGradient(
+                                0.00f to Color.White.copy(alpha = if (isDark) 0.12f else 0.42f),
+                                0.22f to Color.Transparent,
+                                0.82f to Color.Transparent,
+                                1.00f to bleedPrimary.copy(alpha = if (isDark) 0.14f else 0.10f)
                             )
                             onDrawBehind {
-                                drawRect(b1)
-                                drawRect(b2)
+                                drawRect(horizontalFlow)
+                                drawRect(coverAura)
+                                drawRect(secondarySpill)
+                                drawRect(topRimGlow)
                             }
                         }
                 )
@@ -559,18 +589,43 @@ private fun StudyHeroSingleCard(
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                BookCoverView(
-                    title = book.title,
-                    author = book.author,
-                    coverPathOrUrl = book.coverPath,
-                    referer = book.sourceUrl?.trimEnd('/')?.plus("/"),
-                    chapterCount = book.chapterCount,
-                    decodeWidthPx = 360,
-                    decodeHeightPx = 504,
-                    cornerRadius = 8.dp,
-                    elevation = 5.dp,
-                    modifier = Modifier.width(88.dp)
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    // 封面底部同色环境柔影（Colored Ambient Shadow）
+                    if (showCoverGlow && bleedPrimary != null) {
+                        Spacer(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .drawWithCache {
+                                    val halo = Brush.radialGradient(
+                                        0f to bleedPrimary.copy(alpha = if (isDark) 0.45f else 0.36f),
+                                        0.7f to bleedPrimary.copy(alpha = if (isDark) 0.14f else 0.10f),
+                                        1f to Color.Transparent,
+                                        center = Offset(size.width * 0.5f, size.height * 0.62f),
+                                        radius = size.maxDimension * 0.78f
+                                    )
+                                    onDrawBehind {
+                                        drawCircle(
+                                            brush = halo,
+                                            radius = size.maxDimension * 0.78f,
+                                            center = Offset(size.width * 0.5f, size.height * 0.62f)
+                                        )
+                                    }
+                                }
+                        )
+                    }
+                    BookCoverView(
+                        title = book.title,
+                        author = book.author,
+                        coverPathOrUrl = book.coverPath,
+                        referer = book.sourceUrl?.trimEnd('/')?.plus("/"),
+                        chapterCount = book.chapterCount,
+                        decodeWidthPx = 360,
+                        decodeHeightPx = 504,
+                        cornerRadius = 8.dp,
+                        elevation = 5.dp,
+                        modifier = Modifier.width(88.dp)
+                    )
+                }
                 Spacer(modifier = Modifier.width(16.dp))
                 Column(
                     modifier = Modifier
@@ -585,7 +640,7 @@ private fun StudyHeroSingleCard(
                                 fontWeight = FontWeight.SemiBold,
                                 letterSpacing = 0.6.sp
                             ),
-                            color = palette.accent,
+                            color = heroAccent,
                             maxLines = 1
                         )
                         Spacer(modifier = Modifier.height(3.dp))
@@ -632,7 +687,7 @@ private fun StudyHeroSingleCard(
                             Text(
                                 text = String.format(Locale.US, "%.1f%%", pct),
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = palette.accent
+                                color = heroAccent
                             )
                         }
                         Spacer(modifier = Modifier.height(6.dp))
@@ -646,7 +701,7 @@ private fun StudyHeroSingleCard(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(3.5.dp),
-                                color = palette.accent,
+                                color = heroAccent,
                                 trackColor = palette.divider.copy(alpha = 0.56f)
                             )
                             LuminaPrimaryButton(

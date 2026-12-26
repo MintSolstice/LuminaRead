@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -142,8 +143,10 @@ import com.luminaread.app.ui.glass.DampedDragAnimation
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
 import com.luminaread.app.ui.glass.InteractiveHighlight
+import com.luminaread.app.ui.glass.LocalGlassLightAngle
 import com.luminaread.app.ui.glass.LocalMainTopChromeHost
 import com.luminaread.app.ui.glass.MainTopChromeHost
+import com.luminaread.app.ui.glass.rememberLiquidGlassTiltAngleProvider
 import com.luminaread.app.ui.glass.glassCornerRadius
 import com.luminaread.app.ui.glass.LocalBottomBarClearance
 import com.luminaread.app.ui.glass.LocalLuminaBackdrop
@@ -214,7 +217,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            ),
+            navigationBarStyle = SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            )
+        )
         WindowCompat.setDecorFitsSystemWindows(window, false)
         applyPreferredHighRefreshRate(enableHighRefresh = true)
         handleIncomingIntent(intent)
@@ -345,8 +357,19 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
+            val tiltHighlightActive = !effectiveConfig.eInkFastMode &&
+                effectiveConfig.glassMode == com.luminaread.app.data.prefs.GlassMode.LIQUID_BLUR &&
+                effectiveConfig.glassLensEnabled &&
+                effectiveConfig.glassTiltHighlightEnabled &&
+                !LuminaMotion.isMotionDisabled(effectiveConfig) &&
+                (openingBookId == null || readerOverlayVisible)
+            val tiltLightAngleProvider = rememberLiquidGlassTiltAngleProvider(enabled = tiltHighlightActive)
+
             LuminaTheme(palette = palette) {
-                CompositionLocalProvider(LocalLuminaConfig provides effectiveConfig) {
+                CompositionLocalProvider(
+                    LocalLuminaConfig provides effectiveConfig,
+                    LocalGlassLightAngle provides tiltLightAngleProvider
+                ) {
                     ProvideWindowLayoutState { layout ->
                         val toastState = remember { LuminaToastState() }
                         val scope = rememberCoroutineScope()
@@ -1001,7 +1024,13 @@ class MainActivity : ComponentActivity() {
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         if (!appliedSystemBarsInitialized) {
             WindowCompat.setDecorFitsSystemWindows(window, false)
+            @Suppress("DEPRECATION")
+            run {
+                window.statusBarColor = android.graphics.Color.TRANSPARENT
+                window.navigationBarColor = android.graphics.Color.TRANSPARENT
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.isStatusBarContrastEnforced = false
                 window.isNavigationBarContrastEnforced = false
             }
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -1243,24 +1272,6 @@ private fun MainAdaptiveGlassShell(
                         0f
                     }
                     if (navVisibleProgress > 0.01f) {
-                        // 底部安全区全覆羽化遮罩（0 离屏 FBO）：平滑覆盖底栏下半区与左右圆角底缝，0.68..1.0 锁死 100% 实底彻底清零底缝露字/露角标
-                        val bottomFeatherBrush = remember(palette.background) {
-                            Brush.verticalGradient(
-                                0f to Color.Transparent,
-                                0.42f to palette.background.copy(alpha = 0.72f),
-                                0.62f to palette.background.copy(alpha = 0.96f),
-                                0.72f to palette.background,
-                                1f to palette.background
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .height(safePadding.calculateBottomPadding() + 44.dp)
-                                .graphicsLayer { alpha = navVisibleProgress }
-                                .background(bottomFeatherBrush)
-                        )
                         val navScope = rememberCoroutineScope()
                         val density = LocalDensity.current
                         val tabCount = LuminaTab.entries.size
@@ -1268,6 +1279,9 @@ private fun MainAdaptiveGlassShell(
                         var navInnerWidthPx by remember { mutableIntStateOf(0) }
                         val tabWidthPx = if (navInnerWidthPx > 0) navInnerWidthPx.toFloat() / tabCount else 0f
                         val tabWidthDp = if (tabWidthPx > 0f) with(density) { tabWidthPx.toDp() } else 0.dp
+                        val currentActiveTab by androidx.compose.runtime.rememberUpdatedState(activeTab)
+                        val currentOnSelectTab by androidx.compose.runtime.rememberUpdatedState(onSelectTab)
+                        val currentTabWidthPx by androidx.compose.runtime.rememberUpdatedState(tabWidthPx)
                         val dragAnim = remember(navScope, tabCount) {
                             DampedDragAnimation(
                                 animationScope = navScope,
@@ -1279,15 +1293,16 @@ private fun MainAdaptiveGlassShell(
                                 onDragStopped = {
                                     val snapped = targetValue.roundToInt().coerceIn(0, tabCount - 1)
                                     val snappedTab = LuminaTab.entries[snapped]
-                                    if (snappedTab != activeTab) {
-                                        onSelectTab(snappedTab)
+                                    if (snappedTab != currentActiveTab) {
+                                        currentOnSelectTab(snappedTab)
                                     } else {
                                         animateToValue(snapped.toFloat(), animatePressBloom = false)
                                     }
                                 },
                                 onDrag = { _, dragAmount ->
-                                    if (tabWidthPx > 1f) {
-                                        updateValue(targetValue + dragAmount.x / tabWidthPx)
+                                    val tw = currentTabWidthPx
+                                    if (tw > 1f) {
+                                        updateValue(targetValue + dragAmount.x / tw)
                                     }
                                 }
                             )
@@ -1304,7 +1319,17 @@ private fun MainAdaptiveGlassShell(
                         }
                         val tabsBackdrop = rememberLayerBackdrop()
                         val dropletBackdrop = rememberCombinedBackdrop(mainBackdrop, tabsBackdrop)
-                        val navGlaze = remember(palette.accent, palette.textPrimary, palette.isDark, palette.surface, config) {
+                        val navGlaze = remember(
+                            palette.accent,
+                            palette.textPrimary,
+                            palette.isDark,
+                            palette.surface,
+                            config.glassMode,
+                            config.activeGlassPresetId,
+                            config.glassOpacity,
+                            config.eInkFastMode,
+                            config.controlSurfaceStyle
+                        ) {
                             AccentGlazeTokens.navigation(
                                 accent = palette.accent,
                                 textPrimary = palette.textPrimary,

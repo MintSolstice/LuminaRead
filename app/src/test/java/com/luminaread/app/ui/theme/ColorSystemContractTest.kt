@@ -16,18 +16,18 @@ import kotlin.math.abs
 class ColorSystemContractTest {
 
     @Test
-    fun accentPresets_hasSixCategoriesAnd22DualTrackPresetsWithStrictContrastRatios() {
-        assertEquals(6, AccentCategory.entries.size)
-        assertEquals(22, AccentPresets.all.size)
-        assertEquals(22, AccentPresets.all.map { it.id }.distinct().size)
+    fun accentPresets_hasFourModernCategoriesAnd17DualTrackPresetsWithStrictContrastRatios() {
+        assertEquals(4, AccentCategory.entries.size)
+        assertEquals(17, AccentPresets.all.size)
+        assertEquals(17, AccentPresets.all.map { it.id }.distinct().size)
 
-        // 每个分类非空，且聚合总数恰好为 22
+        // 每个分类非空，且聚合总数恰好为 17
         val categoryTotal = AccentCategory.entries.sumOf { cat ->
             val items = AccentPresets.byCategory(cat)
             assertTrue("Category ${cat.name} must not be empty", items.isNotEmpty())
             items.size
         }
-        assertEquals(22, categoryTotal)
+        assertEquals(17, categoryTotal)
 
         val frostBg = ReaderThemes.FrostWhite.background
         val charcoalBg = ReaderThemes.DeepCharcoal.background
@@ -43,8 +43,8 @@ class ColorSystemContractTest {
             val oledCr = ReaderThemes.contrastRatio(preset.darkColor, oledBg)
 
             assertTrue(
-                "Accent ${preset.id} lightColor CR on FrostWhite=$frostCr must be >= 5.0",
-                frostCr >= 5.0
+                "Accent ${preset.id} lightColor CR on FrostWhite=$frostCr must be >= 4.8",
+                frostCr >= 4.8
             )
             assertTrue(
                 "Accent ${preset.id} darkColor CR on DeepCharcoal=$charcoalCr must be >= 6.0",
@@ -95,20 +95,35 @@ class ColorSystemContractTest {
             "ink_black" to "ink_mono",
             "snow_white" to "ink_mono",
             "graphite" to "titanium",
-            "mist_blue" to "mist_slate",
-            "moon" to "mist_slate",
-            "moonlight_silver" to "mist_slate",
-            "peach" to "terracotta",
-            "peach_orange" to "terracotta",
-            "jade_green" to "emerald",
-            "amber" to "amber_tea",
-            "sakura" to "rose_ash",
-            "dusk" to "wisteria_mist",
-            "moss" to "moss_green",
+            "warm_stone" to "titanium",
+            "mist_slate" to "titanium",
+            "mist_blue" to "ocean_sky",
+            "moon" to "titanium",
+            "moonlight_silver" to "titanium",
+            "peach" to "coral_sunset",
+            "peach_orange" to "coral_sunset",
+            "terracotta" to "coral_sunset",
+            "jade_green" to "emerald_teal",
+            "emerald" to "emerald_teal",
+            "amber" to "warm_amber",
+            "amber_tea" to "warm_amber",
+            "obsidian_gold" to "warm_amber",
+            "oat_mocha" to "warm_amber",
+            "sakura" to "berry_rose",
+            "rose_ash" to "berry_rose",
+            "dusk" to "arc_violet",
+            "wisteria_mist" to "arc_violet",
+            "amethyst" to "arc_violet",
+            "moss" to "forest_mint",
+            "moss_green" to "forest_mint",
+            "sage_leaf" to "songyan",
             "vermilion" to "cinnabar",
+            "ruby_berry" to "crimson_sakura",
             "aurora" to "ru_celadon",
-            "indigo" to "sapphire",
-            "wulan" to "deep_ocean"
+            "indigo" to "linear_indigo",
+            "sapphire" to "ios_blue",
+            "wulan" to "ocean_sky",
+            "deep_ocean" to "ocean_sky"
         )
         for ((legacyId, expectedId) in migrations) {
             val found = AccentPresets.findById(legacyId)

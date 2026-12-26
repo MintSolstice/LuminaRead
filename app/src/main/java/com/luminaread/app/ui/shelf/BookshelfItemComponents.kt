@@ -94,9 +94,17 @@ internal fun CompactContinueBar(
         enabled = showCoverGlow
     )
 
-    val islandBorderColor = remember(palette.accent, isDark, config.glassMode) {
+    val bleedPrimary = coverMood?.bleedPrimary
+    val bleedSecondary = coverMood?.bleedSecondary
+    val islandBorderColor = remember(palette.accent, bleedPrimary, isDark, config.glassMode) {
         if (config.glassMode == GlassMode.PURE_PAPER) {
             null
+        } else if (bleedPrimary != null) {
+            if (isDark) {
+                lerp(Color.White.copy(alpha = 0.20f), bleedPrimary.copy(alpha = 0.56f), 0.45f)
+            } else {
+                lerp(Color.White.copy(alpha = 0.86f), bleedPrimary.copy(alpha = 0.46f), 0.40f)
+            }
         } else if (isDark) {
             lerp(Color.White.copy(alpha = 0.20f), palette.accent.copy(alpha = 0.42f), 0.35f)
         } else {
@@ -125,33 +133,35 @@ internal fun CompactContinueBar(
             .luminaPressable(onClick = onContinue)
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
-            if (showCoverGlow && coverMood != null) {
-                val primaryGlow = coverMood.primaryGlow
-                val secondaryGlow = lerp(coverMood.secondaryGlow, palette.accent, 0.25f)
+            if (showCoverGlow && bleedPrimary != null && bleedSecondary != null) {
+                val surfaceProtect = palette.surface
                 Spacer(
                     modifier = Modifier
                         .matchParentSize()
                         .drawWithCache {
-                            val leftRadius = (size.width * 0.48f).coerceAtLeast(120f)
-                            val rightRadius = (size.width * 0.40f).coerceAtLeast(100f)
+                            val leftRadius = (size.width * 0.56f).coerceAtLeast(150f)
+                            val rightRadius = (size.width * 0.48f).coerceAtLeast(130f)
+                            val flowBrush = Brush.horizontalGradient(
+                                0.00f to bleedPrimary.copy(alpha = if (isDark) 0.20f else 0.14f),
+                                0.40f to bleedPrimary.copy(alpha = if (isDark) 0.10f else 0.07f),
+                                1.00f to surfaceProtect.copy(alpha = if (isDark) 0.06f else 0.14f)
+                            )
                             val leftBrush = Brush.radialGradient(
-                                colors = listOf(
-                                    primaryGlow.copy(alpha = if (isDark) 0.26f else 0.17f),
-                                    primaryGlow.copy(alpha = if (isDark) 0.09f else 0.05f),
-                                    Color.Transparent
-                                ),
-                                center = Offset(size.width * 0.14f, size.height * 0.48f),
+                                0.00f to bleedPrimary.copy(alpha = if (isDark) 0.48f else 0.36f),
+                                0.42f to bleedPrimary.copy(alpha = if (isDark) 0.22f else 0.17f),
+                                1.00f to Color.Transparent,
+                                center = Offset(size.width * 0.14f, size.height * 0.50f),
                                 radius = leftRadius
                             )
                             val rightBrush = Brush.radialGradient(
-                                colors = listOf(
-                                    secondaryGlow.copy(alpha = if (isDark) 0.16f else 0.10f),
-                                    Color.Transparent
-                                ),
-                                center = Offset(size.width * 0.88f, size.height * 0.22f),
+                                0.00f to bleedSecondary.copy(alpha = if (isDark) 0.28f else 0.20f),
+                                0.56f to bleedSecondary.copy(alpha = if (isDark) 0.09f else 0.07f),
+                                1.00f to Color.Transparent,
+                                center = Offset(size.width * 0.88f, size.height * 0.20f),
                                 radius = rightRadius
                             )
                             onDrawBehind {
+                                drawRect(flowBrush)
                                 drawRect(leftBrush)
                                 drawRect(rightBrush)
                             }
