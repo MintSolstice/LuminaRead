@@ -11,8 +11,10 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -71,11 +73,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -86,9 +90,19 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import kotlin.math.abs
 import kotlin.math.roundToInt
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -429,6 +443,7 @@ fun SettingsScreen(
                 scrollOverlapState = mobileScrollOverlapState,
                 headerContent = { headerBackdrop ->
                     val headerMotionDisabled = LuminaMotion.isMotionDisabled(config) || animMs <= 0
+                    val headerAnimMs = LuminaMotion.durationMs(LuminaMotion.SETTINGS_HEADER_MS, config)
                     GlassSurface(
                         tier = GlassTier.CHROME,
                         backdrop = headerBackdrop,
@@ -436,9 +451,9 @@ fun SettingsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .then(
-                                if (!headerMotionDisabled) {
+                                if (!headerMotionDisabled && headerAnimMs > 0) {
                                     Modifier.animateContentSize(
-                                        animationSpec = LuminaMotion.spatialSpring(config, dampingFluid = 0.86f, stiffnessBase = 480f)
+                                        animationSpec = LuminaMotion.settingsHeaderSizeSpec(config)
                                     )
                                 } else {
                                     Modifier
@@ -448,19 +463,20 @@ fun SettingsScreen(
                         AnimatedContent(
                             targetState = currentSubPage,
                             transitionSpec = {
-                                if (headerMotionDisabled) {
+                                if (headerMotionDisabled || headerAnimMs <= 0) {
                                     EnterTransition.None togetherWith ExitTransition.None
                                 } else {
                                     val enteringSub = targetState != null
-                                    val exitMs = (animMs * 0.72f).toInt().coerceAtLeast(1)
-                                    (slideInHorizontally(tween(animMs, easing = LuminaMotion.StandardEasing)) { fullW ->
+                                    val fadeSpec = LuminaMotion.alphaSpec(LuminaMotion.SETTINGS_HEADER_MS, config)
+                                    val slideSpec = tween<IntOffset>(headerAnimMs, easing = LuminaMotion.StandardEasing)
+                                    (slideInHorizontally(slideSpec) { fullW ->
                                         if (enteringSub) fullW / 14 else -fullW / 14
-                                    } + fadeIn(tween(animMs, easing = LuminaMotion.StandardEasing)))
+                                    } + fadeIn(fadeSpec))
                                         .togetherWith(
-                                            slideOutHorizontally(tween(exitMs, easing = LuminaMotion.ExitEasing)) { fullW ->
-                                                if (enteringSub) -fullW / 18 else fullW / 18
-                                            } + fadeOut(tween(exitMs, easing = LuminaMotion.ExitEasing))
-                                        ).using(SizeTransform(clip = false))
+                                            slideOutHorizontally(slideSpec) { fullW ->
+                                                if (enteringSub) -fullW / 14 else fullW / 14
+                                            } + fadeOut(fadeSpec)
+                                        ).using(SizeTransform(clip = false) { _, _ -> snap() })
                                 }
                             },
                             label = "settings_header_mode"
@@ -805,29 +821,36 @@ private fun SettingsCategoryPane(
         else -> "本地备份 / 未启用"
     }
 
-    val navAnimMs = LuminaMotion.durationMs(260, config)
+    val navAnimMs = LuminaMotion.durationMs(LuminaMotion.SETTINGS_SUBPAGE_MS, config)
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val touchSlop = LocalViewConfiguration.current.touchSlop
+    val edgeSwipeZonePx = remember(density) { with(density) { 36.dp.toPx() } }
+    val flingCloseVelocityPx = remember(density) { with(density) { 420.dp.toPx() } }
+    val latestOnCloseSubPage by rememberUpdatedState(onCloseSubPage)
+    val latestHapticsEnabled by rememberUpdatedState(config.hapticsEnabled)
 
     AnimatedContent(
         targetState = activeSubPage,
         transitionSpec = {
             if (LuminaMotion.isMotionDisabled(config) || navAnimMs <= 0) {
                 EnterTransition.None togetherWith ExitTransition.None
-            } else if (targetState != null) {
-                // iOS 风格推入：子页从右侧平滑滑入，一级页轻微左移淡出（0 布局抖动、满血 120Hz）
-                (slideInHorizontally(tween(navAnimMs, easing = LuminaMotion.StandardEasing)) { it / 3 } +
-                    fadeIn(tween((navAnimMs * 0.85f).toInt().coerceAtLeast(1))))
-                    .togetherWith(
-                        slideOutHorizontally(tween(navAnimMs, easing = LuminaMotion.StandardEasing)) { -it / 6 } +
-                            fadeOut(tween((navAnimMs * 0.65f).toInt().coerceAtLeast(1)))
-                    )
             } else {
-                // iOS 风格返回：一级页从左侧柔和滑回，子页向右滑出淡隐
-                (slideInHorizontally(tween(navAnimMs, easing = LuminaMotion.StandardEasing)) { -it / 6 } +
-                    fadeIn(tween((navAnimMs * 0.85f).toInt().coerceAtLeast(1))))
-                    .togetherWith(
-                        slideOutHorizontally(tween(navAnimMs, easing = LuminaMotion.StandardEasing)) { it / 3 } +
-                            fadeOut(tween((navAnimMs * 0.65f).toInt().coerceAtLeast(1)))
-                    )
+                val slideSpec = LuminaMotion.settingsSubPageSlideSpec(config)
+                val fadeSpec = LuminaMotion.alphaSpec(LuminaMotion.SETTINGS_SUBPAGE_MS, config)
+                if (targetState != null) {
+                    // iOS 风格同步推入：子页与顶栏同曲线滑入，一级页轻退淡出
+                    (slideInHorizontally(slideSpec) { it / 3 } + fadeIn(fadeSpec))
+                        .togetherWith(
+                            slideOutHorizontally(slideSpec) { -it / 6 } + fadeOut(fadeSpec)
+                        )
+                } else {
+                    // iOS 风格同步返回：一级页滑回，子页向右退出淡隐
+                    (slideInHorizontally(slideSpec) { -it / 6 } + fadeIn(fadeSpec))
+                        .togetherWith(
+                            slideOutHorizontally(slideSpec) { it / 3 } + fadeOut(fadeSpec)
+                        )
+                }
             }
         },
         label = "settings_subpage_nav",
@@ -925,7 +948,100 @@ private fun SettingsCategoryPane(
                     .collect { (idx, off) -> sync(idx, off) }
             }
             val canInteract = rememberScrollSettledGuard(subListState)
+            val edgeSwipeAnim = remember(subPage) { Animatable(0f) }
+            var liveEdgeDragPx by remember(subPage) { mutableFloatStateOf(0f) }
+            var isEdgeDragging by remember(subPage) { mutableStateOf(false) }
+            var subPageWidthPx by remember { mutableIntStateOf(1) }
 
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onSizeChanged { sz ->
+                        if (sz.width > 0 && sz.width != subPageWidthPx) {
+                            subPageWidthPx = sz.width
+                        }
+                    }
+                    .pointerInput(subPage, edgeSwipeZonePx, touchSlop) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            // 仅在左侧边缘 36dp 内监听右滑返回，彻底避开所有滑条与横向控件
+                            if (down.position.x > edgeSwipeZonePx) return@awaitEachGesture
+                            val velocityTracker = VelocityTracker()
+                            velocityTracker.addPosition(down.uptimeMillis, down.position)
+                            var tracking = false
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    val dx = change.position.x - down.position.x
+                                    val dy = change.position.y - down.position.y
+                                    if (!change.pressed) {
+                                        if (tracking) {
+                                            val draggedPx = liveEdgeDragPx
+                                            isEdgeDragging = false
+                                            liveEdgeDragPx = 0f
+                                            val w = subPageWidthPx.toFloat().coerceAtLeast(1f)
+                                            val vx = velocityTracker.calculateVelocity().x
+                                            val shouldClose = draggedPx >= w * 0.28f || vx >= flingCloseVelocityPx
+                                            if (shouldClose) {
+                                                if (latestHapticsEnabled) {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                                scope.launch {
+                                                    edgeSwipeAnim.snapTo(draggedPx)
+                                                    edgeSwipeAnim.animateTo(
+                                                        targetValue = w * 0.42f,
+                                                        animationSpec = tween(
+                                                            durationMillis = LuminaMotion.durationMs(120, config).coerceAtLeast(1),
+                                                            easing = LuminaMotion.StandardEasing
+                                                        )
+                                                    )
+                                                    latestOnCloseSubPage()
+                                                }
+                                            } else {
+                                                scope.launch {
+                                                    edgeSwipeAnim.snapTo(draggedPx)
+                                                    edgeSwipeAnim.animateTo(
+                                                        targetValue = 0f,
+                                                        animationSpec = LuminaMotion.spatialSpring(config, dampingFluid = 0.86f, stiffnessBase = 520f)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        break
+                                    }
+                                    if (!tracking) {
+                                        if (abs(dy) > touchSlop && abs(dy) > abs(dx) * 0.85f) {
+                                            break
+                                        }
+                                        if (dx > touchSlop && dx > abs(dy) * 1.35f) {
+                                            tracking = true
+                                            isEdgeDragging = true
+                                        }
+                                    }
+                                    if (tracking) {
+                                        change.consume()
+                                        liveEdgeDragPx = dx.coerceAtLeast(0f)
+                                    }
+                                }
+                            } finally {
+                                if (isEdgeDragging) {
+                                    isEdgeDragging = false
+                                    liveEdgeDragPx = 0f
+                                }
+                            }
+                        }
+                    }
+                    .graphicsLayer {
+                        val off = if (isEdgeDragging) liveEdgeDragPx else edgeSwipeAnim.value
+                        if (off > 0.5f) {
+                            val w = size.width.coerceAtLeast(1f)
+                            translationX = off
+                            alpha = (1f - (off / w) * 0.36f).coerceIn(0.68f, 1f)
+                        }
+                    }
+            ) {
             LazyColumn(
                 state = subListState,
                 contentPadding = contentPadding,
@@ -1356,6 +1472,7 @@ private fun SettingsCategoryPane(
                         }
                     }
                 }
+            }
             }
         }
     }

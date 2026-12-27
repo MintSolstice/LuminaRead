@@ -98,6 +98,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.animation.core.animateDpAsState
@@ -331,6 +333,21 @@ class MainActivity : ComponentActivity() {
                     tabBackStack.removeAt(tabBackStack.lastIndex)
                 } else {
                     LuminaTab.SHELF
+                }
+            }
+
+            // 书架首帧稳定后静默分帧预热纯本地 Tab（统计/设置），零额外联网请求，消除首次冷切微顿
+            LaunchedEffect(prefState.globalConfig.eInkFastMode) {
+                if (prefState.globalConfig.eInkFastMode) return@LaunchedEffect
+                delay(480L)
+                withFrameNanos {}
+                if (openingBookId == null && LuminaTab.STATS !in visitedTabs) {
+                    visitedTabs.add(LuminaTab.STATS)
+                }
+                delay(220L)
+                withFrameNanos {}
+                if (openingBookId == null && LuminaTab.SETTINGS !in visitedTabs) {
+                    visitedTabs.add(LuminaTab.SETTINGS)
                 }
             }
 
@@ -671,14 +688,42 @@ class MainActivity : ComponentActivity() {
                                             )
                                         }
                                     ) {
-                                        // 120Hz 液态空间主 Tab 保活容器：
-                                        // 1. 稳定全尺寸保活（彻底取消 layout(0,0) 整树冷重测与每帧 Relayout）；
-                                        // 2. 静息激活态零全屏离屏层，隐藏后台 Tab draw 阶段跳过整树绘制 + 屏蔽语义焦点；
-                                        // 3. 切换过渡期执行 22dp 方向性景深微缩放滑移（0.986f→1.0f）与交叉淡入淡出。
+                                        // 120Hz 视差推入推出主 Tab 保活容器（35% 轻推 + 柔和交叠，与顶栏/底栏共用同一曲线与时长零撕裂）：
+                                        // 1. 稳定全尺寸保活 + 固定 placeWithLayer（静息态 alpha=1 零离屏开销，彻底避免首帧现申请 GPU Layer 顿挫）；
+                                        // 2. 隐藏后台 Tab 在 draw 阶段跳过整树绘制 + 屏蔽语义焦点；
+                                        // 3. 取消文字/封面缩放，进退页同曲线、同速度执行 35% 视差推入推出。
                                         val density = LocalDensity.current
-                                        val tabShiftDistancePx = remember(density) { with(density) { 22.dp.toPx() } }
+                                        val fallbackShiftPx = remember(density) { with(density) { 128.dp.toPx() } }
+                                        var tabContainerWidthPx by remember { mutableIntStateOf(0) }
+                                        var tabContainerHeightPx by remember { mutableIntStateOf(0) }
+                                        val tabShiftDistancePx = if (layout.isCompact) {
+                                            if (tabContainerWidthPx > 0) {
+                                                tabContainerWidthPx * LuminaMotion.TAB_PARALLAX_FRACTION
+                                            } else {
+                                                fallbackShiftPx
+                                            }
+                                        } else {
+                                            if (tabContainerHeightPx > 0) {
+                                                tabContainerHeightPx * LuminaMotion.TAB_RAIL_PARALLAX_FRACTION
+                                            } else {
+                                                fallbackShiftPx * 0.72f
+                                            }
+                                        }
+                                        val currentTabDirection by rememberUpdatedState(tabDirection)
+                                        val currentTabShiftDistancePx by rememberUpdatedState(tabShiftDistancePx)
                                         val motionDisabled = LuminaMotion.isMotionDisabled(effectiveConfig)
-                                        Box(modifier = Modifier.fillMaxSize()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .onSizeChanged { sz ->
+                                                    if (sz.width > 0 && sz.width != tabContainerWidthPx) {
+                                                        tabContainerWidthPx = sz.width
+                                                    }
+                                                    if (sz.height > 0 && sz.height != tabContainerHeightPx) {
+                                                        tabContainerHeightPx = sz.height
+                                                    }
+                                                }
+                                        ) {
                                             LuminaTab.entries.forEach { tab ->
                                                 if (tab in visitedTabs || tab == activeTab) {
                                                     val isSelected = tab == activeTab
@@ -687,62 +732,35 @@ class MainActivity : ComponentActivity() {
                                                         Animatable(if (isInitialShelf || motionDisabled) (if (isSelected) 1f else 0f) else 0f)
                                                     }
                                                     val tabShift = remember(tab) {
-                                                        Animatable(if (isInitialShelf || motionDisabled) 0f else tabDirection * tabShiftDistancePx)
-                                                    }
-                                                    val tabScale = remember(tab) {
-                                                        Animatable(if (isInitialShelf || motionDisabled || !isSelected) 1f else 0.986f)
+                                                        Animatable(
+                                                            if (isInitialShelf || motionDisabled || !isSelected) {
+                                                                0f
+                                                            } else {
+                                                                currentTabDirection * currentTabShiftDistancePx
+                                                            }
+                                                        )
                                                     }
 
                                                     LaunchedEffect(isSelected, motionDisabled) {
+                                                        val dir = if (currentTabDirection >= 0) 1f else -1f
+                                                        val dist = currentTabShiftDistancePx
+                                                        val slideSpec = LuminaMotion.tabSlideSpec(effectiveConfig)
+                                                        val fadeSpec = LuminaMotion.alphaSpec(LuminaMotion.TAB_SLIDE_MS, effectiveConfig)
                                                         if (motionDisabled) {
                                                             tabAlpha.snapTo(if (isSelected) 1f else 0f)
                                                             tabShift.snapTo(0f)
-                                                            tabScale.snapTo(1f)
                                                         } else if (isSelected) {
                                                             if (tabAlpha.value < 0.99f) {
-                                                                tabShift.snapTo(tabDirection * tabShiftDistancePx)
-                                                                tabScale.snapTo(0.986f)
+                                                                tabShift.snapTo(dir * dist)
                                                             }
                                                             coroutineScope {
-                                                                launch {
-                                                                    tabAlpha.animateTo(
-                                                                        1f,
-                                                                        LuminaMotion.alphaSpec(LuminaMotion.QUICK_MS, effectiveConfig)
-                                                                    )
-                                                                }
-                                                                launch {
-                                                                    tabShift.animateTo(
-                                                                        0f,
-                                                                        LuminaMotion.spatialSpring(effectiveConfig, dampingFluid = 0.88f, stiffnessBase = 520f)
-                                                                    )
-                                                                }
-                                                                launch {
-                                                                    tabScale.animateTo(
-                                                                        1f,
-                                                                        LuminaMotion.transformSpring(effectiveConfig, dampingFluid = 0.88f, stiffness = 520f)
-                                                                    )
-                                                                }
+                                                                launch { tabAlpha.animateTo(1f, fadeSpec) }
+                                                                launch { tabShift.animateTo(0f, slideSpec) }
                                                             }
                                                         } else {
                                                             coroutineScope {
-                                                                launch {
-                                                                    tabAlpha.animateTo(
-                                                                        0f,
-                                                                        LuminaMotion.alphaSpec(LuminaMotion.QUICK_MS, effectiveConfig)
-                                                                    )
-                                                                }
-                                                                launch {
-                                                                    tabShift.animateTo(
-                                                                        -tabDirection * tabShiftDistancePx * 0.65f,
-                                                                        LuminaMotion.tweenSpec(LuminaMotion.QUICK_MS, effectiveConfig)
-                                                                    )
-                                                                }
-                                                                launch {
-                                                                    tabScale.animateTo(
-                                                                        0.992f,
-                                                                        LuminaMotion.tweenSpec(LuminaMotion.QUICK_MS, effectiveConfig)
-                                                                    )
-                                                                }
+                                                                launch { tabAlpha.animateTo(0f, fadeSpec) }
+                                                                launch { tabShift.animateTo(-dir * dist, slideSpec) }
                                                             }
                                                         }
                                                     }
@@ -772,26 +790,14 @@ class MainActivity : ComponentActivity() {
                                                                 layout(placeable.width, placeable.height) {
                                                                     val a = tabAlpha.value
                                                                     val shift = tabShift.value
-                                                                    val sc = tabScale.value
-                                                                    val settledActive = isSelected &&
-                                                                        a >= 0.999f &&
-                                                                        kotlin.math.abs(shift) <= 0.5f &&
-                                                                        kotlin.math.abs(sc - 1f) <= 0.001f
-                                                                    val settledHidden = !isSelected && a <= 0.005f
-                                                                    if (settledActive || settledHidden) {
-                                                                        placeable.placeRelative(0, 0)
-                                                                    } else {
-                                                                        placeable.placeWithLayer(0, 0) {
-                                                                            alpha = a
-                                                                            scaleX = sc
-                                                                            scaleY = sc
-                                                                            if (layout.isCompact) {
-                                                                                translationX = shift
-                                                                                translationY = 0f
-                                                                            } else {
-                                                                                translationX = 0f
-                                                                                translationY = shift
-                                                                            }
+                                                                    placeable.placeWithLayer(0, 0) {
+                                                                        alpha = a
+                                                                        if (layout.isCompact) {
+                                                                            translationX = shift
+                                                                            translationY = 0f
+                                                                        } else {
+                                                                            translationX = 0f
+                                                                            translationY = shift
                                                                         }
                                                                     }
                                                                 }
@@ -1358,10 +1364,10 @@ private fun MainAdaptiveGlassShell(
                             }
                     )
                 }
-                // 各 Tab 顶栏独立随页滑移（Apple Books 风格，零容器缩胀变形），共用主壳单张 mainBackdrop 零嵌套 FBO
+                // 各 Tab 顶栏与正文 35% 视差推入推出严格同帧同速（零容器缩胀变形），共用主壳单张 mainBackdrop 零嵌套 FBO
                 if (navVisibleProgress > 0.01f) {
-                    val chromeAnimMs = LuminaMotion.durationMs(LuminaMotion.QUICK_MS, config)
-                    val chromeShiftPx = with(LocalDensity.current) { 18.dp.roundToPx() }
+                    val chromeAnimMs = LuminaMotion.durationMs(LuminaMotion.TAB_SLIDE_MS, config)
+                    val chromeShiftPx = with(LocalDensity.current) { (if (isCompact) 32.dp else 22.dp).roundToPx() }
                     val chromeDir = if (tabDirection >= 0) 1 else -1
                     Box(
                         modifier = Modifier
@@ -1383,20 +1389,17 @@ private fun MainAdaptiveGlassShell(
                                 if (motionDisabled || chromeAnimMs <= 0) {
                                     EnterTransition.None togetherWith ExitTransition.None
                                 } else {
+                                    val offsetSpec = LuminaMotion.tabIntOffsetSpec(config)
+                                    val fadeSpec = LuminaMotion.alphaSpec(LuminaMotion.TAB_SLIDE_MS, config)
                                     val enter = if (isCompact) {
-                                        slideInHorizontally(tween(chromeAnimMs, easing = LuminaMotion.StandardEasing)) { chromeDir * chromeShiftPx } +
-                                            fadeIn(tween(chromeAnimMs, easing = LuminaMotion.StandardEasing))
+                                        slideInHorizontally(offsetSpec) { chromeDir * chromeShiftPx } + fadeIn(fadeSpec)
                                     } else {
-                                        slideInVertically(tween(chromeAnimMs, easing = LuminaMotion.StandardEasing)) { chromeDir * chromeShiftPx } +
-                                            fadeIn(tween(chromeAnimMs, easing = LuminaMotion.StandardEasing))
+                                        slideInVertically(offsetSpec) { chromeDir * chromeShiftPx } + fadeIn(fadeSpec)
                                     }
-                                    val exitMs = (chromeAnimMs * 0.78f).toInt().coerceAtLeast(1)
                                     val exit = if (isCompact) {
-                                        slideOutHorizontally(tween(exitMs, easing = LuminaMotion.ExitEasing)) { -chromeDir * (chromeShiftPx / 2) } +
-                                            fadeOut(tween(exitMs, easing = LuminaMotion.ExitEasing))
+                                        slideOutHorizontally(offsetSpec) { -chromeDir * chromeShiftPx } + fadeOut(fadeSpec)
                                     } else {
-                                        slideOutVertically(tween(exitMs, easing = LuminaMotion.ExitEasing)) { -chromeDir * (chromeShiftPx / 2) } +
-                                            fadeOut(tween(exitMs, easing = LuminaMotion.ExitEasing))
+                                        slideOutVertically(offsetSpec) { -chromeDir * chromeShiftPx } + fadeOut(fadeSpec)
                                     }
                                     (enter togetherWith exit).using(
                                         SizeTransform(clip = false) { _, _ -> snap() }
@@ -1540,7 +1543,11 @@ private fun MainAdaptiveGlassShell(
                             if (motionDisabled) {
                                 dragAnim.snapToValue(activeIdx.toFloat())
                             } else {
-                                dragAnim.animateToValue(activeIdx.toFloat(), animatePressBloom = false)
+                                dragAnim.animateToValue(
+                                    newValue = activeIdx.toFloat(),
+                                    animatePressBloom = false,
+                                    customValueSpec = LuminaMotion.tabSlideSpec(config)
+                                )
                             }
                         }
                         val tabsBackdrop = rememberLayerBackdrop()
@@ -1866,9 +1873,14 @@ private fun MainAdaptiveGlassShell(
                             val railGap = 10.dp
                             val activeIdx = LuminaTab.entries.indexOf(activeTab).coerceAtLeast(0)
                             val targetY = (railItemH + railGap) * activeIdx
+                            val railAnimMs = LuminaMotion.durationMs(LuminaMotion.TAB_SLIDE_MS, config)
                             val indicatorYState = animateDpAsState(
                                 targetValue = targetY,
-                                animationSpec = LuminaMotion.detentSpring(config),
+                                animationSpec = if (motionDisabled || railAnimMs <= 0) {
+                                    snap()
+                                } else {
+                                    tween(durationMillis = railAnimMs, easing = LuminaMotion.StandardEasing)
+                                },
                                 label = "rail_nav_slide_y"
                             )
                             val railGlaze = remember(palette.accent, palette.textPrimary, palette.isDark, palette.surface, config) {

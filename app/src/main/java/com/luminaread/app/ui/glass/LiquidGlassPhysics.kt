@@ -15,6 +15,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.spring
@@ -378,13 +379,18 @@ internal class DampedDragAnimation(
         }
     }
 
-    fun animateToValue(newValue: Float, animatePressBloom: Boolean = true) {
+    fun animateToValue(
+        newValue: Float,
+        animatePressBloom: Boolean = true,
+        customValueSpec: AnimationSpec<Float>? = null
+    ) {
         val target = newValue.coerceIn(valueRange)
         syncedTargetValue = target
+        val resolvedSpec = customValueSpec ?: valueSpec
         animationScope.launch {
             mutatorMutex.mutate {
                 if (animatePressBloom) press()
-                launch { valueAnimation.animateTo(target, valueSpec) { updateVelocity() } }
+                launch { valueAnimation.animateTo(target, resolvedSpec) { updateVelocity() } }
                 if (velocity != 0f) {
                     launch { velocityAnimation.animateTo(0f, velocitySpec) }
                 }

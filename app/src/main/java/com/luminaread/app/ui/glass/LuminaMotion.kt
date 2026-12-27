@@ -76,6 +76,11 @@ object LuminaMotion {
     const val PRESS_MS = 90
     const val GLASS_IN_MS = 120
     const val QUICK_MS = 160
+    const val SETTINGS_HEADER_MS = 180
+    const val SETTINGS_SUBPAGE_MS = 200
+    const val TAB_SLIDE_MS = 220
+    const val TAB_PARALLAX_FRACTION = 0.35f
+    const val TAB_RAIL_PARALLAX_FRACTION = 0.22f
     const val STANDARD_MS = 240
     const val COLLAPSE_MS = 280
     const val EMPHASIZED_MS = 340
@@ -194,6 +199,30 @@ object LuminaMotion {
     /** IntSize 展开收起弹性（用于折叠卡片与条件项） */
     fun intSizeSpring(config: ReaderConfig): FiniteAnimationSpec<IntSize> =
         spatialSpring(config, dampingFluid = 0.82f, stiffnessBase = 380f)
+
+    /** 主 Tab 视差推入推出统一曲线（正文、顶栏、底栏指示器 4 处同帧同速零撕裂） */
+    fun tabSlideSpec(config: ReaderConfig): FiniteAnimationSpec<Float> {
+        val ms = durationMs(TAB_SLIDE_MS, config)
+        return if (ms <= 0) snap() else tween(durationMillis = ms, easing = StandardEasing)
+    }
+
+    /** 主 Tab 顶栏与内容同频的 IntOffset 位移规格 */
+    fun tabIntOffsetSpec(config: ReaderConfig): FiniteAnimationSpec<IntOffset> {
+        val ms = durationMs(TAB_SLIDE_MS, config)
+        return if (ms <= 0) snap() else tween(durationMillis = ms, easing = StandardEasing)
+    }
+
+    /** 设置页二级顶栏单层利落收起/展开高度规格（消除双重高度动画叠加拖尾） */
+    fun settingsHeaderSizeSpec(config: ReaderConfig): FiniteAnimationSpec<IntSize> {
+        val ms = durationMs(SETTINGS_HEADER_MS, config)
+        return if (ms <= 0) snap() else tween(durationMillis = ms, easing = StandardEasing)
+    }
+
+    /** 设置页二级导航推入/返回位移规格 */
+    fun settingsSubPageSlideSpec(config: ReaderConfig): FiniteAnimationSpec<IntOffset> {
+        val ms = durationMs(SETTINGS_SUBPAGE_MS, config)
+        return if (ms <= 0) snap() else tween(durationMillis = ms, easing = StandardEasing)
+    }
 
     /** 临界阻尼 IntOffset 弹性（dampingRatio = 1.0f，专用于贴边顶/底控制栏入场，杜绝过冲露缝） */
     fun criticallyDampedOffsetSpring(config: ReaderConfig): FiniteAnimationSpec<IntOffset> {
