@@ -93,7 +93,6 @@ fun QuotePosterDialog(
 
     LaunchedEffect(input, selectedStyle, showDate, showCover, fontScale, aspectRatio, typeface, accentArgb) {
         isRendering = true
-        val old = previewBmp
         val next = QuotePosterGenerator.renderPosterBitmap(
             input = input.copy(
                 showDate = showDate,
@@ -106,18 +105,14 @@ fun QuotePosterDialog(
             context = context,
             accentColor = accentArgb
         )
+        // 不在赋值同一帧同步 recycle() 旧位图，避免异步 RenderThread 绘制中触发 recycled bitmap 闪退；交由 Android 8+ native GC 安全回收
         previewBmp = next
-        if (old != null && old !== next && !old.isRecycled) {
-            old.recycle()
-        }
         isRendering = false
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            val b = previewBmp
             previewBmp = null
-            if (b != null && !b.isRecycled) b.recycle()
         }
     }
 

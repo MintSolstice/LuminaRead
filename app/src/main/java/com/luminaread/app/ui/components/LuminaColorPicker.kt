@@ -313,8 +313,9 @@ fun LuminaCategorizedAccentSelector(
         base.toList()
     }
     val displayedPresets = remember(selectedCategory) {
-        if (selectedCategory == null) AccentPresets.all
-        else AccentPresets.byCategory(selectedCategory!!)
+        val cat = selectedCategory
+        if (cat == null) AccentPresets.all
+        else AccentPresets.byCategory(cat)
     }
 
     val effectiveStatusLabel = remember(customAccentHex, activePreset) {
@@ -789,8 +790,9 @@ fun LuminaCategorizedThemeGrid(
         base.toList()
     }
     val displayedThemes = remember(selectedCategory) {
-        if (selectedCategory == null) ReaderThemes.Presets
-        else ReaderThemes.byCategory(selectedCategory!!)
+        val cat = selectedCategory
+        if (cat == null) ReaderThemes.Presets
+        else ReaderThemes.byCategory(cat)
     }
 
     val activeThemeName = remember(selectedThemeId) {

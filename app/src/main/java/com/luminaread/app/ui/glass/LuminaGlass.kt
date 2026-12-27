@@ -79,6 +79,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -1486,7 +1487,9 @@ fun agslLiquidGlassAvailable(backdrop: Backdrop?, config: ReaderConfig): Boolean
         config.glassMode == GlassMode.LIQUID_BLUR
 
 /**
- * 确定性单色光学纸噪 tile（128×128，零运行随机数分配，全屏仅 1 次 BitmapShader 绘制）。
+ * 确定性单色光学纸噪 tile（192×192，零运行随机数分配，全屏仅 1 次 BitmapShader 绘制）。
+ * 必须创建可变 Bitmap 并通过 setPixels 填充后才能交给 Canvas 绘纤维；
+ * 同时对跨界短纤维做 3×3 周期性回绕，消除平铺接缝。
  */
 private fun createBackdropPaperGrainBitmap(isDark: Boolean): Bitmap {
     val size = 192
@@ -1508,7 +1511,8 @@ private fun createBackdropPaperGrainBitmap(isDark: Boolean): Bitmap {
             (alpha shl 24) or 0x002B241D
         }
     }
-    val bmp = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+    val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    bmp.setPixels(pixels, 0, size, 0, 0, size, size)
     // 叠加细腻随机短纸纤维（单次缓存位图生成，运行时 0 额外 CPU/FBO 开销）
     val canvas = android.graphics.Canvas(bmp)
     val fiberPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
@@ -1516,15 +1520,16 @@ private fun createBackdropPaperGrainBitmap(isDark: Boolean): Bitmap {
         strokeCap = android.graphics.Paint.Cap.ROUND
         strokeWidth = 0.85f
     }
+    val sizeF = size.toFloat()
     for (f in 0 until 72) {
         seed = seed xor (seed shl 13)
         seed = seed xor (seed ushr 17)
         seed = seed xor (seed shl 5)
-        val x = ((seed ushr 16) and 0xFFFF) % size
+        val x = (((seed ushr 16) and 0xFFFF) % size).toFloat()
         seed = seed xor (seed shl 13)
         seed = seed xor (seed ushr 17)
         seed = seed xor (seed shl 5)
-        val y = ((seed ushr 16) and 0xFFFF) % size
+        val y = (((seed ushr 16) and 0xFFFF) % size).toFloat()
         val len = 6f + ((seed and 0x0F).toFloat() * 0.9f)
         val ang = ((seed ushr 4) and 0xFF) / 255f * (Math.PI.toFloat() * 2f)
         val dx = kotlin.math.cos(ang) * len
@@ -1534,7 +1539,20 @@ private fun createBackdropPaperGrainBitmap(isDark: Boolean): Bitmap {
         } else {
             android.graphics.Color.argb(28, 72, 58, 44)
         }
-        canvas.drawLine(x.toFloat(), y.toFloat(), x + dx, y + dy, fiberPaint)
+        val ex = x + dx
+        val ey = y + dy
+        for (ox in -1..1) {
+            for (oy in -1..1) {
+                val sx = x + ox * sizeF
+                val sy = y + oy * sizeF
+                val tx = ex + ox * sizeF
+                val ty = ey + oy * sizeF
+                if (maxOf(sx, tx) < -1.5f || minOf(sx, tx) > sizeF + 1.5f ||
+                    maxOf(sy, ty) < -1.5f || minOf(sy, ty) > sizeF + 1.5f
+                ) continue
+                canvas.drawLine(sx, sy, tx, ty, fiberPaint)
+            }
+        }
     }
     return bmp
 }
@@ -2542,8 +2560,196 @@ internal fun quantizeLightAngleBucket(angleDeg: Float, stepDeg: Int = 2): Int {
 }
 
 /**
+ * AGSL 圆角矩形 SDF 物理法线菲涅尔玻璃倒角流光着色器（API 33+，单 Pass 零额外 FBO）：
+ * - 基于解析 sdRoundRect 距离场与精确连续法线 dot(normal, lightDir)，任意宽高比卡片转角都均匀丝滑；
+ * - 叠合轻微穹面径向调制，消除超长直边整段同时亮灭的生硬感；
+ * - 四层严格预乘 Alpha Porter-Duff 合成：浅色外冷倒角边 + 宽软菲涅尔晕光 + 0.85dp 刀锋锐白主棱与微棱镜色散 + 内壁焦散细弧。
+ */
+internal const val LIQUID_GLINT_AGSL_SHADER: String = """
+uniform float2 uResolution;
+uniform float uCornerRadius;
+uniform float uDensity;
+uniform float2 uLightDir;
+uniform float uIntensity;
+uniform float uPrism;
+uniform float uCaustic;
+uniform float uIsDark;
+uniform half4 uCoolColor;
+uniform half4 uWarmColor;
+uniform half4 uSecondaryColor;
+uniform half4 uCausticOppColor;
+
+half4 compositeOver(half4 dst, half3 srcRgb, float srcA) {
+    half a = half(clamp(srcA, 0.0, 1.0));
+    half invA = half(1.0) - a;
+    return half4(dst.rgb * invA + srcRgb * a, dst.a * invA + a);
+}
+
+half4 main(float2 fragCoord) {
+    float2 halfSize = uResolution * 0.5;
+    float r = clamp(uCornerRadius, 0.0, min(halfSize.x, halfSize.y));
+    float2 p = fragCoord - halfSize;
+    float2 q = abs(p) - halfSize + float2(r, r);
+    float dist = length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - r;
+    float d = -dist;
+    if (d < -0.5) {
+        return half4(0.0, 0.0, 0.0, 0.0);
+    }
+
+    float density = max(uDensity, 0.75);
+    float dp = d / density;
+    float edgeAA = smoothstep(-0.35, 0.75, d) * (1.0 - smoothstep(5.0, 6.8, dp));
+    if (edgeAA <= 0.001) {
+        return half4(0.0, 0.0, 0.0, 0.0);
+    }
+
+    // 解析连续法线 + 轻微穹面方向调制（长边也能自然流光呼吸）
+    float2 sgn = float2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
+    float2 n;
+    if (q.x > 0.0 && q.y > 0.0) {
+        n = (q / max(length(q), 1e-4)) * sgn;
+    } else if (q.x > q.y) {
+        n = float2(sgn.x, 0.0);
+    } else {
+        n = float2(0.0, sgn.y);
+    }
+    float2 radialDir = p / max(length(p), 1e-4);
+    float2 mixN = mix(n, radialDir, 0.22);
+    float2 optN = mixN / max(length(mixN), 1e-4);
+
+    float2 tanDir = float2(-uLightDir.y, uLightDir.x);
+    float ndotl = dot(optN, uLightDir);
+    float tang = dot(optN, tanDir);
+
+    float primary = pow(max(clamp(ndotl, 0.0, 1.0), 1e-4), 2.5);
+    float secondary = pow(max(clamp(-ndotl, 0.0, 1.0), 1e-4), 2.4) * 0.60;
+    float prismEnv = pow(max(clamp(ndotl, 0.0, 1.0), 1e-4), 1.2) * uPrism;
+    float coolW = clamp(pow(max(clamp(-tang, 0.0, 1.0), 1e-4), 1.3) * prismEnv, 0.0, 1.0);
+    float warmW = clamp(pow(max(clamp(tang, 0.0, 1.0), 1e-4), 1.3) * prismEnv, 0.0, 1.0);
+
+    bool isDark = uIsDark > 0.5;
+    half4 outCol = half4(0.0, 0.0, 0.0, 0.0);
+
+    // 层 1：浅色外冷折射倒角厚度边（托起白底透明玻璃的立体厚度）
+    if (!isDark) {
+        float tBevel = (dp - 0.52) / 0.72;
+        float bevelBand = exp(-tBevel * tBevel);
+        float bevelShade = clamp(0.16 + clamp(-ndotl, 0.0, 1.0) * 0.84, 0.0, 1.0);
+        float bevelA = bevelBand * bevelShade * min(0.25 * uIntensity, 0.30);
+        outCol = compositeOver(outCol, half3(0.059, 0.090, 0.165), bevelA);
+    }
+
+    // 层 2：宽软菲涅尔折射晕光（消除粗描边硬感，让亮边柔融进玻璃）
+    float haloDecay = exp(-dp / 2.2) * smoothstep(0.0, 0.85, dp);
+    float haloSpec = (0.30 * primary + 0.20 * secondary + 0.26 * (coolW + warmW)) * uIntensity;
+    float haloA = clamp(haloDecay * haloSpec * (isDark ? 0.52 : 0.62), 0.0, isDark ? 0.26 : 0.34);
+    half3 haloRgb = isDark ? half3(0.86, 0.93, 1.0) : half3(1.0, 1.0, 1.0);
+    haloRgb = mix(haloRgb, uCoolColor.rgb, half(clamp(coolW * 0.58, 0.0, 0.7)));
+    haloRgb = mix(haloRgb, uWarmColor.rgb, half(clamp(warmW * 0.52, 0.0, 0.65)));
+    outCol = compositeOver(outCol, haloRgb, haloA);
+
+    // 层 3：0.88dp 刀锋锐白主棱线 + 连续三段微棱镜光谱色散
+    float tBlade = (dp - 0.88) / 0.58;
+    float bladeBand = exp(-tBlade * tBlade);
+    half3 baseRgb = isDark ? half3(1.0, 1.0, 1.0) : half3(0.059, 0.090, 0.165);
+    float baseA = (isDark ? 0.08 : 0.085) * uIntensity;
+    half3 peakRgb = isDark ? half3(0.957, 0.976, 1.0) : half3(1.0, 1.0, 1.0);
+    float coolPeak = (isDark ? 0.64 : 0.78) * uIntensity;
+    float warmPeak = (isDark ? 0.56 : 0.68) * uIntensity;
+    float secPeak = (isDark ? 0.54 : 0.72) * uIntensity;
+    float whitePeak = (isDark ? 0.88 : 0.98) * uIntensity;
+
+    half3 bladeRgb = baseRgb;
+    float bladeA = baseA;
+    float cw = clamp(coolW * 0.92, 0.0, 1.0);
+    bladeRgb = mix(bladeRgb, uCoolColor.rgb, half(cw));
+    bladeA = mix(bladeA, clamp(coolW * coolPeak, 0.0, 0.90), cw);
+
+    float ww = clamp(warmW * 0.88, 0.0, 1.0);
+    bladeRgb = mix(bladeRgb, uWarmColor.rgb, half(ww));
+    bladeA = mix(bladeA, clamp(warmW * warmPeak, 0.0, 0.84), ww);
+
+    float sw = clamp(secondary * 0.85, 0.0, 1.0);
+    bladeRgb = mix(bladeRgb, uSecondaryColor.rgb, half(sw));
+    bladeA = mix(bladeA, clamp(secondary * secPeak, 0.0, 0.82), sw);
+
+    float pw = clamp(primary, 0.0, 1.0);
+    bladeRgb = mix(bladeRgb, peakRgb, half(pw));
+    bladeA = mix(bladeA, clamp(whitePeak, 0.0, 1.0), pw);
+
+    outCol = compositeOver(outCol, bladeRgb, bladeBand * bladeA);
+
+    // 层 4：内壁二次全反射焦散细弧（3.0dp 内缩，对角回光更清澈）
+    if (uCaustic > 0.02) {
+        float tCaustic = (dp - 3.0) / 0.66;
+        float cBand = exp(-tCaustic * tCaustic);
+        float cPrimary = pow(max(clamp(ndotl, 0.0, 1.0), 1e-4), 3.4) * 0.45;
+        float cOpp = pow(max(clamp(-ndotl, 0.0, 1.0), 1e-4), 2.3) * 0.86;
+        float cA = clamp((cPrimary + cOpp) * uCaustic * uIntensity * (isDark ? 0.48 : 0.66), 0.0, isDark ? 0.60 : 0.78);
+        float oppMix = cOpp / (cPrimary + cOpp + 0.0001);
+        half3 cPrimRgb = isDark ? half3(0.918, 0.957, 1.0) : half3(1.0, 1.0, 1.0);
+        half3 cRgb = mix(cPrimRgb, uCausticOppColor.rgb, half(oppMix));
+        outCol = compositeOver(outCol, cRgb, cBand * cA);
+    }
+
+    return outCol * half(edgeAA);
+}
+"""
+
+/**
+ * 将 API 33+ RuntimeShader 调用隔离在独立 RequiresApi 对象中，防止低版本 Android 类验证异常。
+ */
+@androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private object AgslGlassGlintRenderer {
+    fun createShader(): android.graphics.RuntimeShader =
+        android.graphics.RuntimeShader(LIQUID_GLINT_AGSL_SHADER)
+
+    fun updateUniforms(
+        shader: android.graphics.RuntimeShader,
+        w: Float,
+        h: Float,
+        cornerRadiusPx: Float,
+        density: Float,
+        litCos: Float,
+        litSin: Float,
+        intensity: Float,
+        prism: Float,
+        caustic: Float,
+        isDark: Boolean,
+        coolColor: Color,
+        warmColor: Color,
+        secondaryColor: Color,
+        causticOppColor: Color
+    ) {
+        shader.setFloatUniform("uResolution", w, h)
+        shader.setFloatUniform("uCornerRadius", cornerRadiusPx)
+        shader.setFloatUniform("uDensity", density)
+        shader.setFloatUniform("uLightDir", litCos, litSin)
+        shader.setFloatUniform("uIntensity", intensity)
+        shader.setFloatUniform("uPrism", prism)
+        shader.setFloatUniform("uCaustic", caustic)
+        shader.setFloatUniform("uIsDark", if (isDark) 1f else 0f)
+        shader.setFloatUniform("uCoolColor", coolColor.red, coolColor.green, coolColor.blue, 1f)
+        shader.setFloatUniform("uWarmColor", warmColor.red, warmColor.green, warmColor.blue, 1f)
+        shader.setFloatUniform("uSecondaryColor", secondaryColor.red, secondaryColor.green, secondaryColor.blue, 1f)
+        shader.setFloatUniform("uCausticOppColor", causticOppColor.red, causticOppColor.green, causticOppColor.blue, 1f)
+    }
+}
+
+/**
+ * 椭圆比例校准参数（API < 33 回退路径使用）：按卡片 w:h 拉伸 SweepGradient，避免宽扁卡片拐角高光拉扁/停滞。
+ */
+internal fun computeEllipseSweepScale(w: Float, h: Float): Pair<Float, Float> {
+    val safeW = w.coerceAtLeast(1f)
+    val safeH = h.coerceAtLeast(1f)
+    val minDim = minOf(safeW, safeH)
+    return (safeW / minDim) to (safeH / minDim)
+}
+
+/**
  * 物理空间转角光场零每帧分配缓存（单张卡片复用一份实例）：
- * 仅当量化角度（2° 精度）、尺寸、强调色或光学参数变化时重建渐变 Brush，静息/微抖 0 堆对象分配，满血 120Hz。
+ * - API 33+ 主路径复用单份 AGSL RuntimeShader 与 ShaderBrush，仅更新 uniform float（0 堆分配）；
+ * - API < 33 回退路径保持 37 节点纯连续 lerp 光谱并支持椭圆宽高比校准。
  */
 internal class SpatialGlintDrawCache {
     private var lastW: Float = -1f
@@ -2557,6 +2763,23 @@ internal class SpatialGlintDrawCache {
     private var lastAccentArgb: Int = 0
     private var lastAmbient: Boolean = false
 
+    // AGSL 缓存状态（API 33+，异常驱动自动熔断回退方案 B）
+    private var agslShader: Any? = null
+    private var agslBrush: ShaderBrush? = null
+    private var agslDisabled: Boolean = false
+    private var agslLastCornerPx: Float = -1f
+    private var agslLastDensity: Float = -1f
+
+    // 椭圆比例校准缓存（API < 33 回退路径，避免每次创建新 IntArray / FloatArray）
+    private var nativeGlintColors: IntArray? = null
+    private var nativeCausticColors: IntArray? = null
+    private var nativePositions: FloatArray? = null
+    private var nativeMatrix: android.graphics.Matrix? = null
+    private var ellipseGlintBrush: ShaderBrush? = null
+    private var ellipseCausticBrush: ShaderBrush? = null
+    private var lastNativeSyncVersion: Int = -1
+    private var cacheSyncVersion: Int = 0
+
     val primaryStops: Array<Pair<Float, Color>> = Array(37) { 0f to Color.Transparent }
     val causticStops: Array<Pair<Float, Color>> = Array(37) { 0f to Color.Transparent }
 
@@ -2564,6 +2787,185 @@ internal class SpatialGlintDrawCache {
     var bevelBrush: Brush? = null
     var glintBrush: Brush? = null
     var causticBrush: Brush? = null
+
+    fun ensureAgslGlintBrush(
+        w: Float,
+        h: Float,
+        cornerRadiusPx: Float,
+        density: Float,
+        angleDeg: Float,
+        isDark: Boolean,
+        intensity: Float,
+        includeAmbientCurvatureSheen: Boolean,
+        accentColor: Color,
+        prismDispersion: Float,
+        innerCausticStrength: Float,
+        accentRimTintStrength: Float
+    ): Brush? {
+        if (agslDisabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        val angleBucket = quantizeLightAngleBucket(angleDeg, stepDeg = 1)
+        val intensityBucket = kotlin.math.round(intensity * 100f).toInt()
+        val prismBucket = kotlin.math.round(prismDispersion * 100f).toInt()
+        val causticBucket = kotlin.math.round(innerCausticStrength * 100f).toInt()
+        val accentRimBucket = kotlin.math.round(accentRimTintStrength * 100f).toInt()
+        val accentArgb = accentColor.toArgb()
+
+        // 仅当维度/角度/光学参数改变时更新 uniform 与层 1 柔光
+        val needUpdate = agslBrush == null ||
+            w != lastW || h != lastH ||
+            cornerRadiusPx != agslLastCornerPx ||
+            density != agslLastDensity ||
+            angleBucket != lastAngleBucket ||
+            isDark != lastIsDark ||
+            intensityBucket != lastIntensityBucket ||
+            prismBucket != lastPrismBucket ||
+            causticBucket != lastCausticBucket ||
+            accentRimBucket != lastAccentRimBucket ||
+            accentArgb != lastAccentArgb ||
+            includeAmbientCurvatureSheen != lastAmbient
+
+        if (!needUpdate) return agslBrush
+
+        return runCatching {
+            val shader = (agslShader as? android.graphics.RuntimeShader)
+                ?: AgslGlassGlintRenderer.createShader().also {
+                    agslShader = it
+                    agslBrush = ShaderBrush(it)
+                }
+
+            lastW = w
+            lastH = h
+            agslLastCornerPx = cornerRadiusPx
+            agslLastDensity = density
+            lastAngleBucket = angleBucket
+            lastIsDark = isDark
+            lastIntensityBucket = intensityBucket
+            lastPrismBucket = prismBucket
+            lastCausticBucket = causticBucket
+            lastAccentRimBucket = accentRimBucket
+            lastAccentArgb = accentArgb
+            lastAmbient = includeAmbientCurvatureSheen
+
+            val cx = w * 0.5f
+            val cy = h * 0.5f
+            val litDirRad = Math.toRadians((angleBucket + 180).toDouble())
+            val litCos = cos(litDirRad).toFloat()
+            val litSin = sin(litDirRad).toFloat()
+            val prism = prismDispersion.coerceIn(0f, 1.5f)
+            val accentRim = accentRimTintStrength.coerceIn(0f, 1f)
+            val caustic = innerCausticStrength.coerceIn(0f, 1.5f)
+            val gemAccent = if (accentRim > 0.02f) opticallyBrightenGemAccent(accentColor, isDark) else accentColor
+            val accentLum = accentColor.luminance()
+            val effectiveAccentRim = if (accentLum < 0.06f || accentLum > 0.90f) accentRim * 0.25f else accentRim
+
+            ambientBrush = if (includeAmbientCurvatureSheen) {
+                val glowCenter = Offset(x = cx + litCos * w * 0.44f, y = cy + litSin * h * 0.44f)
+                val glowRadius = (minOf(w, h) * 0.90f).coerceIn(64f, 280f)
+                val glowPeak = (if (isDark) 0.14f else 0.28f) * intensity
+                val prismTint = if (effectiveAccentRim > 0.05f) {
+                    lerp(if (isDark) Color(0xFFC2E0FF) else Color(0xFFDCEEFF), gemAccent, effectiveAccentRim * 0.30f)
+                } else {
+                    if (isDark) Color(0xFFC2E0FF) else Color(0xFFDCEEFF)
+                }
+                Brush.radialGradient(
+                    0.00f to Color.White.copy(alpha = glowPeak.coerceAtMost(0.36f)),
+                    0.40f to prismTint.copy(alpha = (glowPeak * 0.50f).coerceAtMost(0.18f)),
+                    1.00f to Color.Transparent,
+                    center = glowCenter,
+                    radius = glowRadius
+                )
+            } else {
+                null
+            }
+
+            val coolColor = if (!isDark) {
+                lerp(Color(0xFF6EBEFF), gemAccent, effectiveAccentRim * 0.36f)
+            } else {
+                lerp(Color(0xFF7BC4FF), gemAccent, effectiveAccentRim * 0.40f)
+            }
+            val warmColor = if (!isDark) {
+                lerp(Color(0xFFFFC896), gemAccent, effectiveAccentRim * 0.26f)
+            } else {
+                lerp(Color(0xFFFFCA9B), gemAccent, effectiveAccentRim * 0.30f)
+            }
+            val secondaryTint = if (effectiveAccentRim > 0.04f) {
+                lerp(if (isDark) Color(0xFFCDE6FF) else Color(0xFFE6F2FF), lerp(gemAccent, Color.White, 0.46f), effectiveAccentRim * 0.48f)
+            } else {
+                if (isDark) Color(0xFFCDE6FF) else Color(0xFFE6F2FF)
+            }
+            val causticOppColor = lerp(
+                if (isDark) Color(0xFFC4E4FF) else Color(0xFFEAF5FF),
+                gemAccent,
+                effectiveAccentRim * 0.42f
+            )
+
+            AgslGlassGlintRenderer.updateUniforms(
+                shader = shader,
+                w = w,
+                h = h,
+                cornerRadiusPx = cornerRadiusPx,
+                density = density,
+                litCos = litCos,
+                litSin = litSin,
+                intensity = intensity,
+                prism = prism,
+                caustic = caustic,
+                isDark = isDark,
+                coolColor = coolColor,
+                warmColor = warmColor,
+                secondaryColor = secondaryTint,
+                causticOppColor = causticOppColor
+            )
+            agslBrush
+        }.getOrElse {
+            agslDisabled = true
+            agslShader = null
+            agslBrush = null
+            null
+        }
+    }
+
+    /**
+     * API < 33 椭圆宽高比校准渐变构建（仅 Android 运行期调用，不污染 JVM 单测）。
+     */
+    fun getEllipticalFallbackBrushes(w: Float, h: Float, hasCaustic: Boolean): Pair<Brush?, Brush?> {
+        if (lastNativeSyncVersion == cacheSyncVersion && ellipseGlintBrush != null) {
+            return ellipseGlintBrush to (if (hasCaustic) ellipseCausticBrush else null)
+        }
+        val count = primaryStops.size
+        val gColors = nativeGlintColors ?: IntArray(count).also { nativeGlintColors = it }
+        val cColors = nativeCausticColors ?: IntArray(count).also { nativeCausticColors = it }
+        val pos = nativePositions ?: FloatArray(count).also { nativePositions = it }
+        val mat = nativeMatrix ?: android.graphics.Matrix().also { nativeMatrix = it }
+
+        for (i in 0 until count) {
+            pos[i] = primaryStops[i].first
+            gColors[i] = primaryStops[i].second.toArgb()
+            cColors[i] = causticStops[i].second.toArgb()
+        }
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val (sx, sy) = computeEllipseSweepScale(w, h)
+        mat.reset()
+        mat.postTranslate(-cx, -cy)
+        mat.postScale(sx, sy)
+        mat.postTranslate(cx, cy)
+
+        val gShader = android.graphics.SweepGradient(cx, cy, gColors, pos).apply {
+            setLocalMatrix(mat)
+        }
+        ellipseGlintBrush = ShaderBrush(gShader)
+        ellipseCausticBrush = if (hasCaustic) {
+            val cShader = android.graphics.SweepGradient(cx, cy, cColors, pos).apply {
+                setLocalMatrix(mat)
+            }
+            ShaderBrush(cShader)
+        } else {
+            null
+        }
+        lastNativeSyncVersion = cacheSyncVersion
+        return ellipseGlintBrush to (if (hasCaustic) ellipseCausticBrush else null)
+    }
 
     fun ensureUpdated(
         w: Float,
@@ -2729,6 +3131,7 @@ internal class SpatialGlintDrawCache {
         } else {
             null
         }
+        cacheSyncVersion += 1
     }
 }
 
@@ -2904,8 +3307,10 @@ internal fun DrawScope.drawLiquidTiltSpecularSweep(
 }
 
 /**
- * Apple iOS 26 / visionOS 四层物理双极转角聚光 + 双层水晶切边 + 微棱镜光谱 + 内侧焦散回光：
- * 经由 [SpatialGlintDrawCache] 缓存复用数组与 Brush，在 0 额外 FBO、近零堆分配下稳跑 120Hz。
+ * Apple iOS 26 / visionOS 四层物理玻璃倒角流光渲染器：
+ * - API 33+ 主路径：AGSL 圆角矩形 SDF 真实法线菲涅尔流光（单 Pass 窄边 Stroke 仅着色外圈 6.8dp，零额外 FBO、零堆分配）；
+ * - API < 33 回退路径：椭圆比例校准 37 节点连续光谱 + 刀锋锐棱/柔晕/内壁焦散三层薄边；
+ * - 全路径经由 [SpatialGlintDrawCache] 缓存复用，稳跑 120Hz。
  */
 internal fun DrawScope.drawLiquidSpatialCornerGlint(
     cornerRadiusPx: Float,
@@ -2924,6 +3329,43 @@ internal fun DrawScope.drawLiquidSpatialCornerGlint(
     if (w <= 6f || h <= 6f || intensity <= 0.01f) return
 
     val activeCache = cache ?: SpatialGlintDrawCache()
+
+    // API 33+ 主路径：AGSL SDF 真实法线菲涅尔（单 Pass 窄边 Stroke，卡片内部 0 ALU）
+    val agslBrush = activeCache.ensureAgslGlintBrush(
+        w = w,
+        h = h,
+        cornerRadiusPx = cornerRadiusPx,
+        density = density,
+        angleDeg = angleDeg,
+        isDark = isDark,
+        intensity = intensity,
+        includeAmbientCurvatureSheen = includeAmbientCurvatureSheen,
+        accentColor = accentColor,
+        prismDispersion = prismDispersion,
+        innerCausticStrength = innerCausticStrength,
+        accentRimTintStrength = accentRimTintStrength
+    )
+    if (agslBrush != null) {
+        activeCache.ambientBrush?.let { drawRect(brush = it) }
+        val bandPx = 6.8.dp.toPx().coerceAtMost(minOf(w, h) * 0.48f)
+        val halfBand = bandPx * 0.5f
+        drawRoundRect(
+            brush = agslBrush,
+            topLeft = Offset(halfBand, halfBand),
+            size = androidx.compose.ui.geometry.Size(
+                (w - bandPx).coerceAtLeast(1f),
+                (h - bandPx).coerceAtLeast(1f)
+            ),
+            cornerRadius = CornerRadius(
+                (cornerRadiusPx - halfBand).coerceAtLeast(0f),
+                (cornerRadiusPx - halfBand).coerceAtLeast(0f)
+            ),
+            style = Stroke(width = bandPx)
+        )
+        return
+    }
+
+    // API < 33 / 异常驱动无缝回退：方案 B（椭圆比例校准 + 刀锋锐棱/柔晕/焦散三层薄边）
     activeCache.ensureUpdated(
         w = w,
         h = h,
@@ -2936,12 +3378,20 @@ internal fun DrawScope.drawLiquidSpatialCornerGlint(
         innerCausticStrength = innerCausticStrength,
         accentRimTintStrength = accentRimTintStrength
     )
+    val (ellipticalGlint, ellipticalCaustic) = activeCache.getEllipticalFallbackBrushes(
+        w = w,
+        h = h,
+        hasCaustic = activeCache.causticBrush != null
+    )
+    val primaryGlintBrush = ellipticalGlint ?: activeCache.glintBrush
+    val innerCausticBrush = ellipticalCaustic ?: activeCache.causticBrush
 
     // 层 1：仅用于内容卡片的受光角极轻环境曲率微光
     activeCache.ambientBrush?.let { drawRect(brush = it) }
 
-    val outerStrokePx = 1.35.dp.toPx()
-    val innerStrokePx = 1.75.dp.toPx()
+    val outerStrokePx = 1.10.dp.toPx()
+    val haloStrokePx = 2.85.dp.toPx()
+    val bladeStrokePx = 0.95.dp.toPx()
 
     // 层 2：浅色双层切边外冷折射厚度边
     activeCache.bevelBrush?.let { bevel ->
@@ -2961,28 +3411,47 @@ internal fun DrawScope.drawLiquidSpatialCornerGlint(
         )
     }
 
-    // 层 3：360° 连续物理双极转角聚光弧 + 三段微棱镜光谱色散
-    val inset = if (!isDark) outerStrokePx * 0.85f + innerStrokePx * 0.5f else innerStrokePx * 0.5f
-    activeCache.glintBrush?.let { glint ->
+    // 层 3a：低透宽软菲涅尔柔晕（去除生硬彩线描边感）
+    val haloInset = (if (!isDark) outerStrokePx * 0.6f else 0f) + haloStrokePx * 0.5f
+    primaryGlintBrush?.let { glint ->
         drawRoundRect(
             brush = glint,
-            topLeft = Offset(inset, inset),
+            topLeft = Offset(haloInset, haloInset),
             size = androidx.compose.ui.geometry.Size(
-                (w - inset * 2f).coerceAtLeast(1f),
-                (h - inset * 2f).coerceAtLeast(1f)
+                (w - haloInset * 2f).coerceAtLeast(1f),
+                (h - haloInset * 2f).coerceAtLeast(1f)
             ),
             cornerRadius = CornerRadius(
-                (cornerRadiusPx - inset).coerceAtLeast(0f),
-                (cornerRadiusPx - inset).coerceAtLeast(0f)
+                (cornerRadiusPx - haloInset).coerceAtLeast(0f),
+                (cornerRadiusPx - haloInset).coerceAtLeast(0f)
             ),
-            style = Stroke(width = innerStrokePx)
+            alpha = if (isDark) 0.24f else 0.28f,
+            style = Stroke(width = haloStrokePx)
         )
     }
 
-    // 层 4：内侧焦散回光（玻璃内壁二次全反射细光边）
-    activeCache.causticBrush?.let { caustic ->
-        val causticStrokePx = 1.0.dp.toPx()
-        val causticInset = inset + 2.1.dp.toPx()
+    // 层 3b：0.95dp 刀锋锐主棱线（椭圆校准连续双极聚光 + 三段微棱镜光谱色散）
+    val bladeInset = if (!isDark) outerStrokePx * 0.72f + bladeStrokePx * 0.5f else bladeStrokePx * 0.5f
+    primaryGlintBrush?.let { glint ->
+        drawRoundRect(
+            brush = glint,
+            topLeft = Offset(bladeInset, bladeInset),
+            size = androidx.compose.ui.geometry.Size(
+                (w - bladeInset * 2f).coerceAtLeast(1f),
+                (h - bladeInset * 2f).coerceAtLeast(1f)
+            ),
+            cornerRadius = CornerRadius(
+                (cornerRadiusPx - bladeInset).coerceAtLeast(0f),
+                (cornerRadiusPx - bladeInset).coerceAtLeast(0f)
+            ),
+            style = Stroke(width = bladeStrokePx)
+        )
+    }
+
+    // 层 4：0.75dp 内侧焦散回光（玻璃内壁二次全反射细光边）
+    innerCausticBrush?.let { caustic ->
+        val causticStrokePx = 0.75.dp.toPx()
+        val causticInset = bladeInset + 2.15.dp.toPx()
         if (w > causticInset * 2f + 4f && h > causticInset * 2f + 4f) {
             drawRoundRect(
                 brush = caustic,

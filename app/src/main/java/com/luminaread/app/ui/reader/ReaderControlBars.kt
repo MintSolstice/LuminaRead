@@ -719,8 +719,9 @@ internal fun ReaderScrubPreviewCard(
         val chapterEtaSnippet = when {
             targetIdx == currentChapterIndex && chapterEtaText.isNotBlank() -> chapterEtaText
             (targetChapter?.charCount ?: 0) > 0 -> {
+                val chapterChars = targetChapter?.charCount ?: 0
                 val targetEta = ReadingEtaCalculator.calculateChapterEta(
-                    chapterTotalChars = targetChapter!!.charCount,
+                    chapterTotalChars = chapterChars,
                     currentCharOffset = 0,
                     charsPerMinute = effectiveSpeed
                 )

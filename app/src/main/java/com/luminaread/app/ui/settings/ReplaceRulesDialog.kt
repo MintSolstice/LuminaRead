@@ -313,8 +313,8 @@ fun ReplaceRulesManagerDialog(
                 }
             }
 
-            if (selectedGroup != null) {
-                val grp = selectedGroup!!
+            val grp = selectedGroup
+            if (grp != null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

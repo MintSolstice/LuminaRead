@@ -147,13 +147,17 @@ object FontCatalog {
             val opt = findFont(context, fontId, customFonts)
             when (opt.sourceKind) {
                 FontSourceKind.BUNDLED -> {
-                    runCatching {
-                        Typeface.createFromAsset(context.assets, opt.assetPath!!)
+                    val assetPath = opt.assetPath
+                    if (assetPath.isNullOrBlank()) Typeface.SERIF
+                    else runCatching {
+                        Typeface.createFromAsset(context.assets, assetPath)
                     }.getOrElse { Typeface.SERIF }
                 }
                 FontSourceKind.CUSTOM -> {
-                    runCatching {
-                        Typeface.createFromFile(File(opt.filePath!!))
+                    val filePath = opt.filePath
+                    if (filePath.isNullOrBlank()) Typeface.SERIF
+                    else runCatching {
+                        Typeface.createFromFile(File(filePath))
                     }.getOrElse { Typeface.SERIF }
                 }
                 FontSourceKind.SYSTEM -> {
@@ -188,13 +192,17 @@ object FontCatalog {
                     if (option.id == SYSTEM_SANS_ID) FontFamily.SansSerif else FontFamily.Serif
                 }
                 FontSourceKind.BUNDLED -> {
-                    runCatching {
-                        FontFamily(Typeface.createFromAsset(context.assets, option.assetPath!!))
+                    val assetPath = option.assetPath
+                    if (assetPath.isNullOrBlank()) FontFamily.Serif
+                    else runCatching {
+                        FontFamily(Typeface.createFromAsset(context.assets, assetPath))
                     }.getOrElse { FontFamily.Serif }
                 }
                 FontSourceKind.CUSTOM -> {
-                    runCatching {
-                        FontFamily(Typeface.createFromFile(File(option.filePath!!)))
+                    val filePath = option.filePath
+                    if (filePath.isNullOrBlank()) FontFamily.Serif
+                    else runCatching {
+                        FontFamily(Typeface.createFromFile(File(filePath)))
                     }.getOrElse { FontFamily.Serif }
                 }
             }

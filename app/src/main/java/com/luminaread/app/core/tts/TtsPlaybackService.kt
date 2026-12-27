@@ -57,10 +57,11 @@ class TtsPlaybackService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        val action = intent?.action
+        when (action) {
             ACTION_PLAY, ACTION_PAUSE, ACTION_NEXT, ACTION_PREV, ACTION_STOP -> {
-                actionCallback?.invoke(intent.action!!)
-                if (intent.action == ACTION_STOP) {
+                actionCallback?.invoke(action)
+                if (action == ACTION_STOP) {
                     stopForegroundAndSelf()
                     return START_NOT_STICKY
                 }

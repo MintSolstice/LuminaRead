@@ -842,9 +842,10 @@ fun ReaderScreen(
                         }
 
                         state.errorMessage != null -> {
+                            val errMsg = state.errorMessage.orEmpty()
                             Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(state.errorMessage!!, color = palette.textPrimary, textAlign = TextAlign.Center)
+                                    Text(errMsg, color = palette.textPrimary, textAlign = TextAlign.Center)
                                     Spacer(modifier = Modifier.height(16.dp))
                                     Button(onClick = onBack) { Text("返回书架") }
                                 }
@@ -1390,9 +1391,10 @@ fun ReaderScreen(
                 )
             }
 
-            if (showDownloadScopeDialog && state.bookEntity != null) {
+            val downloadBook = state.bookEntity
+            if (showDownloadScopeDialog && downloadBook != null) {
                 ReaderDownloadScopeDialog(
-                    book = state.bookEntity!!,
+                    book = downloadBook,
                     cachedChapterCount = state.cachedChapterIndices.size,
                     onShowMessage = onShowMessage,
                     onDismiss = { showDownloadScopeDialog = false }
@@ -1688,8 +1690,9 @@ fun ReaderScreen(
     } // end CompositionLocalProvider
 
     // 在线小说一键换源弹窗
-    if (showSwitchSourceDialog && state.bookEntity != null) {
-        val curBook = state.bookEntity!!
+    val switchBook = state.bookEntity
+    if (showSwitchSourceDialog && switchBook != null) {
+        val curBook = switchBook
         val scopeForSwitch = rememberCoroutineScope()
         SourceSwitchDialog(
             title = curBook.title,

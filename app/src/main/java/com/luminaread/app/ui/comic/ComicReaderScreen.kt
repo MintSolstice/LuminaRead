@@ -680,8 +680,8 @@ fun ComicReaderScreen(
                                     Icon(Icons.Outlined.Download, "离线缓存漫画", tint = palette.textPrimary)
                                 }
                             }
-                            if (showComicCacheMenu && bookEntity != null) {
-                                val curComicBook = bookEntity!!
+                            val curComicBook = bookEntity
+                            if (showComicCacheMenu && curComicBook != null) {
                                 com.luminaread.app.ui.glass.LuminaAlertDialog(
                                     onDismissRequest = { showComicCacheMenu = false },
                                     title = { Text("离线缓存漫画《${curComicBook.title}》") },
@@ -1069,8 +1069,8 @@ fun ComicReaderScreen(
                 )
             }
 
-            if (showSwitchSourceDialog && bookEntity != null) {
-                val curBook = bookEntity!!
+            val curBook = bookEntity
+            if (showSwitchSourceDialog && curBook != null) {
                 com.luminaread.app.ui.source.SourceSwitchDialog(
                     title = curBook.title,
                     author = curBook.author,
