@@ -164,7 +164,6 @@ import com.luminaread.app.ui.glass.LocalGlassLightAngle
 import com.luminaread.app.ui.glass.LocalGlassSwipeShift
 import com.luminaread.app.ui.glass.LocalMainTopChromeHost
 import com.luminaread.app.ui.glass.LocalTabToken
-import com.luminaread.app.ui.glass.LocalTopChromeFastSlide
 import com.luminaread.app.ui.glass.rememberLiquidGlassBreathShiftProvider
 import com.luminaread.app.ui.glass.warmupSharedGlassShaders
 import androidx.compose.ui.input.pointer.pointerInput
@@ -248,6 +247,7 @@ class MainActivity : ComponentActivity() {
     private var appliedExtendIntoCutout: Boolean? = null
     private var appliedEffectiveDarkSurface: Boolean? = null
     private var appliedShouldHideStatusBar: Boolean? = null
+    private var lastStatusBarToggleMs: Long = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -1439,7 +1439,7 @@ class MainActivity : ComponentActivity() {
             appliedEffectiveDarkSurface = effectiveDarkSurface
         }
 
-        // 仅对 statusBars() 做显隐切换并严格去重（含当前真实 Insets 一致性校验，彻底消除 290ms 刷屏 190 条 InsetsSource 告警）
+        // 仅对 statusBars() 做显隐切换并严格去重（含当前真实 Insets 一致性校验 + 120ms 防抖，彻底消除 InsetsSource 刷屏与动画打断）
         if (appliedShouldHideStatusBar != shouldHide || forceSyncVisibility) {
             val rootInsets = window.decorView.rootWindowInsets
             if (rootInsets == null) {
@@ -1456,7 +1456,9 @@ class MainActivity : ComponentActivity() {
             val currentVisible = WindowInsetsCompat.toWindowInsetsCompat(rootInsets)
                 .isVisible(WindowInsetsCompat.Type.statusBars())
             val needsChange = (shouldHide && currentVisible) || (!shouldHide && !currentVisible)
-            if (needsChange) {
+            val nowMs = android.os.SystemClock.uptimeMillis()
+            if (needsChange && (appliedShouldHideStatusBar != shouldHide || nowMs - lastStatusBarToggleMs >= 120L)) {
+                lastStatusBarToggleMs = nowMs
                 if (shouldHide) {
                     controller.hide(WindowInsetsCompat.Type.statusBars())
                 } else {
@@ -1872,17 +1874,14 @@ private fun MainAdaptiveGlassShell(
                             }
                     )
                 }
-                // 各 Tab 顶栏 4 槽预挂保活 + 与正文 1:1 同向同速整块推拉：
-                // 1. 方案 3B：滑屏 250ms 期间通过 LocalTopChromeFastSlide 让横移顶栏切轻量模糊，落定 0ms 无缝恢复全血折射；
-                // 2. 彻底移出 Measure 阶段对 transitionVisualProvider 的读取，滑屏 120 帧 = 0 次顶栏重测！
+                // 各 Tab 顶栏 4 槽预挂保活 + 与正文 1:1 同向同速整块推拉（0 闪白、0 重测，保持原有流畅动效）
                 if (navVisibleProgress > 0.01f) {
                     val registeredEntries = LuminaTab.entries.mapNotNull { tab ->
                         val slot = topChromeHost.slotsByTab[tab] ?: if (tab == activeTab) topChromeHost.activeSlot else null
                         if (slot != null) tab to slot else null
                     }
                     if (registeredEntries.isNotEmpty()) {
-                        CompositionLocalProvider(LocalTopChromeFastSlide provides isPagerScrollingProvider) {
-                            Layout(
+                        Layout(
                                 content = {
                                     registeredEntries.forEach { (tab, slot) ->
                                         androidx.compose.runtime.key(tab.name) {
@@ -1960,7 +1959,6 @@ private fun MainAdaptiveGlassShell(
                                     }
                                 }
                             }
-                        }
                     }
                 }
                 if (isCompact) {

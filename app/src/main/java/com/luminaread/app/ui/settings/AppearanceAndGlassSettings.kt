@@ -104,7 +104,10 @@ internal fun GlassRefractionPreviewCard(
     val usePreviewBackdrop = !config.eInkFastMode &&
         config.glassMode == GlassMode.LIQUID_BLUR &&
         previewHeightPx > 48
-    val glowS = if (config.ambientGlowEnabled) config.ambientGlowStrength.coerceIn(0f, 1f) else 0f
+    val glowS = maxOf(
+        if (config.ambientGlowEnabled) config.ambientGlowStrength.coerceIn(0f, 1f) else 0f,
+        config.accentBackdropTintStrength.coerceIn(0f, 1f) * 0.65f
+    )
     val modeShort = when (config.glassMode) {
         GlassMode.LIQUID_BLUR -> "真模糊"
         GlassMode.FROSTED_LITE -> "轻磨砂"
@@ -532,6 +535,27 @@ internal fun AppearanceThemeAndAccentCard(
                     }
                 }
             )
+
+            if (!config.eInkFastMode) {
+                HorizontalDivider(color = palette.divider.copy(alpha = 0.36f))
+                SafeSettingsSlider(
+                    label = "强调色背景氛围",
+                    value = config.accentBackdropTintStrength.coerceIn(0f, 1f),
+                    range = 0f..1f,
+                    step = 0.05f,
+                    formatValue = {
+                        val pct = (it * 100f).roundToInt()
+                        if (pct <= 0) "纯原色" else "$pct%"
+                    },
+                    canInteract = canInteract,
+                    onValuePreview = { v ->
+                        onPreviewChange { it.copy(accentBackdropTintStrength = v) }
+                    },
+                    onValueCommit = { v ->
+                        onUpdateGlobal { it.copy(accentBackdropTintStrength = v) }
+                    }
+                )
+            }
         }
     }
 }
@@ -1046,6 +1070,23 @@ internal fun LiquidGlassMaterialAndGlowCard(
                         }
                     )
                 }
+                SafeSettingsSlider(
+                    label = "强调色天光微染",
+                    value = config.accentBackdropTintStrength.coerceIn(0f, 1f),
+                    range = 0f..1f,
+                    step = 0.05f,
+                    formatValue = {
+                        val pct = (it * 100f).roundToInt()
+                        if (pct <= 0) "关闭" else "$pct%"
+                    },
+                    canInteract = canInteract,
+                    onValuePreview = { v ->
+                        onPreviewChange { it.copy(accentBackdropTintStrength = v) }
+                    },
+                    onValueCommit = { v ->
+                        onUpdateGlobal { it.copy(accentBackdropTintStrength = v) }
+                    }
+                )
                 if (config.backdropTextureStyle == BackdropTextureStyle.PURE) {
                     MiniSwitch("纸面柔和微光", config.ambientGlowEnabled, canInteract) { v ->
                         val updater: (ReaderConfig) -> ReaderConfig = {

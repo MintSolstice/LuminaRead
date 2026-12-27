@@ -16,18 +16,18 @@ import kotlin.math.abs
 class ColorSystemContractTest {
 
     @Test
-    fun accentPresets_hasFourModernCategoriesAnd17DualTrackPresetsWithStrictContrastRatios() {
+    fun accentPresets_hasFourModernCategoriesAnd12ClearDualTrackPresetsWithStrictContrastRatios() {
         assertEquals(4, AccentCategory.entries.size)
-        assertEquals(17, AccentPresets.all.size)
-        assertEquals(17, AccentPresets.all.map { it.id }.distinct().size)
+        assertEquals(12, AccentPresets.all.size)
+        assertEquals(12, AccentPresets.all.map { it.id }.distinct().size)
 
-        // 每个分类非空，且聚合总数恰好为 17
+        // 每个分类非空，且聚合总数恰好为 12
         val categoryTotal = AccentCategory.entries.sumOf { cat ->
             val items = AccentPresets.byCategory(cat)
             assertTrue("Category ${cat.name} must not be empty", items.isNotEmpty())
             items.size
         }
-        assertEquals(17, categoryTotal)
+        assertEquals(12, categoryTotal)
 
         val frostBg = ReaderThemes.FrostWhite.background
         val charcoalBg = ReaderThemes.DeepCharcoal.background
@@ -100,27 +100,33 @@ class ColorSystemContractTest {
             "mist_blue" to "ocean_sky",
             "moon" to "titanium",
             "moonlight_silver" to "titanium",
-            "peach" to "coral_sunset",
-            "peach_orange" to "coral_sunset",
-            "terracotta" to "coral_sunset",
+            "peach" to "warm_amber",
+            "peach_orange" to "warm_amber",
+            "terracotta" to "warm_amber",
+            "coral_sunset" to "warm_amber",
             "jade_green" to "emerald_teal",
             "emerald" to "emerald_teal",
             "amber" to "warm_amber",
             "amber_tea" to "warm_amber",
             "obsidian_gold" to "warm_amber",
             "oat_mocha" to "warm_amber",
-            "sakura" to "berry_rose",
-            "rose_ash" to "berry_rose",
-            "dusk" to "arc_violet",
-            "wisteria_mist" to "arc_violet",
-            "amethyst" to "arc_violet",
+            "sakura" to "mist_wisteria",
+            "rose_ash" to "mist_wisteria",
+            "berry_rose" to "mist_wisteria",
+            "dusk" to "mist_wisteria",
+            "wisteria_mist" to "mist_wisteria",
+            "amethyst" to "mist_wisteria",
+            "arc_violet" to "mist_wisteria",
             "moss" to "forest_mint",
             "moss_green" to "forest_mint",
             "sage_leaf" to "songyan",
-            "vermilion" to "cinnabar",
-            "ruby_berry" to "crimson_sakura",
+            "vermilion" to "warm_amber",
+            "cinnabar" to "warm_amber",
+            "ruby_berry" to "warm_amber",
+            "crimson_sakura" to "warm_amber",
             "aurora" to "ru_celadon",
-            "indigo" to "linear_indigo",
+            "indigo" to "mist_wisteria",
+            "linear_indigo" to "mist_wisteria",
             "sapphire" to "ios_blue",
             "wulan" to "ocean_sky",
             "deep_ocean" to "ocean_sky"

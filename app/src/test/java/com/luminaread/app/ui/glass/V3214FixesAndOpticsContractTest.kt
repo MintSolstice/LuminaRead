@@ -533,6 +533,39 @@ class V3214FixesAndOpticsContractTest {
         assertEquals("广告词", decoded.replaceRules?.rules?.first()?.pattern)
     }
 
+    @Test
+    fun v331_zeroWhiteFlashChrome_clearAccentOptics_andMemoryGovernanceContracts() {
+        val glassSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/glass/LuminaGlass.kt").readText()
+        // 1. 顶栏零闪白铁律：绝不再在滑屏期加白蒙层或硬关顶栏斜光束/模糊跳变
+        assertFalse("LuminaGlass must not apply fastSlideBoost white flash overlay on CHROME", glassSrc.contains("fastSlideBoost"))
+        assertFalse("LuminaGlass must not toggle off chrome tilt specular during slide", glassSrc.contains("!isTopChromeFastSlide"))
+
+        // 2. 全背景质感联动强调色天光微染 + 离线备份往返校验
+        assertTrue("LuminaBackdrop must render accentBackdropTintStrength across all backdrop textures", glassSrc.contains("config.accentBackdropTintStrength"))
+        val defaultCfg = com.luminaread.app.data.prefs.ReaderConfig()
+        assertTrue("Default accentBackdropTintStrength should be gentle (~0.45f)", defaultCfg.accentBackdropTintStrength in 0.35f..0.55f)
+        val customTintCfg = defaultCfg.copy(accentBackdropTintStrength = 0.75f)
+        val restored = com.luminaread.app.core.sync.SyncedAppearance.fromConfig(customTintCfg, 999L)
+            .applyTo(com.luminaread.app.data.prefs.ReaderConfig(accentBackdropTintStrength = 0.1f))
+        assertEquals(0.75f, restored.accentBackdropTintStrength, 0.001f)
+
+        // 3. 去荧光光学釉色提纯校验（高饱和荧光输入被柔化限幅）
+        val brightened = opticallyBrightenGemAccent(androidx.compose.ui.graphics.Color(0xFF4F46E5), isDark = false)
+        val maxC = maxOf(brightened.red, brightened.green, brightened.blue)
+        val minC = minOf(brightened.red, brightened.green, brightened.blue)
+        val l = (maxC + minC) * 0.5f
+        val sat = if (maxC - minC <= 0.0001f) 0f else (maxC - minC) / (1f - kotlin.math.abs(2f * l - 1f)).coerceAtLeast(0.0001f)
+        assertTrue("Daytime brightened gem accent saturation must stay <= 0.74f to avoid neon plastic look, got $sat", sat <= 0.74f)
+
+        // 4. 设置页减法美学与真机显存/封面内存治理校验
+        val settingsSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/settings/SettingsScreen.kt").readText()
+        assertTrue("SettingsHubEntryCard summary must use calm textSecondary instead of neon accent", settingsSrc.contains("v3.3.1 焦点减法美学"))
+        val appSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/LuminaApp.kt").readText()
+        assertTrue("LuminaApp Coil memory cache must be capped at 28MB", appSrc.contains("28L * 1024 * 1024"))
+        val coverSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/components/BookCoverCard.kt").readText()
+        assertTrue("BookCoverView default decode size must be 240x336", coverSrc.contains("decodeWidthPx: Int = 240") && coverSrc.contains("decodeHeightPx: Int = 336"))
+    }
+
     private fun resolveRepoFile(relativePath: String): File {
         val direct = File(relativePath)
         if (direct.isFile) return direct

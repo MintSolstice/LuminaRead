@@ -103,11 +103,11 @@ private val FEATURED_ACCENT_IDS: List<String> = listOf(
     AccentPresets.THEME_DEFAULT_ID,
     AccentPresets.COVER_DYNAMIC_ID,
     "ios_blue",
-    "linear_indigo",
-    "arc_violet",
-    "coral_sunset",
+    "ocean_sky",
     "emerald_teal",
-    "berry_rose"
+    "mist_wisteria",
+    "songyan",
+    "warm_amber"
 )
 
 // ==================== 1. 五套一键风格套装（紧凑横滑迷你卡，总高 <= 64dp） ====================

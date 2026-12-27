@@ -156,8 +156,8 @@ class LuminaApp : Application(), SingletonImageLoader.Factory {
         return ImageLoader.Builder(context)
             .memoryCache {
                 MemoryCache.Builder()
-                    // 固定安全天花板 48MB（避免大内存设备按百分比缓存上百张封面撑高 Native Heap）
-                    .maxSizeBytes(48L * 1024 * 1024)
+                    // v3.3.1 收敛至 28MB 安全天花板（真机 ADB meminfo 实测 84 张封面占 58.7MB Native，压降常驻 PSS 与 RSS 峰值）
+                    .maxSizeBytes(28L * 1024 * 1024)
                     .build()
             }
             .diskCache {
@@ -187,9 +187,14 @@ class LuminaApp : Application(), SingletonImageLoader.Factory {
                 SingletonImageLoader.get(this).memoryCache?.clear()
             }
         }
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE) {
             runCatching {
                 com.luminaread.app.core.reader.ChineseTypesetter.trimMemory()
+            }
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+                runCatching {
+                    SingletonImageLoader.get(this).memoryCache?.clear()
+                }
             }
         }
     }

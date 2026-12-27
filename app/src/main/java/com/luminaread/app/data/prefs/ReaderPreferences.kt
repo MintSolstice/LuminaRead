@@ -644,7 +644,9 @@ data class ReaderConfig(
 
     // v3.2.11 四档初始背景质感（纯 DataStore 持久化，仅作用于主壳 LuminaBackdrop，阅读器正文零干扰）
     val backdropTextureStyle: BackdropTextureStyle = BackdropTextureStyle.DIFFUSED_MIST,
-    val backdropTextureStrength: Float = 0.72f
+    val backdropTextureStrength: Float = 0.72f,
+    // v3.3.1 全背景质感联动强调色天光微染强度（0% 纯净原色 ~ 100% 浓郁氛围，默认 45% 清透舒心）
+    val accentBackdropTintStrength: Float = 0.45f
 )
 
 /**

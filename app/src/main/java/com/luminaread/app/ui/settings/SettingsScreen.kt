@@ -555,8 +555,8 @@ fun SettingsScreen(
                                         )
                                         Text(
                                             text = "v${BuildConfig.VERSION_NAME}",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = readableAccentOnGlass(palette.accent, palette.isDark, palette.textSecondary)
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                            color = palette.textSecondary.copy(alpha = 0.85f)
                                         )
                                     }
 
@@ -1620,22 +1620,23 @@ private fun SettingsCategoryOverviewBanner(
                 verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 chips.forEachIndexed { idx, label ->
-                    val isLead = idx == 0 || idx == 1
+                    // v3.3.1 焦点减法美学：仅第 1 枚核心标签保留克制强调色焦点，其余回归干净中性墨灰，杜绝满屏发花
+                    val isLead = idx == 0
                     Box(
                         modifier = Modifier
                             .clip(chipShape)
                             .background(
                                 if (isLead) {
-                                    palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.11f)
+                                    palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.095f)
                                 } else {
-                                    if (palette.isDark) androidx.compose.ui.graphics.Color.White.copy(alpha = 0.08f)
-                                    else androidx.compose.ui.graphics.Color(0xFF0F172A).copy(alpha = 0.055f)
+                                    if (palette.isDark) androidx.compose.ui.graphics.Color.White.copy(alpha = 0.075f)
+                                    else androidx.compose.ui.graphics.Color(0xFF0F172A).copy(alpha = 0.05f)
                                 },
                                 chipShape
                             )
                             .border(
                                 0.55.dp,
-                                if (isLead) palette.accent.copy(alpha = if (palette.isDark) 0.30f else 0.20f) else palette.divider.copy(alpha = 0.45f),
+                                if (isLead) palette.accent.copy(alpha = if (palette.isDark) 0.26f else 0.17f) else palette.divider.copy(alpha = 0.42f),
                                 chipShape
                             )
                             .padding(horizontal = 10.dp, vertical = 5.dp)
@@ -1686,8 +1687,8 @@ private fun SettingsHubEntryCard(
                 modifier = Modifier
                     .size(42.dp)
                     .clip(badgeShape)
-                    .background(palette.accent.copy(alpha = if (palette.isDark) 0.20f else 0.12f), badgeShape)
-                    .border(0.7.dp, palette.accent.copy(alpha = if (palette.isDark) 0.36f else 0.24f), badgeShape),
+                    .background(palette.accent.copy(alpha = if (palette.isDark) 0.15f else 0.085f), badgeShape)
+                    .border(0.65.dp, palette.accent.copy(alpha = if (palette.isDark) 0.26f else 0.16f), badgeShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -1712,10 +1713,11 @@ private fun SettingsHubEntryCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 if (statusSummary.isNotBlank()) {
+                    // v3.3.1 焦点减法美学：副标题回归干净温润的次级墨灰，不再满屏刷强调色小字
                     Text(
                         text = statusSummary,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                        color = readableAccent.copy(alpha = 0.90f),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
+                        color = palette.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

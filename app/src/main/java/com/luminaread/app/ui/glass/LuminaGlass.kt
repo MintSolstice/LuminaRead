@@ -545,13 +545,14 @@ internal fun opticallyBrightenGemAccent(accent: Color, isDark: Boolean): Color {
     }.let { if (it < 0f) it + 360f else it }
 
     if (s < 0.08f) {
-        l = if (isDark) l.coerceIn(0.55f, 0.85f) else l.coerceIn(0.32f, 0.48f)
+        l = if (isDark) l.coerceIn(0.58f, 0.86f) else l.coerceIn(0.36f, 0.52f)
     } else if (isDark) {
-        s = (s * 1.12f).coerceIn(0.45f, 0.96f)
-        l = l.coerceIn(0.58f, 0.76f)
+        // v3.3.1 去荧光光学釉色提纯：收敛过高数码饱和度，呈现清润宝石光泽
+        s = (s * 0.96f).coerceIn(0.40f, 0.78f)
+        l = l.coerceIn(0.62f, 0.76f)
     } else {
-        s = (s * 1.15f).coerceIn(0.52f, 0.95f)
-        l = l.coerceIn(0.46f, 0.60f)
+        s = (s * 0.94f).coerceIn(0.36f, 0.72f)
+        l = l.coerceIn(0.50f, 0.64f)
     }
 
     val c = (1f - abs(2f * l - 1f)) * s
@@ -1021,25 +1022,25 @@ object AccentGlazeTokens {
             }
         }
 
-        // v3.2.9 沁彩宝石光学重塑：先经 HSL 光学提亮去灰，构建「清透宝石内芯 + 顶部晶亮镜弧 + 底部柔和内部彩光辉晕」
+        // v3.3.1 沁彩宝石「水润焦散琉璃」重塑：极清透水润中芯 + 顶部锐利镜面弧光 + 底部/边缘凝结宝石彩光焦散，彻底告别塑料膜感
         val gem = opticallyBrightenGemAccent(accent, isDark)
         val bodyTopColor = when {
-            isDark && isDarkAccent -> Color.White.copy(alpha = 0.22f)
-            !isDark && isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.13f)
-            isDark -> lerp(gem, Color.White, 0.30f).copy(alpha = 0.34f)
-            else -> lerp(gem, Color.White, 0.44f).copy(alpha = 0.32f)
+            isDark && isDarkAccent -> Color.White.copy(alpha = 0.20f)
+            !isDark && isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.12f)
+            isDark -> lerp(gem, Color.White, 0.36f).copy(alpha = 0.27f)
+            else -> lerp(Color.White, gem, 0.24f).copy(alpha = 0.36f)
         }
         val bodyMidColor = when {
-            isDark && isDarkAccent -> Color.White.copy(alpha = 0.11f)
-            !isDark && isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.08f)
-            isDark -> gem.copy(alpha = 0.16f)
-            else -> gem.copy(alpha = 0.14f)
+            isDark && isDarkAccent -> Color.White.copy(alpha = 0.08f)
+            !isDark && isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.06f)
+            isDark -> gem.copy(alpha = 0.085f)
+            else -> gem.copy(alpha = 0.065f)
         }
         val bodyBottomColor = when {
-            isDark && isDarkAccent -> Color.White.copy(alpha = 0.17f)
-            !isDark && isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.12f)
-            isDark -> lerp(gem, Color.White, 0.12f).copy(alpha = 0.30f)
-            else -> gem.copy(alpha = 0.28f)
+            isDark && isDarkAccent -> Color.White.copy(alpha = 0.16f)
+            !isDark && isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.11f)
+            isDark -> lerp(gem, Color.White, 0.16f).copy(alpha = 0.24f)
+            else -> lerp(gem, Color.White, 0.12f).copy(alpha = 0.20f)
         }
         val estimatedBg = if (isDark) {
             lerp(baseSurface, gem, 0.34f)
@@ -1052,7 +1053,7 @@ object AccentGlazeTokens {
         } else {
             Brush.verticalGradient(
                 0.00f to bodyTopColor,
-                0.44f to bodyMidColor,
+                0.42f to bodyMidColor,
                 1.00f to bodyBottomColor
             )
         }
@@ -1060,11 +1061,11 @@ object AccentGlazeTokens {
             SolidColor(Color.Transparent)
         } else {
             Brush.verticalGradient(
-                0.00f to Color.White.copy(alpha = if (isDark) 0.28f else 0.56f),
-                0.24f to Color.White.copy(alpha = if (isDark) 0.06f else 0.14f),
-                0.50f to Color.Transparent,
-                0.76f to Color.Transparent,
-                1.00f to gem.copy(alpha = if (isDark) 0.22f else 0.16f)
+                0.00f to Color.White.copy(alpha = if (isDark) 0.32f else 0.68f),
+                0.22f to Color.White.copy(alpha = if (isDark) 0.07f else 0.16f),
+                0.48f to Color.Transparent,
+                0.74f to Color.Transparent,
+                1.00f to gem.copy(alpha = if (isDark) 0.26f else 0.22f)
             )
         }
         val borderBrush = when {
@@ -1082,9 +1083,9 @@ object AccentGlazeTokens {
                 1f to Color(0xFF1F2328).copy(alpha = 0.20f)
             )
             else -> Brush.verticalGradient(
-                0.00f to lerp(gem, Color.White, if (isDark) 0.56f else 0.76f).copy(alpha = if (isDark) 0.62f else 0.88f),
-                0.46f to gem.copy(alpha = if (isDark) 0.20f else 0.18f),
-                1.00f to gem.copy(alpha = if (isDark) 0.44f else 0.38f)
+                0.00f to lerp(gem, Color.White, if (isDark) 0.62f else 0.82f).copy(alpha = if (isDark) 0.62f else 0.92f),
+                0.46f to gem.copy(alpha = if (isDark) 0.16f else 0.14f),
+                1.00f to gem.copy(alpha = if (isDark) 0.42f else 0.34f)
             )
         }
         return AccentGlazeStyle(
@@ -1195,25 +1196,25 @@ object AccentGlazeTokens {
             )
         }
 
-        // TINTED_GLAZE（沁彩宝石胶囊）：光学提亮通透宝石体 + 顶部晶弧 + 底部内辉光
+        // TINTED_GLAZE（v3.3.1 水润焦散琉璃胶囊）：清透水润中芯 + 顶部锐利镜弧 + 底部宝石焦散内辉光
         val gem = opticallyBrightenGemAccent(accent, isDark)
         val bodyTop = when {
-            isDark && isDarkAccent -> Color.White.copy(alpha = 0.22f)
-            !isDark && isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.13f)
-            isDark -> lerp(gem, Color.White, 0.30f).copy(alpha = 0.34f)
-            else -> lerp(gem, Color.White, 0.44f).copy(alpha = 0.32f)
+            isDark && isDarkAccent -> Color.White.copy(alpha = 0.20f)
+            !isDark && isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.12f)
+            isDark -> lerp(gem, Color.White, 0.36f).copy(alpha = 0.27f)
+            else -> lerp(Color.White, gem, 0.24f).copy(alpha = 0.36f)
         }
         val bodyMid = when {
-            isDark && isDarkAccent -> Color.White.copy(alpha = 0.11f)
-            !isDark && isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.08f)
-            isDark -> gem.copy(alpha = 0.16f)
-            else -> gem.copy(alpha = 0.15f)
+            isDark && isDarkAccent -> Color.White.copy(alpha = 0.08f)
+            !isDark && isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.06f)
+            isDark -> gem.copy(alpha = 0.085f)
+            else -> gem.copy(alpha = 0.065f)
         }
         val bodyBot = when {
-            isDark && isDarkAccent -> Color.White.copy(alpha = 0.17f)
-            !isDark && isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.12f)
-            isDark -> lerp(gem, Color.White, 0.12f).copy(alpha = 0.30f)
-            else -> gem.copy(alpha = 0.29f)
+            isDark && isDarkAccent -> Color.White.copy(alpha = 0.16f)
+            !isDark && isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.11f)
+            isDark -> lerp(gem, Color.White, 0.16f).copy(alpha = 0.24f)
+            else -> lerp(gem, Color.White, 0.12f).copy(alpha = 0.20f)
         }
         val estimatedBg = if (isDark) {
             lerp(baseSurface, gem, 0.34f)
@@ -1224,17 +1225,17 @@ object AccentGlazeTokens {
         val fillBrush = if (flatSurface) {
             SolidColor(bodyMid)
         } else {
-            Brush.verticalGradient(0f to bodyTop, 0.44f to bodyMid, 1f to bodyBot)
+            Brush.verticalGradient(0f to bodyTop, 0.42f to bodyMid, 1f to bodyBot)
         }
         val specularBrush = if (flatSurface) {
             SolidColor(Color.Transparent)
         } else {
             Brush.verticalGradient(
-                0.00f to Color.White.copy(alpha = if (isDark) 0.28f else 0.56f),
-                0.26f to Color.White.copy(alpha = if (isDark) 0.06f else 0.14f),
-                0.50f to Color.Transparent,
-                0.78f to Color.Transparent,
-                1.00f to gem.copy(alpha = if (isDark) 0.22f else 0.16f)
+                0.00f to Color.White.copy(alpha = if (isDark) 0.32f else 0.68f),
+                0.24f to Color.White.copy(alpha = if (isDark) 0.07f else 0.16f),
+                0.48f to Color.Transparent,
+                0.74f to Color.Transparent,
+                1.00f to gem.copy(alpha = if (isDark) 0.26f else 0.22f)
             )
         }
         val borderBrush = when {
@@ -1252,9 +1253,9 @@ object AccentGlazeTokens {
                 1f to Color(0xFF1F2328).copy(alpha = 0.20f)
             )
             else -> Brush.verticalGradient(
-                0.00f to lerp(gem, Color.White, if (isDark) 0.56f else 0.76f).copy(alpha = if (isDark) 0.62f else 0.88f),
-                0.46f to gem.copy(alpha = if (isDark) 0.20f else 0.18f),
-                1.00f to gem.copy(alpha = if (isDark) 0.44f else 0.38f)
+                0.00f to lerp(gem, Color.White, if (isDark) 0.62f else 0.82f).copy(alpha = if (isDark) 0.62f else 0.92f),
+                0.46f to gem.copy(alpha = if (isDark) 0.16f else 0.14f),
+                1.00f to gem.copy(alpha = if (isDark) 0.42f else 0.34f)
             )
         }
         return AccentGlazeStyle(
@@ -1367,25 +1368,25 @@ object AccentGlazeTokens {
             }
         }
 
-        // TINTED_GLAZE（沁彩宝石导航水滴）
+        // TINTED_GLAZE（v3.3.1 水润焦散琉璃导航水滴）：通透中芯 + 底部宝石焦散聚光 + 顶部镜面弧光
         val gem = opticallyBrightenGemAccent(accent, isDark)
         val bodyTop = when {
-            isDark && isDarkAccent -> Color.White.copy(alpha = 0.20f)
-            !isDark && isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.13f)
-            isDark -> lerp(gem, Color.White, 0.30f).copy(alpha = 0.29f)
-            else -> lerp(gem, Color.White, 0.44f).copy(alpha = 0.28f)
+            isDark && isDarkAccent -> Color.White.copy(alpha = 0.18f)
+            !isDark && isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.11f)
+            isDark -> lerp(gem, Color.White, 0.36f).copy(alpha = 0.24f)
+            else -> lerp(Color.White, gem, 0.22f).copy(alpha = 0.34f)
         }
         val bodyMid = when {
-            isDark && isDarkAccent -> Color.White.copy(alpha = 0.10f)
-            !isDark && isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.08f)
-            isDark -> gem.copy(alpha = 0.14f)
-            else -> gem.copy(alpha = 0.13f)
+            isDark && isDarkAccent -> Color.White.copy(alpha = 0.07f)
+            !isDark && isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.055f)
+            isDark -> gem.copy(alpha = 0.075f)
+            else -> gem.copy(alpha = 0.06f)
         }
         val bodyBot = when {
-            isDark && isDarkAccent -> Color.White.copy(alpha = 0.16f)
-            !isDark && isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.12f)
-            isDark -> lerp(gem, Color.White, 0.12f).copy(alpha = 0.25f)
-            else -> gem.copy(alpha = 0.24f)
+            isDark && isDarkAccent -> Color.White.copy(alpha = 0.15f)
+            !isDark && isLightAccent -> Color(0xFF1F2328).copy(alpha = 0.10f)
+            isDark -> lerp(gem, Color.White, 0.16f).copy(alpha = 0.22f)
+            else -> lerp(gem, Color.White, 0.12f).copy(alpha = 0.185f)
         }
         val estimatedBg = if (isDark) {
             lerp(baseSurface, gem, 0.34f)
@@ -1411,13 +1412,13 @@ object AccentGlazeTokens {
             )
         }
 
-        val fillBrush = Brush.verticalGradient(0f to bodyTop, 0.44f to bodyMid, 1f to bodyBot)
+        val fillBrush = Brush.verticalGradient(0f to bodyTop, 0.42f to bodyMid, 1f to bodyBot)
         val specularBrush = Brush.verticalGradient(
-            0.00f to Color.White.copy(alpha = if (isDark) 0.26f else 0.52f),
-            0.26f to Color.White.copy(alpha = if (isDark) 0.05f else 0.12f),
-            0.50f to Color.Transparent,
-            0.78f to Color.Transparent,
-            1.00f to gem.copy(alpha = if (isDark) 0.20f else 0.14f)
+            0.00f to Color.White.copy(alpha = if (isDark) 0.30f else 0.64f),
+            0.24f to Color.White.copy(alpha = if (isDark) 0.06f else 0.14f),
+            0.48f to Color.Transparent,
+            0.74f to Color.Transparent,
+            1.00f to gem.copy(alpha = if (isDark) 0.24f else 0.20f)
         )
         val borderBrush = when {
             isDark && isDarkAccent -> Brush.verticalGradient(
@@ -1661,22 +1662,22 @@ fun LuminaBackdrop(
             when (texStyle) {
                 BackdropTextureStyle.DIFFUSED_MIST -> {
                     val isDark = palette.isDark
-                    val accent = palette.accent
-                    // 一眼可辨但洁净通透的温凉双色柔雾极光 + 淡紫过渡光带，拉开与「纯净」的明显层次
+                    val gem = opticallyBrightenGemAccent(palette.accent, isDark)
+                    // v3.3.1 强调色色温主导的温凉双色清透极光柔雾（告别固定紫蓝套模板，与液态玻璃折射深度共生）
                     val warmBall = if (isDark) {
-                        lerp(accent, Color(0xFF4B7AD0), 0.54f)
+                        lerp(gem, Color(0xFF4B7AD0), 0.38f)
                     } else {
-                        lerp(Color(0xFFFFD8B8), accent, 0.22f)
+                        lerp(Color(0xFFFFDFC4), gem, 0.34f)
                     }
                     val coolBall = if (isDark) {
-                        lerp(accent, Color(0xFF7458B2), 0.52f)
+                        lerp(gem, Color(0xFF5D8EC4), 0.34f)
                     } else {
-                        lerp(Color(0xFFBDDFFF), accent, 0.24f)
+                        lerp(Color(0xFFC4E4FF), gem, 0.40f)
                     }
                     val midSheen = if (isDark) {
-                        lerp(accent, Color(0xFFB7D6FF), 0.52f)
+                        lerp(gem, Color(0xFFB7D6FF), 0.42f)
                     } else {
-                        lerp(Color(0xFFE2D7FA), accent, 0.18f)
+                        lerp(Color(0xFFE6EEF8), gem, 0.32f)
                     }
                     val warmAlpha = (if (isDark) 0.36f else 0.58f) * texStrength
                     val coolAlpha = (if (isDark) 0.34f else 0.60f) * texStrength
@@ -1814,6 +1815,65 @@ fun LuminaBackdrop(
                         )
                         onDrawBehind {
                             drawRect(brush = subtlePaperLight)
+                        }
+                    }
+            )
+        }
+
+        // v3.3.1 全背景质感联动「强调色天光微染」：
+        // 无论选用天光纸纹 / 光学点阵 / 弥散光雾 / 纯净，均由顶部与对角柔柔漫射强调色清透天光，
+        // 上方的液态玻璃通过实时 backdrop 折射自然“吸”进这抹色温，浑然一体且由独立滑块控制浓度（0%~100%）。
+        val accentBackdropStrength = config.accentBackdropTintStrength.coerceIn(0f, 1f)
+        if (!config.eInkFastMode && accentBackdropStrength > 0.01f) {
+            val isDark = palette.isDark
+            val accent = palette.accent
+            val maxC = maxOf(accent.red, accent.green, accent.blue)
+            val minC = minOf(accent.red, accent.green, accent.blue)
+            val chroma = maxC - minC
+            val isNeutralAccent = chroma < 0.07f
+            val gem = if (isNeutralAccent) {
+                if (isDark) Color(0xFF93A6BE) else Color(0xFF94A3B8)
+            } else {
+                opticallyBrightenGemAccent(accent, isDark)
+            }
+            val topColor = if (isDark) {
+                lerp(gem, Color(0xFFD8EAFF), 0.14f)
+            } else {
+                lerp(gem, Color.White, 0.22f)
+            }
+            val cornerColor = if (isDark) {
+                lerp(gem, Color(0xFF88B4E0), 0.24f)
+            } else {
+                lerp(gem, Color(0xFFFFF5E8), 0.30f)
+            }
+            val neutralScale = if (isNeutralAccent) 0.42f else 1f
+            val topPeak = (if (isDark) 0.23f else 0.165f) * accentBackdropStrength * neutralScale
+            val cornerPeak = (if (isDark) 0.14f else 0.10f) * accentBackdropStrength * neutralScale
+            Spacer(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val w = size.width.coerceAtLeast(1f)
+                        val h = size.height.coerceAtLeast(1f)
+                        val maxDim = size.maxDimension.coerceAtLeast(1f)
+                        val topSkyWash = Brush.radialGradient(
+                            0.00f to topColor.copy(alpha = topPeak),
+                            0.44f to topColor.copy(alpha = topPeak * 0.46f),
+                            0.82f to topColor.copy(alpha = topPeak * 0.10f),
+                            1.00f to Color.Transparent,
+                            center = Offset(w * 0.24f, h * 0.06f),
+                            radius = maxDim * 0.78f
+                        )
+                        val bottomEchoWash = Brush.radialGradient(
+                            0.00f to cornerColor.copy(alpha = cornerPeak),
+                            0.48f to cornerColor.copy(alpha = cornerPeak * 0.40f),
+                            1.00f to Color.Transparent,
+                            center = Offset(w * 0.86f, h * 0.90f),
+                            radius = maxDim * 0.64f
+                        )
+                        onDrawBehind {
+                            drawRect(brush = topSkyWash)
+                            drawRect(brush = bottomEchoWash)
                         }
                     }
             )
@@ -2121,7 +2181,6 @@ fun GlassSurface(
         val swipeShiftProvider = LocalGlassSwipeShift.current
         val breathShiftProvider = LocalGlassBreathShift.current
         val highlightFrozenProvider = LocalGlassHighlightFrozen.current
-        val topChromeFastSlideProvider = LocalTopChromeFastSlide.current
         val lastHighlightAngleRef = remember { floatArrayOf(GOLDEN_STATIC_LIGHT_ANGLE) }
         val lastQuantizedExtraBlurRef = remember { floatArrayOf(0f) }
         val lightFieldMultiplier = resolveEffectiveLightFieldMultiplier(config)
@@ -2229,8 +2288,8 @@ fun GlassSurface(
                                     colorControls(brightness = 0.015f, contrast = 0.99f, saturation = 1.14f)
                                 }
                             }
-                            // 滚动期将 extraBlurDp 按 2dp 步进量化（最多 3 个缓存档），主 Tab 水平滑动期间冻结模糊阶跃，100% 命中 RenderTarget 缓存不重建
-                            val isTopChromeFastSlide = tier == GlassTier.CHROME && topChromeFastSlideProvider()
+                            // 滚动期将 extraBlurDp 按 2dp 步进量化（最多 3 个缓存档），主 Tab 水平滑动期间仅冻结模糊阶跃与高光角，
+                            // v3.3.1 彻底消除顶栏滑屏期 16dp↔6dp 模糊跳变与折射砍半（既根治闪白，又保 Skia Scratch RT 100% 命中复用）
                             val quantizedExtraBlur = if (highlightFrozenProvider()) {
                                 lastQuantizedExtraBlurRef[0]
                             } else {
@@ -2238,12 +2297,7 @@ fun GlassSurface(
                                     lastQuantizedExtraBlurRef[0] = it
                                 }
                             }
-                            // 方案 3B：主 Tab 250ms 滑屏期顶栏降载至固定轻量 6dp 模糊 + 微折射（节点拓扑 100% 恒定、0 重组），落定 0ms 恢复全血折射
-                            val dynamicBlurDp = if (isTopChromeFastSlide) {
-                                6f
-                            } else {
-                                (blurRadius.value + quantizedExtraBlur).coerceIn(4f, 34f)
-                            }
+                            val dynamicBlurDp = (blurRadius.value + quantizedExtraBlur).coerceIn(4f, 34f)
                             blur(dynamicBlurDp.dp.toPx())
                             if (opticalPlan.enableLens && size.minDimension > 2f) {
                                 val cornerCapPx = if (tierCornerRadiusDp >= 900.dp) {
@@ -2251,13 +2305,12 @@ fun GlassSurface(
                                 } else {
                                     tierCornerRadiusDp.toPx()
                                 }
-                                val lensScale = if (isTopChromeFastSlide) 0.35f else 1f
                                 val clampedH = minOf(
-                                    refractHeight.dp.toPx() * lensScale,
+                                    refractHeight.dp.toPx(),
                                     size.minDimension * 0.42f,
                                     (cornerCapPx * 0.85f).coerceAtLeast(2f)
                                 )
-                                val clampedA = minOf(refractAmount.dp.toPx() * lensScale, size.minDimension * 0.64f)
+                                val clampedA = minOf(refractAmount.dp.toPx(), size.minDimension * 0.64f)
                                 lens(
                                     refractionHeight = clampedH,
                                     refractionAmount = clampedA,
@@ -2321,20 +2374,14 @@ fun GlassSurface(
                             }
                         },
                         onDrawSurface = {
-                            val isTopChromeFastSlide = tier == GlassTier.CHROME && topChromeFastSlideProvider()
                             val scrollOptics = if (effectiveScrollOverlapProvider != null && !pureFrostOnText && !isSolidTint && !hasExplicitTranslucentTint) {
                                 resolveFloatingHeaderOptics(config, palette.isDark, effectiveScrollOverlapProvider.invoke())
                             } else {
                                 FloatingHeaderOptics(0f, 0f)
                             }
-                            val fastSlideBoost = if (isTopChromeFastSlide && !isSolidTint) {
-                                if (palette.isDark) 0.12f else 0.14f
-                            } else {
-                                0f
-                            }
-                            val finalSurfaceColor = if (scrollOptics.extraTintAlpha > 0.001f || fastSlideBoost > 0.001f) {
+                            val finalSurfaceColor = if (scrollOptics.extraTintAlpha > 0.001f) {
                                 effectiveAgslSurfaceColor.copy(
-                                    alpha = (effectiveAgslSurfaceColor.alpha + scrollOptics.extraTintAlpha + fastSlideBoost).coerceIn(0.06f, 0.92f)
+                                    alpha = (effectiveAgslSurfaceColor.alpha + scrollOptics.extraTintAlpha).coerceIn(0.06f, 0.92f)
                                 )
                             } else {
                                 effectiveAgslSurfaceColor
@@ -2342,7 +2389,7 @@ fun GlassSurface(
                             drawRect(finalSurfaceColor)
                             if (tintOverride == null) {
                                 drawRect(sheenBrush)
-                                if (useTiltSpecular && !isTopChromeFastSlide && (tier == GlassTier.CHROME || tier == GlassTier.SHEET)) {
+                                if (useTiltSpecular && (tier == GlassTier.CHROME || tier == GlassTier.SHEET)) {
                                     agslSpatialAnchor.observeDrawTick()
                                     val globalAngle = if (config.glassTiltHighlightEnabled) tiltAngleProvider() else GOLDEN_STATIC_LIGHT_ANGLE
                                     val localAngle = computeSpatialGlassLightAngle(
@@ -3497,19 +3544,19 @@ internal class SpatialGlintDrawCache {
             null
         }
 
-        // 层 3：360° 零硬阈值连续融合双极转角聚光 + 冰蓝/强调色/暖珠柔和棱彩光谱
+        // 层 3：360° 零硬阈值连续融合双极转角聚光 + 强调色温润棱彩光谱联动
         val coolColor = if (!isDark) {
-            lerp(Color(0xFF6EBEFF), gemAccent, effectiveAccentRim * 0.36f)
+            lerp(Color(0xFF7EC8FF), gemAccent, effectiveAccentRim * 0.48f)
         } else {
-            lerp(Color(0xFF7BC4FF), gemAccent, effectiveAccentRim * 0.40f)
+            lerp(Color(0xFF82CAFF), gemAccent, effectiveAccentRim * 0.52f)
         }
         val warmColor = if (!isDark) {
-            lerp(Color(0xFFFFC896), gemAccent, effectiveAccentRim * 0.26f)
+            lerp(Color(0xFFFFD0A6), gemAccent, effectiveAccentRim * 0.34f)
         } else {
-            lerp(Color(0xFFFFCA9B), gemAccent, effectiveAccentRim * 0.30f)
+            lerp(Color(0xFFFFD2AA), gemAccent, effectiveAccentRim * 0.38f)
         }
         val secondaryTint = if (effectiveAccentRim > 0.04f) {
-            lerp(if (isDark) Color(0xFFCDE6FF) else Color(0xFFE6F2FF), lerp(gemAccent, Color.White, 0.46f), effectiveAccentRim * 0.48f)
+            lerp(if (isDark) Color(0xFFCDE6FF) else Color(0xFFE6F2FF), lerp(gemAccent, Color.White, 0.40f), effectiveAccentRim * 0.56f)
         } else {
             if (isDark) Color(0xFFCDE6FF) else Color(0xFFE6F2FF)
         }
@@ -3648,8 +3695,8 @@ internal class SpatialSweepDrawCache {
             val peakWhiteAlpha = (0.56f * intensity).coerceIn(0f, 0.74f)
             val coolPrismAlpha = (0.115f * intensity * prism).coerceIn(0f, 0.19f)
             val warmPrismAlpha = (0.088f * intensity * prism).coerceIn(0f, 0.15f)
-            val coolCol = lerp(Color(0xFFB4DCFF), gem, accentFactor * 0.26f)
-            val warmCol = lerp(Color(0xFFFFDFC0), gem, accentFactor * 0.18f)
+            val coolCol = lerp(Color(0xFFB4DCFF), gem, accentFactor * 0.38f)
+            val warmCol = lerp(Color(0xFFFFDFC0), gem, accentFactor * 0.26f)
             Brush.linearGradient(
                 0.00f to Color.Transparent,
                 0.19f to Color(0xFF0F172A).copy(alpha = darkRimAlpha * 0.48f),
@@ -3665,8 +3712,8 @@ internal class SpatialSweepDrawCache {
         } else {
             val peakAlpha = (0.24f * intensity).coerceIn(0f, 0.34f)
             val coolPrismAlpha = (0.13f * intensity * prism).coerceIn(0f, 0.20f)
-            val coolCol = lerp(Color(0xFFA2D6FF), gem, accentFactor * 0.30f)
-            val warmCol = lerp(Color(0xFFFFDFC2), gem, accentFactor * 0.22f)
+            val coolCol = lerp(Color(0xFFA2D6FF), gem, accentFactor * 0.42f)
+            val warmCol = lerp(Color(0xFFFFDFC2), gem, accentFactor * 0.30f)
             Brush.linearGradient(
                 0.00f to Color.Transparent,
                 0.22f to Color.Black.copy(alpha = (0.09f * intensity).coerceIn(0f, 0.13f)),
@@ -3730,9 +3777,9 @@ internal fun DrawScope.drawLiquidTiltSpecularSweep(
         val accentFactor = if (accentColor.luminance() in 0.06f..0.90f) accentRimTintStrength.coerceIn(0f, 1f) else 0f
         val gem = if (accentFactor > 0.02f) opticallyBrightenGemAccent(accentColor, isDark) else accentColor
         val lut = ThinFilmLutPalette.resolve(isDark)
-        val coolCol = lerp(lut.cool, gem, accentFactor * 0.24f)
-        val midCol = lerp(lut.mid, gem, accentFactor * 0.20f)
-        val warmCol = lerp(lut.warm, gem, accentFactor * 0.16f)
+        val coolCol = lerp(lut.cool, gem, accentFactor * 0.36f)
+        val midCol = lerp(lut.mid, gem, accentFactor * 0.30f)
+        val warmCol = lerp(lut.warm, gem, accentFactor * 0.22f)
         val sweepCenter = computeCausalSweepCenter(angleDeg, spatialPhaseShift, swipeShift)
         val useWorld = worldAnchor != null && worldAnchor.isValid && worldBeams != null
         val ok = AgslGlassGlintRenderer.drawSweep(
@@ -3827,15 +3874,15 @@ internal fun DrawScope.drawLiquidSpatialCornerGlint(
         val effectiveAccentRim = if (accentLum < 0.06f || accentLum > 0.90f) accentRim * 0.25f else accentRim
 
         val lut = ThinFilmLutPalette.resolve(isDark)
-        val coolColor = lerp(lut.cool, gemAccent, effectiveAccentRim * 0.26f)
-        val midColor = lerp(lut.mid, gemAccent, effectiveAccentRim * 0.22f)
-        val warmColor = lerp(lut.warm, gemAccent, effectiveAccentRim * 0.18f)
+        val coolColor = lerp(lut.cool, gemAccent, effectiveAccentRim * 0.40f)
+        val midColor = lerp(lut.mid, gemAccent, effectiveAccentRim * 0.34f)
+        val warmColor = lerp(lut.warm, gemAccent, effectiveAccentRim * 0.26f)
         val secondaryTint = if (effectiveAccentRim > 0.04f) {
-            lerp(lut.secondary, lerp(gemAccent, Color.White, 0.36f), effectiveAccentRim * 0.42f)
+            lerp(lut.secondary, lerp(gemAccent, Color.White, 0.34f), effectiveAccentRim * 0.54f)
         } else {
             lut.secondary
         }
-        val causticOppColor = lerp(lut.caustic, gemAccent, effectiveAccentRim * 0.34f)
+        val causticOppColor = lerp(lut.caustic, gemAccent, effectiveAccentRim * 0.46f)
 
         if (includeAmbientCurvatureSheen) {
             val cx = w * 0.5f
