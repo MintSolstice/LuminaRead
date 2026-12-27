@@ -257,6 +257,14 @@ internal fun ShelfBookCoverSlot(
     }
     val selectionShape = remember { luminaShape(10.dp) }
     val unreadShape = remember { luminaShape(6.dp) }
+    val galleryAmbientTint = remember(pureGallery, book.title, book.bookId, palette.isDark) {
+        if (!pureGallery) {
+            null
+        } else {
+            val seed = com.luminaread.app.ui.theme.CoverPaletteExtractor.deterministicSeedArgb(book.title.ifBlank { book.bookId })
+            com.luminaread.app.ui.theme.CoverPaletteExtractor.toMorandiMood(seed, palette.isDark).accent
+        }
+    }
 
     Box(
         modifier = modifier
@@ -285,8 +293,10 @@ internal fun ShelfBookCoverSlot(
             chapterCount = book.chapterCount,
             decodeWidthPx = if (pureGallery) 420 else 320,
             decodeHeightPx = if (pureGallery) 588 else 448,
-            cornerRadius = if (pureGallery) 9.dp else 8.dp,
-            elevation = if (pureGallery) 4.dp else 3.dp,
+            cornerRadius = if (pureGallery) 11.dp else 8.dp,
+            elevation = if (pureGallery) 5.dp else 3.dp,
+            showPageEdgeThickness = !pureGallery,
+            ambientTintColor = galleryAmbientTint,
             modifier = Modifier.fillMaxWidth()
         )
 
@@ -421,7 +431,8 @@ internal fun ShelfGridItem(
                 Text(
                     text = book.title,
                     style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = FontWeight.Medium,
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.SemiBold,
                         fontSize = 12.5.sp,
                         lineHeight = 16.sp,
                         lineBreak = LineBreak.Heading

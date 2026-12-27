@@ -157,8 +157,19 @@ import com.luminaread.app.ui.glass.DampedDragAnimation
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
 import com.luminaread.app.ui.glass.InteractiveHighlight
+import com.luminaread.app.ui.glass.LocalGlassBreathShift
 import com.luminaread.app.ui.glass.LocalGlassLightAngle
+import com.luminaread.app.ui.glass.LocalGlassSwipeShift
 import com.luminaread.app.ui.glass.LocalMainTopChromeHost
+import com.luminaread.app.ui.glass.LocalTabToken
+import com.luminaread.app.ui.glass.rememberLiquidGlassBreathShiftProvider
+import com.luminaread.app.ui.glass.warmupSharedGlassShaders
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import com.luminaread.app.ui.glass.MainTopChromeHost
 import com.luminaread.app.ui.glass.rememberLiquidGlassTiltAngleProvider
 import com.luminaread.app.ui.glass.glassCornerRadius
@@ -321,10 +332,13 @@ class MainActivity : ComponentActivity() {
                 activeTab = LuminaTab.SHELF
             }
 
-            // 书架首帧稳定后静默分帧预热纯本地 Tab（统计/设置），零额外联网请求，消除首次冷切微顿
+            // 书架首帧稳定后静默预热共享 AGSL 着色器与本地 Tab，零额外联网请求，消除首次打开设置子页编译掉帧
             LaunchedEffect(prefState.globalConfig.eInkFastMode) {
                 if (prefState.globalConfig.eInkFastMode) return@LaunchedEffect
-                delay(480L)
+                delay(180L)
+                withFrameNanos {}
+                warmupSharedGlassShaders()
+                delay(300L)
                 withFrameNanos {}
                 if (openingBookId == null && LuminaTab.STATS !in visitedTabs) {
                     visitedTabs.add(LuminaTab.STATS)
@@ -378,11 +392,17 @@ class MainActivity : ComponentActivity() {
                 !LuminaMotion.isMotionDisabled(effectiveConfig) &&
                 (openingBookId == null || readerOverlayVisible)
             val tiltLightAngleProvider = rememberLiquidGlassTiltAngleProvider(enabled = tiltHighlightActive)
+            val breathShiftActive = !effectiveConfig.eInkFastMode &&
+                effectiveConfig.glassMode == com.luminaread.app.data.prefs.GlassMode.LIQUID_BLUR &&
+                !LuminaMotion.isMotionDisabled(effectiveConfig) &&
+                (openingBookId == null || readerOverlayVisible)
+            val breathShiftProvider = rememberLiquidGlassBreathShiftProvider(enabled = breathShiftActive)
 
             LuminaTheme(palette = palette) {
                 CompositionLocalProvider(
                     LocalLuminaConfig provides effectiveConfig,
-                    LocalGlassLightAngle provides tiltLightAngleProvider
+                    LocalGlassLightAngle provides tiltLightAngleProvider,
+                    LocalGlassBreathShift provides breathShiftProvider
                 ) {
                     ProvideWindowLayoutState { layout ->
                         val toastState = remember { LuminaToastState() }
@@ -627,10 +647,65 @@ class MainActivity : ComponentActivity() {
                                         tabDirection = if (activeTab.ordinal >= previousTab.ordinal) 1 else -1
                                         previousTab = activeTab
                                     }
+                                    val tabMotionDisabled = LuminaMotion.isMotionDisabled(effectiveConfig)
+                                    val tabPagerState = rememberPagerState(
+                                        initialPage = activeTab.ordinal,
+                                        pageCount = { LuminaTab.entries.size }
+                                    )
+                                    // 仅在 HorizontalPager 静止落定后回写 activeTab，避免滑动途中引发整树高频重组
+                                    LaunchedEffect(tabPagerState) {
+                                        snapshotFlow { tabPagerState.settledPage }
+                                            .distinctUntilChanged()
+                                            .collect { settled ->
+                                                val settledTab = LuminaTab.entries.getOrNull(settled)
+                                                if (settledTab != null && settledTab != activeTab) {
+                                                    if (settledTab !in visitedTabs) visitedTabs.add(settledTab)
+                                                    activeTab = settledTab
+                                                }
+                                            }
+                                    }
+                                    // 点击底栏 / 侧栏 / 返回键 / 外部深链改变 activeTab 时平滑横推到目标页
+                                    LaunchedEffect(activeTab, tabMotionDisabled) {
+                                        val targetPage = activeTab.ordinal
+                                        if (tabPagerState.currentPage != targetPage) {
+                                            if (tabMotionDisabled) {
+                                                tabPagerState.scrollToPage(targetPage)
+                                            } else {
+                                                val distance = kotlin.math.abs(targetPage - tabPagerState.currentPage)
+                                                val pageAnimSpec = if (distance <= 1) {
+                                                    spring<Float>(
+                                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                                        stiffness = 460f * effectiveConfig.motionSpeedScale.coerceIn(0.6f, 1.4f)
+                                                    )
+                                                } else {
+                                                    tween(
+                                                        durationMillis = LuminaMotion.durationMs(260, effectiveConfig).coerceAtLeast(1),
+                                                        easing = LuminaMotion.StandardEasing
+                                                    )
+                                                }
+                                                tabPagerState.animateScrollToPage(
+                                                    page = targetPage,
+                                                    animationSpec = pageAnimSpec
+                                                )
+                                            }
+                                        }
+                                    }
+                                    val maxTabIdx = (LuminaTab.entries.size - 1).toFloat()
+                                    val pagerProgressProvider: () -> Float = remember(tabPagerState) {
+                                        { (tabPagerState.currentPage + tabPagerState.currentPageOffsetFraction).coerceIn(0f, maxTabIdx) }
+                                    }
+                                    val swipeShiftProvider: () -> Float = remember(tabPagerState, tabMotionDisabled) {
+                                        {
+                                            if (tabMotionDisabled) 0f
+                                            else (tabPagerState.currentPageOffsetFraction * 0.42f).coerceIn(-0.30f, 0.30f)
+                                        }
+                                    }
+                                    CompositionLocalProvider(LocalGlassSwipeShift provides swipeShiftProvider) {
                                     MainAdaptiveGlassShell(
                                         isCompact = layout.isCompact,
                                         activeTab = activeTab,
                                         tabDirection = tabDirection,
+                                        pagerProgressProvider = pagerProgressProvider,
                                         onSelectTab = navigateToTab,
                                         hasAppUpdate = availableRelease != null,
                                         hideBottomBar = hideBottomBar,
@@ -673,131 +748,84 @@ class MainActivity : ComponentActivity() {
                                             )
                                         }
                                     ) {
-                                        // 瞬切微浮显主 Tab 保活容器（iOS / Material 3 现代主流手感）：
-                                        // 1. 稳定全尺寸保活 + 固定 placeWithLayer，静息态 alpha=1 零离屏开销；
-                                        // 2. 旧页干净瞬退（alpha=0 零半透明重影），新页从 8dp 轻柔上浮 + 150ms 快淡入；
-                                        // 3. 隐藏后台 Tab 在 draw 阶段跳过绘制 + 屏蔽语义焦点与触摸事件。
-                                        val density = LocalDensity.current
-                                        val riseDistancePx = remember(density) { with(density) { LuminaMotion.TAB_RISE_DP.toPx() } }
+                                        // 真·横滑跟手视差主 Tab 容器（HorizontalPager）：
+                                        // 1. 4 个主 Tab 支持手指左右跟手切换与点击底栏/侧栏平滑横推；
+                                        // 2. 静息态 zero overdraw / zero FBO，滑动途中施加克制 1.5% 景深缩放；
+                                        // 3. beyondViewportPageCount = 1 保活邻页，同时联动顶栏与底栏水滴胶囊 1:1 跟手过渡。
                                         val motionDisabled = LuminaMotion.isMotionDisabled(effectiveConfig)
-                                        Box(modifier = Modifier.fillMaxSize()) {
-                                            LuminaTab.entries.forEach { tab ->
-                                                if (tab in visitedTabs || tab == activeTab) {
-                                                    val isSelected = tab == activeTab
-                                                    val isInitialShelf = remember(tab) { tab == LuminaTab.SHELF && isSelected }
-                                                    val tabAlpha = remember(tab) {
-                                                        Animatable(if (isSelected) 1f else 0f)
-                                                    }
-                                                    val tabRise = remember(tab) {
-                                                        Animatable(if (isInitialShelf || motionDisabled || !isSelected) 0f else riseDistancePx)
-                                                    }
-
-                                                    LaunchedEffect(isSelected, motionDisabled) {
-                                                        if (motionDisabled) {
-                                                            tabAlpha.snapTo(if (isSelected) 1f else 0f)
-                                                            tabRise.snapTo(0f)
-                                                        } else if (isSelected) {
-                                                            val fadeSpec = LuminaMotion.tabFadeInSpec(effectiveConfig)
-                                                            val riseSpec = LuminaMotion.tabRiseSpec(effectiveConfig)
-                                                            if (tabAlpha.value < 0.99f) {
-                                                                tabRise.snapTo(riseDistancePx)
+                                        HorizontalPager(
+                                            state = tabPagerState,
+                                            beyondViewportPageCount = 1,
+                                            userScrollEnabled = !hideBottomBar && openingBookId == null,
+                                            key = { LuminaTab.entries[it].name },
+                                            modifier = Modifier.fillMaxSize()
+                                        ) { pageIndex ->
+                                            val tab = LuminaTab.entries[pageIndex]
+                                            val isSelected = tab == activeTab
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .graphicsLayer {
+                                                        if (!motionDisabled) {
+                                                            val offset = (pageIndex - tabPagerState.currentPage) - tabPagerState.currentPageOffsetFraction
+                                                            val absOff = kotlin.math.abs(offset).coerceIn(0f, 1f)
+                                                            if (absOff > 0.002f) {
+                                                                val s = 1f - 0.022f * absOff
+                                                                scaleX = s
+                                                                scaleY = s
                                                             }
-                                                            coroutineScope {
-                                                                launch { tabAlpha.animateTo(1f, fadeSpec) }
-                                                                launch { tabRise.animateTo(0f, riseSpec) }
-                                                            }
-                                                        } else {
-                                                            // 旧页直接干净收隐，彻底告别半透明卡片重影发飘
-                                                            tabAlpha.snapTo(0f)
-                                                            tabRise.snapTo(0f)
                                                         }
                                                     }
+                                            ) {
+                                                CompositionLocalProvider(
+                                                    LocalIsActiveTab provides isSelected,
+                                                    LocalTabToken provides tab
+                                                ) {
+                                                    when (tab) {
+                                                        LuminaTab.SHELF -> BookshelfScreen(
+                                                            viewModel = shelfVm,
+                                                            onOpenBook = { openingBookId = it },
+                                                            onShowMessage = showMessage,
+                                                            onGoToSource = { navigateToTab(LuminaTab.SOURCE) },
+                                                            onGoToSettings = { navigateToTab(LuminaTab.SETTINGS) },
+                                                            onOpenNotesHub = { showNotesHub = true },
+                                                            onModalSheetVisibleChanged = { shelfSheetOpen = it }
+                                                        )
 
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .fillMaxSize()
-                                                            .zIndex(if (isSelected) 1f else 0f)
-                                                            .then(
-                                                                if (!isSelected) {
-                                                                    Modifier
-                                                                        .clearAndSetSemantics {}
-                                                                        .pointerInput(Unit) {
-                                                                            awaitPointerEventScope {
-                                                                                while (true) {
-                                                                                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                                                                                    event.changes.forEach { it.consume() }
-                                                                                }
-                                                                            }
-                                                                        }
-                                                                } else {
-                                                                    Modifier
-                                                                }
-                                                            )
-                                                            .layout { measurable, constraints ->
-                                                                val placeable = measurable.measure(constraints)
-                                                                layout(placeable.width, placeable.height) {
-                                                                    val a = tabAlpha.value
-                                                                    val riseY = tabRise.value
-                                                                    placeable.placeWithLayer(0, 0) {
-                                                                        alpha = a
-                                                                        translationX = 0f
-                                                                        translationY = riseY
+                                                        LuminaTab.STATS -> ReadingStatsScreen(
+                                                            viewModel = statsVm,
+                                                            onOpenBook = { openingBookId = it },
+                                                            onOpenNotesHub = { showNotesHub = true }
+                                                        )
+
+                                                        LuminaTab.SOURCE -> {
+                                                            val sourceVm: SourceViewModel = viewModel(factory = factory)
+                                                            BookSourceScreen(
+                                                                viewModel = sourceVm,
+                                                                onOpenBook = { openingBookId = it },
+                                                                onShowMessage = showMessage,
+                                                                onOpenWebArticle = { rawUrl ->
+                                                                    shelfVm.openWebArticleUrl(rawUrl) { bookId ->
+                                                                        openingBookId = bookId
                                                                     }
-                                                                }
-                                                            }
-                                                            .drawWithContent {
-                                                                if (isSelected || tabAlpha.value > 0.005f) {
-                                                                    drawContent()
-                                                                }
-                                                            }
-                                                    ) {
-                                                        CompositionLocalProvider(LocalIsActiveTab provides isSelected) {
-                                                            when (tab) {
-                                                                LuminaTab.SHELF -> BookshelfScreen(
-                                                                    viewModel = shelfVm,
-                                                                    onOpenBook = { openingBookId = it },
-                                                                    onShowMessage = showMessage,
-                                                                    onGoToSource = { navigateToTab(LuminaTab.SOURCE) },
-                                                                    onGoToSettings = { navigateToTab(LuminaTab.SETTINGS) },
-                                                                    onOpenNotesHub = { showNotesHub = true },
-                                                                    onModalSheetVisibleChanged = { shelfSheetOpen = it }
-                                                                )
-
-                                                                LuminaTab.STATS -> ReadingStatsScreen(
-                                                                    viewModel = statsVm,
-                                                                    onOpenBook = { openingBookId = it },
-                                                                    onOpenNotesHub = { showNotesHub = true }
-                                                                )
-
-                                                                LuminaTab.SOURCE -> {
-                                                                    val sourceVm: SourceViewModel = viewModel(factory = factory)
-                                                                    BookSourceScreen(
-                                                                        viewModel = sourceVm,
-                                                                        onOpenBook = { openingBookId = it },
-                                                                        onShowMessage = showMessage,
-                                                                        onOpenWebArticle = { rawUrl ->
-                                                                            shelfVm.openWebArticleUrl(rawUrl) { bookId ->
-                                                                                openingBookId = bookId
-                                                                            }
-                                                                        },
-                                                                        onModalSheetVisibleChanged = { sourceSheetOpen = it }
-                                                                    )
-                                                                }
-
-                                                                LuminaTab.SETTINGS -> SettingsScreen(
-                                                                    prefState = prefState,
-                                                                    onShowMessage = showMessage,
-                                                                    initialCategoryName = savedSettingsCategoryName,
-                                                                    onCategoryChanged = { savedSettingsCategoryName = it },
-                                                                    getCategoryScroll = { cat -> settingsScrollMap[cat] ?: (0 to 0) },
-                                                                    saveCategoryScroll = { cat, i, o -> settingsScrollMap[cat] = i to o }
-                                                                )
-                                                            }
+                                                                },
+                                                                onModalSheetVisibleChanged = { sourceSheetOpen = it }
+                                                            )
                                                         }
+
+                                                        LuminaTab.SETTINGS -> SettingsScreen(
+                                                            prefState = prefState,
+                                                            onShowMessage = showMessage,
+                                                            initialCategoryName = savedSettingsCategoryName,
+                                                            onCategoryChanged = { savedSettingsCategoryName = it },
+                                                            getCategoryScroll = { cat -> settingsScrollMap[cat] ?: (0 to 0) },
+                                                            saveCategoryScroll = { cat, i, o -> settingsScrollMap[cat] = i to o }
+                                                        )
                                                     }
                                                 }
                                             }
                                         }
+                                    }
                                     }
                                 }
                             }
@@ -1160,6 +1188,7 @@ private fun MainAdaptiveGlassShell(
     isCompact: Boolean,
     activeTab: LuminaTab,
     tabDirection: Int,
+    pagerProgressProvider: () -> Float = { activeTab.ordinal.toFloat() },
     onSelectTab: (LuminaTab) -> Unit,
     hasAppUpdate: Boolean = false,
     hideBottomBar: Boolean = false,
@@ -1261,20 +1290,7 @@ private fun MainAdaptiveGlassShell(
                     },
                     label = "nav_chrome_modal_avoidance"
                 )
-                val activeTopSlot = topChromeHost.activeSlot
-                // 全出血无缝状态栏滚动护目渐隐：跨 Tab 平滑过渡 + 滚动阶段 0 Compose 重组
-                val scrimBlendAnim = remember { Animatable(1f) }
-                var previousScrimOverlap by remember { mutableStateOf(0f) }
-                var lastDrawnScrimOverlap by remember { mutableStateOf(0f) }
-                LaunchedEffect(activeTopSlot?.ownerToken, motionDisabled) {
-                    previousScrimOverlap = lastDrawnScrimOverlap
-                    if (motionDisabled) {
-                        scrimBlendAnim.snapTo(1f)
-                    } else {
-                        scrimBlendAnim.snapTo(0f)
-                        scrimBlendAnim.animateTo(1f, LuminaMotion.alphaSpec(LuminaMotion.QUICK_MS, config))
-                    }
-                }
+                val activeTopSlot = topChromeHost.slotsByTab[activeTab] ?: topChromeHost.activeSlot
                 val topScrimInset = activeTopSlot?.statusBarTopInset ?: safePadding.calculateTopPadding()
                 if (!config.eInkFastMode && topScrimInset > 0.dp && navVisibleProgress > 0.01f) {
                     val scrimBg = palette.background
@@ -1285,15 +1301,15 @@ private fun MainAdaptiveGlassShell(
                             .fillMaxWidth()
                             .height(scrimHeight)
                             .drawBehind {
-                                val currentTarget = if (activeTopSlot != null && activeTopSlot.enableStatusBarScrim) {
-                                    activeTopSlot.scrollOverlapProvider()
-                                } else {
-                                    0f
-                                }
-                                val t = scrimBlendAnim.value
-                                val overlap = ((previousScrimOverlap + (currentTarget - previousScrimOverlap) * t) * navVisibleProgress)
-                                    .coerceIn(0f, 1f)
-                                lastDrawnScrimOverlap = overlap
+                                val p = pagerProgressProvider()
+                                val leftIdx = p.toInt().coerceIn(0, LuminaTab.entries.lastIndex)
+                                val rightIdx = (leftIdx + 1).coerceIn(0, LuminaTab.entries.lastIndex)
+                                val frac = (p - leftIdx).coerceIn(0f, 1f)
+                                val leftSlot = topChromeHost.slotsByTab[LuminaTab.entries[leftIdx]] ?: topChromeHost.activeSlot
+                                val rightSlot = topChromeHost.slotsByTab[LuminaTab.entries[rightIdx]] ?: leftSlot
+                                val leftOv = if (leftSlot != null && leftSlot.enableStatusBarScrim) leftSlot.scrollOverlapProvider() else 0f
+                                val rightOv = if (rightSlot != null && rightSlot.enableStatusBarScrim) rightSlot.scrollOverlapProvider() else 0f
+                                val overlap = ((leftOv + (rightOv - leftOv) * frac) * navVisibleProgress).coerceIn(0f, 1f)
                                 if (overlap > 0.005f) {
                                     drawRect(
                                         brush = Brush.verticalGradient(
@@ -1307,9 +1323,23 @@ private fun MainAdaptiveGlassShell(
                             }
                     )
                 }
-                // 各 Tab 顶栏随「瞬切微浮显」原位 150ms 快淡入，旧顶栏干净退场零重影零撕裂
+                // 各 Tab 顶栏随 HorizontalPager 实时连续横滑视差过渡（静息态仅绘制当前页零重叠，滑动途中双页 1:1 跟手交接）
                 if (navVisibleProgress > 0.01f) {
-                    val chromeAnimMs = LuminaMotion.durationMs(LuminaMotion.TAB_FADE_MS, config)
+                    val pagerSpanState by remember(pagerProgressProvider) {
+                        derivedStateOf {
+                            val p = pagerProgressProvider()
+                            val leftIdx = p.toInt().coerceIn(0, LuminaTab.entries.lastIndex)
+                            val frac = (p - leftIdx).coerceIn(0f, 1f)
+                            if (frac < 0.004f) {
+                                leftIdx to leftIdx
+                            } else if (frac > 0.996f) {
+                                val nextIdx = (leftIdx + 1).coerceIn(0, LuminaTab.entries.lastIndex)
+                                nextIdx to nextIdx
+                            } else {
+                                leftIdx to (leftIdx + 1).coerceIn(0, LuminaTab.entries.lastIndex)
+                            }
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopStart)
@@ -1322,45 +1352,43 @@ private fun MainAdaptiveGlassShell(
                                 }
                             )
                     ) {
-                        AnimatedContent(
-                            targetState = activeTopSlot,
-                            contentKey = { it?.ownerToken },
-                            contentAlignment = Alignment.TopStart,
-                            transitionSpec = {
-                                if (motionDisabled || chromeAnimMs <= 0) {
-                                    EnterTransition.None togetherWith ExitTransition.None
-                                } else {
-                                    val fadeSpec = LuminaMotion.tabFadeInSpec(config)
-                                    (fadeIn(fadeSpec) togetherWith ExitTransition.None).using(
-                                        SizeTransform(clip = false) { _, _ -> snap() }
-                                    )
-                                }
-                            },
-                            label = "main_top_chrome_slide",
-                            modifier = Modifier.fillMaxWidth()
-                        ) { slot ->
+                        val (firstIdx, secondIdx) = pagerSpanState
+                        val renderIndices = if (firstIdx == secondIdx) listOf(firstIdx) else listOf(firstIdx, secondIdx)
+                        renderIndices.forEach { tabIdx ->
+                            val tab = LuminaTab.entries[tabIdx]
+                            val slot = topChromeHost.slotsByTab[tab] ?: if (tab == activeTab) topChromeHost.activeSlot else null
                             if (slot != null) {
-                                CompositionLocalProvider(LocalFloatingHeaderScrollOverlap provides slot.scrollOverlapProvider) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(
-                                                start = slot.headerHorizontalStart,
-                                                end = slot.headerHorizontalEnd,
-                                                top = slot.effectiveHeaderTop
-                                            )
-                                            .onSizeChanged { sz ->
-                                                if (sz.height > 0) {
-                                                    slot.onMeasuredHeightPx(sz.height)
+                                androidx.compose.runtime.key(slot.ownerToken) {
+                                    CompositionLocalProvider(LocalFloatingHeaderScrollOverlap provides slot.scrollOverlapProvider) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .graphicsLayer {
+                                                    if (!motionDisabled) {
+                                                        val delta = tabIdx.toFloat() - pagerProgressProvider()
+                                                        val absD = kotlin.math.abs(delta).coerceIn(0f, 1f)
+                                                        if (absD > 0.002f) {
+                                                            translationX = delta * size.width * 0.42f
+                                                            alpha = (1f - absD * 1.25f).coerceIn(0f, 1f)
+                                                        }
+                                                    }
                                                 }
-                                            }
-                                    ) {
-                                        val renderHeader = slot.headerContent
-                                        renderHeader(if (useAgslBackdrop) mainBackdrop else null)
+                                                .padding(
+                                                    start = slot.headerHorizontalStart,
+                                                    end = slot.headerHorizontalEnd,
+                                                    top = slot.effectiveHeaderTop
+                                                )
+                                                .onSizeChanged { sz ->
+                                                    if (sz.height > 0) {
+                                                        slot.onMeasuredHeightPx(sz.height)
+                                                    }
+                                                }
+                                        ) {
+                                            val renderHeader = slot.headerContent
+                                            renderHeader(if (useAgslBackdrop) mainBackdrop else null)
+                                        }
                                     }
                                 }
-                            } else {
-                                Box(modifier = Modifier.fillMaxWidth())
                             }
                         }
                     }
@@ -1559,7 +1587,8 @@ private fun MainAdaptiveGlassShell(
                                     Box(
                                         modifier = Modifier
                                             .graphicsLayer {
-                                                translationX = dragAnim.value * tabWidthPx
+                                                val livePos = if (dragAnim.isUserDragging) dragAnim.value else pagerProgressProvider()
+                                                translationX = livePos * tabWidthPx
                                                 if (!motionDisabled) {
                                                     alpha = if (enableDropletLens) (1f - dragAnim.pressProgress).coerceIn(0f, 1f) else 1f
                                                     scaleX = dragAnim.scaleX
@@ -1748,7 +1777,8 @@ private fun MainAdaptiveGlassShell(
                                     Box(
                                         modifier = Modifier
                                             .graphicsLayer {
-                                                translationX = dragAnim.value * tabWidthPx
+                                                val livePos = if (dragAnim.isUserDragging) dragAnim.value else pagerProgressProvider()
+                                                translationX = livePos * tabWidthPx
                                             }
                                             .width(tabWidthDp)
                                             .height(50.dp)
@@ -1824,15 +1854,15 @@ private fun MainAdaptiveGlassShell(
                             }
                             val railColorSpec = LuminaMotion.colorSpec(140, config)
                             Box(modifier = Modifier.width(52.dp)) {
-                                // Q 弹纵向滑块指示器（水滴晶面/沁彩琉璃 + 120Hz 水银微拉伸，lambda offset + graphicsLayer 0 重组）
+                                // Q 弹纵向滑块指示器（实时联动 HorizontalPager 连续进度 + 0 重组 offset）
                                 Box(
                                     modifier = Modifier
-                                        .offset { IntOffset(0, indicatorYState.value.roundToPx()) }
-                                        .width(52.dp)
-                                        .height(railItemH)
                                         .graphicsLayer {
+                                            val stepPx = (railItemH + railGap).toPx()
+                                            val livePos = pagerProgressProvider()
+                                            translationY = livePos * stepPx
                                             if (!motionDisabled && size.height > 1f) {
-                                                val deltaPx = kotlin.math.abs(indicatorYState.value.toPx() - targetY.toPx())
+                                                val deltaPx = kotlin.math.abs(livePos * stepPx - targetY.toPx())
                                                 if (deltaPx > 0.5f) {
                                                     val stretch = (deltaPx / (size.height * 1.4f)).coerceIn(0f, 1f)
                                                     scaleY = 1f + 0.08f * stretch
@@ -1840,6 +1870,8 @@ private fun MainAdaptiveGlassShell(
                                                 }
                                             }
                                         }
+                                        .width(52.dp)
+                                        .height(railItemH)
                                         .then(
                                             if (railGlaze.shadowElevation > 0.dp) {
                                                 Modifier.shadow(

@@ -83,6 +83,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -448,17 +449,7 @@ fun SettingsScreen(
                         tier = GlassTier.CHROME,
                         backdrop = headerBackdrop,
                         scrollAdaptive = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(
-                                if (!headerMotionDisabled && headerAnimMs > 0) {
-                                    Modifier.animateContentSize(
-                                        animationSpec = LuminaMotion.settingsHeaderSizeSpec(config)
-                                    )
-                                } else {
-                                    Modifier
-                                }
-                            )
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         AnimatedContent(
                             targetState = currentSubPage,
@@ -476,7 +467,11 @@ fun SettingsScreen(
                                             slideOutHorizontally(slideSpec) { fullW ->
                                                 if (enteringSub) -fullW / 14 else fullW / 14
                                             } + fadeOut(fadeSpec)
-                                        ).using(SizeTransform(clip = false) { _, _ -> snap() })
+                                        ).using(
+                                            SizeTransform(clip = true) { _, _ ->
+                                                tween(durationMillis = headerAnimMs, easing = LuminaMotion.StandardEasing)
+                                            }
+                                        )
                                 }
                             },
                             label = "settings_header_mode"
@@ -942,6 +937,18 @@ private fun SettingsCategoryPane(
             }
         } else {
             val subListState = rememberLazyListState(prefetchStrategy = prefetchStrategy)
+            // 无感分帧挂载消峰：滑入首帧先保 120Hz 丝滑起飞，随后 1~2 帧无感补齐重型实时预览台与滑条卡片（零特效削减）
+            var subPageStage by remember(subPage) {
+                mutableIntStateOf(if (LuminaMotion.isMotionDisabled(config)) 2 else 0)
+            }
+            LaunchedEffect(subPage) {
+                if (subPageStage < 2) {
+                    withFrameNanos {}
+                    subPageStage = 1
+                    withFrameNanos {}
+                    subPageStage = 2
+                }
+            }
             LaunchedEffect(subListState, onSyncHeaderOverlap) {
                 val sync = onSyncHeaderOverlap ?: return@LaunchedEffect
                 snapshotFlow { subListState.firstVisibleItemIndex to subListState.firstVisibleItemScrollOffset }
@@ -1107,71 +1114,93 @@ private fun SettingsCategoryPane(
                                 }
                             )
                         }
-                        item(key = "theme_accent", contentType = "settings_theme_accent") {
-                            AppearanceThemeAndAccentCard(
-                                config = config,
-                                isCompact = isCompact,
-                                canInteract = canInteract,
-                                onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
-                                onUpdateGlobal = onUpdateGlobal
-                            )
+                        if (subPageStage >= 1) {
+                            item(key = "theme_accent", contentType = "settings_theme_accent") {
+                                AppearanceThemeAndAccentCard(
+                                    config = config,
+                                    isCompact = isCompact,
+                                    canInteract = canInteract,
+                                    onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
+                                    onUpdateGlobal = onUpdateGlobal
+                                )
+                            }
                         }
-                        item(key = "paper_wallpaper", contentType = "settings_paper_wallpaper") {
-                            AppearancePaperAndWallpaperCard(
-                                config = config,
-                                canInteract = canInteract,
-                                onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
-                                onUpdateGlobal = onUpdateGlobal,
-                                onPickWallpaper = { wallpaperPicker.launch(arrayOf("image/*")) }
-                            )
-                        }
-                        item(key = "hsl_picker", contentType = "settings_collapsible_card") {
-                            AppearanceHslColorPickerCard(
-                                config = config,
-                                canInteract = canInteract,
-                                onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
-                                onUpdateGlobal = onUpdateGlobal
-                            )
+                        if (subPageStage >= 2) {
+                            item(key = "paper_wallpaper", contentType = "settings_paper_wallpaper") {
+                                AppearancePaperAndWallpaperCard(
+                                    config = config,
+                                    canInteract = canInteract,
+                                    onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
+                                    onUpdateGlobal = onUpdateGlobal,
+                                    onPickWallpaper = { wallpaperPicker.launch(arrayOf("image/*")) }
+                                )
+                            }
+                            item(key = "hsl_picker", contentType = "settings_collapsible_card") {
+                                AppearanceHslColorPickerCard(
+                                    config = config,
+                                    canInteract = canInteract,
+                                    onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
+                                    onUpdateGlobal = onUpdateGlobal
+                                )
+                            }
                         }
                     }
 
                     SettingsSubPage.APPEARANCE_GLASS -> {
                         item(key = "glass_preview", contentType = "settings_glass_preview") {
-                            GlassRefractionPreviewCard(config = glassPreviewConfig)
+                            if (subPageStage >= 1) {
+                                GlassRefractionPreviewCard(config = glassPreviewConfig)
+                            } else {
+                                val placeholderShape = remember(config.cornerRadiusStyle) {
+                                    luminaShape(glassCornerRadius(GlassTier.SHEET, config.cornerRadiusStyle))
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(172.dp)
+                                        .clip(placeholderShape)
+                                        .background(palette.surfaceVariant.copy(alpha = 0.45f), placeholderShape)
+                                        .border(0.75.dp, palette.divider.copy(alpha = 0.5f), placeholderShape)
+                                )
+                            }
                         }
-                        item(key = "glass_control_style", contentType = "settings_card") {
-                            LiquidGlassControlStyleCard(
-                                config = config,
-                                canInteract = canInteract,
-                                onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
-                                onUpdateGlobal = onUpdateGlobal
-                            )
+                        if (subPageStage >= 1) {
+                            item(key = "glass_control_style", contentType = "settings_card") {
+                                LiquidGlassControlStyleCard(
+                                    config = config,
+                                    canInteract = canInteract,
+                                    onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
+                                    onUpdateGlobal = onUpdateGlobal
+                                )
+                            }
                         }
-                        item(key = "glass_material_glow", contentType = "settings_glass_params") {
-                            LiquidGlassMaterialAndGlowCard(
-                                config = config,
-                                canInteract = canInteract,
-                                onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
-                                onUpdateGlobal = onUpdateGlobal,
-                                onShowMessage = onShowMessage
-                            )
-                        }
-                        item(key = "glass_light_field", contentType = "settings_glass_params") {
-                            LiquidGlassLightFieldCard(
-                                config = config,
-                                canInteract = canInteract,
-                                onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
-                                onUpdateGlobal = onUpdateGlobal,
-                                onShowMessage = onShowMessage
-                            )
-                        }
-                        item(key = "glass_eink", contentType = "settings_card") {
-                            LiquidGlassEInkModeCard(
-                                config = config,
-                                canInteract = canInteract,
-                                onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
-                                onUpdateGlobal = onUpdateGlobal
-                            )
+                        if (subPageStage >= 2) {
+                            item(key = "glass_material_glow", contentType = "settings_glass_params") {
+                                LiquidGlassMaterialAndGlowCard(
+                                    config = config,
+                                    canInteract = canInteract,
+                                    onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
+                                    onUpdateGlobal = onUpdateGlobal,
+                                    onShowMessage = onShowMessage
+                                )
+                            }
+                            item(key = "glass_light_field", contentType = "settings_glass_params") {
+                                LiquidGlassLightFieldCard(
+                                    config = config,
+                                    canInteract = canInteract,
+                                    onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
+                                    onUpdateGlobal = onUpdateGlobal,
+                                    onShowMessage = onShowMessage
+                                )
+                            }
+                            item(key = "glass_eink", contentType = "settings_card") {
+                                LiquidGlassEInkModeCard(
+                                    config = config,
+                                    canInteract = canInteract,
+                                    onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
+                                    onUpdateGlobal = onUpdateGlobal
+                                )
+                            }
                         }
                     }
 
@@ -1183,12 +1212,14 @@ private fun SettingsCategoryPane(
                                 onUpdateGlobal = onUpdateGlobal
                             )
                         }
-                        item(key = "shelf_showcase", contentType = "settings_card") {
-                            ShelfShowcaseSettingsCard(
-                                config = config,
-                                canInteract = canInteract,
-                                onUpdateGlobal = onUpdateGlobal
-                            )
+                        if (subPageStage >= 1) {
+                            item(key = "shelf_showcase", contentType = "settings_card") {
+                                ShelfShowcaseSettingsCard(
+                                    config = config,
+                                    canInteract = canInteract,
+                                    onUpdateGlobal = onUpdateGlobal
+                                )
+                            }
                         }
                     }
 
@@ -1200,175 +1231,191 @@ private fun SettingsCategoryPane(
                                 onUpdateGlobal = onUpdateGlobal
                             )
                         }
-                        item(key = "typo_fonts", contentType = "settings_collapsible_card") {
-                            TypographyFontsCollapsibleCard(
-                                context = context,
-                                config = config,
-                                customFonts = customFonts,
-                                canInteract = canInteract,
-                                onUpdateGlobal = onUpdateGlobal,
-                                onImportFontClick = { fontPicker.launch(arrayOf("*/*")) },
-                                onRemoveFont = onRemoveFont
-                            )
-                        }
-                        item(key = "typo_text_screen", contentType = "settings_card") {
-                            TypographyTextAndScreenCard(
-                                config = config,
-                                canInteract = canInteract,
-                                onUpdateGlobal = onUpdateGlobal
-                            )
-                        }
-                    }
-
-                    SettingsSubPage.READING_PURIFY -> {
-                        item(key = "body_reading_purify", contentType = "settings_sub_body") {
-                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                PurifyAndGestureSectionContent(
+                        if (subPageStage >= 1) {
+                            item(key = "typo_fonts", contentType = "settings_collapsible_card") {
+                                TypographyFontsCollapsibleCard(
+                                    context = context,
+                                    config = config,
+                                    customFonts = customFonts,
+                                    canInteract = canInteract,
+                                    onUpdateGlobal = onUpdateGlobal,
+                                    onImportFontClick = { fontPicker.launch(arrayOf("*/*")) },
+                                    onRemoveFont = onRemoveFont
+                                )
+                            }
+                            item(key = "typo_text_screen", contentType = "settings_card") {
+                                TypographyTextAndScreenCard(
                                     config = config,
                                     canInteract = canInteract,
                                     onUpdateGlobal = onUpdateGlobal
                                 )
+                            }
+                        }
+                    }
+
+                    SettingsSubPage.READING_PURIFY -> {
+                        if (subPageStage >= 1) {
+                            item(key = "body_reading_purify", contentType = "settings_sub_body") {
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    PurifyAndGestureSectionContent(
+                                        config = config,
+                                        canInteract = canInteract,
+                                        onUpdateGlobal = onUpdateGlobal
+                                    )
+                                }
                             }
                         }
                     }
 
                     SettingsSubPage.READING_CONTROL -> {
-                        item(key = "body_reading_control", contentType = "settings_sub_body") {
-                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                ReadingInteractionSectionContent(
-                                    config = config,
-                                    canInteract = canInteract,
-                                    onUpdateGlobal = onUpdateGlobal
-                                )
+                        if (subPageStage >= 1) {
+                            item(key = "body_reading_control", contentType = "settings_sub_body") {
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    ReadingInteractionSectionContent(
+                                        config = config,
+                                        canInteract = canInteract,
+                                        onUpdateGlobal = onUpdateGlobal
+                                    )
+                                }
                             }
                         }
                     }
 
                     SettingsSubPage.READING_COMIC -> {
-                        item(key = "body_reading_comic", contentType = "settings_sub_body") {
-                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                ComicSettingsSectionContent(
-                                    config = config,
-                                    canInteract = canInteract,
-                                    onUpdateGlobal = onUpdateGlobal
-                                )
+                        if (subPageStage >= 1) {
+                            item(key = "body_reading_comic", contentType = "settings_sub_body") {
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    ComicSettingsSectionContent(
+                                        config = config,
+                                        canInteract = canInteract,
+                                        onUpdateGlobal = onUpdateGlobal
+                                    )
+                                }
                             }
                         }
                     }
 
                     SettingsSubPage.TTS_ENGINE -> {
-                        item(key = "body_tts_engine", contentType = "settings_sub_body") {
-                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                TtsSettingsSectionContent(
-                                    config = config,
-                                    ttsManager = ttsManager,
-                                    systemEngines = systemEngines,
-                                    systemVoices = systemVoices,
-                                    customProfiles = customTtsProfiles,
-                                    previewingKey = previewingTtsKey,
-                                    isTestingProfile = isTestingTtsProfile,
-                                    canInteract = canInteract,
-                                    onPreviewKeyChange = { previewingTtsKey = it },
-                                    onApplyConfig = applyTtsConfig,
-                                    onUpdateGlobal = onUpdateGlobal,
-                                    onTestProfile = { profile ->
-                                        scope.launch {
-                                            isTestingTtsProfile = true
-                                            val res = ttsManager.testCustomProfile(profile, "你好，这是 LuminaRead 试听语音。", config.ttsSpeechRate, config.ttsPitch)
-                                            isTestingTtsProfile = false
-                                            res.onSuccess { onShowMessage("试听成功") }
-                                                .onFailure { onShowMessage("试听失败：${it.message}") }
-                                        }
-                                    },
-                                    onOpenAddDialog = { tpl ->
-                                        pendingTtsTemplate = tpl
-                                        showAddTtsDialog = true
-                                    },
-                                    onOpenImportDialog = { showImportTtsDialog = true },
-                                    onShowMessage = onShowMessage
-                                )
+                        if (subPageStage >= 1) {
+                            item(key = "body_tts_engine", contentType = "settings_sub_body") {
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    TtsSettingsSectionContent(
+                                        config = config,
+                                        ttsManager = ttsManager,
+                                        systemEngines = systemEngines,
+                                        systemVoices = systemVoices,
+                                        customProfiles = customTtsProfiles,
+                                        previewingKey = previewingTtsKey,
+                                        isTestingProfile = isTestingTtsProfile,
+                                        canInteract = canInteract,
+                                        onPreviewKeyChange = { previewingTtsKey = it },
+                                        onApplyConfig = applyTtsConfig,
+                                        onUpdateGlobal = onUpdateGlobal,
+                                        onTestProfile = { profile ->
+                                            scope.launch {
+                                                isTestingTtsProfile = true
+                                                val res = ttsManager.testCustomProfile(profile, "你好，这是 LuminaRead 试听语音。", config.ttsSpeechRate, config.ttsPitch)
+                                                isTestingTtsProfile = false
+                                                res.onSuccess { onShowMessage("试听成功") }
+                                                    .onFailure { onShowMessage("试听失败：${it.message}") }
+                                            }
+                                        },
+                                        onOpenAddDialog = { tpl ->
+                                            pendingTtsTemplate = tpl
+                                            showAddTtsDialog = true
+                                        },
+                                        onOpenImportDialog = { showImportTtsDialog = true },
+                                        onShowMessage = onShowMessage
+                                    )
+                                }
                             }
                         }
                     }
 
                     SettingsSubPage.TTS_PARAMS -> {
-                        item(key = "body_tts_params", contentType = "settings_sub_body") {
-                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                TtsPlaybackParamsSectionContent(
-                                    config = config,
-                                    canInteract = canInteract,
-                                    onApplyConfig = applyTtsConfig
-                                )
+                        if (subPageStage >= 1) {
+                            item(key = "body_tts_params", contentType = "settings_sub_body") {
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    TtsPlaybackParamsSectionContent(
+                                        config = config,
+                                        canInteract = canInteract,
+                                        onApplyConfig = applyTtsConfig
+                                    )
+                                }
                             }
                         }
                     }
 
                     SettingsSubPage.AI_IDENTITY_MODEL -> {
-                        item(key = "body_ai_identity", contentType = "settings_sub_body") {
-                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                AiCompanionSettingsContent(
-                                    config = config,
-                                    profiles = aiProfiles,
-                                    canInteract = canInteract,
-                                    onUpdateGlobal = onUpdateGlobal,
-                                    onPickAvatarClick = {
-                                        aiAvatarPicker.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    },
-                                    onResetAvatarClick = {
-                                        deleteAiAvatarFile(config.aiCompanionAvatarPath)
-                                        onUpdateGlobal { it.copy(aiCompanionAvatarPath = null) }
-                                        onShowMessage("已恢复默认头像")
-                                    },
-                                    onOpenAddProfile = {
-                                        editingAiProfile = null
-                                        showAiProfileDialog = true
-                                    },
-                                    onOpenEditProfile = { profile ->
-                                        editingAiProfile = profile
-                                        showAiProfileDialog = true
-                                    },
-                                    onDeleteProfile = { target ->
-                                        val updated = aiProfiles.filterNot { it.id == target.id }
-                                        val nextActive = if (config.aiActiveProfileId == target.id) {
-                                            updated.firstOrNull()?.id.orEmpty()
-                                        } else {
-                                            config.aiActiveProfileId
-                                        }
-                                        onUpdateGlobal {
-                                            it.copy(
-                                                aiProfilesJson = AiProfileCodec.encodeProfiles(updated),
-                                                aiActiveProfileId = nextActive
+                        if (subPageStage >= 1) {
+                            item(key = "body_ai_identity", contentType = "settings_sub_body") {
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    AiCompanionSettingsContent(
+                                        config = config,
+                                        profiles = aiProfiles,
+                                        canInteract = canInteract,
+                                        onUpdateGlobal = onUpdateGlobal,
+                                        onPickAvatarClick = {
+                                            aiAvatarPicker.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                             )
-                                        }
-                                        onShowMessage("已删除「${target.name}」")
-                                    },
-                                    onShowMessage = onShowMessage,
-                                    includeIdentityAndModel = true,
-                                    includePersonaAndToken = false
-                                )
+                                        },
+                                        onResetAvatarClick = {
+                                            deleteAiAvatarFile(config.aiCompanionAvatarPath)
+                                            onUpdateGlobal { it.copy(aiCompanionAvatarPath = null) }
+                                            onShowMessage("已恢复默认头像")
+                                        },
+                                        onOpenAddProfile = {
+                                            editingAiProfile = null
+                                            showAiProfileDialog = true
+                                        },
+                                        onOpenEditProfile = { profile ->
+                                            editingAiProfile = profile
+                                            showAiProfileDialog = true
+                                        },
+                                        onDeleteProfile = { target ->
+                                            val updated = aiProfiles.filterNot { it.id == target.id }
+                                            val nextActive = if (config.aiActiveProfileId == target.id) {
+                                                updated.firstOrNull()?.id.orEmpty()
+                                            } else {
+                                                config.aiActiveProfileId
+                                            }
+                                            onUpdateGlobal {
+                                                it.copy(
+                                                    aiProfilesJson = AiProfileCodec.encodeProfiles(updated),
+                                                    aiActiveProfileId = nextActive
+                                                )
+                                            }
+                                            onShowMessage("已删除「${target.name}」")
+                                        },
+                                        onShowMessage = onShowMessage,
+                                        includeIdentityAndModel = true,
+                                        includePersonaAndToken = false
+                                    )
+                                }
                             }
                         }
                     }
 
                     SettingsSubPage.AI_PERSONA_TOKEN -> {
-                        item(key = "body_ai_persona", contentType = "settings_sub_body") {
-                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                AiCompanionSettingsContent(
-                                    config = config,
-                                    profiles = aiProfiles,
-                                    canInteract = canInteract,
-                                    onUpdateGlobal = onUpdateGlobal,
-                                    onPickAvatarClick = {},
-                                    onResetAvatarClick = {},
-                                    onOpenAddProfile = {},
-                                    onOpenEditProfile = {},
-                                    onDeleteProfile = {},
-                                    onShowMessage = onShowMessage,
-                                    includeIdentityAndModel = false,
-                                    includePersonaAndToken = true
-                                )
+                        if (subPageStage >= 1) {
+                            item(key = "body_ai_persona", contentType = "settings_sub_body") {
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    AiCompanionSettingsContent(
+                                        config = config,
+                                        profiles = aiProfiles,
+                                        canInteract = canInteract,
+                                        onUpdateGlobal = onUpdateGlobal,
+                                        onPickAvatarClick = {},
+                                        onResetAvatarClick = {},
+                                        onOpenAddProfile = {},
+                                        onOpenEditProfile = {},
+                                        onDeleteProfile = {},
+                                        onShowMessage = onShowMessage,
+                                        includeIdentityAndModel = false,
+                                        includePersonaAndToken = true
+                                    )
+                                }
                             }
                         }
                     }

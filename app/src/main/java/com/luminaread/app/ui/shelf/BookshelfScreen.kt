@@ -218,10 +218,7 @@ fun BookshelfScreen(
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
     val gridPrefetch = remember { androidx.compose.foundation.lazy.grid.LazyGridPrefetchStrategy(nestedPrefetchItemCount = 3) }
-    val editorialPrefetch = remember { androidx.compose.foundation.lazy.grid.LazyGridPrefetchStrategy(nestedPrefetchItemCount = 3) }
     val gridState = rememberLazyGridState(prefetchStrategy = gridPrefetch)
-    val editorialGridState = rememberLazyGridState(prefetchStrategy = editorialPrefetch)
-    val listState = rememberLazyListState()
     val boardListState = rememberLazyListState()
     val spineListState = rememberLazyListState()
 
@@ -444,10 +441,9 @@ fun BookshelfScreen(
                             )
                         }
                         val dragSupported = config.shelfLayoutStyle == ShelfLayoutStyle.CLASSIC_GRID ||
-                            config.shelfLayoutStyle == ShelfLayoutStyle.GALLERY_PURE ||
-                            config.shelfLayoutStyle == ShelfLayoutStyle.EDITORIAL_LIST
+                            config.shelfLayoutStyle == ShelfLayoutStyle.GALLERY_PURE
                         Text(
-                            text = if (dragSupported) "拖曳可自定义排位 · 点选可批量操作" else "点选可批量操作 · 切至宫格或列表支持拖曳",
+                            text = if (dragSupported) "拖曳可自定义排位 · 点选可批量操作" else "点选可批量操作 · 切至宫格或纯享支持拖曳",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.textSecondary,
                             maxLines = 1,
@@ -579,7 +575,6 @@ fun BookshelfScreen(
                             // 一键弹出「书架陈列美学」玻璃浮层
                             val styleIcon = when (config.shelfLayoutStyle) {
                                 ShelfLayoutStyle.CLASSIC_GRID -> Icons.Outlined.GridView
-                                ShelfLayoutStyle.EDITORIAL_LIST -> Icons.Outlined.ViewAgenda
                                 else -> Icons.AutoMirrored.Outlined.ViewQuilt
                             }
                             IconButton(
@@ -1051,14 +1046,6 @@ fun BookshelfScreen(
                 if (nearTopGrid && (gridState.firstVisibleItemIndex != 0 || gridState.firstVisibleItemScrollOffset != 0)) {
                     gridState.scrollToItem(0, 0)
                 }
-                val nearTopEditorial = editorialGridState.firstVisibleItemIndex <= 1 && editorialGridState.firstVisibleItemScrollOffset < 180
-                if (nearTopEditorial && (editorialGridState.firstVisibleItemIndex != 0 || editorialGridState.firstVisibleItemScrollOffset != 0)) {
-                    editorialGridState.scrollToItem(0, 0)
-                }
-                val nearTopList = listState.firstVisibleItemIndex <= 1 && listState.firstVisibleItemScrollOffset < 180
-                if (nearTopList && (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)) {
-                    listState.scrollToItem(0, 0)
-                }
                 val nearTopBoard = boardListState.firstVisibleItemIndex <= 1 && boardListState.firstVisibleItemScrollOffset < 180
                 if (nearTopBoard && (boardListState.firstVisibleItemIndex != 0 || boardListState.firstVisibleItemScrollOffset != 0)) {
                     boardListState.scrollToItem(0, 0)
@@ -1392,269 +1379,6 @@ fun BookshelfScreen(
                                                 if (!isOrganizing) activeMenuBook = book
                                             }
                                         )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    ShelfLayoutStyle.EDITORIAL_LIST -> {
-                        val listCols = layout.shelfEditorialListColumns
-                        if (listCols > 1) {
-                            // 平板 MEDIUM / EXPANDED：自动升级为 2 列精致卡片流 + 完整空筛选态
-                            LazyVerticalGrid(
-                                state = editorialGridState,
-                                columns = GridCells.Fixed(listCols),
-                                contentPadding = PaddingValues(
-                                    start = startPadding,
-                                    end = endPadding,
-                                    top = if (hasTopBanner) 6.dp else topHeaderClearance,
-                                    bottom = bottomContentPadding
-                                ),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.fillMaxSize()
-                            ) {
-                                if (showHero) {
-                                    item(span = { GridItemSpan(maxLineSpan) }, contentType = "hero_bar") {
-                                        BookshelfHeroSection(
-                                            recentBooks = recentHeroBooks,
-                                            heroStyle = config.shelfHeroStyle,
-                                            isExpanded = layout.isExpanded,
-                                            onOpenBook = handleOpenBook
-                                        )
-                                    }
-                                }
-                                if (displayedBooks.isEmpty()) {
-                                    item(span = { GridItemSpan(maxLineSpan) }, contentType = "empty_hint") {
-                                        EmptyFilterShelfView(
-                                            query = state.searchQuery,
-                                            onClearFilters = {
-                                                viewModel.clearAllFilters()
-                                                showSearchBar = false
-                                            }
-                                        )
-                                    }
-                                } else {
-                                    items(displayedBooks, key = { it.bookId }, contentType = { "book_list_card" }) { book ->
-                                        val isDraggingThis = isOrganizing && draggingBookId == book.bookId
-                                        val isSettlingThis = isOrganizing && settlingBookId == book.bookId
-                                        val isSelected = isOrganizing && book.bookId in selectedBookIds
-                                        val isDropTarget = isOrganizing && dragHoverTargetId == book.bookId && !isDraggingThis
-                                        val placementSpec = if (isDraggingThis || isSettlingThis) null else LuminaMotion.intOffsetSpring(config)
-                                        Box(
-                                            modifier = Modifier
-                                                .animateItem(placementSpec = placementSpec)
-                                                .zIndex(if (isDraggingThis || isSettlingThis) 10f else 0f)
-                                                .graphicsLayer {
-                                                    when {
-                                                        isDraggingThis -> {
-                                                            translationX = dragTranslation.x
-                                                            translationY = dragTranslation.y
-                                                            scaleX = 1.03f
-                                                            scaleY = 1.03f
-                                                            alpha = 0.95f
-                                                        }
-                                                        isSettlingThis -> {
-                                                            translationX = settlingOffsetAnim.value.x
-                                                            translationY = settlingOffsetAnim.value.y
-                                                            val s = settlingScaleAnim.value
-                                                            scaleX = s
-                                                            scaleY = s
-                                                        }
-                                                    }
-                                                }
-                                                .let { mod ->
-                                                    if (!isOrganizing) mod
-                                                    else mod.pointerInput(book.bookId, isOrganizing) {
-                                                        detectDragGestures(
-                                                            onDragStart = {
-                                                                settlingBookId = null
-                                                                draggingBookId = book.bookId
-                                                                dragHoverTargetId = null
-                                                                dragTranslation = Offset.Zero
-                                                                lastSwapAtMs = 0L
-                                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                            },
-                                                            onDragEnd = { finishDragWithSpring(book.bookId, 1.03f, true) },
-                                                            onDragCancel = { finishDragWithSpring(book.bookId, 1.03f, false) },
-                                                            onDrag = { change, dragAmount ->
-                                                                change.consume()
-                                                                dragTranslation += dragAmount
-                                                                val currentInfo = editorialGridState.layoutInfo.visibleItemsInfo
-                                                                    .firstOrNull { it.key == book.bookId } ?: return@detectDragGestures
-                                                                val centerX = currentInfo.offset.x + currentInfo.size.width / 2f + dragTranslation.x
-                                                                val centerY = currentInfo.offset.y + currentInfo.size.height / 2f + dragTranslation.y
-                                                                val targetInfo = editorialGridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
-                                                                    if (info.key !is String || info.key == book.bookId) return@firstOrNull false
-                                                                    val padX = info.size.width * 0.14f
-                                                                    val padY = info.size.height * 0.14f
-                                                                    centerX >= info.offset.x + padX &&
-                                                                        centerX <= info.offset.x + info.size.width - padX &&
-                                                                        centerY >= info.offset.y + padY &&
-                                                                        centerY <= info.offset.y + info.size.height - padY
-                                                                }
-                                                                dragHoverTargetId = targetInfo?.key as? String
-                                                                val nowMs = System.currentTimeMillis()
-                                                                if (targetInfo != null && nowMs - lastSwapAtMs >= 56L) {
-                                                                    val fromIdx = organizeOrderList.indexOfFirst { it.bookId == book.bookId }
-                                                                    val toIdx = organizeOrderList.indexOfFirst { it.bookId == targetInfo.key }
-                                                                    if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx) {
-                                                                        val mutable = organizeOrderList.toMutableList()
-                                                                        val moved = mutable.removeAt(fromIdx)
-                                                                        mutable.add(toIdx, moved)
-                                                                        organizeOrderList = mutable
-                                                                        dragTranslation = Offset(
-                                                                            dragTranslation.x - (targetInfo.offset.x - currentInfo.offset.x),
-                                                                            dragTranslation.y - (targetInfo.offset.y - currentInfo.offset.y)
-                                                                        )
-                                                                        lastSwapAtMs = nowMs
-                                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                                    }
-                                                                }
-                                                            }
-                                                        )
-                                                    }
-                                                }
-                                        ) {
-                                            ShelfListItem(
-                                                book = book,
-                                                badgeLevel = config.shelfBadgeLevel,
-                                                isOrganizing = isOrganizing,
-                                                isSelected = isSelected,
-                                                isDropTarget = isDropTarget,
-                                                onClick = {
-                                                    if (isOrganizing) toggleSelection(book)
-                                                    else handleOpenBook(book)
-                                                },
-                                                onLongClick = {
-                                                    if (!isOrganizing) activeMenuBook = book
-                                                }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            // 手机单列编辑列表 + 完整空筛选态
-                            LazyColumn(
-                                state = listState,
-                                contentPadding = PaddingValues(
-                                    start = startPadding,
-                                    end = endPadding,
-                                    top = if (hasTopBanner) 6.dp else topHeaderClearance,
-                                    bottom = bottomContentPadding
-                                ),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.fillMaxSize()
-                            ) {
-                                if (showHero) {
-                                    item(contentType = "hero_bar") {
-                                        BookshelfHeroSection(
-                                            recentBooks = recentHeroBooks,
-                                            heroStyle = config.shelfHeroStyle,
-                                            isExpanded = false,
-                                            onOpenBook = handleOpenBook
-                                        )
-                                    }
-                                }
-                                if (displayedBooks.isEmpty()) {
-                                    item(contentType = "empty_hint") {
-                                        EmptyFilterShelfView(
-                                            query = state.searchQuery,
-                                            onClearFilters = {
-                                                viewModel.clearAllFilters()
-                                                showSearchBar = false
-                                            }
-                                        )
-                                    }
-                                } else {
-                                    items(displayedBooks, key = { it.bookId }, contentType = { "book_list_item" }) { book ->
-                                        val isDraggingThis = isOrganizing && draggingBookId == book.bookId
-                                        val isSettlingThis = isOrganizing && settlingBookId == book.bookId
-                                        val isSelected = isOrganizing && book.bookId in selectedBookIds
-                                        val isDropTarget = isOrganizing && dragHoverTargetId == book.bookId && !isDraggingThis
-                                        val placementSpec = if (isDraggingThis || isSettlingThis) null else LuminaMotion.intOffsetSpring(config)
-                                        Box(
-                                            modifier = Modifier
-                                                .animateItem(placementSpec = placementSpec)
-                                                .zIndex(if (isDraggingThis || isSettlingThis) 10f else 0f)
-                                                .graphicsLayer {
-                                                    when {
-                                                        isDraggingThis -> {
-                                                            translationY = dragTranslation.y
-                                                            scaleX = 1.02f
-                                                            scaleY = 1.02f
-                                                            alpha = 0.95f
-                                                        }
-                                                        isSettlingThis -> {
-                                                            translationY = settlingOffsetAnim.value.y
-                                                            val s = settlingScaleAnim.value
-                                                            scaleX = s
-                                                            scaleY = s
-                                                        }
-                                                    }
-                                                }
-                                                .let { mod ->
-                                                    if (!isOrganizing) mod
-                                                    else mod.pointerInput(book.bookId, isOrganizing) {
-                                                        detectDragGestures(
-                                                            onDragStart = {
-                                                                settlingBookId = null
-                                                                draggingBookId = book.bookId
-                                                                dragHoverTargetId = null
-                                                                dragTranslation = Offset.Zero
-                                                                lastSwapAtMs = 0L
-                                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                            },
-                                                            onDragEnd = { finishDragWithSpring(book.bookId, 1.02f, true) },
-                                                            onDragCancel = { finishDragWithSpring(book.bookId, 1.02f, false) },
-                                                            onDrag = { change, dragAmount ->
-                                                                change.consume()
-                                                                dragTranslation += dragAmount
-                                                                val currentInfo = listState.layoutInfo.visibleItemsInfo
-                                                                    .firstOrNull { it.key == book.bookId } ?: return@detectDragGestures
-                                                                val centerY = currentInfo.offset + currentInfo.size / 2f + dragTranslation.y
-                                                                val targetInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
-                                                                    if (info.key !is String || info.key == book.bookId) return@firstOrNull false
-                                                                    val padY = info.size * 0.14f
-                                                                    centerY >= info.offset + padY && centerY <= info.offset + info.size - padY
-                                                                }
-                                                                dragHoverTargetId = targetInfo?.key as? String
-                                                                val nowMs = System.currentTimeMillis()
-                                                                if (targetInfo != null && nowMs - lastSwapAtMs >= 56L) {
-                                                                    val fromIdx = organizeOrderList.indexOfFirst { it.bookId == book.bookId }
-                                                                    val toIdx = organizeOrderList.indexOfFirst { it.bookId == targetInfo.key }
-                                                                    if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx) {
-                                                                        val mutable = organizeOrderList.toMutableList()
-                                                                        val moved = mutable.removeAt(fromIdx)
-                                                                        mutable.add(toIdx, moved)
-                                                                        organizeOrderList = mutable
-                                                                        dragTranslation = Offset(0f, dragTranslation.y - (targetInfo.offset - currentInfo.offset))
-                                                                        lastSwapAtMs = nowMs
-                                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                                    }
-                                                                }
-                                                            }
-                                                        )
-                                                    }
-                                                }
-                                        ) {
-                                            ShelfListItem(
-                                                book = book,
-                                                badgeLevel = config.shelfBadgeLevel,
-                                                isOrganizing = isOrganizing,
-                                                isSelected = isSelected,
-                                                isDropTarget = isDropTarget,
-                                                onClick = {
-                                                    if (isOrganizing) toggleSelection(book)
-                                                    else handleOpenBook(book)
-                                                },
-                                                onLongClick = {
-                                                    if (!isOrganizing) activeMenuBook = book
-                                                }
-                                            )
-                                        }
                                     }
                                 }
                             }

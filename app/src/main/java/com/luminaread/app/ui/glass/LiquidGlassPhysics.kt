@@ -439,10 +439,23 @@ class TopChromeSlot(
 class MainTopChromeHost {
     internal var activeSlot by mutableStateOf<TopChromeSlot?>(null)
         private set
+    internal val slotsByTab = androidx.compose.runtime.mutableStateMapOf<Any, TopChromeSlot>()
 
     fun publish(slot: TopChromeSlot) {
         if (activeSlot?.ownerToken !== slot.ownerToken) {
             activeSlot = slot
+        }
+    }
+
+    fun registerTabSlot(tabToken: Any, slot: TopChromeSlot) {
+        if (slotsByTab[tabToken] !== slot) {
+            slotsByTab[tabToken] = slot
+        }
+    }
+
+    fun clearTabSlot(tabToken: Any, owner: Any) {
+        if (slotsByTab[tabToken]?.ownerToken === owner) {
+            slotsByTab.remove(tabToken)
         }
     }
 
@@ -454,6 +467,15 @@ class MainTopChromeHost {
 }
 
 val LocalMainTopChromeHost = staticCompositionLocalOf<MainTopChromeHost?> { null }
+
+/** 当前页所属的主 Tab 令牌（用于 HorizontalPager 多页顶栏并行登记与连续跟手视差） */
+val LocalTabToken = staticCompositionLocalOf<Any?> { null }
+
+/** 切 Tab 滑屏偏移/速度注入的轻柔光束平移量（仅 DrawScope 读取，0 重组） */
+val LocalGlassSwipeShift = staticCompositionLocalOf<() -> Float> { { 0f } }
+
+/** 独立低功耗水光潮汐呼吸偏移量 `[-0.10..0.10]`（仅驱动 AGSL 因果光幕与锐棱 uniform，绝不触发 backdrop blur/lens 重建！） */
+val LocalGlassBreathShift = staticCompositionLocalOf<() -> Float> { { 0f } }
 
 /**
  * 悬浮顶栏下方滚动重叠进度提供者（0f = 顶部静息无重叠，1f = 列表内容已滚入顶栏下方），
@@ -723,25 +745,31 @@ private fun resolveDisplayRotation(context: Context): Int = runCatching {
  * - 自动按 `Display.rotation` 校正平板横屏坐标，并内置低通滤波 + 滞回死区（平放桌面 0 帧空转）。
  */
 @Composable
-fun rememberLiquidGlassTiltAngleProvider(enabled: Boolean): () -> Float {
+fun rememberLiquidGlassTiltAngleProvider(
+    enabled: Boolean,
+    breathingEnabled: Boolean = enabled
+): () -> Float {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val angleState = remember { mutableFloatStateOf(GOLDEN_STATIC_LIGHT_ANGLE) }
+    val targetAngleState = remember { mutableFloatStateOf(GOLDEN_STATIC_LIGHT_ANGLE) }
 
+    // 硬件传感器监听（低通滤波 + 旋转重映射 + 桌面自回正）
     DisposableEffect(context, lifecycleOwner, enabled) {
         if (!enabled) {
+            targetAngleState.floatValue = GOLDEN_STATIC_LIGHT_ANGLE
             angleState.floatValue = GOLDEN_STATIC_LIGHT_ANGLE
             return@DisposableEffect onDispose {}
         }
         val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
             ?: run {
-                angleState.floatValue = GOLDEN_STATIC_LIGHT_ANGLE
+                targetAngleState.floatValue = GOLDEN_STATIC_LIGHT_ANGLE
                 return@DisposableEffect onDispose {}
             }
         val sensor = sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY)
             ?: sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
             ?: run {
-                angleState.floatValue = GOLDEN_STATIC_LIGHT_ANGLE
+                targetAngleState.floatValue = GOLDEN_STATIC_LIGHT_ANGLE
                 return@DisposableEffect onDispose {}
             }
 
@@ -764,10 +792,7 @@ fun rememberLiquidGlassTiltAngleProvider(enabled: Boolean): () -> Float {
                     filteredAy = screenAy
                     filteredAz = screenAz
                     initialized = true
-                    val initAngle = computeTiltLightAngle(filteredAx, filteredAy, filteredAz)
-                    if (abs(initAngle - angleState.floatValue) >= 1.85f) {
-                        angleState.floatValue = initAngle
-                    }
+                    targetAngleState.floatValue = computeTiltLightAngle(filteredAx, filteredAy, filteredAz)
                     return
                 }
                 filteredAx += (screenAx - filteredAx) * 0.24f
@@ -775,11 +800,10 @@ fun rememberLiquidGlassTiltAngleProvider(enabled: Boolean): () -> Float {
                 filteredAz += (screenAz - filteredAz) * 0.24f
                 val target = computeTiltLightAngle(filteredAx, filteredAy, filteredAz)
                 val nowMs = SystemClock.uptimeMillis()
-                val isActivelyTilting = (nowMs - lastMoveUptimeMs) < 280L
-                // 调优滞回死区：过滤手持正常阅读微抖，保留主动倾转丝滑跟手（零特效削减）
-                val deadzone = if (isActivelyTilting) 1.35f else 1.85f
-                if (abs(target - angleState.floatValue) >= deadzone) {
-                    angleState.floatValue = target
+                val isActivelyTilting = (nowMs - lastMoveUptimeMs) < 320L
+                val deadzone = if (isActivelyTilting) 1.15f else 1.65f
+                if (abs(target - targetAngleState.floatValue) >= deadzone) {
+                    targetAngleState.floatValue = target
                     lastMoveUptimeMs = nowMs
                 }
             }
@@ -818,7 +842,66 @@ fun rememberLiquidGlassTiltAngleProvider(enabled: Boolean): () -> Float {
         }
     }
 
+    // 轻柔惯性余摆阻尼（仅当硬件倾角目标变化时运行追光；静息归零 0 帧空转，彻底告别无谓 RenderTarget 膨胀）
+    androidx.compose.runtime.LaunchedEffect(lifecycleOwner, enabled) {
+        if (!enabled) {
+            angleState.floatValue = GOLDEN_STATIC_LIGHT_ANGLE
+            return@LaunchedEffect
+        }
+        var currentAngle = angleState.floatValue
+        var velocity = 0f
+        var lastTickMs = SystemClock.uptimeMillis()
+        while (true) {
+            if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                kotlinx.coroutines.delay(260L)
+                lastTickMs = SystemClock.uptimeMillis()
+                continue
+            }
+            val nowMs = SystemClock.uptimeMillis()
+            val dt = ((nowMs - lastTickMs).coerceIn(16L, 80L)) / 1000f
+            lastTickMs = nowMs
+            val desired = targetAngleState.floatValue.coerceIn(-45f, 135f)
+            val accel = (desired - currentAngle) * 46f - velocity * 10.6f
+            velocity += accel * dt
+            currentAngle += velocity * dt
+            if (abs(currentAngle - angleState.floatValue) >= 0.85f) {
+                angleState.floatValue = currentAngle
+            }
+            val isSettling = abs(desired - currentAngle) > 1.2f || abs(velocity) > 1.5f
+            kotlinx.coroutines.delay(if (isSettling) 24L else 120L)
+        }
+    }
+
     return remember(angleState) { { angleState.floatValue } }
+}
+
+/**
+ * 独立低功耗水光潮汐呼吸驱动器（周期 ~9.6s，振幅 `±0.085f`）：
+ * - 专供 AGSL 因果光幕与锐棱 uniform 消费，**绝不 invalidate `kyant0:backdrop` 的 `blur`/`lens` RenderEffect**；
+ * - 平放桌面与无传感器平板也能看见细腻活水光波缓缓游弋，后台/墨水屏/关动效立即停转 0 耗电。
+ */
+@Composable
+fun rememberLiquidGlassBreathShiftProvider(enabled: Boolean): () -> Float {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val shiftState = remember { mutableFloatStateOf(0f) }
+
+    androidx.compose.runtime.LaunchedEffect(lifecycleOwner, enabled) {
+        if (!enabled) {
+            shiftState.floatValue = 0f
+            return@LaunchedEffect
+        }
+        while (true) {
+            if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                kotlinx.coroutines.delay(300L)
+                continue
+            }
+            val nowMs = SystemClock.uptimeMillis()
+            shiftState.floatValue = (kotlin.math.sin(nowMs / 1528.0) * 0.085).toFloat()
+            kotlinx.coroutines.delay(48L)
+        }
+    }
+
+    return remember(shiftState) { { shiftState.floatValue } }
 }
 
 /**
@@ -957,23 +1040,30 @@ fun FloatingGlassHeaderScaffold(
 
     if (useSharedMainHost) {
         val host = sharedHost
+        val tabToken = LocalTabToken.current
         val enableScrim = enableFloatingGlass && !config.eInkFastMode && statusBarTopInset > 0.dp
-        if (isActiveTab) {
-            SideEffect {
-                topChromeSlot.headerHorizontalStart = headerHorizontalStart
-                topChromeSlot.headerHorizontalEnd = headerHorizontalEnd
-                topChromeSlot.effectiveHeaderTop = effectiveHeaderTop
-                topChromeSlot.statusBarTopInset = statusBarTopInset
-                topChromeSlot.enableStatusBarScrim = enableScrim
-                topChromeSlot.headerContent = headerContent
+        SideEffect {
+            topChromeSlot.headerHorizontalStart = headerHorizontalStart
+            topChromeSlot.headerHorizontalEnd = headerHorizontalEnd
+            topChromeSlot.effectiveHeaderTop = effectiveHeaderTop
+            topChromeSlot.statusBarTopInset = statusBarTopInset
+            topChromeSlot.enableStatusBarScrim = enableScrim
+            topChromeSlot.headerContent = headerContent
+            if (tabToken != null) {
+                host.registerTabSlot(tabToken, topChromeSlot)
+            }
+            if (isActiveTab) {
                 host.publish(topChromeSlot)
             }
         }
-        DisposableEffect(host, isActiveTab) {
+        DisposableEffect(host, tabToken, isActiveTab) {
             if (!isActiveTab) {
                 host.clearIfOwner(ownerToken)
             }
             onDispose {
+                if (tabToken != null) {
+                    host.clearTabSlot(tabToken, ownerToken)
+                }
                 host.clearIfOwner(ownerToken)
             }
         }

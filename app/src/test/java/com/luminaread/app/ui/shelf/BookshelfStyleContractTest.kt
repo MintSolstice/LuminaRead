@@ -239,7 +239,7 @@ class BookshelfStyleContractTest {
         assertEquals(ShelfBadgeLevel.COMPACT, defaults.shelfBadgeLevel)
         assertEquals(ShelfHeroStyle.COMPACT_ISLAND, defaults.shelfHeroStyle)
         assertFalse(defaults.ambientShelfCanvas)
-        assertEquals(5, ShelfLayoutStyle.entries.size)
+        assertEquals(4, ShelfLayoutStyle.entries.size)
 
         val json = Json {
             ignoreUnknownKeys = true
@@ -247,7 +247,7 @@ class BookshelfStyleContractTest {
             coerceInputValues = true
         }
 
-        // 1. 旧版 DataStore JSON（不含 v3.4.0 书架字段）必须无损回退默认值
+        // 1. 旧版 DataStore JSON（含已精简的 EDITORIAL_LIST）必须无损回退 CLASSIC_GRID
         val legacyJson = """{"themeId":"parchment","shelfDensity":"SPACIOUS","shelfSortMode":"TITLE"}"""
         val decodedLegacy = json.decodeFromString<ReaderConfig>(legacyJson)
         assertEquals("parchment", decodedLegacy.themeId)
@@ -258,7 +258,11 @@ class BookshelfStyleContractTest {
         assertEquals(ShelfHeroStyle.COMPACT_ISLAND, decodedLegacy.shelfHeroStyle)
         assertFalse(decodedLegacy.ambientShelfCanvas)
 
-        // 2. 新版配置完整往返持久化，涵盖全部 5 套样式与材质组合
+        val removedStyleJson = """{"shelfLayoutStyle":"EDITORIAL_LIST"}"""
+        val decodedRemovedStyle = json.decodeFromString<ReaderConfig>(removedStyleJson)
+        assertEquals(ShelfLayoutStyle.CLASSIC_GRID, decodedRemovedStyle.shelfLayoutStyle)
+
+        // 2. 新版配置完整往返持久化，涵盖全部 4 套核心样式与材质组合
         for (style in ShelfLayoutStyle.entries) {
             val customized = ReaderConfig(
                 shelfLayoutStyle = style,

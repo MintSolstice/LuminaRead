@@ -161,10 +161,10 @@ fun BookCoverView(
     decodeWidthPx: Int = 320,
     decodeHeightPx: Int = 448,
     hardcoverDepth: Boolean = true,
+    showPageEdgeThickness: Boolean = false,
+    ambientTintColor: Color? = null,
     chapterCount: Int = 0
 ) {
-    @Suppress("UNUSED_VARIABLE")
-    val ignoredChapterCount = chapterCount
     val context = LocalContext.current
     val config = LocalLuminaConfig.current
     val palette = LocalReaderPalette.current
@@ -245,6 +245,8 @@ fun BookCoverView(
     val isLowResLocal = modelInfo.isLowResLocal && config.smartCoverFraming && !config.eInkFastMode
     val effectiveElevation = if (config.eInkFastMode) 0.dp else elevation
     val showHardcover = hardcoverDepth && !config.eInkFastMode
+    val showPageEdge = showPageEdgeThickness && !config.eInkFastMode
+    val pageEdgeDp = remember(chapterCount) { computeBookPageThicknessDp(chapterCount).dp }
     val isDark = palette.isDark
     val progressHighlightColor = remember(palette.accent, palette.isDark) {
         lerp(palette.accent, Color.White, if (palette.isDark) 0.24f else 0.34f)
@@ -253,6 +255,77 @@ fun BookCoverView(
     Box(
         modifier = modifier
             .aspectRatio(0.70f)
+            .let { mod ->
+                // 第 0 层（画廊模式专用）：低饱和封面主色自适应微光底影，赋予极简纯享墙浮空画册气质
+                if (effectiveElevation > 0.dp && ambientTintColor != null) {
+                    mod.drawWithCache {
+                        val glowH = 12.dp.toPx()
+                        val glowTop = size.height - 4.dp.toPx()
+                        val glowInset = 4.dp.toPx()
+                        val glowColor = ambientTintColor.copy(alpha = if (isDark) 0.34f else 0.24f)
+                        val glowBrush = Brush.verticalGradient(
+                            colors = listOf(glowColor, Color.Transparent),
+                            startY = glowTop,
+                            endY = glowTop + glowH
+                        )
+                        onDrawBehind {
+                            drawRoundRect(
+                                brush = glowBrush,
+                                topLeft = Offset(glowInset, glowTop),
+                                size = Size((size.width - glowInset * 2f).coerceAtLeast(4f), glowH),
+                                cornerRadius = CornerRadius(glowH * 0.5f, glowH * 0.5f)
+                            )
+                        }
+                    }
+                } else {
+                    mod
+                }
+            }
+            .let { mod ->
+                // 精装宫格 / 层板书柜专用：右侧淡暖宣纸页口厚边（随章节数 2.5~4.5dp 动态变化）
+                if (showPageEdge) {
+                    mod.drawWithCache {
+                        val edgeW = pageEdgeDp.toPx()
+                        val edgeTop = 2.dp.toPx()
+                        val edgeBottom = size.height - 1.5.dp.toPx()
+                        val edgeH = (edgeBottom - edgeTop).coerceAtLeast(6f)
+                        val cr = cornerRadius.toPx().coerceAtMost(edgeW * 1.4f)
+                        val paperBase = if (isDark) Color(0xFF4A4640) else Color(0xFFF3EEE3)
+                        val paperDeep = if (isDark) Color(0xFF2B2824) else Color(0xFFD9D0C0)
+                        val edgeBrush = Brush.horizontalGradient(
+                            0.0f to paperDeep,
+                            0.38f to paperBase,
+                            0.82f to paperBase,
+                            1.0f to paperDeep,
+                            startX = size.width - edgeW,
+                            endX = size.width + edgeW * 0.65f
+                        )
+                        val lineColor = if (isDark) Color.White.copy(alpha = 0.08f) else Color(0xFF5D5346).copy(alpha = 0.14f)
+                        onDrawBehind {
+                            drawRoundRect(
+                                brush = edgeBrush,
+                                topLeft = Offset(size.width - edgeW * 0.65f, edgeTop),
+                                size = Size(edgeW * 1.25f, edgeH),
+                                cornerRadius = CornerRadius(cr, cr)
+                            )
+                            drawLine(
+                                color = lineColor,
+                                start = Offset(size.width + edgeW * 0.10f, edgeTop + 3.dp.toPx()),
+                                end = Offset(size.width + edgeW * 0.10f, edgeBottom - 3.dp.toPx()),
+                                strokeWidth = 0.7f
+                            )
+                            drawLine(
+                                color = lineColor,
+                                start = Offset(size.width + edgeW * 0.36f, edgeTop + 4.dp.toPx()),
+                                end = Offset(size.width + edgeW * 0.36f, edgeBottom - 4.dp.toPx()),
+                                strokeWidth = 0.7f
+                            )
+                        }
+                    }
+                } else {
+                    mod
+                }
+            }
             .let { mod ->
                 // 第 1 层影：柔和底部接触影，把书轻轻托离纸面（零外突白纸条）
                 if (effectiveElevation > 0.dp) {

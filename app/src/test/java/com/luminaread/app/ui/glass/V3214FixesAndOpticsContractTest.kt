@@ -20,28 +20,36 @@ class V3214FixesAndOpticsContractTest {
             "uPrism",
             "uCaustic",
             "uIsDark",
+            "uSweepCenter",
+            "uSweepWidth",
+            "uSweepBoost",
             "uCoolColor",
             "uWarmColor",
             "uSecondaryColor",
             "uCausticOppColor"
         )
+        listOf(LIQUID_GLINT_AGSL_SHADER, LIQUID_SWEEP_AGSL_SHADER).forEach { src ->
+            assertFalse("AGSL forbids discard", src.contains("discard"))
+            assertFalse("AGSL forbids dFdx/dFdy", src.contains("dFdx") || src.contains("dFdy"))
+            val smoothstepRegex = Regex("""smoothstep\(\s*([+-]?\d*\.?\d+)\s*,\s*([+-]?\d*\.?\d+)\s*,""")
+            val matches = smoothstepRegex.findAll(src).toList()
+            assertTrue("Expected smoothstep calls in shader", matches.isNotEmpty())
+            matches.forEach { m ->
+                val e0 = m.groupValues[1].toFloat()
+                val e1 = m.groupValues[2].toFloat()
+                assertTrue("smoothstep requires edge0 < edge1, found ($e0, $e1)", e0 < e1)
+            }
+            assertFalse("Gaussian band must use t*t instead of pow()", src.contains("pow((dp"))
+            assertTrue("Shader should output premultiplied alpha via compositeOver", src.contains("compositeOver"))
+        }
         requiredUniforms.forEach { name ->
             assertTrue("Missing uniform $name", shader.contains(name))
         }
-        assertFalse("AGSL forbids discard", shader.contains("discard"))
-        assertFalse("AGSL forbids dFdx/dFdy", shader.contains("dFdx") || shader.contains("dFdy"))
-        // 严禁 smoothstep(edge0, edge1, x) 出现 edge0 >= edge1 的未定义行为
-        val smoothstepRegex = Regex("""smoothstep\(\s*([+-]?\d*\.?\d+)\s*,\s*([+-]?\d*\.?\d+)\s*,""")
-        val matches = smoothstepRegex.findAll(shader).toList()
-        assertTrue("Expected smoothstep calls in shader", matches.isNotEmpty())
-        matches.forEach { m ->
-            val e0 = m.groupValues[1].toFloat()
-            val e1 = m.groupValues[2].toFloat()
-            assertTrue("smoothstep requires edge0 < edge1, found ($e0, $e1)", e0 < e1)
-        }
-        // 严禁在未钳位正底数的情况下对 Gaussian 差值直接调用 pow()
-        assertFalse("Gaussian band must use t*t instead of pow()", shader.contains("pow((dp"))
-        assertTrue("Shader should output premultiplied alpha via compositeOver", shader.contains("compositeOver"))
+        // 因果联动纯函数边界断言
+        val center = computeCausalSweepCenter(angleDeg = 45f)
+        assertEquals(0.50f, center, 0.001f)
+        assertTrue(computeCausalSweepCenter(angleDeg = -90f, swipeShift = -1f) >= 0.06f)
+        assertTrue(computeCausalSweepCenter(angleDeg = 180f, swipeShift = 1f) <= 0.94f)
     }
 
     @Test

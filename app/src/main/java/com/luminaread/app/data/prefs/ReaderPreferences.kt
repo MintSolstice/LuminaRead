@@ -9,8 +9,14 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
 
 private val Context.readerPrefsDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -112,13 +118,29 @@ enum class ShelfDensity {
     SPACIOUS
 }
 
-@Serializable
+@Serializable(with = ShelfLayoutStyleSerializer::class)
 enum class ShelfLayoutStyle(val label: String, val desc: String) {
-    CLASSIC_GRID("精装宫格", "精致精装封面墙，信息均衡清晰"),
-    SHELF_BOARD("层板书柜", "实体温润木纹或磨砂玻璃层板承托"),
-    GALLERY_PURE("极简纯享", "放大精装封面比例，零文字零角标"),
-    SPINE_LIBRARY("书脊典藏", "竖排书脊并排成列，典藏私家书房"),
-    EDITORIAL_LIST("编辑列表", "清爽目录卡片流，平板自动双列")
+    CLASSIC_GRID("精装宫格", "纸页厚边与接触影，信息均衡清晰"),
+    SHELF_BOARD("层板书柜", "实木纹理或双折射玻璃台面承托"),
+    GALLERY_PURE("极简纯享", "画廊海报大片与微光底影，零文字"),
+    SPINE_LIBRARY("书脊典藏", "烫金题签布纹书脊，抽拉互动书房")
+}
+
+/**
+ * 安全反序列化器：老版本持久化值（如已精简的 `EDITORIAL_LIST` 或未知名称）自动无损回退至 [ShelfLayoutStyle.CLASSIC_GRID]。
+ */
+object ShelfLayoutStyleSerializer : KSerializer<ShelfLayoutStyle> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("ShelfLayoutStyle", PrimitiveKind.STRING)
+
+    override fun serialize(encoder: Encoder, value: ShelfLayoutStyle) {
+        encoder.encodeString(value.name)
+    }
+
+    override fun deserialize(decoder: Decoder): ShelfLayoutStyle {
+        val raw = runCatching { decoder.decodeString() }.getOrDefault("")
+        return ShelfLayoutStyle.entries.firstOrNull { it.name == raw } ?: ShelfLayoutStyle.CLASSIC_GRID
+    }
 }
 
 @Serializable
@@ -593,7 +615,7 @@ data class ReaderConfig(
     val lightAccentPresetId: String = "theme_default",
     val darkAccentPresetId: String = "theme_default",
 
-    // v3.4.0 书架 5 套陈列样式 / 层板材质 / 角标降噪 / Hero 形态 / 动态氛围背景（纯 DataStore 持久化）
+    // v3.2.15 书架 4 套核心陈列样式 / 层板材质 / 角标降噪 / Hero 形态 / 动态氛围背景（纯 DataStore 持久化，安全兼容旧配置）
     val shelfLayoutStyle: ShelfLayoutStyle = ShelfLayoutStyle.CLASSIC_GRID,
     val shelfBoardMaterial: ShelfBoardMaterial = ShelfBoardMaterial.WARM_WOOD,
     val shelfBadgeLevel: ShelfBadgeLevel = ShelfBadgeLevel.COMPACT,

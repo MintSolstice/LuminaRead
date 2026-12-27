@@ -43,7 +43,6 @@ class BookshelfViewModel(
     private val _selectedGroup = MutableStateFlow<String?>(null)
     private val _selectedSort = MutableStateFlow(ShelfSort.RECENT)
     private val _searchQuery = MutableStateFlow("")
-    private val _lastNonListStyle = MutableStateFlow(ShelfLayoutStyle.CLASSIC_GRID)
     private val _isImporting = MutableStateFlow(false)
     private val _importStatusText = MutableStateFlow<String?>(null)
     private val _toastMessage = MutableStateFlow<String?>(null)
@@ -64,9 +63,6 @@ class BookshelfViewModel(
                 ShelfSort.valueOf(snapshot.shelfSortMode)
             }.getOrDefault(ShelfSort.RECENT)
             _selectedSort.value = savedSort
-            if (snapshot.shelfLayoutStyle != ShelfLayoutStyle.EDITORIAL_LIST) {
-                _lastNonListStyle.value = snapshot.shelfLayoutStyle
-            }
         }
     }
 
@@ -84,16 +80,13 @@ class BookshelfViewModel(
         _selectedSort,
         _searchQuery,
         persistedLayoutStyleFlow
-    ) { filter, group, sort, query, layoutStyle ->
-        if (layoutStyle != ShelfLayoutStyle.EDITORIAL_LIST) {
-            _lastNonListStyle.value = layoutStyle
-        }
+    ) { filter, group, sort, query, _ ->
         ShelfCriteria(
             filter = filter,
             group = group,
             sort = sort,
             query = query,
-            isGridView = layoutStyle != ShelfLayoutStyle.EDITORIAL_LIST
+            isGridView = true
         )
     }
 
@@ -313,21 +306,14 @@ class BookshelfViewModel(
     fun toggleViewMode() {
         viewModelScope.launch {
             services.container.readerPreferences.updateGlobalConfig { current ->
-                val next = if (current.shelfLayoutStyle == ShelfLayoutStyle.EDITORIAL_LIST) {
-                    _lastNonListStyle.value
-                } else {
-                    _lastNonListStyle.value = current.shelfLayoutStyle
-                    ShelfLayoutStyle.EDITORIAL_LIST
-                }
-                current.copy(shelfLayoutStyle = next)
+                val entries = ShelfLayoutStyle.entries
+                val nextIdx = (entries.indexOf(current.shelfLayoutStyle).coerceAtLeast(0) + 1) % entries.size
+                current.copy(shelfLayoutStyle = entries[nextIdx])
             }
         }
     }
 
     fun setShelfLayoutStyle(style: ShelfLayoutStyle) {
-        if (style != ShelfLayoutStyle.EDITORIAL_LIST) {
-            _lastNonListStyle.value = style
-        }
         viewModelScope.launch {
             services.container.readerPreferences.updateGlobalConfig {
                 it.copy(shelfLayoutStyle = style)

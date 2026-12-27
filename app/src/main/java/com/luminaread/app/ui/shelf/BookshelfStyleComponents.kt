@@ -3,7 +3,11 @@ package com.luminaread.app.ui.shelf
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -898,76 +902,88 @@ internal fun ShelfBoardPlank(
     val isDark = palette.isDark
     val eInk = config.eInkFastMode
     val isWood = material == ShelfBoardMaterial.WARM_WOOD
-    val totalHeightDp = if (isWood) 20.dp else 18.dp
+    val totalHeightDp = if (isWood) 24.dp else 21.dp
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(totalHeightDp)
             .drawWithCache {
-                val plankH = if (isWood) 8.dp.toPx() else 6.dp.toPx()
-                val cr = if (isWood) 2.5.dp.toPx() else 3.dp.toPx()
-                val shadowH = 12.dp.toPx().coerceAtMost((size.height - plankH).coerceAtLeast(4f))
+                val plankH = if (isWood) 10.dp.toPx() else 8.dp.toPx()
+                val cr = if (isWood) 3.dp.toPx() else 3.5.dp.toPx()
+                val shadowH = 14.dp.toPx().coerceAtMost((size.height - plankH).coerceAtLeast(4f))
                 val highlightStroke = 1.dp.toPx()
 
                 val woodBodyBrush = Brush.verticalGradient(
                     colors = if (isDark) {
-                        listOf(Color(0xFF564235), Color(0xFF3F3026), Color(0xFF2C211A))
+                        listOf(Color(0xFF60493B), Color(0xFF453429), Color(0xFF2B2019))
                     } else {
-                        listOf(Color(0xFFEBDAC2), Color(0xFFD5B38B), Color(0xFFBC956C))
+                        listOf(Color(0xFFF0DFC6), Color(0xFFD8B68E), Color(0xFFBC9368))
                     },
                     startY = 0f,
                     endY = plankH
                 )
+                val woodEndCapBrush = Brush.horizontalGradient(
+                    0.00f to Color.Black.copy(alpha = if (isDark) 0.24f else 0.10f),
+                    0.08f to Color.Transparent,
+                    0.92f to Color.Transparent,
+                    1.00f to Color.Black.copy(alpha = if (isDark) 0.24f else 0.10f)
+                )
                 val woodGrainColor = if (isDark) {
-                    Color.Black.copy(alpha = 0.14f)
+                    Color.Black.copy(alpha = 0.16f)
                 } else {
-                    Color(0xFF6B4828).copy(alpha = 0.10f)
+                    Color(0xFF6B4828).copy(alpha = 0.12f)
+                }
+                val woodGrainHighlight = if (isDark) {
+                    Color(0xFFFFE6C8).copy(alpha = 0.08f)
+                } else {
+                    Color.White.copy(alpha = 0.26f)
                 }
                 val woodTopHighlight = if (isDark) {
-                    Color(0xFFFFE8CE).copy(alpha = 0.18f)
+                    Color(0xFFFFE8CE).copy(alpha = 0.22f)
                 } else {
-                    Color.White.copy(alpha = 0.58f)
+                    Color.White.copy(alpha = 0.70f)
                 }
                 val woodBottomEdge = if (isDark) {
-                    Color.Black.copy(alpha = 0.28f)
+                    Color.Black.copy(alpha = 0.34f)
                 } else {
-                    Color(0xFF7B5734).copy(alpha = 0.22f)
+                    Color(0xFF7B5734).copy(alpha = 0.28f)
                 }
 
                 val glassBodyBrush = Brush.verticalGradient(
                     colors = if (isDark) {
                         listOf(
-                            Color.White.copy(alpha = 0.16f),
-                            Color.White.copy(alpha = 0.08f),
-                            Color.White.copy(alpha = 0.03f)
+                            Color.White.copy(alpha = 0.20f),
+                            Color.White.copy(alpha = 0.09f),
+                            Color.White.copy(alpha = 0.04f)
                         )
                     } else {
                         listOf(
-                            Color.White.copy(alpha = 0.88f),
-                            Color(0xFFF3F6FA).copy(alpha = 0.68f),
-                            Color(0xFFE7EDF4).copy(alpha = 0.50f)
+                            Color.White.copy(alpha = 0.92f),
+                            Color(0xFFEFF4FA).copy(alpha = 0.74f),
+                            Color(0xFFDCE6F2).copy(alpha = 0.58f)
                         )
                     },
                     startY = 0f,
                     endY = plankH
                 )
-                val glassFresnelTop = Color.White.copy(alpha = if (isDark) 0.36f else 0.96f)
+                val glassFresnelTop = Color.White.copy(alpha = if (isDark) 0.48f else 0.98f)
+                val glassFresnelBottom = Color(0xFFB4D8FF).copy(alpha = if (isDark) 0.28f else 0.52f)
                 val glassBorder = if (isDark) {
-                    Color.White.copy(alpha = 0.12f)
+                    Color.White.copy(alpha = 0.16f)
                 } else {
-                    Color(0xFF8C9BAE).copy(alpha = 0.16f)
+                    Color(0xFF7B8FA8).copy(alpha = 0.22f)
                 }
                 val dropShadowBrush = Brush.verticalGradient(
                     colors = listOf(
                         Color.Black.copy(
                             alpha = when {
-                                isDark -> if (isWood) 0.40f else 0.34f
-                                isWood -> 0.16f
-                                else -> 0.10f
+                                isDark -> if (isWood) 0.44f else 0.34f
+                                isWood -> 0.19f
+                                else -> 0.11f
                             }
                         ),
-                        Color.Black.copy(alpha = if (isDark) 0.12f else 0.035f),
+                        Color.Black.copy(alpha = if (isDark) 0.14f else 0.045f),
                         Color.Transparent
                     ),
                     startY = plankH,
@@ -986,8 +1002,8 @@ internal fun ShelfBoardPlank(
                         return@onDrawBehind
                     }
 
-                    // 下方 12dp 柔和衰减环境投影
-                    val shadowInsetX = 8.dp.toPx()
+                    // 下方 14dp 柔和环境投影
+                    val shadowInsetX = 6.dp.toPx()
                     drawRoundRect(
                         brush = dropShadowBrush,
                         topLeft = Offset(shadowInsetX, plankH - 0.5f),
@@ -1002,29 +1018,22 @@ internal fun ShelfBoardPlank(
                             size = Size(size.width, plankH),
                             cornerRadius = CornerRadius(cr, cr)
                         )
-                        // 极细建筑实木纹理
-                        drawLine(
-                            color = woodGrainColor,
-                            start = Offset(12.dp.toPx(), plankH * 0.52f),
-                            end = Offset(size.width - 16.dp.toPx(), plankH * 0.52f),
-                            strokeWidth = 0.7f
+                        drawRoundRect(
+                            brush = woodEndCapBrush,
+                            topLeft = Offset.Zero,
+                            size = Size(size.width, plankH),
+                            cornerRadius = CornerRadius(cr, cr)
                         )
-                        // 顶部受光丝线
-                        drawLine(
-                            color = woodTopHighlight,
-                            start = Offset(cr, highlightStroke * 0.5f),
-                            end = Offset(size.width - cr, highlightStroke * 0.5f),
-                            strokeWidth = highlightStroke
-                        )
-                        // 底部收口微暗线
-                        drawLine(
-                            color = woodBottomEdge,
-                            start = Offset(cr, plankH - 0.5f),
-                            end = Offset(size.width - cr, plankH - 0.5f),
-                            strokeWidth = 0.7f
-                        )
+                        // 三层错落有机实木纤维纹理
+                        drawLine(woodGrainColor, Offset(10.dp.toPx(), plankH * 0.32f), Offset(size.width * 0.48f, plankH * 0.28f), 0.75f)
+                        drawLine(woodGrainHighlight, Offset(size.width * 0.24f, plankH * 0.48f), Offset(size.width - 18.dp.toPx(), plankH * 0.46f), 0.65f)
+                        drawLine(woodGrainColor, Offset(18.dp.toPx(), plankH * 0.68f), Offset(size.width - 12.dp.toPx(), plankH * 0.64f), 0.8f)
+                        drawLine(woodGrainColor, Offset(size.width * 0.56f, plankH * 0.34f), Offset(size.width - 20.dp.toPx(), plankH * 0.38f), 0.6f)
+                        // 顶部前倒角受光丝线 + 底部收口暗线
+                        drawLine(woodTopHighlight, Offset(cr, highlightStroke * 0.5f), Offset(size.width - cr, highlightStroke * 0.5f), highlightStroke)
+                        drawLine(woodBottomEdge, Offset(cr, plankH - 0.5f), Offset(size.width - cr, plankH - 0.5f), 0.85f)
                     } else {
-                        // 6dp 利落纤薄透亮玻璃台面 + 1dp 顶部清晰菲涅尔折射亮丝
+                        // 8dp 双折射纤薄厚玻璃台面 + 每本书下方真实封面主色柔光倒影晕
                         drawRoundRect(
                             brush = glassBodyBrush,
                             topLeft = Offset.Zero,
@@ -1035,35 +1044,35 @@ internal fun ShelfBoardPlank(
                             val slotW = size.width / reflectionColors.size.coerceAtLeast(1)
                             reflectionColors.forEachIndexed { idx, reflColor ->
                                 val cx = slotW * idx + slotW * 0.5f
-                                val reflW = (slotW * 0.58f).coerceAtLeast(24f)
+                                val reflW = (slotW * 0.66f).coerceAtLeast(28f)
+                                val left = (cx - reflW * 0.5f).coerceAtLeast(4f)
+                                val drawW = reflW.coerceAtMost(size.width - left - 4f).coerceAtLeast(4f)
                                 val reflBrush = Brush.verticalGradient(
                                     colors = listOf(
-                                        reflColor.copy(alpha = if (isDark) 0.11f else 0.07f),
+                                        reflColor.copy(alpha = if (isDark) 0.24f else 0.16f),
+                                        reflColor.copy(alpha = if (isDark) 0.08f else 0.05f),
                                         Color.Transparent
                                     ),
                                     startY = 0f,
-                                    endY = plankH
+                                    endY = plankH + 5.dp.toPx()
                                 )
                                 drawRoundRect(
                                     brush = reflBrush,
-                                    topLeft = Offset((cx - reflW * 0.5f).coerceAtLeast(4f), 0f),
-                                    size = Size(reflW.coerceAtMost(size.width - 8f), plankH),
+                                    topLeft = Offset(left, 0f),
+                                    size = Size(drawW, plankH + 4.dp.toPx()),
                                     cornerRadius = CornerRadius(cr, cr)
                                 )
                             }
                         }
-                        drawLine(
-                            color = glassFresnelTop,
-                            start = Offset(cr, highlightStroke * 0.5f),
-                            end = Offset(size.width - cr, highlightStroke * 0.5f),
-                            strokeWidth = highlightStroke
-                        )
+                        // 双折射顶棱白丝 + 底棱微冷折射丝线
+                        drawLine(glassFresnelTop, Offset(cr, highlightStroke * 0.5f), Offset(size.width - cr, highlightStroke * 0.5f), highlightStroke)
+                        drawLine(glassFresnelBottom, Offset(cr, plankH - 0.7f), Offset(size.width - cr, plankH - 0.7f), 0.75.dp.toPx())
                         drawRoundRect(
                             color = glassBorder,
                             topLeft = Offset.Zero,
                             size = Size(size.width, plankH),
                             cornerRadius = CornerRadius(cr, cr),
-                            style = Stroke(width = 0.5.dp.toPx())
+                            style = Stroke(width = 0.55.dp.toPx())
                         )
                     }
                 }
@@ -1123,6 +1132,21 @@ internal fun ShelfBoardRowItem(
                 Spacer(modifier = Modifier.weight(1f))
             }
         }
+
+        // 物理层板顶缘极细落座接触影（消除悬浮脱离感，像精装书稳稳立在板面）
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.5.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.Transparent,
+                            Color.Black.copy(alpha = if (palette.isDark) 0.28f else 0.14f)
+                        )
+                    )
+                )
+        )
 
         // 物理层板紧贴书底
         ShelfBoardPlank(
@@ -1226,10 +1250,10 @@ internal fun BookSpineShelfRow(
 }
 
 /**
- * 单本典藏精装书脊：
- * - 按章节/字数映射宽（36~62dp）+ 书名确定性高度差；
- * - 封面莫兰迪主色 + 圆柱弧面微高光 + 上下典藏压线 + 竖排衬线书名 + 底部细进度色带；
- * - 独立置顶微图钉与追更红点，支持点击即读、多选整理与长按菜单。
+ * 单本典藏精装书脊（重构升阶版）：
+ * - 按章节/字数映射宽（38~64dp）+ 书名确定性高度差（156~180dp）；
+ * - 织带堵头布端帽 + 布纹竖向微理 + 圆柱弧面高光 + 上下双道烫金压线 + 宣纸/暗金题签竖排衬线书名；
+ * - 灵动抽拉微动效：按压时向上微抽出 7dp、轻倾并放大 1.045×，松手弹性落回槽位。
  */
 @Composable
 private fun BookSpineItem(
@@ -1243,12 +1267,20 @@ private fun BookSpineItem(
     val config = LocalLuminaConfig.current
     val semantic = rememberSemanticColors(palette)
     val spineWidth = remember(book.chapterCount, book.totalCharCount) {
-        computeBookSpineWidthDp(book.chapterCount, book.totalCharCount).dp
+        (computeBookSpineWidthDp(book.chapterCount, book.totalCharCount) + 2f).coerceIn(38f, 64f).dp
     }
     val spineHeight = remember(book.title) {
-        computeBookSpineHeightDp(book.title).dp
+        (computeBookSpineHeightDp(book.title) + 4f).dp
     }
     val coverMood = rememberBookCoverMood(book = book, isDark = palette.isDark, enabled = !config.eInkFastMode)
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pullMotionDisabled = LuminaMotion.isMotionDisabled(config)
+    val pullProgress by animateFloatAsState(
+        targetValue = if (isPressed && !pullMotionDisabled) 1f else 0f,
+        animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.72f, stiffnessBase = 480f),
+        label = "spine_pull_out"
+    )
 
     val spineBaseColor = remember(coverMood, book.title, palette.isDark, config.eInkFastMode) {
         if (config.eInkFastMode) {
@@ -1257,32 +1289,39 @@ private fun BookSpineItem(
             if (palette.isDark) {
                 lerp(coverMood.primaryGlow, coverMood.accent, 0.34f)
             } else {
-                lerp(coverMood.accent, Color(0xFF2B2825), 0.30f)
+                lerp(coverMood.accent, Color(0xFF28231E), 0.32f)
             }
         } else {
             val seed = CoverPaletteExtractor.deterministicSeedArgb(book.title.ifBlank { book.bookId })
             val fallbackMood = CoverPaletteExtractor.toMorandiMood(seed, palette.isDark)
             if (palette.isDark) lerp(fallbackMood.primaryGlow, fallbackMood.accent, 0.34f)
-            else lerp(fallbackMood.accent, Color(0xFF2B2825), 0.30f)
+            else lerp(fallbackMood.accent, Color(0xFF28231E), 0.32f)
         }
     }
     val textColor = remember(spineBaseColor) { ReaderThemes.contrastTextOn(spineBaseColor) }
-    val spineShape = remember { luminaShape(topStart = 4.dp, topEnd = 4.dp, bottomEnd = 1.5.dp, bottomStart = 1.5.dp) }
+    val goldAccent = remember(spineBaseColor, palette.isDark) {
+        lerp(if (palette.isDark) Color(0xFFEBD09E) else Color(0xFFF3DDB4), textColor, 0.25f)
+    }
+    val headbandColor = remember(spineBaseColor, palette.accent) {
+        lerp(palette.accent, Color(0xFFD6B985), 0.45f)
+    }
+    val spineShape = remember { luminaShape(topStart = 4.5.dp, topEnd = 4.5.dp, bottomEnd = 1.5.dp, bottomStart = 1.5.dp) }
+    val labelShape = remember { luminaShape(2.5.dp) }
     val cylinderBrush = remember(spineBaseColor, config.eInkFastMode) {
         if (config.eInkFastMode) {
             Brush.horizontalGradient(listOf(spineBaseColor, spineBaseColor))
         } else {
             Brush.horizontalGradient(
-                0.00f to Color.Black.copy(alpha = 0.24f),
-                0.18f to Color.White.copy(alpha = 0.16f),
-                0.42f to Color.White.copy(alpha = 0.06f),
-                0.82f to Color.Black.copy(alpha = 0.06f),
-                1.00f to Color.Black.copy(alpha = 0.28f)
+                0.00f to Color.Black.copy(alpha = 0.28f),
+                0.14f to Color.White.copy(alpha = 0.14f),
+                0.34f to Color.White.copy(alpha = 0.08f),
+                0.76f to Color.Black.copy(alpha = 0.05f),
+                1.00f to Color.Black.copy(alpha = 0.32f)
             )
         }
     }
     val verticalTitle = remember(book.title) {
-        val clean = book.title.ifBlank { "未命名" }.take(10)
+        val clean = book.title.ifBlank { "未命名" }.take(9)
         clean.toCharArray().joinToString("\n")
     }
 
@@ -1290,31 +1329,49 @@ private fun BookSpineItem(
         modifier = Modifier
             .width(spineWidth)
             .height(spineHeight)
+            .graphicsLayer {
+                if (!pullMotionDisabled && pullProgress > 0.001f) {
+                    translationY = -7.dp.toPx() * pullProgress
+                    val s = 1f + 0.045f * pullProgress
+                    scaleX = s
+                    scaleY = s
+                    rotationZ = -1.1f * pullProgress
+                    shadowElevation = 6.dp.toPx() * pullProgress
+                }
+            }
             .clip(spineShape)
             .background(spineBaseColor)
             .background(cylinderBrush)
             .border(
-                width = if (isSelected) 1.8.dp else 0.6.dp,
-                color = if (isSelected) palette.accent else textColor.copy(alpha = 0.20f),
+                width = if (isSelected) 1.8.dp else 0.65.dp,
+                color = if (isSelected) palette.accent else goldAccent.copy(alpha = 0.26f),
                 shape = spineShape
             )
-            .luminaCombinedPressable(onClick = onClick, onLongClick = onLongClick)
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
     ) {
-        // 顶部与底部典藏压纹细线
+        // 织带堵头布端帽 + 布纹竖向微理 + 上下双道烫金典藏压线
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val lineColor = textColor.copy(alpha = 0.24f)
-            drawLine(
-                color = lineColor,
-                start = Offset(4.dp.toPx(), 10.dp.toPx()),
-                end = Offset(size.width - 4.dp.toPx(), 10.dp.toPx()),
-                strokeWidth = 0.8.dp.toPx()
-            )
-            drawLine(
-                color = lineColor,
-                start = Offset(4.dp.toPx(), size.height - 14.dp.toPx()),
-                end = Offset(size.width - 4.dp.toPx(), size.height - 14.dp.toPx()),
-                strokeWidth = 0.8.dp.toPx()
-            )
+            val topBandH = 3.dp.toPx()
+            drawRect(color = headbandColor.copy(alpha = 0.86f), topLeft = Offset.Zero, size = Size(size.width, topBandH))
+            if (!config.eInkFastMode) {
+                val weaveColor = Color.White.copy(alpha = 0.045f)
+                var x = 5.dp.toPx()
+                while (x < size.width - 4.dp.toPx()) {
+                    drawLine(weaveColor, Offset(x, topBandH), Offset(x, size.height), 0.7f)
+                    x += 4.5.dp.toPx()
+                }
+            }
+            val lineColor = goldAccent.copy(alpha = 0.44f)
+            val padX = 4.dp.toPx()
+            drawLine(lineColor, Offset(padX, 11.dp.toPx()), Offset(size.width - padX, 11.dp.toPx()), 0.9.dp.toPx())
+            drawLine(lineColor.copy(alpha = 0.24f), Offset(padX + 2.dp.toPx(), 13.5.dp.toPx()), Offset(size.width - padX - 2.dp.toPx(), 13.5.dp.toPx()), 0.6.dp.toPx())
+            drawLine(lineColor.copy(alpha = 0.24f), Offset(padX + 2.dp.toPx(), size.height - 16.5.dp.toPx()), Offset(size.width - padX - 2.dp.toPx(), size.height - 16.5.dp.toPx()), 0.6.dp.toPx())
+            drawLine(lineColor, Offset(padX, size.height - 14.dp.toPx()), Offset(size.width - padX, size.height - 14.dp.toPx()), 0.9.dp.toPx())
         }
 
         // 顶部状态：整理态选框 / 置顶图钉 / 追更红点
@@ -1322,7 +1379,7 @@ private fun BookSpineItem(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 4.dp)
+                    .padding(top = 5.dp)
                     .size(16.dp)
                     .clip(CircleShape)
                     .background(if (isSelected) palette.accent else Color.Black.copy(alpha = 0.45f))
@@ -1330,46 +1387,33 @@ private fun BookSpineItem(
                 contentAlignment = Alignment.Center
             ) {
                 if (isSelected) {
-                    Icon(
-                        imageVector = Icons.Outlined.Check,
-                        contentDescription = "已选",
-                        tint = ReaderThemes.contrastTextOn(palette.accent),
-                        modifier = Modifier.size(11.dp)
-                    )
+                    Icon(Icons.Outlined.Check, "已选", tint = ReaderThemes.contrastTextOn(palette.accent), modifier = Modifier.size(11.dp))
                 }
             }
-        } else {
+        } else if (book.isPinned || book.unreadNewChapters > 0) {
             Row(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 3.dp),
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (book.isPinned) {
-                    Icon(
-                        imageVector = Icons.Rounded.PushPin,
-                        contentDescription = "置顶",
-                        tint = textColor.copy(alpha = 0.88f),
-                        modifier = Modifier.size(10.dp)
-                    )
+                    Icon(Icons.Rounded.PushPin, "置顶", tint = goldAccent, modifier = Modifier.size(10.dp))
                 }
                 if (book.unreadNewChapters > 0) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(semantic.danger)
-                    )
+                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(semantic.danger))
                 }
             }
         }
 
-        // 竖排衬线书名
+        // 典藏宣纸/暗金题签框 + 竖排衬线书名
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = 18.dp, bottom = 18.dp, start = 3.dp, end = 3.dp),
+                .padding(top = 20.dp, bottom = 21.dp, start = 5.dp, end = 5.dp)
+                .clip(labelShape)
+                .background(if (config.eInkFastMode) Color.Transparent else Color.Black.copy(alpha = 0.14f), labelShape)
+                .border(0.65.dp, goldAccent.copy(alpha = 0.34f), labelShape)
+                .padding(vertical = 4.dp, horizontal = 2.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -1377,28 +1421,28 @@ private fun BookSpineItem(
                 color = textColor,
                 fontFamily = FontFamily.Serif,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = if (spineWidth >= 48.dp) 11.5.sp else 10.sp,
-                lineHeight = if (spineWidth >= 48.dp) 13.5.sp else 12.sp,
+                fontSize = if (spineWidth >= 50.dp) 11.5.sp else 10.sp,
+                lineHeight = if (spineWidth >= 50.dp) 13.8.sp else 12.2.sp,
                 textAlign = TextAlign.Center,
-                maxLines = 10,
+                maxLines = 9,
                 overflow = TextOverflow.Clip
             )
         }
 
-        // 底部细进度色带
+        // 底部精致烫金进度丝带
         if (book.overallProgress > 0.005f) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
                     .height(3.5.dp)
-                    .background(Color.Black.copy(alpha = 0.28f))
+                    .background(Color.Black.copy(alpha = 0.32f))
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(book.overallProgress.coerceIn(0f, 1f))
                         .fillMaxHeight()
-                        .background(lerp(palette.accent, Color.White, 0.28f))
+                        .background(lerp(palette.accent, goldAccent, 0.38f))
                 )
             }
         }
@@ -1568,16 +1612,14 @@ internal fun BoxScope.BookshelfAestheticsSheet(
                         .padding(top = 6.dp, bottom = 22.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // 1. 5 套陈列样式卡片横排
+                    // 1. 4 套核心陈列样式卡片均分同屏全可见
                     Text(
                         text = "陈列样式",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = palette.textSecondary
                     )
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         ShelfLayoutStyle.entries.forEach { style ->
@@ -1585,8 +1627,8 @@ internal fun BoxScope.BookshelfAestheticsSheet(
                             LuminaSubCard(
                                 onClick = { onSelectLayoutStyle(style) },
                                 selected = selected,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                modifier = Modifier.width(88.dp)
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
+                                modifier = Modifier.weight(1f)
                             ) {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -1825,15 +1867,6 @@ private fun ShelfStylePreviewGlyph(
                     x += bw + 2.dp.toPx()
                 }
                 drawRoundRect(tint, Offset(0f, plankY + 1f), Size(w, 3.5.dp.toPx()), cr)
-            }
-            ShelfLayoutStyle.EDITORIAL_LIST -> {
-                val rowH = (h - 6.dp.toPx()) / 2f
-                for (r in 0 until 2) {
-                    val y = r * (rowH + 6.dp.toPx())
-                    drawRoundRect(tint.copy(alpha = 0.85f), Offset(0f, y), Size(rowH * 0.75f, rowH), cr)
-                    drawRoundRect(tint.copy(alpha = 0.65f), Offset(rowH + 3.dp.toPx(), y + 2f), Size(w - rowH - 5.dp.toPx(), 4f), cr)
-                    drawRoundRect(tint.copy(alpha = 0.35f), Offset(rowH + 3.dp.toPx(), y + rowH - 5f), Size((w - rowH) * 0.6f, 3f), cr)
-                }
             }
         }
     }
