@@ -284,7 +284,7 @@ fun ReadingStatsScreen(
         )
     }
 
-    val bodyRevealAlpha by animateFloatAsState(
+    val bodyRevealAlphaState = animateFloatAsState(
         targetValue = if (state.hasLoadedOnce || summary.totalMinutes > 0) 1f else 0.35f,
         animationSpec = LuminaMotion.alphaSpec(LuminaMotion.QUICK_MS, config),
         label = "stats_body_reveal"
@@ -404,13 +404,10 @@ fun ReadingStatsScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .widthIn(max = 1040.dp)
-                        .then(
-                            if (bodyRevealAlpha < 0.999f) {
-                                Modifier.graphicsLayer { alpha = bodyRevealAlpha }
-                            } else {
-                                Modifier
-                            }
-                        )
+                        .graphicsLayer {
+                            val a = bodyRevealAlphaState.value
+                            if (a < 0.999f) alpha = a
+                        }
                         .background(Color.Transparent),
                     contentPadding = PaddingValues(
                         top = topHeaderClearance,

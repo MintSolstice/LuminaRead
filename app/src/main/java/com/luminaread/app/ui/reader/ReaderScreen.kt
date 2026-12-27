@@ -138,7 +138,7 @@ private class PageBmpRef(
     var origin: Offset = Offset.Zero
 )
 
-private val PaginatingHintShape = RoundedCornerShape(12.dp)
+private val PaginatingHintShape = com.luminaread.app.ui.glass.luminaShape(12.dp)
 
 internal fun copyPlainText(context: Context, label: String, text: String) {
     val cm = context.getSystemService(ClipboardManager::class.java)

@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.luminaread.app.ui.glass.GlassTier
+import com.luminaread.app.ui.glass.luminaShape
+import com.luminaread.app.ui.glass.luminaTierShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Add
@@ -199,10 +201,12 @@ fun TtsEdgeConfigSection(
             }
 
             // 角色声线微调（在无 express-as 标签下拉开旁白与对话层次）
+            val sectionCardShape = remember(config.cornerRadiusStyle) { luminaTierShape(GlassTier.CARD, config.cornerRadiusStyle) }
+            val toggleRowShape = remember(config.cornerRadiusStyle) { luminaTierShape(GlassTier.PILL, config.cornerRadiusStyle) }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(sectionCardShape)
                     .background(palette.surfaceVariant.copy(alpha = 0.40f))
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -238,7 +242,7 @@ fun TtsEdgeConfigSection(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(toggleRowShape)
                     .luminaPressable(pressedScale = 0.985f) {
                         if (canInteract()) showCustomRoleVoices = !showCustomRoleVoices
                     }
@@ -475,14 +479,15 @@ fun TtsCustomHttpConfigSection(
     val palette = LocalReaderPalette.current
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("大模型 TTS 一键预设", style = MaterialTheme.typography.labelLarge, color = palette.textPrimary)
+        val presetCardShape = remember(config.cornerRadiusStyle) { luminaTierShape(GlassTier.CARD, config.cornerRadiusStyle) }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             ExternalTtsPresetTemplates.forEach { tpl ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(presetCardShape)
                         .background(palette.surfaceVariant.copy(alpha = 0.42f))
-                        .border(0.5.dp, palette.divider, RoundedCornerShape(12.dp))
+                        .border(0.5.dp, palette.divider, presetCardShape)
                         .luminaPressable {
                             if (canInteract()) onOpenAddDialog(tpl)
                         }

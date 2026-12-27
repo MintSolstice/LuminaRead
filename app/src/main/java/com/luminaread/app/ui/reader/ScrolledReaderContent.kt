@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.luminaread.app.ui.glass.luminaShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -358,7 +358,7 @@ internal fun ScrolledReaderContent(
                 is ChapterBlock.BlockQuote -> {
                     Surface(
                         color = palette.surfaceVariant.copy(alpha = 0.55f),
-                        shape = RoundedCornerShape(8.dp),
+                        shape = luminaShape(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
@@ -386,7 +386,7 @@ internal fun ScrolledReaderContent(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 8.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(luminaShape(8.dp))
                         )
                     }
                 }
@@ -412,7 +412,7 @@ internal fun ScrolledReaderContent(
                 is ChapterBlock.CodeBlock -> {
                     Surface(
                         color = palette.surfaceVariant,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = luminaShape(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(

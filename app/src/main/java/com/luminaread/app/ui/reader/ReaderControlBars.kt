@@ -82,13 +82,15 @@ import com.luminaread.app.ui.glass.LuminaAnimatedExpand
 import com.luminaread.app.ui.glass.LuminaDropdownItem
 import com.luminaread.app.ui.glass.LuminaDropdownMenu
 import com.luminaread.app.ui.glass.LuminaMotion
+import com.luminaread.app.ui.glass.luminaCapsuleShape
 import com.luminaread.app.ui.glass.luminaPressable
+import com.luminaread.app.ui.glass.luminaShape
 import com.luminaread.app.ui.theme.LocalReaderPalette
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private val ToolbarButtonShape = RoundedCornerShape(10.dp)
-private val PromoteShelfPillShape = RoundedCornerShape(50)
+private val ToolbarButtonShape = luminaShape(10.dp)
+private val PromoteShelfPillShape = luminaCapsuleShape()
 
 /**
  * 顶部液态玻璃轻量控制栏 + 下方 8.dp 独立漂浮「最近阅读」高通透轻盈胶囊行：
@@ -504,7 +506,9 @@ internal fun ReaderBottomControlBar(
     val layout = LocalWindowLayoutState.current
     val palette = LocalReaderPalette.current
     val lastChapterIdx = (chapterCount - 1).coerceAtLeast(0)
-    val brightnessPillShape = remember { RoundedCornerShape(18.dp) }
+    val brightnessPillShape = remember(config.cornerRadiusStyle) {
+        com.luminaread.app.ui.glass.luminaTierShape(GlassTier.CARD, config.cornerRadiusStyle)
+    }
     val brightnessPillBg = remember(palette.surface, palette.isDark, config.glassMode) {
         if (config.glassMode == com.luminaread.app.data.prefs.GlassMode.PURE_PAPER) {
             palette.surface

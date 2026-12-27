@@ -1269,7 +1269,7 @@ fun AiFloatingBubble(
         val bubbleTargetScale = if (
             isBubblePressed && !isDragging && config.pressScaleEnabled && !LuminaMotion.isMotionDisabled(config)
         ) 0.94f else 1f
-        val bubbleScale by animateFloatAsState(
+        val bubbleScaleState = animateFloatAsState(
             targetValue = bubbleTargetScale,
             animationSpec = if (isBubblePressed && !isDragging) {
                 LuminaMotion.tweenSpec(65, config)
@@ -1296,8 +1296,9 @@ fun AiFloatingBubble(
                     }
                 }
                 .graphicsLayer {
-                    scaleX = bubbleScale
-                    scaleY = bubbleScale
+                    val s = bubbleScaleState.value
+                    scaleX = s
+                    scaleY = s
                 }
                 .clip(bubbleShape)
                 .pointerInput(maxWidthPx, maxHeightPx, effectiveBubbleWidthPx, config) {

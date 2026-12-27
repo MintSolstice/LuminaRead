@@ -295,7 +295,7 @@ fun LuminaCategorizedAccentSelector(
 
     val toggleShape = remember { luminaShape(8.dp) }
     val itemShape = remember { luminaShape(10.dp) }
-    val chevronRotation by animateFloatAsState(
+    val chevronRotationState = animateFloatAsState(
         targetValue = if (expandedAll) 180f else 0f,
         animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.78f, stiffnessBase = 440f),
         label = "accent_expand_chevron"
@@ -391,7 +391,7 @@ fun LuminaCategorizedAccentSelector(
                         tint = readableAccentOnGlass(palette.accent, palette.isDark, palette.textPrimary),
                         modifier = Modifier
                             .size(15.dp)
-                            .graphicsLayer { rotationZ = chevronRotation }
+                            .graphicsLayer { rotationZ = chevronRotationState.value }
                     )
                 }
             }
@@ -404,7 +404,7 @@ fun LuminaCategorizedAccentSelector(
                     Modifier
                 } else {
                     Modifier.animateContentSize(
-                        animationSpec = spring(dampingRatio = 0.92f, stiffness = 480f)
+                        animationSpec = LuminaMotion.intSizeSpring(config)
                     )
                 }
             )
@@ -767,7 +767,7 @@ fun LuminaCategorizedThemeGrid(
     var expandedAll by rememberSaveable(defaultCompact) { mutableStateOf(!defaultCompact) }
     var selectedCategory by rememberSaveable { mutableStateOf<ThemeCategory?>(null) }
 
-    val chevronRotation by animateFloatAsState(
+    val chevronRotationState = animateFloatAsState(
         targetValue = if (expandedAll) 180f else 0f,
         animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.78f, stiffnessBase = 440f),
         label = "theme_expand_chevron"
@@ -850,7 +850,7 @@ fun LuminaCategorizedThemeGrid(
                         tint = readableAccentOnGlass(palette.accent, palette.isDark, palette.textPrimary),
                         modifier = Modifier
                             .size(15.dp)
-                            .graphicsLayer { rotationZ = chevronRotation }
+                            .graphicsLayer { rotationZ = chevronRotationState.value }
                     )
                 }
             }
@@ -863,7 +863,7 @@ fun LuminaCategorizedThemeGrid(
                     Modifier
                 } else {
                     Modifier.animateContentSize(
-                        animationSpec = spring(dampingRatio = 0.92f, stiffness = 480f)
+                        animationSpec = LuminaMotion.intSizeSpring(config)
                     )
                 }
             )

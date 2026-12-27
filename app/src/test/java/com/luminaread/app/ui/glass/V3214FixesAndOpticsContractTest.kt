@@ -140,13 +140,21 @@ class V3214FixesAndOpticsContractTest {
             glassSrc.contains("opticalPlan.enableLens && !isFastScrolling")
         )
         assertTrue(
-            "MainActivity must short-circuit multi-tab jumps, keep all tabs warm, and avoid alpha(0f) ghost droplet backdrop",
+            "MainActivity must short-circuit multi-tab jumps with lightweight micro-reveal, keep all tabs warm, and avoid alpha(0f) ghost droplet backdrop",
             mainSrc.contains("if (distance > 1.25f)") &&
+                mainSrc.contains("jumpRevealAnim") &&
                 mainSrc.contains("liveHighlightIdx") &&
                 mainSrc.contains("computeSafePagerScrollTarget") &&
                 mainSrc.contains("pagerKeepAliveCount") &&
-                !mainSrc.contains("rememberCombinedBackdrop(mainBackdrop, tabsBackdrop)")
+                !mainSrc.contains("rememberCombinedBackdrop(mainBackdrop, tabsBackdrop)") &&
+                !mainSrc.contains("rail_nav_slide_y")
         )
+        val colorPickerSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/components/LuminaColorPicker.kt").readText()
+        assertTrue("LuminaColorPicker expand animations must use LuminaMotion.intSizeSpring", colorPickerSrc.contains("LuminaMotion.intSizeSpring(config)"))
+        val statsSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/stats/ReadingStatsScreen.kt").readText()
+        assertTrue("ReadingStatsScreen must defer bodyRevealAlphaState read to graphicsLayer Draw phase", statsSrc.contains("bodyRevealAlphaState.value"))
+        val ttsSecSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/reader/TtsSettingsSections.kt").readText()
+        assertFalse("TtsSettingsSections must not hardcode RoundedCornerShape", ttsSecSrc.contains("RoundedCornerShape("))
         assertFalse(
             "Card fallback must disable solid radial ambient dot spot",
             glassSrc.contains("includeAmbientCurvatureSheen = true")

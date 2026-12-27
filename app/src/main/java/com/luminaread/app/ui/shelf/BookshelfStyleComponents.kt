@@ -1276,7 +1276,7 @@ private fun BookSpineItem(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val pullMotionDisabled = LuminaMotion.isMotionDisabled(config)
-    val pullProgress by animateFloatAsState(
+    val pullProgressState = animateFloatAsState(
         targetValue = if (isPressed && !pullMotionDisabled) 1f else 0f,
         animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.72f, stiffnessBase = 480f),
         label = "spine_pull_out"
@@ -1330,13 +1330,14 @@ private fun BookSpineItem(
             .width(spineWidth)
             .height(spineHeight)
             .graphicsLayer {
-                if (!pullMotionDisabled && pullProgress > 0.001f) {
-                    translationY = -7.dp.toPx() * pullProgress
-                    val s = 1f + 0.045f * pullProgress
+                val p = pullProgressState.value
+                if (!pullMotionDisabled && p > 0.001f) {
+                    translationY = -7.dp.toPx() * p
+                    val s = 1f + 0.045f * p
                     scaleX = s
                     scaleY = s
-                    rotationZ = -1.1f * pullProgress
-                    shadowElevation = 6.dp.toPx() * pullProgress
+                    rotationZ = -1.1f * p
+                    shadowElevation = 6.dp.toPx() * p
                 }
             }
             .clip(spineShape)

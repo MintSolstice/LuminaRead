@@ -666,6 +666,8 @@ class MainActivity : ComponentActivity() {
                                         pagerKeepAliveCount = LuminaTab.entries.lastIndex
                                     }
                                     val scrubPosition = remember { androidx.compose.runtime.mutableFloatStateOf(-1f) }
+                                    val jumpRevealAnim = remember { Animatable(1f) }
+                                    var jumpRevealDir by remember { mutableIntStateOf(1) }
                                     val currentPendingTarget by androidx.compose.runtime.rememberUpdatedState(pendingProgrammaticTarget)
                                     val currentActiveTabRef by androidx.compose.runtime.rememberUpdatedState(activeTab)
 
@@ -718,12 +720,25 @@ class MainActivity : ComponentActivity() {
                                             if (tabMotionDisabled) {
                                                 tabPagerState.scrollToPage(targetPage)
                                             } else {
-                                                val distance = kotlin.math.abs(
-                                                    targetPage - (tabPagerState.currentPage + tabPagerState.currentPageOffsetFraction)
-                                                )
+                                                val fromPos = tabPagerState.currentPage + tabPagerState.currentPageOffsetFraction
+                                                val distance = kotlin.math.abs(targetPage - fromPos)
                                                 if (distance > 1.25f) {
-                                                    // 跨 ≥2 格点击直切目标页，绝不硬拖过重型中间页（如 2562 条书源页），零冷挂载卡顿
+                                                    // 跨 ≥2 格点击直跳目标页（不拖过重型中间页）+ Apple HIG/MD3 轻量硬件微浮显与方向微移，兼顾 120Hz 丝滑与美观过渡
+                                                    jumpRevealDir = if (targetPage >= fromPos) 1 else -1
                                                     tabPagerState.scrollToPage(targetPage)
+                                                    val jumpMs = LuminaMotion.durationMs(160, effectiveConfig)
+                                                    if (jumpMs > 0) {
+                                                        jumpRevealAnim.snapTo(0f)
+                                                        jumpRevealAnim.animateTo(
+                                                            targetValue = 1f,
+                                                            animationSpec = tween(
+                                                                durationMillis = jumpMs,
+                                                                easing = LuminaMotion.StandardEasing
+                                                            )
+                                                        )
+                                                    } else {
+                                                        jumpRevealAnim.snapTo(1f)
+                                                    }
                                                 } else {
                                                     val pageAnimSpec = spring<Float>(
                                                         dampingRatio = 0.96f,
@@ -745,8 +760,12 @@ class MainActivity : ComponentActivity() {
                                     val pagerProgressProvider: () -> Float = remember(tabPagerState) {
                                         { (tabPagerState.currentPage + tabPagerState.currentPageOffsetFraction).coerceIn(0f, maxTabIdx) }
                                     }
-                                    val isPagerScrollingProvider: () -> Boolean = remember(tabPagerState) {
-                                        { tabPagerState.isScrollInProgress || scrubPosition.floatValue >= 0f }
+                                    val jumpRevealProgressProvider: () -> Float = remember(jumpRevealAnim) {
+                                        { jumpRevealAnim.value }
+                                    }
+                                    val jumpRevealDirProvider: () -> Int = { jumpRevealDir }
+                                    val isPagerScrollingProvider: () -> Boolean = remember(tabPagerState, jumpRevealAnim) {
+                                        { tabPagerState.isScrollInProgress || scrubPosition.floatValue >= 0f || jumpRevealAnim.value < 0.999f }
                                     }
                                     val swipeShiftProvider: () -> Float = remember(tabPagerState, tabMotionDisabled) {
                                         {
@@ -760,6 +779,8 @@ class MainActivity : ComponentActivity() {
                                         activeTab = activeTab,
                                         tabDirection = tabDirection,
                                         pagerProgressProvider = pagerProgressProvider,
+                                        jumpRevealProgressProvider = jumpRevealProgressProvider,
+                                        jumpRevealDirProvider = jumpRevealDirProvider,
                                         isPagerScrollingProvider = isPagerScrollingProvider,
                                         onSelectTab = navigateToTab,
                                         onScrubStart = {
@@ -834,7 +855,15 @@ class MainActivity : ComponentActivity() {
                                             flingBehavior = pagerFling,
                                             userScrollEnabled = !hideBottomBar && openingBookId == null,
                                             key = { LuminaTab.entries[it].name },
-                                            modifier = Modifier.fillMaxSize()
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .graphicsLayer {
+                                                    val p = jumpRevealAnim.value
+                                                    if (!motionDisabled && p < 0.999f) {
+                                                        translationX = (1f - p) * jumpRevealDir * 16.dp.toPx()
+                                                        alpha = 0.86f + 0.14f * p
+                                                    }
+                                                }
                                         ) { pageIndex ->
                                             val tab = LuminaTab.entries[pageIndex]
                                             val isSelected = tab == activeTab
@@ -1263,6 +1292,8 @@ private fun MainAdaptiveGlassShell(
     activeTab: LuminaTab,
     tabDirection: Int,
     pagerProgressProvider: () -> Float = { activeTab.ordinal.toFloat() },
+    jumpRevealProgressProvider: () -> Float = { 1f },
+    jumpRevealDirProvider: () -> Int = { 1 },
     isPagerScrollingProvider: () -> Boolean = { false },
     onSelectTab: (LuminaTab) -> Unit,
     onScrubStart: () -> Unit = {},
@@ -1455,9 +1486,13 @@ private fun MainAdaptiveGlassShell(
                                                     if (!motionDisabled) {
                                                         val delta = tabIdx.toFloat() - pagerProgressProvider()
                                                         val absD = kotlin.math.abs(delta).coerceIn(0f, 1f)
+                                                        val jp = jumpRevealProgressProvider()
                                                         if (absD > 0.002f) {
                                                             translationX = delta * size.width * 0.42f
                                                             alpha = (1f - absD * 1.18f).coerceIn(0f, 1f)
+                                                        } else if (jp < 0.999f) {
+                                                            translationX = (1f - jp) * jumpRevealDirProvider() * 10.dp.toPx()
+                                                            alpha = 0.88f + 0.12f * jp
                                                         }
                                                     }
                                                 }
@@ -1966,16 +2001,6 @@ private fun MainAdaptiveGlassShell(
                             val railGap = 10.dp
                             val activeIdx = LuminaTab.entries.indexOf(activeTab).coerceAtLeast(0)
                             val targetY = (railItemH + railGap) * activeIdx
-                            val railAnimMs = LuminaMotion.durationMs(LuminaMotion.TAB_INDICATOR_MS, config)
-                            val indicatorYState = animateDpAsState(
-                                targetValue = targetY,
-                                animationSpec = if (motionDisabled || railAnimMs <= 0) {
-                                    snap()
-                                } else {
-                                    tween(durationMillis = railAnimMs, easing = LuminaMotion.StandardEasing)
-                                },
-                                label = "rail_nav_slide_y"
-                            )
                             val railGlaze = remember(palette.accent, palette.textPrimary, palette.isDark, palette.surface, config) {
                                 AccentGlazeTokens.navigation(
                                     accent = palette.accent,
