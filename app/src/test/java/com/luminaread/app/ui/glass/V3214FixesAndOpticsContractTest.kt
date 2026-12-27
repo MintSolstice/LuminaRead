@@ -31,11 +31,14 @@ class V3214FixesAndOpticsContractTest {
         )
         assertTrue("Sweep shader must include tri-band uMidColor", LIQUID_SWEEP_AGSL_SHADER.contains("uMidColor"))
         assertTrue(
-            "Sweep shader must compose dual lines, hollow rings, and crisp sparkle points",
-            LIQUID_SWEEP_AGSL_SHADER.contains("blade2") &&
-                LIQUID_SWEEP_AGSL_SHADER.contains("ring1") &&
-                LIQUID_SWEEP_AGSL_SHADER.contains("ring2a") &&
-                LIQUID_SWEEP_AGSL_SHADER.contains("star1")
+            "Sweep shader must use minimalist single arc, line, sparkle point with mirror balance and center text calm",
+            LIQUID_SWEEP_AGSL_SHADER.contains("uMirrorSign") &&
+                LIQUID_SWEEP_AGSL_SHADER.contains("uShowSparkle") &&
+                LIQUID_SWEEP_AGSL_SHADER.contains("centerCalm") &&
+                LIQUID_SWEEP_AGSL_SHADER.contains("arc1") &&
+                LIQUID_SWEEP_AGSL_SHADER.contains("star1") &&
+                !LIQUID_SWEEP_AGSL_SHADER.contains("blade2") &&
+                !LIQUID_SWEEP_AGSL_SHADER.contains("dot3")
         )
         listOf(LIQUID_GLINT_AGSL_SHADER, LIQUID_SWEEP_AGSL_SHADER).forEach { src ->
             assertFalse("AGSL forbids discard", src.contains("discard"))

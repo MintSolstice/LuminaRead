@@ -2290,17 +2290,20 @@ fun GlassSurface(
                                         spatialPhaseShift = phaseShift,
                                         swipeShift = swipeShift
                                     )
-                                    val tierMult = (if (tier == GlassTier.CHROME) 1.0f else 0.76f) * lightFieldMultiplier
+                                    val tierMult = (if (tier == GlassTier.CHROME) 1.0f else 0.58f) * lightFieldMultiplier
+                                    val isTopHalf = agslSpatialAnchor.isValid && agslSpatialAnchor.centerY < agslSpatialAnchor.viewportHeight * 0.5f
                                     drawLiquidTiltSpecularSweep(
                                         angleDeg = localAngle,
                                         isDark = palette.isDark,
-                                        intensity = (0.92f * tierMult).coerceAtMost(1.65f),
+                                        intensity = (0.88f * tierMult).coerceAtMost(1.55f),
                                         includeThinFilmRim = opticalPlan.enableLens,
                                         spatialPhaseShift = phaseShift,
                                         swipeShift = swipeShift,
                                         accentColor = palette.accent,
                                         prismDispersion = config.glassPrismDispersion,
                                         accentRimTintStrength = config.glassAccentRimTintStrength,
+                                        mirrorSign = if (isTopHalf) -1f else 1f,
+                                        showSparkle = (tier == GlassTier.CHROME),
                                         cache = agslSweepCache
                                     )
                                     val cornerPx = if (tierCornerRadiusDp >= 900.dp) {
@@ -2657,17 +2660,15 @@ half4 main(float2 fragCoord) {
         return half4(0.0, 0.0, 0.0, 0.0);
     }
 
-    // 因果双轨联动：主斜光刃（偏左）与副伴生细丝（偏右）扫过边缘时，左右两处锐棱/色散/焦散同步呼应
+    // 因果单一主光刃联动：光丝掠过边缘处微亮呼应，告别多处同时闪耀的杂乱感
     float beamShift = (uSweepCenter - 0.50);
-    float beamSpan = max(uResolution.x * max(uSweepWidth * 0.58, 0.085), 24.0);
-    float beamCoord1 = (fragCoord.x - uResolution.x * (0.34 + beamShift * 0.85)) + (fragCoord.y - uResolution.y * 0.5) * 0.56;
-    float beamCoord2 = (fragCoord.x - uResolution.x * (0.68 + beamShift * 0.58)) + (fragCoord.y - uResolution.y * 0.5) * 0.50;
-    float tBeam1 = beamCoord1 / beamSpan;
-    float tBeam2 = beamCoord2 / max(beamSpan * 0.72, 18.0);
-    float beamHit = clamp(exp(-tBeam1 * tBeam1 * 2.6) + 0.68 * exp(-tBeam2 * tBeam2 * 2.8), 0.0, 1.25) * clamp(uSweepBoost, 0.0, 1.6);
-    float bladeGain = 1.0 + 0.46 * beamHit;
-    float prismGain = 1.0 + 0.42 * beamHit;
-    float causticGain = 1.0 + 0.46 * beamHit;
+    float beamSpan = max(uResolution.x * max(uSweepWidth * 0.68, 0.10), 28.0);
+    float beamCoord = (fragCoord.x - uResolution.x * (0.50 + beamShift * 0.76)) + (fragCoord.y - uResolution.y * 0.5) * 0.48;
+    float tBeam = beamCoord / beamSpan;
+    float beamHit = clamp(exp(-tBeam * tBeam * 2.4), 0.0, 1.0) * clamp(uSweepBoost, 0.0, 1.5);
+    float bladeGain = 1.0 + 0.36 * beamHit;
+    float prismGain = 1.0 + 0.30 * beamHit;
+    float causticGain = 1.0 + 0.32 * beamHit;
 
     // 解析连续法线 + 轻微穹面方向调制（长边也能自然流光呼吸）
     float2 sgn = float2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
@@ -2766,16 +2767,13 @@ half4 main(float2 fragCoord) {
         outCol = compositeOver(outCol, cRgb, cBand * cA);
     }
 
-    // 边缘微晶芒点（仅落于外圈 6.8dp 倒角刃口，与双轨光束交汇处呼应，不干扰卡片内部文字）
-    float ep1x = uResolution.x * clamp(0.30 + beamShift * 0.72, 0.08, 0.92);
-    float ep2x = uResolution.x * clamp(0.72 + beamShift * 0.52, 0.08, 0.92);
-    float2 edgePt1 = float2(ep1x, 1.0 * density);
-    float2 edgePt2 = float2(ep2x, uResolution.y - 1.0 * density);
-    float ed1 = length(fragCoord - edgePt1) / density;
-    float ed2 = length(fragCoord - edgePt2) / density;
-    float eStar = (exp(-(ed1 / 2.2) * (ed1 / 2.2)) + 0.76 * exp(-(ed2 / 2.0) * (ed2 / 2.0))) * clamp(uSweepBoost, 0.0, 1.4);
-    if (eStar > 0.02) {
-        outCol = compositeOver(outCol, half3(1.0, 1.0, 1.0), clamp(eStar * (isDark ? 0.46 : 0.62) * uIntensity, 0.0, 0.85));
+    // 唯一克制刃口角芒（仅 1 颗极轻微点，压低存在感避免统计页多卡堆砌杂乱）
+    float epX = uResolution.x * clamp(0.76 - beamShift * 0.42, 0.14, 0.86);
+    float2 edgePt = float2(epX, 1.0 * density);
+    float ed = length(fragCoord - edgePt) / density;
+    float eStar = exp(-(ed / 1.9) * (ed / 1.9)) * clamp(uSweepBoost, 0.0, 1.2);
+    if (eStar > 0.03) {
+        outCol = compositeOver(outCol, half3(1.0, 1.0, 1.0), clamp(eStar * (isDark ? 0.28 : 0.34) * uIntensity, 0.0, 0.48));
     }
 
     return outCol * half(edgeAA);
@@ -2783,10 +2781,11 @@ half4 main(float2 fragCoord) {
 """
 
 /**
- * AGSL 精密几何光学「点 · 线 · 圆」三元着色器（API 33+，全进程共享单份预编译实例）：
- * - 线：左偏纤细主斜光刃 + 右偏副伴生细光丝（彻底告别胖圆光团），三段冰蓝→薰衣草冰紫→香槟桃金薄膜色散沿两轨舒展拉开；
- * - 圆：左右错落两道极其轻盈的镂空细光环/同心焦散弧（纯空心 1.2dp 线宽，绝不糊白块），与双轨斜线反向微移形成景深视差；
- * - 点：3 颗克制精致的十字晶芒星点与散景微圆点（落于光刃与圆环切点处），灵动层次分明但不杂乱。
+ * AGSL 极简留白「一弧 · 一线 · 一点」几何光学着色器（API 33+，全进程共享单份预编译实例）：
+ * - 严格做减法保留 75%+ 纯净呼吸面，支持 `uMirrorSign`（顶栏弧光落右下避开大标题，底栏落左下形成整屏 S 形平衡）；
+ * - 圆：唯一大半径切边空心细弧（~0.72dp 柔边月牙弧，绝无多重圆环穿插）；
+ * - 线：唯一纤细斜光丝（贴合弧线外切 + 三段薄膜色散 + 中部文字带柔光衰减）；
+ * - 点：仅在 CHROME 顶/底栏开启 1 颗弧线切点微晶芒，SHEET/小滑块纯弧+线极雅不杂乱。
  */
 internal const val LIQUID_SWEEP_AGSL_SHADER: String = """
 uniform float2 uResolution;
@@ -2797,6 +2796,8 @@ uniform float uIntensity;
 uniform float uPrism;
 uniform float uIsDark;
 uniform float uThinFilm;
+uniform float uMirrorSign;
+uniform float uShowSparkle;
 uniform half4 uCoolColor;
 uniform half4 uMidColor;
 uniform half4 uWarmColor;
@@ -2812,101 +2813,84 @@ half4 main(float2 fragCoord) {
     float h = max(uResolution.y, 1.0);
     float d = max(uDensity, 0.75);
     float minDim = min(w, h);
-    float v = fragCoord.y / h;
-    float shift = uSweepCenter - 0.50;
-    float skew = (v - 0.5) * h * 0.62;
-    float curve = (v - 0.5) * (v - 0.5) * 0.14 * h;
+    float m = uMirrorSign >= 0.0 ? 1.0 : -1.0;
+    // 水平镜像坐标：m=+1 主构图落左下（底栏），m=-1 主构图落右下（顶栏避开左上大标题）
+    float fx = m > 0.0 ? fragCoord.x : (w - fragCoord.x);
+    float fy = m > 0.0 ? fragCoord.y : (h - fragCoord.y);
+    float v = fy / h;
+    float shift = (uSweepCenter - 0.50) * m;
+
+    // 中部文字保护带衰减：光线贴合上下边缘清透流动，经过水平中线文字区柔和收敛不抢字
+    float centerCalm = 0.48 + 0.52 * smoothstep(0.0, 0.34, abs((fragCoord.y / h) - 0.50));
 
     bool isDark = uIsDark > 0.5;
     half4 outCol = half4(0.0, 0.0, 0.0, 0.0);
 
-    // ===== 1. 线（左偏主斜光刃 + 右偏副伴生细丝，拉出宽银幕光学节奏） =====
-    float c1 = w * (0.34 + shift * 0.85);
-    float x1 = ((fragCoord.x - c1) + skew - curve) / max(w * 0.082, h * 0.34);
-    float c2 = w * (0.68 + shift * 0.58);
-    float x2 = ((fragCoord.x - c2) + skew * 0.90) / max(w * 0.044, h * 0.19);
+    // ===== 1. 线（唯一纤细斜光丝 + 三段柔和薄膜色散，贴合切弧韵律） =====
+    float skew = (v - 0.5) * h * 0.58;
+    float curve = (v - 0.5) * (v - 0.5) * 0.12 * h;
+    float beamX = w * clamp(0.26 + shift * 0.58, 0.12, 0.72);
+    float xLine = ((fx - beamX) + skew - curve) / max(w * 0.068, h * 0.28);
 
-    // 淡冷墨暗槽衬托主光刃（亮背景上利落立体，不堆脏）
-    float tShade = (x1 + 0.78) / 0.68;
-    float shadeBand = exp(-tShade * tShade) * (isDark ? 0.08 : 0.055) * uIntensity;
+    // 淡冷墨暗槽微衬（亮底清晰立体，不发灰）
+    float tShade = (xLine + 0.85) / 0.72;
+    float shadeBand = exp(-tShade * tShade) * (isDark ? 0.065 : 0.042) * centerCalm * uIntensity;
     half3 shadeRgb = isDark ? half3(0.0, 0.0, 0.0) : half3(0.059, 0.090, 0.165);
     outCol = compositeOver(outCol, shadeRgb, shadeBand);
 
-    // 三段微棱镜薄膜色散沿双轨拉开：冰蓝贴主光刃左缘 → 薰衣草冰紫悬于双轨之间 → 香槟桃金绕副细光丝右缘
-    float tCool = (x1 + 0.42) / 0.56;
-    float coolA = exp(-tCool * tCool) * uPrism * (isDark ? 0.22 : 0.20) * uIntensity;
-    outCol = compositeOver(outCol, uCoolColor.rgb, clamp(coolA, 0.0, 0.32));
+    // 三段微棱镜薄膜色散（低饱和克制过渡，沿单一斜光丝柔和晕开）
+    float tCool = (xLine + 0.52) / 0.62;
+    float coolA = exp(-tCool * tCool) * uPrism * (isDark ? 0.16 : 0.15) * centerCalm * uIntensity;
+    outCol = compositeOver(outCol, uCoolColor.rgb, clamp(coolA, 0.0, 0.24));
 
-    float midSpan = max(w * 0.14, 34.0);
-    float tMid = ((fragCoord.x - w * (0.51 + shift * 0.68)) + skew * 0.92) / midSpan;
-    float midA = exp(-tMid * tMid * 1.45) * uPrism * (isDark ? 0.15 : 0.14) * uIntensity;
-    outCol = compositeOver(outCol, uMidColor.rgb, clamp(midA, 0.0, 0.24));
+    float tMid = (xLine - 0.04) / 0.72;
+    float midA = exp(-tMid * tMid) * uPrism * (isDark ? 0.10 : 0.09) * centerCalm * uIntensity;
+    outCol = compositeOver(outCol, uMidColor.rgb, clamp(midA, 0.0, 0.18));
 
-    float tWarm = (x2 - 0.35) / 0.62;
-    float warmA = exp(-tWarm * tWarm) * uPrism * (isDark ? 0.19 : 0.18) * uIntensity;
-    outCol = compositeOver(outCol, uWarmColor.rgb, clamp(warmA, 0.0, 0.28));
+    float tWarm = (xLine - 0.62) / 0.68;
+    float warmA = exp(-tWarm * tWarm) * uPrism * (isDark ? 0.14 : 0.13) * centerCalm * uIntensity;
+    outCol = compositeOver(outCol, uWarmColor.rgb, clamp(warmA, 0.0, 0.22));
 
-    // 主光刃 + 副细丝（纤细修长锋芒，绝不胖成点光晕）
-    float envV = 0.80 + 0.20 * (1.0 - smoothstep(0.0, 0.96, abs(v - 0.5) * 2.0));
-    float blade1 = exp(-x1 * x1 * 7.2) + exp(-x1 * x1 * 2.0) * 0.22;
-    float blade2 = (exp(-x2 * x2 * 8.0) + exp(-x2 * x2 * 2.4) * 0.18) * 0.62;
-    float specA = clamp((blade1 + blade2) * envV * (isDark ? 0.32 : 0.52) * uIntensity, 0.0, isDark ? 0.44 : 0.72);
+    // 主纤细光丝核心
+    float specCore = exp(-xLine * xLine * 7.8) + exp(-xLine * xLine * 2.2) * 0.18;
+    float specA = clamp(specCore * centerCalm * (isDark ? 0.28 : 0.44) * uIntensity, 0.0, isDark ? 0.38 : 0.60);
     half3 specRgb = isDark ? half3(0.965, 0.982, 1.0) : half3(1.0, 1.0, 1.0);
     outCol = compositeOver(outCol, specRgb, specA);
 
-    // ===== 2. 圆（左右偏心镂空光学细环 / 同心焦散弧，完全空心无实心白斑） =====
-    float2 o1 = float2(w * (0.18 - shift * 0.26), h * 0.16);
-    float r1 = max(minDim * 0.72, 26.0);
-    float dRing1 = abs(length(fragCoord - o1) - r1) / d;
-    float ring1 = exp(-(dRing1 / 0.82) * (dRing1 / 0.82));
-    half3 ring1Col = mix(uCoolColor.rgb, uMidColor.rgb, half(clamp(fragCoord.x / w, 0.0, 1.0)));
-    float ring1A = ring1 * (isDark ? 0.28 : 0.36) * uIntensity;
-    outCol = compositeOver(outCol, mix(ring1Col, half3(1.0, 1.0, 1.0), half(0.35)), clamp(ring1A, 0.0, 0.52));
+    // ===== 2. 圆（唯一大半径切边空心细弧，留白 75%+ 不穿插文字） =====
+    float2 arcOrigin = float2(w * clamp(0.14 - shift * 0.18, 0.04, 0.34), h * 0.06);
+    float arcR = max(minDim * 0.94, 34.0);
+    float dArc = abs(length(float2(fx, fy) - arcOrigin) - arcR) / d;
+    float arc1 = exp(-(dArc / 0.72) * (dArc / 0.72));
+    float arcFade = smoothstep(0.0, 0.36, fx / w) * (1.0 - smoothstep(0.38, 0.72, fx / w));
+    half3 arcCol = mix(uCoolColor.rgb, uMidColor.rgb, half(clamp(v, 0.0, 1.0)));
+    arcCol = mix(arcCol, half3(1.0, 1.0, 1.0), half(0.42));
+    float arcA = arc1 * (0.35 + 0.65 * arcFade) * (isDark ? 0.22 : 0.28) * uIntensity;
+    outCol = compositeOver(outCol, arcCol, clamp(arcA, 0.0, 0.42));
 
-    float2 o2 = float2(w * (0.84 + shift * 0.22), h * 0.88);
-    float dist2 = length(fragCoord - o2);
-    float dRing2a = abs(dist2 - max(minDim * 0.88, 32.0)) / d;
-    float dRing2b = abs(dist2 - max(minDim * 0.54, 18.0)) / d;
-    float ring2a = exp(-(dRing2a / 0.78) * (dRing2a / 0.78));
-    float ring2b = exp(-(dRing2b / 0.68) * (dRing2b / 0.68)) * 0.68;
-    half3 ring2aCol = mix(uMidColor.rgb, uWarmColor.rgb, half(clamp((v - 0.15) * 1.1, 0.0, 1.0)));
-    outCol = compositeOver(outCol, mix(ring2aCol, half3(1.0, 1.0, 1.0), half(0.32)), clamp(ring2a * (isDark ? 0.22 : 0.28) * uIntensity, 0.0, 0.44));
-    outCol = compositeOver(outCol, mix(uWarmColor.rgb, half3(1.0, 1.0, 1.0), half(0.45)), clamp(ring2b * (isDark ? 0.22 : 0.30) * uIntensity, 0.0, 0.46));
+    // ===== 3. 点（仅 CHROME 顶/底栏落唯一 1 颗黄金切点微芒） =====
+    if (uShowSparkle > 0.5) {
+        float2 pt1 = float2(w * clamp(0.24 + shift * 0.44, 0.10, 0.44), h * 0.24);
+        float2 q1 = abs(float2(fx, fy) - pt1) / d;
+        float core1 = exp(-dot(q1, q1) / (1.25 * 1.25));
+        float rayH = exp(-(q1.y / 0.48) * (q1.y / 0.48)) * exp(-(q1.x / 3.8) * (q1.x / 3.8));
+        float rayV = exp(-(q1.x / 0.48) * (q1.x / 0.48)) * exp(-(q1.y / 3.4) * (q1.y / 3.4));
+        float star1 = clamp(core1 + (rayH + rayV) * 0.58, 0.0, 1.0);
+        half3 starCol = mix(uCoolColor.rgb, half3(1.0, 1.0, 1.0), half(clamp(core1 * 0.90 + 0.20, 0.0, 1.0)));
+        outCol = compositeOver(outCol, starCol, clamp(star1 * (isDark ? 0.44 : 0.54) * uIntensity, 0.0, 0.72));
+    }
 
-    // ===== 3. 点（3 颗克制微晶芒星点与散景微圆点，错落点缀不杂乱） =====
-    float2 pt1 = float2(w * (0.31 + shift * 0.72), h * 0.26);
-    float2 q1 = abs(fragCoord - pt1) / d;
-    float core1 = exp(-dot(q1, q1) / (1.6 * 1.6));
-    float rayH1 = exp(-(q1.y / 0.55) * (q1.y / 0.55)) * exp(-(q1.x / 5.4) * (q1.x / 5.4));
-    float rayV1 = exp(-(q1.x / 0.55) * (q1.x / 0.55)) * exp(-(q1.y / 4.8) * (q1.y / 4.8));
-    float star1 = clamp(core1 + (rayH1 + rayV1) * 0.68, 0.0, 1.0);
-    half3 star1Col = mix(uCoolColor.rgb, half3(1.0, 1.0, 1.0), half(clamp(core1 * 0.88 + 0.18, 0.0, 1.0)));
-    outCol = compositeOver(outCol, star1Col, clamp(star1 * (isDark ? 0.54 : 0.70) * uIntensity, 0.0, 0.88));
-
-    float2 pt2 = float2(w * (0.71 + shift * 0.50), h * 0.72);
-    float dPt2 = length(fragCoord - pt2) / d;
-    float dot2 = exp(-(dPt2 / 1.45) * (dPt2 / 1.45));
-    float haloRing2 = exp(-((dPt2 - 3.6) / 0.62) * ((dPt2 - 3.6) / 0.62)) * 0.58;
-    half3 pt2Col = mix(uWarmColor.rgb, half3(1.0, 1.0, 1.0), half(clamp(dot2 * 0.80 + 0.15, 0.0, 1.0)));
-    outCol = compositeOver(outCol, pt2Col, clamp((dot2 + haloRing2) * (isDark ? 0.42 : 0.56) * uIntensity, 0.0, 0.76));
-
-    float2 pt3 = float2(w * (0.52 + shift * 0.36), h * 0.22);
-    float dPt3 = length(fragCoord - pt3) / d;
-    float dot3 = exp(-(dPt3 / 1.15) * (dPt3 / 1.15));
-    half3 pt3Col = mix(uMidColor.rgb, half3(1.0, 1.0, 1.0), half(clamp(dot3 * 0.85, 0.0, 1.0)));
-    outCol = compositeOver(outCol, pt3Col, clamp(dot3 * (isDark ? 0.38 : 0.50) * uIntensity, 0.0, 0.68));
-
-    // ===== 顶棱全宽双轨薄膜虹彩晶棱丝线 =====
+    // ===== 顶棱极细连续虹彩丝线（柔和贴边，无刺眼白块） =====
     if (uThinFilm > 0.5) {
         float topDp = fragCoord.y / d;
-        float topBand = (1.0 - smoothstep(1.2, 2.8, topDp));
-        float rimEnv = clamp(0.18 + exp(-x1 * x1 * 2.2) + 0.76 * exp(-x2 * x2 * 2.8), 0.0, 1.25);
-        float rimPeak = rimEnv * topBand * (isDark ? 0.54 : 0.76) * uIntensity;
-        float uNorm = clamp(fragCoord.x / w, 0.0, 1.0);
+        float topBand = (1.0 - smoothstep(1.0, 2.3, topDp));
+        float rimEnv = 0.16 + 0.84 * exp(-xLine * xLine * 2.4);
+        float rimPeak = rimEnv * topBand * (isDark ? 0.46 : 0.64) * uIntensity;
+        float uNorm = clamp(fx / w, 0.0, 1.0);
         half3 prismRim = mix(uCoolColor.rgb, uMidColor.rgb, half(clamp(uNorm * 1.45, 0.0, 1.0)));
         prismRim = mix(prismRim, uWarmColor.rgb, half(clamp((uNorm - 0.35) * 1.55, 0.0, 1.0) * clamp(uPrism, 0.0, 1.0)));
-        half3 rimRgb = mix(prismRim, half3(1.0, 1.0, 1.0), half(clamp(blade1 + blade2, 0.0, 1.0) * 0.76));
-        outCol = compositeOver(outCol, rimRgb, clamp(rimPeak, 0.0, 0.90));
+        half3 rimRgb = mix(prismRim, half3(1.0, 1.0, 1.0), half(clamp(specCore, 0.0, 1.0) * 0.72));
+        outCol = compositeOver(outCol, rimRgb, clamp(rimPeak, 0.0, 0.82));
     }
 
     return outCol;
@@ -3023,6 +3007,8 @@ private object AgslGlassGlintRenderer {
         prism: Float,
         isDark: Boolean,
         includeThinFilm: Boolean,
+        mirrorSign: Float,
+        showSparkle: Boolean,
         coolColor: Color,
         midColor: Color,
         warmColor: Color
@@ -3040,6 +3026,8 @@ private object AgslGlassGlintRenderer {
             shader.setFloatUniform("uPrism", prism)
             shader.setFloatUniform("uIsDark", if (isDark) 1f else 0f)
             shader.setFloatUniform("uThinFilm", if (includeThinFilm) 1f else 0f)
+            shader.setFloatUniform("uMirrorSign", if (mirrorSign >= 0f) 1f else -1f)
+            shader.setFloatUniform("uShowSparkle", if (showSparkle) 1f else 0f)
             shader.setFloatUniform("uCoolColor", coolColor.red, coolColor.green, coolColor.blue, 1f)
             shader.setFloatUniform("uMidColor", midColor.red, midColor.green, midColor.blue, 1f)
             shader.setFloatUniform("uWarmColor", warmColor.red, warmColor.green, warmColor.blue, 1f)
@@ -3502,6 +3490,8 @@ internal fun DrawScope.drawLiquidTiltSpecularSweep(
     accentColor: Color = Color(0xFF0066DB),
     prismDispersion: Float = 0.90f,
     accentRimTintStrength: Float = 0.55f,
+    mirrorSign: Float = 1f,
+    showSparkle: Boolean = false,
     cache: SpatialSweepDrawCache? = null
 ) {
     val w = size.width
@@ -3527,6 +3517,8 @@ internal fun DrawScope.drawLiquidTiltSpecularSweep(
             prism = prism,
             isDark = isDark,
             includeThinFilm = includeThinFilmRim,
+            mirrorSign = mirrorSign,
+            showSparkle = showSparkle,
             coolColor = coolCol,
             midColor = midCol,
             warmColor = warmCol
