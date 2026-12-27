@@ -1041,7 +1041,7 @@ fun BookshelfScreen(
 
             // 彻底根治书架顶栏与续读卡片顶部重叠：
             // 1) 当筛选切回「全部」动态插入 hero_bar、退出整理模式或顶栏实测高度变化且当前处于顶部附近时，自动归位锚点 (0, 0)；
-            LaunchedEffect(showHero, state.selectedFilter, state.selectedGroup, isOrganizing, topHeaderClearance) {
+            LaunchedEffect(showHero, config.shelfHeroStyle, state.selectedFilter, state.selectedGroup, isOrganizing, topHeaderClearance) {
                 val nearTopGrid = gridState.firstVisibleItemIndex <= 1 && gridState.firstVisibleItemScrollOffset < 180
                 if (nearTopGrid && (gridState.firstVisibleItemIndex != 0 || gridState.firstVisibleItemScrollOffset != 0)) {
                     gridState.scrollToItem(0, 0)

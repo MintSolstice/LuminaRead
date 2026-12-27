@@ -71,6 +71,7 @@ import com.luminaread.app.ui.components.LuminaProgressBar
 import com.luminaread.app.ui.glass.LuminaAlertDialog
 import com.luminaread.app.viewmodel.AppServices
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -668,14 +669,42 @@ class MainActivity : ComponentActivity() {
                                     val scrubPosition = remember { androidx.compose.runtime.mutableFloatStateOf(-1f) }
                                     val jumpRevealAnim = remember { Animatable(1f) }
                                     var jumpRevealDir by remember { mutableIntStateOf(1) }
+                                    var jumpRevealNonce by remember { mutableIntStateOf(0) }
                                     val currentPendingTarget by androidx.compose.runtime.rememberUpdatedState(pendingProgrammaticTarget)
                                     val currentActiveTabRef by androidx.compose.runtime.rememberUpdatedState(activeTab)
+
+                                    // 独立驱动跨 ≥2 格轻量微浮显：无论被任何手势/弹窗/配置变动取消，NonCancellable 100% 强制复位 1f（根治页面永久左偏 -16dp / 顶栏 -10dp Bug）
+                                    LaunchedEffect(jumpRevealNonce) {
+                                        if (jumpRevealNonce == 0) return@LaunchedEffect
+                                        val jumpMs = LuminaMotion.durationMs(160, effectiveConfig)
+                                        if (tabMotionDisabled || jumpMs <= 0) {
+                                            jumpRevealAnim.snapTo(1f)
+                                            return@LaunchedEffect
+                                        }
+                                        try {
+                                            jumpRevealAnim.snapTo(0f)
+                                            jumpRevealAnim.animateTo(
+                                                targetValue = 1f,
+                                                animationSpec = tween(
+                                                    durationMillis = jumpMs,
+                                                    easing = LuminaMotion.StandardEasing
+                                                )
+                                            )
+                                        } finally {
+                                            withContext(NonCancellable) {
+                                                jumpRevealAnim.snapTo(1f)
+                                            }
+                                        }
+                                    }
 
                                     // 底栏水滴拖动期间 1:1 安全预览主页面（严格归一化偏移至 [-0.495, 0.495]，彻底根治拖过半格 IllegalArgumentException 闪退）
                                     LaunchedEffect(tabPagerState) {
                                         snapshotFlow { scrubPosition.floatValue }
                                             .collectLatest { pos ->
                                                 if (pos >= 0f) {
+                                                    if (jumpRevealAnim.value < 0.999f) {
+                                                        jumpRevealAnim.snapTo(1f)
+                                                    }
                                                     val (nearestPage, safeFraction) = computeSafePagerScrollTarget(
                                                         pos = pos,
                                                         maxPage = LuminaTab.entries.lastIndex
@@ -694,6 +723,9 @@ class MainActivity : ComponentActivity() {
                                         }
                                             .distinctUntilChanged()
                                             .collect { (scrolling, settled) ->
+                                                if (scrolling && jumpRevealAnim.value < 0.999f) {
+                                                    jumpRevealAnim.snapTo(1f)
+                                                }
                                                 if (scrolling || currentPendingTarget != null) return@collect
                                                 val targetTab = LuminaTab.entries.getOrNull(settled) ?: return@collect
                                                 if (targetTab != currentActiveTabRef) {
@@ -711,6 +743,9 @@ class MainActivity : ComponentActivity() {
                                         val needsMove = tabPagerState.currentPage != targetPage ||
                                             kotlin.math.abs(tabPagerState.currentPageOffsetFraction) > 0.002f
                                         if (!needsMove) {
+                                            if (jumpRevealAnim.value < 0.999f) {
+                                                jumpRevealAnim.snapTo(1f)
+                                            }
                                             if (pending == targetPage) {
                                                 pendingProgrammaticTarget = null
                                             }
@@ -718,28 +753,20 @@ class MainActivity : ComponentActivity() {
                                         }
                                         try {
                                             if (tabMotionDisabled) {
+                                                jumpRevealAnim.snapTo(1f)
                                                 tabPagerState.scrollToPage(targetPage)
                                             } else {
                                                 val fromPos = tabPagerState.currentPage + tabPagerState.currentPageOffsetFraction
                                                 val distance = kotlin.math.abs(targetPage - fromPos)
                                                 if (distance > 1.25f) {
-                                                    // 跨 ≥2 格点击直跳目标页（不拖过重型中间页）+ Apple HIG/MD3 轻量硬件微浮显与方向微移，兼顾 120Hz 丝滑与美观过渡
+                                                    // 跨 ≥2 格点击直跳目标页（不拖过重型中间页）并触发解耦的微浮显动画
                                                     jumpRevealDir = if (targetPage >= fromPos) 1 else -1
                                                     tabPagerState.scrollToPage(targetPage)
-                                                    val jumpMs = LuminaMotion.durationMs(160, effectiveConfig)
-                                                    if (jumpMs > 0) {
-                                                        jumpRevealAnim.snapTo(0f)
-                                                        jumpRevealAnim.animateTo(
-                                                            targetValue = 1f,
-                                                            animationSpec = tween(
-                                                                durationMillis = jumpMs,
-                                                                easing = LuminaMotion.StandardEasing
-                                                            )
-                                                        )
-                                                    } else {
+                                                    jumpRevealNonce += 1
+                                                } else {
+                                                    if (jumpRevealAnim.value < 0.999f) {
                                                         jumpRevealAnim.snapTo(1f)
                                                     }
-                                                } else {
                                                     val pageAnimSpec = spring<Float>(
                                                         dampingRatio = 0.96f,
                                                         stiffness = 680f * effectiveConfig.motionSpeedScale.coerceIn(0.6f, 1.4f)

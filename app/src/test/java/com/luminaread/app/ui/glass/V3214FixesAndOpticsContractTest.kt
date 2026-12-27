@@ -31,12 +31,12 @@ class V3214FixesAndOpticsContractTest {
         )
         assertTrue("Sweep shader must include tri-band uMidColor", LIQUID_SWEEP_AGSL_SHADER.contains("uMidColor"))
         assertTrue(
-            "Sweep shader must implement Apple iOS 26 style 3D pillow-dome Fresnel, silk ribbon, and thin-film iridescence",
-            LIQUID_SWEEP_AGSL_SHADER.contains("domeEnv") &&
-                LIQUID_SWEEP_AGSL_SHADER.contains("fresnel") &&
-                LIQUID_SWEEP_AGSL_SHADER.contains("silkMain") &&
-                LIQUID_SWEEP_AGSL_SHADER.contains("filmIridescence") &&
-                LIQUID_SWEEP_AGSL_SHADER.contains("bevelDark")
+            "Sweep shader must implement classic straight diagonal crystalline beam sweep with tri-band prism sheen",
+            LIQUID_SWEEP_AGSL_SHADER.contains("beamCore") &&
+                LIQUID_SWEEP_AGSL_SHADER.contains("beamWing") &&
+                LIQUID_SWEEP_AGSL_SHADER.contains("shadeBand") &&
+                LIQUID_SWEEP_AGSL_SHADER.contains("prismRim") &&
+                !LIQUID_SWEEP_AGSL_SHADER.contains("arch")
         )
         listOf(LIQUID_GLINT_AGSL_SHADER, LIQUID_SWEEP_AGSL_SHADER).forEach { src ->
             assertFalse("AGSL forbids discard", src.contains("discard"))
@@ -140,14 +140,21 @@ class V3214FixesAndOpticsContractTest {
             glassSrc.contains("opticalPlan.enableLens && !isFastScrolling")
         )
         assertTrue(
-            "MainActivity must short-circuit multi-tab jumps with lightweight micro-reveal, keep all tabs warm, and avoid alpha(0f) ghost droplet backdrop",
+            "MainActivity must short-circuit multi-tab jumps with cancel-safe decoupled micro-reveal, keep all tabs warm, and avoid alpha(0f) ghost droplet backdrop",
             mainSrc.contains("if (distance > 1.25f)") &&
                 mainSrc.contains("jumpRevealAnim") &&
+                mainSrc.contains("jumpRevealNonce") &&
+                mainSrc.contains("withContext(NonCancellable)") &&
                 mainSrc.contains("liveHighlightIdx") &&
                 mainSrc.contains("computeSafePagerScrollTarget") &&
                 mainSrc.contains("pagerKeepAliveCount") &&
                 !mainSrc.contains("rememberCombinedBackdrop(mainBackdrop, tabsBackdrop)") &&
                 !mainSrc.contains("rail_nav_slide_y")
+        )
+        val shelfSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/shelf/BookshelfScreen.kt").readText()
+        assertTrue(
+            "BookshelfScreen must re-anchor top scroll position when shelfHeroStyle switches",
+            shelfSrc.contains("LaunchedEffect(showHero, config.shelfHeroStyle,")
         )
         val colorPickerSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/components/LuminaColorPicker.kt").readText()
         assertTrue("LuminaColorPicker expand animations must use LuminaMotion.intSizeSpring", colorPickerSrc.contains("LuminaMotion.intSizeSpring(config)"))
