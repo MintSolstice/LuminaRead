@@ -4,6 +4,7 @@
     "displayName": "霞鹜文楷",
     "subtitle": "温润手写楷风 · 轻松久读",
     "fileName": "lxgw_wenkai.ttf",
+    "boldFileName": "lxgw_wenkai_bold.ttf",
     "sizeBytes": 13949472,
     "license": "SIL OFL 1.1",
     "category": "kaiti"
@@ -13,7 +14,26 @@
     "displayName": "思源宋体",
     "subtitle": "经典出版纸书 · 文学长篇",
     "fileName": "noto_serif_sc.otf",
+    "boldFileName": "noto_serif_sc_bold.otf",
     "sizeBytes": 11625800,
+    "license": "SIL OFL 1.1",
+    "category": "serif"
+  },
+  {
+    "id": "zhuque_fangsong",
+    "displayName": "朱雀仿宋",
+    "subtitle": "民国书卷仿宋 · 优雅隽秀",
+    "fileName": "zhuque_fangsong.ttf",
+    "sizeBytes": 8824084,
+    "license": "SIL OFL 1.1",
+    "category": "fangsong"
+  },
+  {
+    "id": "lxgw_neozhisong",
+    "displayName": "霞鹜新致宋",
+    "subtitle": "温润雕版纸书 · 舒适久读",
+    "fileName": "lxgw_neozhisong.ttf",
+    "sizeBytes": 10483620,
     "license": "SIL OFL 1.1",
     "category": "serif"
   },

@@ -48,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -84,12 +85,14 @@ import com.luminaread.app.data.prefs.GlassMode
 import com.luminaread.app.ui.adaptive.LocalAdaptiveContentInsets
 import com.luminaread.app.ui.theme.LocalReaderPalette
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
+import kotlin.math.sin
 
 /**
  * 零 slop 即时手势追踪管线（借鉴 iOS 26 Liquid Glass 手感）：
@@ -691,6 +694,29 @@ internal fun computeSpatialPhaseShift(
 }
 
 /**
+ * 内容卡片适中多点错落相位（破除纵向垂直一条直线与 2x2 四宫格机械对齐，同时每卡保留温和完整的斜光质感）：
+ * - 单列纵向卡片（如设置页列表）：按视口垂直坐标呈自然轻摆 S 形错落（中心落位 ~0.44 ↔ ~0.62）；
+ * - 双列宫格卡片（如统计页 2x2 指标卡）：自动启用左右列正交对角错位，四格错落呼应不重样；
+ * - 全域光滑连续函数，列表滚动平滑演进无跳变，手持晃动时全屏同方向保持错落相位差丝滑横扫。
+ */
+internal fun computeCardOpticalStaggerShift(
+    centerX: Float,
+    centerY: Float,
+    viewportWidthPx: Float,
+    viewportHeightPx: Float,
+    parallaxStrength: Float = 1.0f
+): Float {
+    if (centerX < 0f || centerY < 0f || viewportWidthPx <= 1f || viewportHeightPx <= 1f || parallaxStrength <= 0.01f) return 0f
+    val nx = ((centerX / viewportWidthPx) - 0.5f).coerceIn(-0.5f, 0.5f)
+    val ny = (centerY / viewportHeightPx).coerceIn(0f, 1.5f)
+    val p = parallaxStrength.coerceIn(0f, 1.5f)
+    val columnDamp = (1f - abs(nx) * 2.2f).coerceIn(0.25f, 1f)
+    val verticalWave = sin(ny * 25.0f) * 0.22f * columnDamp
+    val diagonalWave = sin(ny * 22.0f + 1.1f) * nx * 0.92f
+    return ((verticalWave + diagonalWave) * p).coerceIn(-0.28f, 0.28f)
+}
+
+/**
  * 将传感器硬件坐标系的重力分量 (rawX, rawY) 按当前屏幕旋转方向重映射到屏幕视觉坐标系：
  * 彻底修复平板 / 手机横屏（ROTATION_90 / ROTATION_270）握持时倾斜流光方向错乱或反向的 Bug。
  */
@@ -757,8 +783,9 @@ fun rememberLiquidGlassTiltAngleProvider(
     val lifecycleOwner = LocalLifecycleOwner.current
     val angleState = remember { mutableFloatStateOf(GOLDEN_STATIC_LIGHT_ANGLE) }
     val targetAngleState = remember { mutableFloatStateOf(GOLDEN_STATIC_LIGHT_ANGLE) }
+    val wakeChannel = remember { Channel<Unit>(Channel.CONFLATED) }
 
-    // 硬件传感器监听（低通滤波 + 旋转重映射 + 桌面自回正）
+    // 硬件传感器监听（SENSOR_DELAY_GAME 高频丝滑采样 + 连续低通滤波 + 旋转重映射 + 0ms 事件唤醒）
     DisposableEffect(context, lifecycleOwner, enabled) {
         if (!enabled) {
             targetAngleState.floatValue = GOLDEN_STATIC_LIGHT_ANGLE
@@ -797,18 +824,20 @@ fun rememberLiquidGlassTiltAngleProvider(
                     filteredAz = screenAz
                     initialized = true
                     targetAngleState.floatValue = computeTiltLightAngle(filteredAx, filteredAy, filteredAz)
+                    wakeChannel.trySend(Unit)
                     return
                 }
-                filteredAx += (screenAx - filteredAx) * 0.24f
-                filteredAy += (screenAy - filteredAy) * 0.24f
-                filteredAz += (screenAz - filteredAz) * 0.24f
+                filteredAx += (screenAx - filteredAx) * 0.28f
+                filteredAy += (screenAy - filteredAy) * 0.28f
+                filteredAz += (screenAz - filteredAz) * 0.28f
                 val target = computeTiltLightAngle(filteredAx, filteredAy, filteredAz)
                 val nowMs = SystemClock.uptimeMillis()
-                val isActivelyTilting = (nowMs - lastMoveUptimeMs) < 320L
-                val deadzone = if (isActivelyTilting) 1.15f else 1.65f
+                val isActivelyTilting = (nowMs - lastMoveUptimeMs) < 380L
+                val deadzone = if (isActivelyTilting) 0.14f else 0.34f
                 if (abs(target - targetAngleState.floatValue) >= deadzone) {
                     targetAngleState.floatValue = target
                     lastMoveUptimeMs = nowMs
+                    wakeChannel.trySend(Unit)
                 }
             }
 
@@ -817,7 +846,7 @@ fun rememberLiquidGlassTiltAngleProvider(
 
         fun startListening() {
             if (!registered) {
-                registered = sensorManager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
+                registered = sensorManager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)
             }
         }
 
@@ -830,7 +859,10 @@ fun rememberLiquidGlassTiltAngleProvider(
 
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> startListening()
+                Lifecycle.Event.ON_RESUME -> {
+                    startListening()
+                    wakeChannel.trySend(Unit)
+                }
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> stopListening()
                 else -> Unit
             }
@@ -846,7 +878,7 @@ fun rememberLiquidGlassTiltAngleProvider(
         }
     }
 
-    // 轻柔惯性余摆阻尼（仅当硬件倾角目标变化时运行追光；静息归零 0 帧空转，彻底告别无谓 RenderTarget 膨胀）
+    // 真 120Hz Choreographer VSync 同步弹簧追光：晃动瞬间 0ms 响应丝绸顺滑，静止自动挂起 0 CPU 空转
     androidx.compose.runtime.LaunchedEffect(lifecycleOwner, enabled) {
         if (!enabled) {
             angleState.floatValue = GOLDEN_STATIC_LIGHT_ANGLE
@@ -854,25 +886,44 @@ fun rememberLiquidGlassTiltAngleProvider(
         }
         var currentAngle = angleState.floatValue
         var velocity = 0f
-        var lastTickMs = SystemClock.uptimeMillis()
         while (true) {
             if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                kotlinx.coroutines.delay(260L)
-                lastTickMs = SystemClock.uptimeMillis()
+                delay(240L)
                 continue
             }
-            val nowMs = SystemClock.uptimeMillis()
-            val dt = ((nowMs - lastTickMs).coerceIn(16L, 80L)) / 1000f
-            lastTickMs = nowMs
-            val desired = targetAngleState.floatValue.coerceIn(-45f, 135f)
-            val accel = (desired - currentAngle) * 46f - velocity * 10.6f
-            velocity += accel * dt
-            currentAngle += velocity * dt
-            if (abs(currentAngle - angleState.floatValue) >= 0.85f) {
-                angleState.floatValue = currentAngle
+            val desiredIdle = targetAngleState.floatValue.coerceIn(-45f, 135f)
+            if (abs(desiredIdle - currentAngle) <= 0.08f && abs(velocity) <= 0.15f) {
+                if (abs(currentAngle - desiredIdle) > 0.001f) {
+                    currentAngle = desiredIdle
+                    angleState.floatValue = currentAngle
+                }
+                velocity = 0f
+                wakeChannel.receive()
+                continue
             }
-            val isSettling = abs(desired - currentAngle) > 1.2f || abs(velocity) > 1.5f
-            kotlinx.coroutines.delay(if (isSettling) 24L else 120L)
+            var prevFrameNs = 0L
+            while (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                val frameNs = withFrameNanos { it }
+                if (prevFrameNs == 0L) {
+                    prevFrameNs = frameNs
+                    continue
+                }
+                val dt = ((frameNs - prevFrameNs) / 1_000_000_000f).coerceIn(0.004f, 0.045f)
+                prevFrameNs = frameNs
+                val desired = targetAngleState.floatValue.coerceIn(-45f, 135f)
+                val accel = (desired - currentAngle) * 62f - velocity * 14.2f
+                velocity += accel * dt
+                currentAngle += velocity * dt
+                if (abs(currentAngle - angleState.floatValue) >= 0.06f) {
+                    angleState.floatValue = currentAngle
+                }
+                if (abs(desired - currentAngle) <= 0.08f && abs(velocity) <= 0.15f) {
+                    currentAngle = desired
+                    velocity = 0f
+                    angleState.floatValue = currentAngle
+                    break
+                }
+            }
         }
     }
 
@@ -880,9 +931,10 @@ fun rememberLiquidGlassTiltAngleProvider(
 }
 
 /**
- * 独立低功耗水光潮汐呼吸驱动器（周期 ~9.6s，振幅 `±0.085f`）：
- * - 专供 AGSL 因果光幕与锐棱 uniform 消费，**绝不 invalidate `kyant0:backdrop` 的 `blur`/`lens` RenderEffect**；
- * - 平放桌面与无传感器平板也能看见细腻活水光波缓缓游弋，后台/墨水屏/关动效立即停转 0 耗电。
+ * 独立低功耗 120Hz VSync 同步水光潮汐呼吸驱动器（周期 ~9.6s，振幅 `±0.085f`）：
+ * - 彻底摒弃旧版 20fps `delay(48L)` 非对齐轮询，改用 Choreographer `withFrameNanos` 严格帧同步丝滑流动；
+ * - 专供悬浮 CHROME 的 AGSL 因果光幕与锐棱 uniform 消费，**绝不 invalidate `kyant0:backdrop` 的 `blur`/`lens` RenderEffect**；
+ * - 后台/墨水屏/关动效立即挂起停转 0 耗电。
  */
 @Composable
 fun rememberLiquidGlassBreathShiftProvider(enabled: Boolean): () -> Float {
@@ -896,12 +948,12 @@ fun rememberLiquidGlassBreathShiftProvider(enabled: Boolean): () -> Float {
         }
         while (true) {
             if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                kotlinx.coroutines.delay(300L)
+                delay(260L)
                 continue
             }
-            val nowMs = SystemClock.uptimeMillis()
-            shiftState.floatValue = (kotlin.math.sin(nowMs / 1528.0) * 0.085).toFloat()
-            kotlinx.coroutines.delay(48L)
+            val frameNs = withFrameNanos { it }
+            val sec = frameNs / 1_000_000_000.0
+            shiftState.floatValue = (kotlin.math.sin(sec / 1.528) * 0.085).toFloat()
         }
     }
 

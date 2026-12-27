@@ -137,6 +137,7 @@ import com.luminaread.app.ui.components.rememberScrollSettledGuard
 import com.luminaread.app.ui.glass.AccentGlazeTokens
 import com.luminaread.app.ui.glass.FloatingGlassHeaderScaffold
 import com.luminaread.app.ui.glass.GlassSegmentedControl
+import com.luminaread.app.ui.glass.GlassOpticalRole
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
 import com.luminaread.app.ui.glass.LocalBottomBarClearance
@@ -1579,7 +1580,7 @@ private fun SettingsCategoryOverviewBanner(
     val chipShape = remember { luminaCapsuleShape() }
     val readableAccent = readableAccentOnGlass(palette.accent, palette.isDark, palette.textPrimary)
 
-    GlassSurface(tier = GlassTier.CARD, modifier = Modifier.fillMaxWidth()) {
+    GlassSurface(tier = GlassTier.CARD, opticalRole = GlassOpticalRole.HERO, modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

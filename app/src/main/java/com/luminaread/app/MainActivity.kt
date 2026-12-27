@@ -1236,10 +1236,22 @@ class MainActivity : ComponentActivity() {
 
         // 仅对 statusBars() 做显隐切换并严格去重（含当前真实 Insets 一致性校验，彻底消除 290ms 刷屏 190 条 InsetsSource 告警）
         if (appliedShouldHideStatusBar != shouldHide || forceSyncVisibility) {
-            val currentVisible = WindowInsetsCompat.toWindowInsetsCompat(window.decorView.rootWindowInsets ?: return)
+            val rootInsets = window.decorView.rootWindowInsets
+            if (rootInsets == null) {
+                if (appliedShouldHideStatusBar == null) {
+                    if (shouldHide) {
+                        controller.hide(WindowInsetsCompat.Type.statusBars())
+                    } else {
+                        controller.show(WindowInsetsCompat.Type.statusBars())
+                    }
+                    appliedShouldHideStatusBar = shouldHide
+                }
+                return
+            }
+            val currentVisible = WindowInsetsCompat.toWindowInsetsCompat(rootInsets)
                 .isVisible(WindowInsetsCompat.Type.statusBars())
             val needsChange = (shouldHide && currentVisible) || (!shouldHide && !currentVisible)
-            if (needsChange || appliedShouldHideStatusBar == null) {
+            if (needsChange) {
                 if (shouldHide) {
                     controller.hide(WindowInsetsCompat.Type.statusBars())
                 } else {
@@ -1956,8 +1968,9 @@ private fun MainAdaptiveGlassShell(
                                             shadow = {
                                                 val p = dragAnim.pressProgress
                                                 if (p > 0.015f) {
+                                                    // 恒定阴影半径 + 仅动画 alpha，复用单一离屏阴影 RT，杜绝按压期暴涨 Scratch RenderTarget
                                                     Shadow(
-                                                        radius = 8.dp * p,
+                                                        radius = 8.dp,
                                                         color = if (palette.isDark) Color.Black.copy(alpha = 0.30f * p) else Color(0xFF0F172A).copy(alpha = 0.14f * p)
                                                     )
                                                 } else {
@@ -1968,7 +1981,7 @@ private fun MainAdaptiveGlassShell(
                                                 val p = dragAnim.pressProgress
                                                 if (p > 0.015f) {
                                                     InnerShadow(
-                                                        radius = 7.dp * p,
+                                                        radius = 7.dp,
                                                         color = Color.White.copy(alpha = if (palette.isDark) 0.24f else 0.56f),
                                                         alpha = p
                                                     )

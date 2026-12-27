@@ -12,7 +12,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import com.luminaread.app.data.prefs.CustomFontEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -28,6 +30,7 @@ data class BundledFontManifestEntry(
     val displayName: String,
     val subtitle: String,
     val fileName: String,
+    val boldFileName: String? = null,
     val sizeBytes: Long,
     val license: String,
     val category: String
@@ -48,6 +51,7 @@ data class ReaderFontOption(
     val license: String,
     val sourceKind: FontSourceKind,
     val assetPath: String? = null,
+    val boldAssetPath: String? = null,
     val filePath: String? = null,
     val sizeBytes: Long = 0L
 )
@@ -96,6 +100,7 @@ object FontCatalog {
                     license = it.license,
                     sourceKind = FontSourceKind.BUNDLED,
                     assetPath = "fonts/${it.fileName}",
+                    boldAssetPath = it.boldFileName?.takeIf { b -> b.isNotBlank() }?.let { b -> "fonts/$b" },
                     sizeBytes = it.sizeBytes
                 )
             }
@@ -129,11 +134,7 @@ object FontCatalog {
         customFonts: List<CustomFontEntry>
     ): ReaderFontOption {
         val list = allFonts(context, customFonts)
-        val normalizedId = when (fontId) {
-            "zhuque_fangsong", "lxgw_neozhisong" -> "noto_serif_sc"
-            else -> fontId
-        }
-        return list.firstOrNull { it.id == normalizedId } ?: systemOptions.first()
+        return list.firstOrNull { it.id == fontId } ?: systemOptions.first()
     }
 
     fun resolveTypeface(
@@ -142,9 +143,29 @@ object FontCatalog {
         customFonts: List<CustomFontEntry>,
         weight: Int = 400
     ): Typeface {
-        val baseKey = fontId
-        val base = typefaceCache.getOrPut(baseKey) {
-            val opt = findFont(context, fontId, customFonts)
+        val clampedWeight = weight.coerceIn(100, 900)
+        val opt = findFont(context, fontId, customFonts)
+        val useBundledBold = opt.sourceKind == FontSourceKind.BUNDLED &&
+            !opt.boldAssetPath.isNullOrBlank() &&
+            clampedWeight >= 550
+
+        if (useBundledBold) {
+            val boldPath = requireNotNull(opt.boldAssetPath)
+            val boldBase = typefaceCache.getOrPut("${opt.id}#bold") {
+                runCatching {
+                    Typeface.createFromAsset(context.assets, boldPath)
+                }.getOrElse { Typeface.SERIF }
+            }
+            return if (clampedWeight in 550..750) {
+                boldBase
+            } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                Typeface.create(boldBase, clampedWeight, false)
+            } else {
+                boldBase
+            }
+        }
+
+        val base = typefaceCache.getOrPut(opt.id) {
             when (opt.sourceKind) {
                 FontSourceKind.BUNDLED -> {
                     val assetPath = opt.assetPath
@@ -165,7 +186,6 @@ object FontCatalog {
                 }
             }
         }
-        val clampedWeight = weight.coerceIn(100, 900)
         return if (clampedWeight == 400) {
             base
         } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
@@ -193,10 +213,26 @@ object FontCatalog {
                 }
                 FontSourceKind.BUNDLED -> {
                     val assetPath = option.assetPath
-                    if (assetPath.isNullOrBlank()) FontFamily.Serif
-                    else runCatching {
-                        FontFamily(Typeface.createFromAsset(context.assets, assetPath))
-                    }.getOrElse { FontFamily.Serif }
+                    val boldAssetPath = option.boldAssetPath
+                    if (assetPath.isNullOrBlank()) {
+                        FontFamily.Serif
+                    } else if (!boldAssetPath.isNullOrBlank()) {
+                        runCatching {
+                            FontFamily(
+                                Font(assetPath, context.assets, weight = FontWeight.Normal),
+                                Font(boldAssetPath, context.assets, weight = FontWeight.SemiBold),
+                                Font(boldAssetPath, context.assets, weight = FontWeight.Bold)
+                            )
+                        }.getOrElse {
+                            runCatching {
+                                FontFamily(Typeface.createFromAsset(context.assets, assetPath))
+                            }.getOrElse { FontFamily.Serif }
+                        }
+                    } else {
+                        runCatching {
+                            FontFamily(Typeface.createFromAsset(context.assets, assetPath))
+                        }.getOrElse { FontFamily.Serif }
+                    }
                 }
                 FontSourceKind.CUSTOM -> {
                     val filePath = option.filePath

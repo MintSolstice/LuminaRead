@@ -78,6 +78,7 @@ import com.luminaread.app.ui.components.LuminaProgressBar
 import com.luminaread.app.ui.components.LuminaSubCard
 import com.luminaread.app.ui.glass.AccentGlazeTokens
 import com.luminaread.app.ui.glass.FloatingGlassHeaderScaffold
+import com.luminaread.app.ui.glass.GlassOpticalRole
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
 import com.luminaread.app.ui.glass.LocalBottomBarClearance
@@ -646,6 +647,7 @@ private fun MetricCard(
     val palette = LocalReaderPalette.current
     GlassSurface(
         tier = GlassTier.CARD,
+        opticalRole = GlassOpticalRole.TILE,
         modifier = modifier.staggeredEntrance(1)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -1093,6 +1095,7 @@ private fun DailyGoalRingCard(
 
     GlassSurface(
         tier = GlassTier.CARD,
+        opticalRole = GlassOpticalRole.HERO,
         modifier = Modifier
             .fillMaxWidth()
             .staggeredEntrance(0)

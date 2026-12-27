@@ -6,9 +6,11 @@ LuminaRead is licensed under the **Apache License 2.0** (see [LICENSE](LICENSE))
 
 | Font | File | Style | Upstream | License |
 | :--- | :--- | :--- | :--- | :--- |
-| **Noto Serif SC** (思源宋体) | `noto_serif_sc.otf` | Serif / Publishing | [notofonts/noto-cjk](https://github.com/notofonts/noto-cjk) | SIL OFL 1.1 |
+| **Noto Serif SC** (思源宋体 Regular & Bold) | `noto_serif_sc.otf`, `noto_serif_sc_bold.otf` | Serif / Publishing | [notofonts/noto-cjk](https://github.com/notofonts/noto-cjk) | SIL OFL 1.1 |
 | **Noto Sans SC** (思源黑体) | `noto_sans_sc.otf` | Sans-serif / Modern | [notofonts/noto-cjk](https://github.com/notofonts/noto-cjk) | SIL OFL 1.1 |
-| **LXGW WenKai Lite** (霞鹜文楷) | `lxgw_wenkai.ttf` | Kaiti / Calligraphy | [lxgw/LxgwWenKai-Lite](https://github.com/lxgw/LxgwWenKai-Lite) | SIL OFL 1.1 |
+| **LXGW WenKai Lite** (霞鹜文楷 Regular & Medium) | `lxgw_wenkai.ttf`, `lxgw_wenkai_bold.ttf` | Kaiti / Calligraphy | [lxgw/LxgwWenKai-Lite](https://github.com/lxgw/LxgwWenKai-Lite) | SIL OFL 1.1 |
+| **Zhuque Fangsong** (朱雀仿宋 v0.212) | `zhuque_fangsong.ttf` | Fangsong / Literary | [TrionesType/zhuque](https://github.com/TrionesType/zhuque) | SIL OFL 1.1 |
+| **LXGW Neo ZhiSong** (霞鹜新致宋 v1.071) | `lxgw_neozhisong.ttf` | Serif / Woodblock Book | [lxgw/LxgwNeoZhiSong](https://github.com/lxgw/LxgwNeoZhiSong) | SIL OFL 1.1 |
 | **ChillRoundM** (寒蝉全圆体) | `chill_round.ttf` | Rounded / Soft | [Warren2060/ChillRound](https://github.com/Warren2060/ChillRound) | SIL OFL 1.1 |
 | **LXGW Marker Gothic** (霞鹜漫黑) | `lxgw_marker_gothic.ttf` | Marker / Handwritten | [lxgw/LxgwMarkerGothic](https://github.com/lxgw/LxgwMarkerGothic) | SIL OFL 1.1 |
 

@@ -59,6 +59,7 @@ import com.luminaread.app.ui.components.BookCoverView
 import com.luminaread.app.ui.components.LuminaPrimaryButton
 import com.luminaread.app.ui.components.LuminaProgressBar
 import com.luminaread.app.ui.components.LuminaSecondaryButton
+import com.luminaread.app.ui.glass.GlassOpticalRole
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
 import com.luminaread.app.ui.glass.LocalLuminaConfig
@@ -126,6 +127,7 @@ internal fun CompactContinueBar(
 
     GlassSurface(
         tier = GlassTier.CARD,
+        opticalRole = GlassOpticalRole.HERO,
         borderColorOverride = islandBorderColor,
         modifier = Modifier
             .fillMaxWidth()

@@ -180,9 +180,9 @@ class V3214FixesAndOpticsContractTest {
             glassSrc.contains("includeAmbientCurvatureSheen = true")
         )
         assertTrue(
-            "Card fallback must freeze spatial parallax updates during tab scroll and cache sheen brush",
+            "Card fallback must freeze spatial parallax updates during tab scroll and use zero-alloc GPU sweep",
             glassSrc.contains("useCardSpatialGlint && !fallbackHighlightFrozenProvider()") &&
-                glassSrc.contains("cardGlintCache.updateAmbientOnly(")
+                glassSrc.contains("drawLiquidTiltSpecularSweep(")
         )
 
         // 穷举验证底栏水滴拖拽进度映射严格满足 Compose PagerState.scrollToPage 的 [-0.5f, 0.5f] 契约（根治拖过半格闪退）
@@ -260,6 +260,62 @@ class V3214FixesAndOpticsContractTest {
             com.luminaread.app.data.prefs.ChineseConvertMode.TO_SIMPLIFIED
         )
         assertEquals("台湾台北的里外风景与为人处世", simp)
+    }
+
+    @Test
+    fun v3224_balancedOpticalHierarchyStaggerSmooth120HzAndBundledFontsContractsHold() {
+        // 1. 四级适中光学权重：主次单调递减且绝不极简砍成 0
+        assertTrue(GlassOpticalRole.CHROME.sweepScale > GlassOpticalRole.HERO.sweepScale)
+        assertTrue(GlassOpticalRole.HERO.sweepScale > GlassOpticalRole.CARD.sweepScale)
+        assertTrue(GlassOpticalRole.CARD.sweepScale > GlassOpticalRole.TILE.sweepScale)
+        assertTrue(GlassOpticalRole.TILE.sweepScale >= 0.30f && GlassOpticalRole.TILE.rimScale >= 0.50f)
+        assertEquals(GlassOpticalRole.CHROME, resolveDefaultOpticalRole(GlassTier.CHROME))
+        assertEquals(GlassOpticalRole.CARD, resolveDefaultOpticalRole(GlassTier.CARD))
+
+        // 2. 单列纵向卡片呈自然错落（相邻卡片不再对齐成一条垂直线）
+        val s1 = computeCardOpticalStaggerShift(540f, 560f, 1080f, 2712f)
+        val s2 = computeCardOpticalStaggerShift(540f, 920f, 1080f, 2712f)
+        val s3 = computeCardOpticalStaggerShift(540f, 1230f, 1080f, 2712f)
+        assertTrue("Adjacent vertical cards should stagger noticeably: s1=$s1 s2=$s2 s3=$s3", kotlin.math.abs(s1 - s2) >= 0.15f && kotlin.math.abs(s2 - s3) >= 0.15f)
+        assertEquals(0f, computeCardOpticalStaggerShift(540f, 920f, 1080f, 2712f, parallaxStrength = 0f), 0.0001f)
+
+        // 3. 双列 2x2 宫格左右对角错落
+        val tl = computeCardOpticalStaggerShift(270f, 1150f, 1080f, 2712f)
+        val tr = computeCardOpticalStaggerShift(810f, 1150f, 1080f, 2712f)
+        assertTrue("2x2 left and right tiles should be offset: tl=$tl tr=$tr", kotlin.math.abs(tl - tr) >= 0.12f)
+
+        // 4. 120Hz VSync 顺滑流动与离屏 RT 暴涨根治契约
+        val physicsSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/glass/LiquidGlassPhysics.kt").readText()
+        assertTrue("Tilt and breath must use Choreographer withFrameNanos", physicsSrc.contains("withFrameNanos"))
+        assertTrue("Sensor should sample at SENSOR_DELAY_GAME for smooth motion", physicsSrc.contains("SENSOR_DELAY_GAME"))
+        assertFalse("20fps delay(48L) breath polling must be removed", physicsSrc.contains("kotlinx.coroutines.delay(48L)") || Regex("""(?m)^\s*delay\(48L\)""").containsMatchIn(physicsSrc))
+
+        val glassSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/glass/LuminaGlass.kt").readText()
+        val mainSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/MainActivity.kt").readText()
+        assertTrue("Sweep shader must support uWhiteScale", LIQUID_SWEEP_AGSL_SHADER.contains("uWhiteScale"))
+        assertFalse("Segmented control must not animate Shadow radius per frame", glassSrc.contains("radius = 2.5.dp * p"))
+        assertFalse("Bottom bar droplet must not animate Shadow radius per frame", mainSrc.contains("radius = 8.dp * p"))
+        assertTrue("Scroll blur must be quantized to prevent RT thrashing", glassSrc.contains("quantizedExtraBlur"))
+
+        // 5. 2A 新增 4 个 SIL OFL 字体文件完整性与 manifest 真实 Bold 字重映射
+        val newFonts = listOf(
+            "app/src/main/assets/fonts/zhuque_fangsong.ttf",
+            "app/src/main/assets/fonts/lxgw_neozhisong.ttf",
+            "app/src/main/assets/fonts/lxgw_wenkai_bold.ttf",
+            "app/src/main/assets/fonts/noto_serif_sc_bold.otf"
+        )
+        newFonts.forEach { rel ->
+            val bytes = resolveRepoFile(rel).readBytes()
+            assertTrue("$rel must be > 500KB valid font", bytes.size > 500_000)
+            val isTtf = bytes[0] == 0x00.toByte() && bytes[1] == 0x01.toByte() && bytes[2] == 0x00.toByte() && bytes[3] == 0x00.toByte()
+            val isOtf = String(bytes, 0, 4) == "OTTO"
+            assertTrue("$rel must have valid TTF/OTF header", isTtf || isOtf)
+        }
+        val manifest = resolveRepoFile("app/src/main/assets/fonts/fonts_manifest.json").readText()
+        assertTrue(manifest.contains("zhuque_fangsong"))
+        assertTrue(manifest.contains("lxgw_neozhisong"))
+        assertTrue(manifest.contains("lxgw_wenkai_bold.ttf"))
+        assertTrue(manifest.contains("noto_serif_sc_bold.otf"))
     }
 
     private fun resolveRepoFile(relativePath: String): File {

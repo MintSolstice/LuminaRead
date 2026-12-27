@@ -158,6 +158,30 @@ enum class GlassTier {
 }
 
 /**
+ * 四级「适中 · 错落 · 分层级」光学角色权重（告别满屏平权过满，也绝不一刀切砍成无光）：
+ * - `CHROME`：悬浮主角（顶栏/底栏/弹窗）100% 满血直斜泛光与锋利边缘流光；
+ * - `HERO`：页面唯一焦点卡（续读卡/今日阅读目标/当前状态总览）76% 精致吸睛；
+ * - `CARD`：常规内容卡（设置入口/笔记/图表/书源）52% 温润通透、不抢文字；
+ * - `TILE`：紧凑小宫格（2x2 指标卡/次级小卡）36% 轻盈琉璃，保留淡淡斜光与清晰折角亮边。
+ */
+enum class GlassOpticalRole(
+    val sweepScale: Float,
+    val rimScale: Float,
+    val whitePeakScale: Float
+) {
+    CHROME(sweepScale = 1.00f, rimScale = 1.00f, whitePeakScale = 1.00f),
+    HERO(sweepScale = 0.76f, rimScale = 0.88f, whitePeakScale = 0.84f),
+    CARD(sweepScale = 0.52f, rimScale = 0.72f, whitePeakScale = 0.62f),
+    TILE(sweepScale = 0.36f, rimScale = 0.58f, whitePeakScale = 0.46f)
+}
+
+internal fun resolveDefaultOpticalRole(tier: GlassTier): GlassOpticalRole = when (tier) {
+    GlassTier.CHROME, GlassTier.SHEET -> GlassOpticalRole.CHROME
+    GlassTier.CARD -> GlassOpticalRole.CARD
+    GlassTier.PILL -> GlassOpticalRole.TILE
+}
+
+/**
  * 贴边玻璃容器的停靠边：
  * 底层仍使用四角等圆角 `RoundedCornerShape(r)`（100% 走 Skia 硬件 RRect 快路径，0 `SW Path Mask`），
  * 仅在贴边一侧外伸一个圆角半径并用纯 GPU `clipRect` 裁齐屏幕边缘，视觉完全贴边直切、其余三边阴影完整溢出。
@@ -1822,6 +1846,7 @@ fun LuminaBackdrop(
 fun GlassSurface(
     modifier: Modifier = Modifier,
     tier: GlassTier = GlassTier.CARD,
+    opticalRole: GlassOpticalRole? = null,
     shape: Shape? = null,
     dockedEdge: GlassDockedEdge? = null,
     backdrop: Backdrop? = LocalLuminaBackdrop.current,
@@ -1895,6 +1920,7 @@ fun GlassSurface(
                     }
                 },
                 tier = tier,
+                opticalRole = opticalRole,
                 shape = uniformShape,
                 dockedEdge = null,
                 backdrop = backdrop,
@@ -1918,6 +1944,7 @@ fun GlassSurface(
         }
         return
     }
+    val effectiveOpticalRole = opticalRole ?: resolveDefaultOpticalRole(tier)
     val palette = LocalReaderPalette.current
     val isActiveTab = LocalIsActiveTab.current
     val effectiveShape = shape ?: remember(tier, config.cornerRadiusStyle) {
@@ -2174,7 +2201,9 @@ fun GlassSurface(
                                     colorControls(brightness = 0.015f, contrast = 0.99f, saturation = 1.14f)
                                 }
                             }
-                            val dynamicBlurDp = (blurRadius.value + scrollOptics.extraBlurDp).coerceIn(4f, 34f)
+                            // 滚动期将 extraBlurDp 按 2dp 步进量化（最多 3 个缓存档），彻底终结每滚 1px 重建 Skia Blur RenderTarget 引发的 200MB 显存暴涨与 BLASTBufferQueue 拥堵；extraTintAlpha 保持 100% 连续无级平滑
+                            val quantizedExtraBlur = kotlin.math.round(scrollOptics.extraBlurDp / 2f) * 2f
+                            val dynamicBlurDp = (blurRadius.value + quantizedExtraBlur).coerceIn(4f, 34f)
                             blur(dynamicBlurDp.dp.toPx())
                             if (opticalPlan.enableLens && size.minDimension > 2f) {
                                 val cornerCapPx = if (tierCornerRadiusDp >= 900.dp) {
@@ -2538,83 +2567,46 @@ fun GlassSurface(
                     val cardCornerPx = glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle)
                         .toPx()
                         .coerceAtMost(size.minDimension * 0.5f)
+                    val cardStaggerShift = computeCardOpticalStaggerShift(
+                        centerX = cardSpatialAnchor.centerX,
+                        centerY = cardSpatialAnchor.centerY,
+                        viewportWidthPx = cardSpatialAnchor.viewportWidth,
+                        viewportHeightPx = cardSpatialAnchor.viewportHeight,
+                        parallaxStrength = config.glassScrollParallaxStrength
+                    )
                     val cardCausalCenter = computeCausalSweepCenter(
                         angleDeg = localAngle,
-                        spatialPhaseShift = computeSpatialPhaseShift(
-                            centerX = cardSpatialAnchor.centerX,
-                            centerY = cardSpatialAnchor.centerY,
-                            viewportWidthPx = cardSpatialAnchor.viewportWidth,
-                            viewportHeightPx = cardSpatialAnchor.viewportHeight,
-                            parallaxStrength = config.glassScrollParallaxStrength
-                        ),
+                        spatialPhaseShift = cardStaggerShift,
                         swipeShift = 0f
                     )
-                    // 同源直斜水晶泛光束（零每帧分配缓存）：绝不扩宽（保留 75%+ 通透留白），通过加深冷墨暗衬与深珠宝棱镜色散显著提升精致质感
-                    cardGlintCache.updateAmbientOnly(
-                        w = size.width,
-                        h = size.height,
+                    val roleSweepIntensity = (cardGlintIntensity * effectiveOpticalRole.sweepScale).coerceIn(0f, 1.55f)
+                    val roleRimIntensity = (cardGlintIntensity * effectiveOpticalRole.rimScale).coerceIn(0f, 1.65f)
+                    // 统一走 GPU AGSL 无级直斜水晶泛光束（0 每帧分配、0 2° 跳格卡顿），按四级光学角色错落分层并温和压柔白脊保文字清晰
+                    drawLiquidTiltSpecularSweep(
                         angleDeg = localAngle,
                         isDark = palette.isDark,
-                        intensity = cardGlintIntensity,
+                        intensity = roleSweepIntensity,
+                        includeThinFilmRim = false,
+                        spatialPhaseShift = cardStaggerShift,
+                        swipeShift = 0f,
                         accentColor = palette.accent,
-                        accentRimTintStrength = config.glassPrismDispersion
-                    ) {
-                        val cx = size.width * cardCausalCenter
-                        val skewX = size.height * 0.46f
-                        val bandHalfW = (size.width * 0.20f).coerceIn(
-                            size.height * 0.34f,
-                            (size.width * 0.32f).coerceAtLeast(size.height * 0.34f)
-                        )
-                        val prismAmp = config.glassPrismDispersion.coerceIn(0f, 1.4f)
-                        val lut = ThinFilmLutPalette.resolve(palette.isDark)
-                        if (!palette.isDark) {
-                            val darkEdge = (0.068f * cardGlintIntensity).coerceIn(0f, 0.105f)
-                            val peakWhite = (0.28f * cardGlintIntensity).coerceIn(0f, 0.38f)
-                            val coolA = (0.175f * cardGlintIntensity * prismAmp).coerceIn(0f, 0.26f)
-                            val midA = (0.115f * cardGlintIntensity * prismAmp).coerceIn(0f, 0.18f)
-                            val warmA = (0.148f * cardGlintIntensity * prismAmp).coerceIn(0f, 0.22f)
-                            Brush.linearGradient(
-                                0.00f to Color.Transparent,
-                                0.22f to Color(0xFF0A132D).copy(alpha = darkEdge),
-                                0.37f to lerp(lut.cool, palette.accent, 0.16f).copy(alpha = coolA),
-                                0.45f to lerp(lut.mid, palette.accent, 0.12f).copy(alpha = midA),
-                                0.51f to Color.White.copy(alpha = peakWhite),
-                                0.63f to lut.warm.copy(alpha = warmA),
-                                0.78f to Color(0xFF0A132D).copy(alpha = darkEdge * 0.68f),
-                                1.00f to Color.Transparent,
-                                start = Offset(cx - bandHalfW - skewX * 0.5f, 0f),
-                                end = Offset(cx + bandHalfW + skewX * 0.5f, size.height)
-                            )
-                        } else {
-                            val peakSilver = (0.165f * cardGlintIntensity).coerceIn(0f, 0.24f)
-                            val coolA = (0.125f * cardGlintIntensity * prismAmp).coerceIn(0f, 0.19f)
-                            val warmA = (0.100f * cardGlintIntensity * prismAmp).coerceIn(0f, 0.16f)
-                            Brush.linearGradient(
-                                0.00f to Color.Transparent,
-                                0.22f to Color.Black.copy(alpha = (0.068f * cardGlintIntensity).coerceIn(0f, 0.10f)),
-                                0.38f to lerp(lut.cool, palette.accent, 0.18f).copy(alpha = coolA),
-                                0.50f to Color(0xFFF5FAFF).copy(alpha = peakSilver),
-                                0.64f to lut.warm.copy(alpha = warmA),
-                                0.80f to Color.Black.copy(alpha = (0.048f * cardGlintIntensity).coerceIn(0f, 0.075f)),
-                                1.00f to Color.Transparent,
-                                start = Offset(cx - bandHalfW - skewX * 0.5f, 0f),
-                                end = Offset(cx + bandHalfW + skewX * 0.5f, size.height)
-                            )
-                        }
-                    }
-                    cardGlintCache.ambientBrush?.let { drawRect(brush = it) }
+                        prismDispersion = config.glassPrismDispersion,
+                        accentRimTintStrength = config.glassAccentRimTintStrength,
+                        whitePeakScale = effectiveOpticalRole.whitePeakScale,
+                        cache = null
+                    )
                     drawLiquidSpatialCornerGlint(
                         cornerRadiusPx = cardCornerPx,
                         angleDeg = localAngle,
                         isDark = palette.isDark,
-                        intensity = cardGlintIntensity,
+                        intensity = roleRimIntensity,
                         includeAmbientCurvatureSheen = false,
                         accentColor = palette.accent,
                         prismDispersion = config.glassPrismDispersion,
                         innerCausticStrength = config.glassInnerCausticStrength,
                         accentRimTintStrength = config.glassAccentRimTintStrength,
                         sweepCenter = cardCausalCenter,
-                        sweepBoost = 0.95f,
+                        sweepBoost = 0.88f * effectiveOpticalRole.rimScale,
                         cache = cardGlintCache
                     )
                     if (enableCardTouchSpecular) {
@@ -2918,6 +2910,7 @@ uniform float uIsDark;
 uniform float uThinFilm;
 uniform float uMirrorSign;
 uniform float uShowSparkle;
+uniform float uWhiteScale;
 uniform half4 uCoolColor;
 uniform half4 uMidColor;
 uniform half4 uWarmColor;
@@ -2963,11 +2956,11 @@ half4 main(float2 fragCoord) {
     float warmA = exp(-tWarm * tWarm * 1.45) * uPrism * (isDark ? 0.20 : 0.24) * uIntensity;
     outCol = compositeOver(outCol, uWarmColor.rgb, clamp(warmA, 0.0, 0.34));
 
-    // 3. 笔直锋利的亮银主泛光束（收紧光芯，清透感 75%+ 不变，存在感倍增）
+    // 3. 笔直锋利的亮银主泛光束（收紧光芯，清透感 75%+ 不变，按层级温和调节白脊力度护航文字清晰）
     float beamCore = exp(-x * x * 7.4);
     float beamWing = exp(-x * x * 2.15) * 0.38;
     float verticalEnv = 0.86 + 0.14 * (1.0 - smoothstep(0.0, 0.95, abs(v - 0.5) * 2.0));
-    float specA = clamp((beamCore + beamWing) * verticalEnv * (isDark ? 0.36 : 0.62) * uIntensity, 0.0, isDark ? 0.48 : 0.80);
+    float specA = clamp((beamCore + beamWing) * verticalEnv * (isDark ? 0.36 : 0.62) * uIntensity * uWhiteScale, 0.0, isDark ? 0.48 : 0.80);
     half3 specRgb = isDark ? half3(0.965, 0.985, 1.0) : half3(1.0, 1.0, 1.0);
     outCol = compositeOver(outCol, specRgb, specA);
 
@@ -3099,6 +3092,7 @@ private object AgslGlassGlintRenderer {
         includeThinFilm: Boolean,
         mirrorSign: Float,
         showSparkle: Boolean,
+        whiteScale: Float,
         coolColor: Color,
         midColor: Color,
         warmColor: Color
@@ -3118,6 +3112,7 @@ private object AgslGlassGlintRenderer {
             shader.setFloatUniform("uThinFilm", if (includeThinFilm) 1f else 0f)
             shader.setFloatUniform("uMirrorSign", if (mirrorSign >= 0f) 1f else -1f)
             shader.setFloatUniform("uShowSparkle", if (showSparkle) 1f else 0f)
+            shader.setFloatUniform("uWhiteScale", whiteScale.coerceIn(0.2f, 1.2f))
             shader.setFloatUniform("uCoolColor", coolColor.red, coolColor.green, coolColor.blue, 1f)
             shader.setFloatUniform("uMidColor", midColor.red, midColor.green, midColor.blue, 1f)
             shader.setFloatUniform("uWarmColor", warmColor.red, warmColor.green, warmColor.blue, 1f)
@@ -3582,6 +3577,7 @@ internal fun DrawScope.drawLiquidTiltSpecularSweep(
     accentRimTintStrength: Float = 0.55f,
     mirrorSign: Float = 1f,
     showSparkle: Boolean = false,
+    whitePeakScale: Float = 1f,
     cache: SpatialSweepDrawCache? = null
 ) {
     val w = size.width
@@ -3610,6 +3606,7 @@ internal fun DrawScope.drawLiquidTiltSpecularSweep(
             includeThinFilm = includeThinFilmRim,
             mirrorSign = mirrorSign,
             showSparkle = showSparkle,
+            whiteScale = whitePeakScale,
             coolColor = coolCol,
             midColor = midCol,
             warmColor = warmCol
@@ -4328,8 +4325,9 @@ fun <T> GlassSegmentedControl(
                             shadow = {
                                 val p = dragAnim.pressProgress
                                 if (p > 0.015f) {
+                                    // 恒定阴影半径 + 仅动画 alpha，复用单一 Skia 阴影缓存，彻底杜绝按压期新建数十个 {256x128} 离屏 RT
                                     Shadow(
-                                        radius = 2.5.dp * p,
+                                        radius = 2.5.dp,
                                         color = if (isDarkTheme) Color.Black.copy(alpha = 0.22f * p) else Color(0xFF0F172A).copy(alpha = 0.08f * p)
                                     )
                                 } else {
@@ -4340,7 +4338,7 @@ fun <T> GlassSegmentedControl(
                                 val p = dragAnim.pressProgress
                                 if (p > 0.015f) {
                                     InnerShadow(
-                                        radius = 5.dp * p,
+                                        radius = 5.dp,
                                         color = if (isDarkTheme) Color.White.copy(alpha = 0.22f) else Color(0xFF0F172A).copy(alpha = 0.09f),
                                         alpha = p
                                     )

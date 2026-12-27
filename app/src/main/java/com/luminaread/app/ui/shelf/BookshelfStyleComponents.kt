@@ -96,6 +96,7 @@ import com.luminaread.app.ui.components.LuminaSubCard
 import com.luminaread.app.ui.components.LuminaSwitch
 import com.luminaread.app.ui.glass.GlassDockedEdge
 import com.luminaread.app.ui.glass.GlassSlidingPillRow
+import com.luminaread.app.ui.glass.GlassOpticalRole
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
 import com.luminaread.app.ui.glass.LocalIsActiveTab
@@ -530,6 +531,7 @@ private fun StudyHeroSingleCard(
 
     GlassSurface(
         tier = GlassTier.CARD,
+        opticalRole = GlassOpticalRole.HERO,
         borderColorOverride = borderColor,
         modifier = Modifier
             .fillMaxWidth()
