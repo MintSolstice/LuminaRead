@@ -3,6 +3,7 @@ package com.luminaread.app.ui.components
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import com.luminaread.app.data.prefs.ControlSurfaceStyle
 import com.luminaread.app.data.prefs.GlassMode
 import com.luminaread.app.ui.glass.LocalLuminaConfig
 import com.luminaread.app.ui.glass.LuminaMotion
@@ -42,8 +43,10 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -239,6 +242,7 @@ fun SafeSettingsSlider(
                 )
                 val accent = palette.accent
                 val isDark = palette.isDark
+                val surfaceStyle = config.controlSurfaceStyle
                 Spacer(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -251,7 +255,7 @@ fun SafeSettingsSlider(
                                 center = Offset.Zero,
                                 radius = 1f
                             )
-                            val shadowMaxAlpha = if (isDark) 0.28f else 0.14f
+                            val shadowMaxAlpha = if (isDark) 0.28f else 0.16f
                             val softShadowBrush = Brush.radialGradient(
                                 0f to Color.Black.copy(alpha = shadowMaxAlpha),
                                 0.62f to Color.Black.copy(alpha = shadowMaxAlpha * 0.36f),
@@ -259,7 +263,10 @@ fun SafeSettingsSlider(
                                 center = Offset.Zero,
                                 radius = 1f
                             )
+                            val crystalFill = buildLiquidThumbFillBrush(accent, isDark, surfaceStyle)
+                            val crystalBorder = buildLiquidThumbBorderBrush(accent, isDark, surfaceStyle)
                             val lightStroke = Stroke(width = 0.9.dp.toPx())
+                            val glassRimStroke = Stroke(width = 0.95.dp.toPx())
                             val innerInsetPx = 2.dp.toPx()
                             val shadowOffsetYPx = 1.dp.toPx()
 
@@ -277,7 +284,7 @@ fun SafeSettingsSlider(
                                     }
                                 }
                                 if (showGlaze) {
-                                    val shadowR = rPx * 1.34f
+                                    val shadowR = rPx * 1.38f
                                     withTransform({
                                         translate(left = cx, top = cy + shadowOffsetYPx)
                                         scale(scaleX = shadowR, scaleY = shadowR, pivot = Offset.Zero)
@@ -285,23 +292,21 @@ fun SafeSettingsSlider(
                                         drawCircle(brush = softShadowBrush, radius = 1f, center = Offset.Zero)
                                     }
                                 }
-                                drawCircle(
-                                    color = accent,
-                                    radius = rPx,
-                                    center = Offset(cx, cy)
-                                )
-                                if (isLightAccent) {
-                                    drawCircle(
-                                        color = Color(0xFF18181B).copy(alpha = if (isDark) 0.42f else 0.48f),
-                                        radius = rPx,
-                                        center = Offset(cx, cy),
-                                        style = lightStroke
-                                    )
-                                }
-                                drawCircle(
-                                    color = if (isLightAccent) Color(0xFF27272A) else Color.White,
-                                    radius = (rPx - innerInsetPx).coerceAtLeast(2f),
-                                    center = Offset(cx, cy)
+                                drawLiquidSliderThumb(
+                                    cx = cx,
+                                    cy = cy,
+                                    rPx = rPx,
+                                    accent = accent,
+                                    isDark = isDark,
+                                    isLightAccent = isLightAccent,
+                                    showGlaze = showGlaze,
+                                    enabled = true,
+                                    isDragging = isDragging,
+                                    fillBrush = crystalFill,
+                                    borderBrush = crystalBorder,
+                                    lightStroke = lightStroke,
+                                    glassRimStroke = glassRimStroke,
+                                    innerInsetPx = innerInsetPx
                                 )
                             }
                         }
@@ -429,6 +434,7 @@ fun LuminaThinSlider(
         }
 
         val isDark = palette.isDark
+        val surfaceStyle = config.controlSurfaceStyle
         Spacer(
             modifier = Modifier
                 .fillMaxWidth()
@@ -441,7 +447,7 @@ fun LuminaThinSlider(
                         center = Offset.Zero,
                         radius = 1f
                     )
-                    val shadowMaxAlpha = if (isDark) 0.28f else 0.14f
+                    val shadowMaxAlpha = if (isDark) 0.28f else 0.16f
                     val softShadowBrush = Brush.radialGradient(
                         0f to Color.Black.copy(alpha = shadowMaxAlpha),
                         0.62f to Color.Black.copy(alpha = shadowMaxAlpha * 0.36f),
@@ -449,7 +455,10 @@ fun LuminaThinSlider(
                         center = Offset.Zero,
                         radius = 1f
                     )
+                    val crystalFill = buildLiquidThumbFillBrush(accentColor, isDark, surfaceStyle)
+                    val crystalBorder = buildLiquidThumbBorderBrush(accentColor, isDark, surfaceStyle)
                     val lightStroke = Stroke(width = 0.9.dp.toPx())
+                    val glassRimStroke = Stroke(width = 0.95.dp.toPx())
                     val innerInsetPx = 2.dp.toPx()
                     val shadowOffsetYPx = 1.dp.toPx()
 
@@ -467,7 +476,7 @@ fun LuminaThinSlider(
                             }
                         }
                         if (showGlaze && enabled) {
-                            val shadowR = rPx * 1.34f
+                            val shadowR = rPx * 1.38f
                             withTransform({
                                 translate(left = cx, top = cy + shadowOffsetYPx)
                                 scale(scaleX = shadowR, scaleY = shadowR, pivot = Offset.Zero)
@@ -475,52 +484,162 @@ fun LuminaThinSlider(
                                 drawCircle(brush = softShadowBrush, radius = 1f, center = Offset.Zero)
                             }
                         }
-                        drawCircle(
-                            color = accentColor.copy(alpha = if (enabled) (if (isDragging && showGlaze) 0.88f else 1f) else 0.50f),
-                            radius = rPx,
-                            center = Offset(cx, cy)
+                        drawLiquidSliderThumb(
+                            cx = cx,
+                            cy = cy,
+                            rPx = rPx,
+                            accent = accentColor,
+                            isDark = isDark,
+                            isLightAccent = isLightAccent,
+                            showGlaze = showGlaze,
+                            enabled = enabled,
+                            isDragging = isDragging,
+                            fillBrush = crystalFill,
+                            borderBrush = crystalBorder,
+                            lightStroke = lightStroke,
+                            glassRimStroke = glassRimStroke,
+                            innerInsetPx = innerInsetPx
                         )
-                        if (isLightAccent) {
-                            drawCircle(
-                                color = Color(0xFF18181B).copy(alpha = (if (isDark) 0.42f else 0.48f) * (if (enabled) 1f else 0.55f)),
-                                radius = rPx,
-                                center = Offset(cx, cy),
-                                style = lightStroke
-                            )
-                        }
-                        val coreAlpha = if (enabled) {
-                            if (isDragging && showGlaze && !isLightAccent) 0.72f else 1f
-                        } else {
-                            0.55f
-                        }
-                        val coreRadius = (rPx - innerInsetPx).coerceAtLeast(2f)
-                        drawCircle(
-                            color = if (isLightAccent) {
-                                Color(0xFF27272A).copy(alpha = coreAlpha)
-                            } else {
-                                Color.White.copy(alpha = coreAlpha)
-                            },
-                            radius = coreRadius,
-                            center = Offset(cx, cy)
-                        )
-                        // iOS 26 液态滴珠高光点与玻璃内缘环（拖拽时激活，轻巧 0 离屏成本）
-                        if (showGlaze && enabled && !isLightAccent) {
-                            drawCircle(
-                                color = Color.White.copy(alpha = if (isDragging) 0.92f else 0.55f),
-                                radius = (coreRadius * 0.34f).coerceAtLeast(1.2f),
-                                center = Offset(cx - coreRadius * 0.24f, cy - coreRadius * 0.26f)
-                            )
-                            if (isDragging) {
-                                drawCircle(
-                                    color = Color.White.copy(alpha = 0.85f),
-                                    radius = rPx - 0.5f,
-                                    center = Offset(cx, cy),
-                                    style = lightStroke
-                                )
-                            }
-                        }
                     }
                 }
+        )
+    }
+}
+
+private fun buildLiquidThumbFillBrush(
+    accent: Color,
+    isDark: Boolean,
+    style: ControlSurfaceStyle
+): Brush = when (style) {
+    ControlSurfaceStyle.FLOATING_WHITE -> if (isDark) {
+        Brush.verticalGradient(
+            0.00f to Color(0xFFF2F8FF).copy(alpha = 0.62f),
+            0.46f to Color.White.copy(alpha = 0.24f),
+            1.00f to lerp(Color.White, accent, 0.36f).copy(alpha = 0.42f),
+            startY = -1f,
+            endY = 1f
+        )
+    } else {
+        Brush.verticalGradient(
+            0.00f to Color.White.copy(alpha = 0.96f),
+            0.46f to Color.White.copy(alpha = 0.62f),
+            1.00f to lerp(Color.White, accent, 0.24f).copy(alpha = 0.80f),
+            startY = -1f,
+            endY = 1f
+        )
+    }
+    ControlSurfaceStyle.TINTED_GLAZE -> Brush.verticalGradient(
+        0.00f to lerp(accent, Color.White, if (isDark) 0.48f else 0.44f).copy(alpha = 0.92f),
+        0.48f to accent.copy(alpha = 0.80f),
+        1.00f to lerp(accent, Color.White, 0.14f).copy(alpha = 0.94f),
+        startY = -1f,
+        endY = 1f
+    )
+}
+
+private fun buildLiquidThumbBorderBrush(
+    accent: Color,
+    isDark: Boolean,
+    style: ControlSurfaceStyle
+): Brush = when (style) {
+    ControlSurfaceStyle.FLOATING_WHITE -> if (isDark) {
+        Brush.verticalGradient(
+            0.00f to Color(0xFFEAF4FF).copy(alpha = 0.72f),
+            0.52f to Color.White.copy(alpha = 0.18f),
+            1.00f to accent.copy(alpha = 0.46f),
+            startY = -1f,
+            endY = 1f
+        )
+    } else {
+        Brush.verticalGradient(
+            0.00f to Color.White.copy(alpha = 0.98f),
+            0.48f to Color(0xFF0F172A).copy(alpha = 0.11f),
+            1.00f to lerp(Color(0xFF0F172A), accent, 0.35f).copy(alpha = 0.26f),
+            startY = -1f,
+            endY = 1f
+        )
+    }
+    ControlSurfaceStyle.TINTED_GLAZE -> Brush.verticalGradient(
+        0.00f to Color.White.copy(alpha = if (isDark) 0.72f else 0.88f),
+        0.52f to lerp(accent, Color.White, 0.30f).copy(alpha = 0.42f),
+        1.00f to accent.copy(alpha = 0.60f),
+        startY = -1f,
+        endY = 1f
+    )
+}
+
+private fun DrawScope.drawLiquidSliderThumb(
+    cx: Float,
+    cy: Float,
+    rPx: Float,
+    accent: Color,
+    isDark: Boolean,
+    isLightAccent: Boolean,
+    showGlaze: Boolean,
+    enabled: Boolean,
+    isDragging: Boolean,
+    fillBrush: Brush,
+    borderBrush: Brush,
+    lightStroke: Stroke,
+    glassRimStroke: Stroke,
+    innerInsetPx: Float
+) {
+    if (!showGlaze || isLightAccent) {
+        drawCircle(
+            color = accent.copy(alpha = if (enabled) 1f else 0.50f),
+            radius = rPx,
+            center = Offset(cx, cy)
+        )
+        if (isLightAccent) {
+            drawCircle(
+                color = Color(0xFF18181B).copy(alpha = (if (isDark) 0.42f else 0.48f) * (if (enabled) 1f else 0.55f)),
+                radius = rPx,
+                center = Offset(cx, cy),
+                style = lightStroke
+            )
+        }
+        drawCircle(
+            color = (if (isLightAccent) Color(0xFF27272A) else Color.White).copy(alpha = if (enabled) 1f else 0.55f),
+            radius = (rPx - innerInsetPx).coerceAtLeast(2f),
+            center = Offset(cx, cy)
+        )
+        return
+    }
+
+    // 零离屏 FBO 双流派晶润水滴拇指：用单位圆变换复用预缓存 Brush，120Hz 拖拽 0 堆分配
+    val alphaMult = if (enabled) (if (isDragging) 0.94f else 1f) else 0.52f
+    withTransform({
+        translate(left = cx, top = cy)
+        scale(scaleX = rPx, scaleY = rPx, pivot = Offset.Zero)
+    }) {
+        drawCircle(brush = fillBrush, radius = 1f, center = Offset.Zero, alpha = alphaMult)
+    }
+    // 细腻折射外轮廓与底缘微光弧
+    withTransform({
+        translate(left = cx, top = cy)
+        scale(scaleX = (rPx - 0.5f).coerceAtLeast(1f), scaleY = (rPx - 0.5f).coerceAtLeast(1f), pivot = Offset.Zero)
+    }) {
+        drawCircle(
+            brush = borderBrush,
+            radius = 1f,
+            center = Offset.Zero,
+            style = Stroke(width = glassRimStroke.width / (rPx - 0.5f).coerceAtLeast(1f)),
+            alpha = alphaMult
+        )
+    }
+    // 左上镜面高光星点
+    val specR = (rPx * 0.28f).coerceAtLeast(1.3f)
+    drawCircle(
+        color = Color.White.copy(alpha = (if (isDragging) 0.95f else 0.78f) * alphaMult),
+        radius = specR,
+        center = Offset(cx - rPx * 0.28f, cy - rPx * 0.30f)
+    )
+    // 底部极轻强调色内折射聚光（按住放大时微亮）
+    if (isDragging) {
+        drawCircle(
+            color = accent.copy(alpha = if (isDark) 0.36f else 0.22f),
+            radius = (rPx * 0.40f).coerceAtLeast(1.6f),
+            center = Offset(cx + rPx * 0.14f, cy + rPx * 0.30f)
         )
     }
 }

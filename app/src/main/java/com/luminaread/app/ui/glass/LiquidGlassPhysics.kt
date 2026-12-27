@@ -87,62 +87,95 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 
 /**
  * 零 slop 即时手势追踪管线（借鉴 iOS 26 Liquid Glass 手感）：
- * 首帧按下即触发 `onDragStart`，持续上报位移直至抬起或被父级抢占。
+ * - 首帧按下即触发 `onDragStart`；
+ * - 当 `consumeHorizontalDrag = true` 时，一旦判定为明确水平拖动立即消费事件，避免父级列表滚动抢断水滴滑块；
+ * - 纯竖向滑动（|dy| > slop 且明显大于 |dx|）则放行给列表滚动，兼顾丝滑滚动与跟手滑块切换。
  */
 internal suspend fun PointerInputScope.inspectDragGestures(
     onDragStart: (down: PointerInputChange) -> Unit = {},
     onDragEnd: (change: PointerInputChange) -> Unit = {},
     onDragCancel: () -> Unit = {},
+    consumeHorizontalDrag: Boolean = false,
+    allowVerticalPassThrough: Boolean = false,
     onDrag: (change: PointerInputChange, dragAmount: Offset) -> Unit
 ) {
+    val touchSlop = viewConfiguration.touchSlop
     awaitEachGesture {
-        val initialDown = awaitFirstDown(false, PointerEventPass.Initial)
-        val down = awaitFirstDown(false)
-        val drag = initialDown
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+        val startPos = down.position
+        var totalDx = 0f
+        var totalDy = 0f
+        var lockedHorizontal = false
+        var yieldedToVertical = false
 
         onDragStart(down)
-        onDrag(drag, Offset.Zero)
-        val upEvent = trackDrag(
-            pointerId = drag.id,
-            onDrag = { onDrag(it, it.positionChange()) }
-        )
-        if (upEvent == null) onDragCancel() else onDragEnd(upEvent)
-    }
-}
+        if (!allowVerticalPassThrough && consumeHorizontalDrag) {
+            // 底栏等非纵向滚动宿主：首帧即接管手势，零竞争抢断
+            down.consume()
+            lockedHorizontal = true
+        }
+        onDrag(down, Offset.Zero)
 
-private suspend inline fun AwaitPointerEventScope.trackDrag(
-    pointerId: PointerId,
-    onDrag: (PointerInputChange) -> Unit
-): PointerInputChange? {
-    val isPointerUp = currentEvent.changes.fastFirstOrNull { it.id == pointerId }?.pressed != true
-    if (isPointerUp) return null
-    var pointer = pointerId
-    while (true) {
-        val change = awaitDragOrUp(pointer) ?: return null
-        if (change.isConsumed) return null
-        if (change.changedToUpIgnoreConsumed()) return change
-        onDrag(change)
-        pointer = change.id
-    }
-}
+        var activePointer = down.id
+        var lastChange: PointerInputChange = down
+        var endedNormally = false
 
-private suspend inline fun AwaitPointerEventScope.awaitDragOrUp(
-    pointerId: PointerId
-): PointerInputChange? {
-    var pointer = pointerId
-    while (true) {
-        val event = awaitPointerEvent()
-        val dragEvent = event.changes.fastFirstOrNull { it.id == pointer } ?: return null
-        if (dragEvent.changedToUpIgnoreConsumed()) {
-            val otherDown = event.changes.fastFirstOrNull { it.pressed }
-            if (otherDown == null) return dragEvent
-            else pointer = otherDown.id
-        } else if (dragEvent.previousPosition != dragEvent.position) {
-            return dragEvent
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Main)
+            val change = event.changes.fastFirstOrNull { it.id == activePointer } ?: break
+            if (change.changedToUpIgnoreConsumed() || !change.pressed) {
+                val otherDown = event.changes.fastFirstOrNull { it.pressed }
+                if (otherDown == null) {
+                    lastChange = change
+                    endedNormally = !yieldedToVertical
+                    break
+                } else {
+                    activePointer = otherDown.id
+                    continue
+                }
+            }
+            val delta = change.positionChange()
+            totalDx += delta.x
+            totalDy += delta.y
+            lastChange = change
+
+            if (consumeHorizontalDrag) {
+                if (!lockedHorizontal && !yieldedToVertical) {
+                    if (allowVerticalPassThrough &&
+                        abs(totalDy) > touchSlop * 1.15f &&
+                        abs(totalDy) > abs(totalDx) * 1.25f
+                    ) {
+                        yieldedToVertical = true
+                        break
+                    }
+                    if (abs(totalDx) >= touchSlop * 0.55f && abs(totalDx) >= abs(totalDy) * 0.65f) {
+                        lockedHorizontal = true
+                    }
+                }
+                if (lockedHorizontal) {
+                    change.consume()
+                }
+            } else if (change.isConsumed) {
+                break
+            }
+
+            if (delta != Offset.Zero) {
+                onDrag(change, delta)
+            }
+        }
+
+        if (endedNormally) {
+            if (lockedHorizontal) {
+                lastChange.consume()
+            }
+            onDragEnd(lastChange)
+        } else {
+            onDragCancel()
         }
     }
 }
@@ -249,6 +282,9 @@ internal class DampedDragAnimation(
     private val velocityTracker = VelocityTracker()
     @Volatile
     private var syncedTargetValue: Float = initialValue
+    @Volatile
+    var isUserDragging: Boolean = false
+        private set
 
     val value: Float get() = valueAnimation.value
     val progress: Float
@@ -262,24 +298,39 @@ internal class DampedDragAnimation(
     val scaleY: Float get() = scaleYAnimation.value
     val velocity: Float get() = velocityAnimation.value
 
-    val modifier: Modifier = Modifier.pointerInput(Unit) {
+    fun dragModifier(
+        consumeHorizontalDrag: Boolean = true,
+        allowVerticalPassThrough: Boolean = false,
+        onGestureCancel: (() -> Unit)? = null
+    ): Modifier = Modifier.pointerInput(this, consumeHorizontalDrag, allowVerticalPassThrough) {
         inspectDragGestures(
             onDragStart = { down ->
+                isUserDragging = true
                 onDragStarted(down.position)
                 press()
             },
             onDragEnd = {
+                isUserDragging = false
                 onDragStopped()
                 release()
             },
             onDragCancel = {
-                onDragStopped()
+                isUserDragging = false
+                if (onGestureCancel != null) {
+                    onGestureCancel()
+                } else {
+                    onDragStopped()
+                }
                 release()
-            }
+            },
+            consumeHorizontalDrag = consumeHorizontalDrag,
+            allowVerticalPassThrough = allowVerticalPassThrough
         ) { _, dragAmount ->
             onDrag(size, dragAmount)
         }
     }
+
+    val modifier: Modifier = dragModifier(consumeHorizontalDrag = true, allowVerticalPassThrough = false)
 
     fun press() {
         velocityTracker.resetTracking()
@@ -294,10 +345,13 @@ internal class DampedDragAnimation(
         animationScope.launch {
             delay(16L)
             if (value != targetValue) {
-                val threshold = (valueRange.endInclusive - valueRange.start) * 0.025f
-                snapshotFlow { valueAnimation.value }
-                    .filter { abs(it - valueAnimation.targetValue) < threshold }
-                    .first()
+                val threshold = ((valueRange.endInclusive - valueRange.start) * 0.03f).coerceAtLeast(0.02f)
+                // 严格加 240ms 超时兜底，彻底防止竞态时水滴永久卡在按压放大态
+                withTimeoutOrNull(240L) {
+                    snapshotFlow { abs(valueAnimation.value - syncedTargetValue) }
+                        .filter { it < threshold }
+                        .first()
+                }
             }
             launch { pressProgressAnimation.animateTo(0f, pressProgressSpec) }
             launch { scaleXAnimation.animateTo(initialScale, scaleXSpec) }
@@ -401,8 +455,8 @@ val LocalMainTopChromeHost = staticCompositionLocalOf<MainTopChromeHost?> { null
  */
 val LocalFloatingHeaderScrollOverlap = staticCompositionLocalOf<() -> Float> { { 0f } }
 
-/** 无重力传感器或平放桌面时的经典左上 42° 黄金摄影天光定格角 */
-internal const val GOLDEN_STATIC_LIGHT_ANGLE = 42f
+/** 无重力传感器或平放桌面时的偏中略左上 40° 立体黄金天光角（中心基准 45°，略偏 5° 既居中不贴边又保留光影层次） */
+internal const val GOLDEN_STATIC_LIGHT_ANGLE = 40f
 
 /**
  * 全站共享的液态玻璃镜面高光入射角提供者（默认 42f 黄金角；开启「手持微倾流动高光」后随设备倾斜平滑游走）。
@@ -582,15 +636,15 @@ internal fun computeSpatialGlassLightAngle(
     }
     val nx = ((centerX / viewportWidthPx) - 0.5f).coerceIn(-0.6f, 0.6f)
     val ny = ((centerY / viewportHeightPx) - 0.5f).coerceIn(-0.6f, 0.6f)
-    // 水平左右错落（双列卡片/书架自然分化）+ 垂直上下递进（顶栏→中卡→底栏顺滑流转）
+    // v3.2.11 整屏统一偏中光场：仅保留极轻水平/垂直错落（顶栏≈-4.4°，底栏≈+4.4°），告别双重叠加导致顶部光束贴最左
     val p = parallaxStrength.coerceIn(0f, 1.5f)
-    val spatialOffset = ((-nx * 28f) + (ny * 42f)) * p
+    val spatialOffset = ((-nx * 8f) + (ny * 10f)) * p
     return (globalLightAngleDeg + spatialOffset).coerceIn(-65f, 165f)
 }
 
 /**
- * 悬浮玻璃（顶栏 / 底栏 / 弹窗）空间扫光错相偏移量 `[-0.26f..0.26f]`，
- * 让顶栏与底栏切光斑位天然错开、彼此呼应而不机械重叠。
+ * 悬浮玻璃（顶栏 / 底栏 / 弹窗）极轻空间扫光错相偏移量 `[-0.06f..0.06f]`，
+ * 与 [computeSpatialGlassLightAngle] 解耦收敛，晃动时整屏同频平滑横移而不破坏整体性。
  */
 internal fun computeSpatialPhaseShift(
     centerX: Float,
@@ -602,7 +656,7 @@ internal fun computeSpatialPhaseShift(
     if (centerX < 0f || centerY < 0f || viewportWidthPx <= 1f || viewportHeightPx <= 1f || parallaxStrength <= 0.01f) return 0f
     val nx = ((centerX / viewportWidthPx) - 0.5f).coerceIn(-0.6f, 0.6f)
     val ny = ((centerY / viewportHeightPx) - 0.5f).coerceIn(-0.6f, 0.6f)
-    return ((ny * 0.30f - nx * 0.14f) * parallaxStrength.coerceIn(0f, 1.5f)).coerceIn(-0.26f, 0.26f)
+    return ((ny * 0.05f - nx * 0.03f) * parallaxStrength.coerceIn(0f, 1.5f)).coerceIn(-0.06f, 0.06f)
 }
 
 /**

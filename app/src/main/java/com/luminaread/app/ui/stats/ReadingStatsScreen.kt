@@ -1113,11 +1113,19 @@ private fun DailyGoalRingCard(
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val strokePx = 9.dp.toPx()
+                    val halfStroke = strokePx * 0.5f
+                    val arcTopLeft = Offset(halfStroke, halfStroke)
+                    val arcSize = androidx.compose.ui.geometry.Size(
+                        (size.width - strokePx).coerceAtLeast(1f),
+                        (size.height - strokePx).coerceAtLeast(1f)
+                    )
                     drawArc(
                         color = palette.divider.copy(alpha = 0.65f),
                         startAngle = 0f,
                         sweepAngle = 360f,
                         useCenter = false,
+                        topLeft = arcTopLeft,
+                        size = arcSize,
                         style = Stroke(width = strokePx, cap = StrokeCap.Round)
                     )
                     if (animatedRatio > 0.001f) {
@@ -1127,6 +1135,8 @@ private fun DailyGoalRingCard(
                                 startAngle = -90f,
                                 sweepAngle = 360f * animatedRatio,
                                 useCenter = false,
+                                topLeft = arcTopLeft,
+                                size = arcSize,
                                 style = Stroke(width = strokePx, cap = StrokeCap.Round)
                             )
                         } else {
@@ -1137,6 +1147,8 @@ private fun DailyGoalRingCard(
                                 startAngle = -90f,
                                 sweepAngle = 360f * animatedRatio,
                                 useCenter = false,
+                                topLeft = arcTopLeft,
+                                size = arcSize,
                                 style = Stroke(width = strokePx + 6.dp.toPx(), cap = StrokeCap.Round)
                             )
                             withTransform({ rotate(degrees = -90f, pivot = center) }) {
@@ -1145,10 +1157,12 @@ private fun DailyGoalRingCard(
                                     startAngle = 0f,
                                     sweepAngle = 360f * animatedRatio,
                                     useCenter = false,
+                                    topLeft = arcTopLeft,
+                                    size = arcSize,
                                     style = Stroke(width = strokePx, cap = StrokeCap.Round)
                                 )
                             }
-                            // 弧末端光学高光微星点（仅非满环或近满环优雅点亮）
+                            // 弧末端光学高光微星点（严格与内缩圆弧同心同半径，精准落在圆弧帽中心）
                             if (animatedRatio >= 0.02f) {
                                 val radius = (size.minDimension - strokePx) * 0.5f
                                 val tipRad = Math.toRadians((-90.0 + 360.0 * animatedRatio))

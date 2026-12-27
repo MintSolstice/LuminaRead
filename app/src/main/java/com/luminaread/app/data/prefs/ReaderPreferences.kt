@@ -84,6 +84,14 @@ enum class GlassLightFieldTier(val label: String, val multiplier: Float) {
 }
 
 @Serializable
+enum class BackdropTextureStyle(val label: String, val desc: String) {
+    PURE("纯净", "100% 主题本色零底纹"),
+    SKY_GRAIN("天光纸纹", "同色系极轻天光与细微纸噪"),
+    OPTICAL_DOTS("光学点阵", "精工微点阵衬底，折射更立体"),
+    DIFFUSED_MIST("弥散光雾", "低饱和温凉双球柔雾，景深最强")
+}
+
+@Serializable
 enum class CornerRadiusStyle {
     SOFT,
     STANDARD,
@@ -607,7 +615,11 @@ data class ReaderConfig(
     val glassInnerCausticStrength: Float = 0.85f,
     val glassScrollParallaxStrength: Float = 1.0f,
     val glassTouchSpecularEnabled: Boolean = true,
-    val glassAccentRimTintStrength: Float = 0.55f
+    val glassAccentRimTintStrength: Float = 0.55f,
+
+    // v3.2.11 四档初始背景质感（纯 DataStore 持久化，仅作用于主壳 LuminaBackdrop，阅读器正文零干扰）
+    val backdropTextureStyle: BackdropTextureStyle = BackdropTextureStyle.DIFFUSED_MIST,
+    val backdropTextureStrength: Float = 0.72f
 )
 
 /**

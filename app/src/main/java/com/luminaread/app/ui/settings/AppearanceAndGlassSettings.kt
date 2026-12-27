@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.luminaread.app.data.prefs.BackdropTextureStyle
 import com.luminaread.app.data.prefs.ControlSurfaceStyle
 import com.luminaread.app.data.prefs.CornerRadiusStyle
 import com.luminaread.app.data.prefs.GlassLightFieldTier
@@ -1006,33 +1007,74 @@ internal fun LiquidGlassMaterialAndGlowCard(
                     }
                 )
                 HorizontalDivider(color = palette.divider.copy(alpha = 0.40f))
-                MiniSwitch("纸面柔和微光", config.ambientGlowEnabled, canInteract) { v ->
-                    val updater: (ReaderConfig) -> ReaderConfig = {
-                        GlassPresetProfiles.updateActivePresetParams(it) { c ->
-                            c.copy(
-                                ambientGlowEnabled = v,
-                                ambientGlowStrength = if (v && c.ambientGlowStrength < 0.1f) 0.65f else c.ambientGlowStrength
-                            )
+                Text(
+                    text = "应用背景质感",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.textPrimary
+                )
+                val backdropTextureOptions = remember {
+                    BackdropTextureStyle.entries.map { it to it.label }
+                }
+                GlassSegmentedControl(
+                    options = backdropTextureOptions,
+                    selected = config.backdropTextureStyle,
+                    onSelect = { style ->
+                        if (canInteract()) {
+                            onPreviewChange { it.copy(backdropTextureStyle = style) }
+                            onUpdateGlobal { it.copy(backdropTextureStyle = style) }
                         }
                     }
-                    onPreviewChange(updater)
-                    onUpdateGlobal(updater)
-                }
-                if (config.ambientGlowEnabled) {
+                )
+                Text(
+                    text = config.backdropTextureStyle.desc,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary
+                )
+                if (config.backdropTextureStyle != BackdropTextureStyle.PURE) {
                     SafeSettingsSlider(
-                        label = "微光强度",
-                        value = config.ambientGlowStrength,
-                        range = 0f..1f,
+                        label = "质感强度",
+                        value = config.backdropTextureStrength,
+                        range = 0.15f..1f,
                         step = 0.05f,
                         formatValue = { "${(it * 100f).roundToInt()}%" },
                         canInteract = canInteract,
                         onValuePreview = { v ->
-                            onPreviewChange { GlassPresetProfiles.updateActivePresetParams(it) { c -> c.copy(ambientGlowStrength = v) } }
+                            onPreviewChange { it.copy(backdropTextureStrength = v) }
                         },
                         onValueCommit = { v ->
-                            onUpdateGlobal { GlassPresetProfiles.updateActivePresetParams(it) { c -> c.copy(ambientGlowStrength = v) } }
+                            onUpdateGlobal { it.copy(backdropTextureStrength = v) }
                         }
                     )
+                }
+                if (config.backdropTextureStyle == BackdropTextureStyle.PURE) {
+                    MiniSwitch("纸面柔和微光", config.ambientGlowEnabled, canInteract) { v ->
+                        val updater: (ReaderConfig) -> ReaderConfig = {
+                            GlassPresetProfiles.updateActivePresetParams(it) { c ->
+                                c.copy(
+                                    ambientGlowEnabled = v,
+                                    ambientGlowStrength = if (v && c.ambientGlowStrength < 0.1f) 0.65f else c.ambientGlowStrength
+                                )
+                            }
+                        }
+                        onPreviewChange(updater)
+                        onUpdateGlobal(updater)
+                    }
+                    if (config.ambientGlowEnabled) {
+                        SafeSettingsSlider(
+                            label = "微光强度",
+                            value = config.ambientGlowStrength,
+                            range = 0f..1f,
+                            step = 0.05f,
+                            formatValue = { "${(it * 100f).roundToInt()}%" },
+                            canInteract = canInteract,
+                            onValuePreview = { v ->
+                                onPreviewChange { GlassPresetProfiles.updateActivePresetParams(it) { c -> c.copy(ambientGlowStrength = v) } }
+                            },
+                            onValueCommit = { v ->
+                                onUpdateGlobal { GlassPresetProfiles.updateActivePresetParams(it) { c -> c.copy(ambientGlowStrength = v) } }
+                            }
+                        )
+                    }
                 }
             }
         }

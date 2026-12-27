@@ -28,7 +28,10 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import com.luminaread.app.ui.glass.LocalFloatingHeaderScrollOverlap
 import com.luminaread.app.ui.glass.LocalIsActiveTab
 import com.luminaread.app.ui.glass.luminaSelectionPop
@@ -1355,10 +1358,10 @@ private fun MainAdaptiveGlassShell(
                             }
                     )
                 }
-                // 持久化液态顶栏变形舱（Morphing Chrome）：跨 Tab 同方向视差轻滑 + 弹簧高度衔接，共用主壳单张 mainBackdrop
+                // 各 Tab 顶栏独立随页滑移（Apple Books 风格，零容器缩胀变形），共用主壳单张 mainBackdrop 零嵌套 FBO
                 if (navVisibleProgress > 0.01f) {
                     val chromeAnimMs = LuminaMotion.durationMs(LuminaMotion.QUICK_MS, config)
-                    val chromeShiftPx = with(LocalDensity.current) { 8.dp.roundToPx() }
+                    val chromeShiftPx = with(LocalDensity.current) { 18.dp.roundToPx() }
                     val chromeDir = if (tabDirection >= 0) 1 else -1
                     Box(
                         modifier = Modifier
@@ -1375,6 +1378,7 @@ private fun MainAdaptiveGlassShell(
                         AnimatedContent(
                             targetState = activeTopSlot,
                             contentKey = { it?.ownerToken },
+                            contentAlignment = Alignment.TopStart,
                             transitionSpec = {
                                 if (motionDisabled || chromeAnimMs <= 0) {
                                     EnterTransition.None togetherWith ExitTransition.None
@@ -1386,7 +1390,7 @@ private fun MainAdaptiveGlassShell(
                                         slideInVertically(tween(chromeAnimMs, easing = LuminaMotion.StandardEasing)) { chromeDir * chromeShiftPx } +
                                             fadeIn(tween(chromeAnimMs, easing = LuminaMotion.StandardEasing))
                                     }
-                                    val exitMs = (chromeAnimMs * 0.72f).toInt().coerceAtLeast(1)
+                                    val exitMs = (chromeAnimMs * 0.78f).toInt().coerceAtLeast(1)
                                     val exit = if (isCompact) {
                                         slideOutHorizontally(tween(exitMs, easing = LuminaMotion.ExitEasing)) { -chromeDir * (chromeShiftPx / 2) } +
                                             fadeOut(tween(exitMs, easing = LuminaMotion.ExitEasing))
@@ -1394,21 +1398,13 @@ private fun MainAdaptiveGlassShell(
                                         slideOutVertically(tween(exitMs, easing = LuminaMotion.ExitEasing)) { -chromeDir * (chromeShiftPx / 2) } +
                                             fadeOut(tween(exitMs, easing = LuminaMotion.ExitEasing))
                                     }
-                                    (enter togetherWith exit).using(SizeTransform(clip = false))
+                                    (enter togetherWith exit).using(
+                                        SizeTransform(clip = false) { _, _ -> snap() }
+                                    )
                                 }
                             },
-                            label = "main_top_chrome_morph",
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .then(
-                                    if (!motionDisabled) {
-                                        Modifier.animateContentSize(
-                                            animationSpec = LuminaMotion.spatialSpring(config, dampingFluid = 0.88f, stiffnessBase = 520f)
-                                        )
-                                    } else {
-                                        Modifier
-                                    }
-                                )
+                            label = "main_top_chrome_slide",
+                            modifier = Modifier.fillMaxWidth()
                         ) { slot ->
                             if (slot != null) {
                                 CompositionLocalProvider(LocalFloatingHeaderScrollOverlap provides slot.scrollOverlapProvider) {
@@ -1449,14 +1445,26 @@ private fun MainAdaptiveGlassShell(
                     if (navVisibleProgress > 0.01f) {
                         val navScope = rememberCoroutineScope()
                         val density = LocalDensity.current
+                        val haptic = LocalHapticFeedback.current
                         val tabCount = LuminaTab.entries.size
                         val activeIdx = LuminaTab.entries.indexOf(activeTab).coerceAtLeast(0)
                         var navInnerWidthPx by remember { mutableIntStateOf(0) }
                         val tabWidthPx = if (navInnerWidthPx > 0) navInnerWidthPx.toFloat() / tabCount else 0f
                         val tabWidthDp = if (tabWidthPx > 0f) with(density) { tabWidthPx.toDp() } else 0.dp
+                        val dragSlopPx = with(density) { 4.dp.toPx() }
                         val currentActiveTab by androidx.compose.runtime.rememberUpdatedState(activeTab)
                         val currentOnSelectTab by androidx.compose.runtime.rememberUpdatedState(onSelectTab)
                         val currentTabWidthPx by androidx.compose.runtime.rememberUpdatedState(tabWidthPx)
+                        val currentHideBottomBar by androidx.compose.runtime.rememberUpdatedState(hideBottomBar)
+                        val navDragState = remember {
+                            object {
+                                var startX = 0f
+                                var currentX = 0f
+                                var downSlot = 0
+                                var liveSlot = 0
+                                var didDragMove = false
+                            }
+                        }
                         val dragAnim = remember(navScope, tabCount) {
                             DampedDragAnimation(
                                 animationScope = navScope,
@@ -1465,27 +1473,70 @@ private fun MainAdaptiveGlassShell(
                                 visibilityThreshold = 0.002f,
                                 initialScale = 1f,
                                 pressedScale = 1.10f,
-                                onDragStopped = {
-                                    val snapped = targetValue.roundToInt().coerceIn(0, tabCount - 1)
-                                    val snappedTab = LuminaTab.entries[snapped]
-                                    if (snappedTab != currentActiveTab) {
-                                        currentOnSelectTab(snappedTab)
+                                onDragStarted = { downPos ->
+                                    navDragState.startX = downPos.x
+                                    navDragState.currentX = downPos.x
+                                    navDragState.didDragMove = false
+                                    val tw = currentTabWidthPx
+                                    val hitSlot = if (tw > 1f) {
+                                        (downPos.x / tw).toInt().coerceIn(0, tabCount - 1)
                                     } else {
+                                        LuminaTab.entries.indexOf(currentActiveTab).coerceAtLeast(0)
+                                    }
+                                    navDragState.downSlot = hitSlot
+                                    navDragState.liveSlot = hitSlot
+                                },
+                                onDragStopped = {
+                                    if (currentHideBottomBar) {
+                                        navDragState.didDragMove = false
+                                        val curIdx = LuminaTab.entries.indexOf(currentActiveTab).coerceAtLeast(0)
+                                        animateToValue(curIdx.toFloat(), animatePressBloom = false)
+                                    } else {
+                                        val tw = currentTabWidthPx
+                                        val snapped = if (navDragState.didDragMove) {
+                                            if (tw > 1f) {
+                                                (navDragState.currentX / tw).toInt().coerceIn(0, tabCount - 1)
+                                            } else {
+                                                navDragState.liveSlot.coerceIn(0, tabCount - 1)
+                                            }
+                                        } else {
+                                            navDragState.downSlot.coerceIn(0, tabCount - 1)
+                                        }
+                                        navDragState.didDragMove = false
+                                        val snappedTab = LuminaTab.entries[snapped]
+                                        if (snappedTab != currentActiveTab) {
+                                            if (config.hapticsEnabled) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                            currentOnSelectTab(snappedTab)
+                                        }
                                         animateToValue(snapped.toFloat(), animatePressBloom = false)
                                     }
                                 },
                                 onDrag = { _, dragAmount ->
                                     val tw = currentTabWidthPx
                                     if (tw > 1f) {
-                                        updateValue(targetValue + dragAmount.x / tw)
+                                        navDragState.currentX += dragAmount.x
+                                        if (!navDragState.didDragMove && kotlin.math.abs(navDragState.currentX - navDragState.startX) >= dragSlopPx) {
+                                            navDragState.didDragMove = true
+                                        }
+                                        if (navDragState.didDragMove) {
+                                            val fingerPos = ((navDragState.currentX / tw) - 0.5f).coerceIn(0f, (tabCount - 1).toFloat())
+                                            val nextSlot = (navDragState.currentX / tw).toInt().coerceIn(0, tabCount - 1)
+                                            if (nextSlot != navDragState.liveSlot) {
+                                                navDragState.liveSlot = nextSlot
+                                                if (config.hapticsEnabled) {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                            }
+                                            updateValue(fingerPos)
+                                        }
                                     }
                                 }
                             )
                         }
-                        val interactiveHighlight = remember(navScope) {
-                            InteractiveHighlight(animationScope = navScope)
-                        }
                         LaunchedEffect(activeIdx, motionDisabled) {
+                            if (dragAnim.isUserDragging) return@LaunchedEffect
                             if (motionDisabled) {
                                 dragAnim.snapToValue(activeIdx.toFloat())
                             } else {
@@ -1661,7 +1712,6 @@ private fun MainAdaptiveGlassShell(
                                                 .weight(1f)
                                                 .height(50.dp)
                                                 .clip(bottomSliderShape)
-                                                .luminaPressable { if (!hideBottomBar) onSelectTab(tab) }
                                         ) {
                                             Box {
                                                 Icon(
@@ -1765,11 +1815,17 @@ private fun MainAdaptiveGlassShell(
                                             }
                                             .width(tabWidthDp)
                                             .height(50.dp)
-                                            .then(interactiveHighlight.gestureModifier)
-                                            .then(dragAnim.modifier)
                                             .then(lensOverlayMod)
                                     )
                                 }
+
+                                // Layer 5：固定全宽统一手势采集层（永不随滑块移动漂移，点击与按住拖动任意 Tab 100% 精准切换）
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(50.dp)
+                                        .then(dragAnim.dragModifier(consumeHorizontalDrag = true, allowVerticalPassThrough = false))
+                                )
                             }
                         }
                     }

@@ -471,8 +471,24 @@ private fun ReaderSettingsBody(
                 modifier = Modifier.weight(1f)
             )
 
-            val scopeGlaze = remember(palette.accent, palette.isDark, config.glassMode, config.eInkFastMode) {
-                AccentGlazeTokens.saturated(palette.accent, palette.isDark, config)
+            val scopeGlaze = remember(
+                palette.accent,
+                palette.textPrimary,
+                palette.surface,
+                palette.isDark,
+                config.glassMode,
+                config.activeGlassPresetId,
+                config.glassOpacity,
+                config.eInkFastMode,
+                config.controlSurfaceStyle
+            ) {
+                AccentGlazeTokens.selectedPill(
+                    accent = palette.accent,
+                    textPrimary = palette.textPrimary,
+                    isDark = palette.isDark,
+                    config = config,
+                    surfaceColor = palette.surface
+                )
             }
             Row(
                 modifier = Modifier

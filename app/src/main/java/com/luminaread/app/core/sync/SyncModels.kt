@@ -1,6 +1,7 @@
 package com.luminaread.app.core.sync
 
 import com.luminaread.app.data.db.BookEntity
+import com.luminaread.app.data.prefs.BackdropTextureStyle
 import com.luminaread.app.data.prefs.ChineseConvertMode
 import com.luminaread.app.data.prefs.ColumnMode
 import com.luminaread.app.data.prefs.CornerRadiusStyle
@@ -339,6 +340,8 @@ data class SyncedAppearance(
     val glassOpacity: Float = 0.52f,
     val ambientGlowEnabled: Boolean = true,
     val ambientGlowStrength: Float = 0.78f,
+    val backdropTextureStyle: BackdropTextureStyle = BackdropTextureStyle.DIFFUSED_MIST,
+    val backdropTextureStrength: Float = 0.72f,
     val cornerRadiusStyle: CornerRadiusStyle = CornerRadiusStyle.SOFT,
     val motionStyle: MotionStyle = MotionStyle.FLUID,
     val motionSpeedScale: Float = 1.0f,
@@ -398,6 +401,8 @@ data class SyncedAppearance(
                 glassOpacity = config.glassOpacity,
                 ambientGlowEnabled = config.ambientGlowEnabled,
                 ambientGlowStrength = config.ambientGlowStrength,
+                backdropTextureStyle = config.backdropTextureStyle,
+                backdropTextureStrength = config.backdropTextureStrength,
                 cornerRadiusStyle = config.cornerRadiusStyle,
                 motionStyle = config.motionStyle,
                 motionSpeedScale = config.motionSpeedScale,
@@ -456,6 +461,8 @@ data class SyncedAppearance(
         glassOpacity = glassOpacity,
         ambientGlowEnabled = ambientGlowEnabled,
         ambientGlowStrength = ambientGlowStrength,
+        backdropTextureStyle = backdropTextureStyle,
+        backdropTextureStrength = backdropTextureStrength,
         cornerRadiusStyle = cornerRadiusStyle,
         motionStyle = motionStyle,
         motionSpeedScale = motionSpeedScale,

@@ -752,7 +752,7 @@ private fun SettingsCategoryPane(
     val glassSummary = if (config.eInkFastMode) {
         "极速 / 墨水屏模式已开启"
     } else {
-        "$glassModeLabel · ${config.controlSurfaceStyle.label} · 光场${config.glassLightFieldTier.label}"
+        "$glassModeLabel · ${config.controlSurfaceStyle.label} · ${config.backdropTextureStyle.label}"
     }
     val motionLabel = when (config.motionStyle) {
         MotionStyle.OFF -> "无动效"
@@ -873,7 +873,7 @@ private fun SettingsCategoryPane(
             when (category) {
                 SettingsCategory.APPEARANCE -> {
                     overviewTitle = "当前外观状态"
-                    overviewChips = listOf(themeName, accentName, glassModeLabel, config.controlSurfaceStyle.label, "光场 · ${config.glassLightFieldTier.label}")
+                    overviewChips = listOf(themeName, accentName, glassModeLabel, config.controlSurfaceStyle.label, config.backdropTextureStyle.label)
                 }
                 SettingsCategory.READING -> {
                     overviewTitle = "当前阅读配置"

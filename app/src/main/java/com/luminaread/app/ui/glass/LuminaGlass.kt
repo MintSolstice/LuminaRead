@@ -3,6 +3,8 @@ package com.luminaread.app.ui.glass
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapShader
+import android.graphics.Shader
 import android.net.Uri
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
@@ -121,6 +123,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.sin
+import com.luminaread.app.data.prefs.BackdropTextureStyle
 import com.luminaread.app.data.prefs.ControlSurfaceStyle
 import com.luminaread.app.data.prefs.CornerRadiusStyle
 import com.luminaread.app.data.prefs.GlassMode
@@ -1483,7 +1486,52 @@ fun agslLiquidGlassAvailable(backdrop: Backdrop?, config: ReaderConfig): Boolean
         config.glassMode == GlassMode.LIQUID_BLUR
 
 /**
- * 全应用共享背景氛围底板（高色温层次光晕 + 斜向柔光，给玻璃提供真正可折射的丰富色彩）。
+ * 确定性单色光学纸噪 tile（128×128，零运行随机数分配，全屏仅 1 次 BitmapShader 绘制）。
+ */
+private fun createBackdropPaperGrainBitmap(isDark: Boolean): Bitmap {
+    val size = 128
+    val pixels = IntArray(size * size)
+    var seed = 0x5F3759DF
+    for (i in pixels.indices) {
+        seed = seed xor (seed shl 13)
+        seed = seed xor (seed ushr 17)
+        seed = seed xor (seed shl 5)
+        val rnd = (seed ushr 24) and 0xFF
+        val alpha = if (isDark) {
+            if (rnd > 165) ((rnd - 165) * 0.22f).toInt().coerceIn(0, 18) else 0
+        } else {
+            if (rnd > 152) ((rnd - 152) * 0.16f).toInt().coerceIn(0, 15) else 0
+        }
+        pixels[i] = if (isDark) {
+            (alpha shl 24) or 0x00F4F8FF
+        } else {
+            (alpha shl 24) or 0x000F172A
+        }
+    }
+    return Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+}
+
+/**
+ * 精工光学微点阵 tile（单一居中微圆点，BitmapShader 平铺全屏仅 1 次 GPU drawRect）。
+ */
+private fun createBackdropOpticalDotBitmap(isDark: Boolean, tilePx: Int, dotRadiusPx: Float): Bitmap {
+    val bmp = Bitmap.createBitmap(tilePx, tilePx, Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(bmp)
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.FILL
+        color = if (isDark) {
+            android.graphics.Color.argb(38, 230, 240, 255)
+        } else {
+            android.graphics.Color.argb(34, 15, 23, 42)
+        }
+    }
+    val c = tilePx * 0.5f
+    canvas.drawCircle(c, c, dotRadiusPx, paint)
+    return bmp
+}
+
+/**
+ * 全应用共享背景氛围底板（纯净 / 天光纸纹 / 光学点阵 / 弥散光雾，全走 drawWithCache 零额外 FBO）。
  */
 @Composable
 fun LuminaBackdrop(
@@ -1509,10 +1557,150 @@ fun LuminaBackdrop(
             .fillMaxSize()
             .background(palette.background)
     ) {
-        // v3.2.9 纯净无色偏纸面底色架构：
-        // 默认 100% 忠实呈现所选主题纯粹本色（彻底告别蓝/黄染色斑块与压脏纸面的斜向暗角）；
-        // 仅当用户主动开启「纸面微光」时，提供极克制的零色偏顶部柔光层次。
-        if (config.ambientGlowEnabled && config.ambientGlowStrength > 0.01f) {
+        // v3.2.11 四档可选零分配背景质感（纯净 / 天光纸纹 / 光学点阵 / 弥散光雾）：
+        // 仅作用于主壳 LuminaBackdrop，阅读器正文区 100% 保持纯净护眼零纹理干扰。
+        val texStyle = config.backdropTextureStyle
+        val texStrength = config.backdropTextureStrength.coerceIn(0f, 1f)
+        if (!config.eInkFastMode && texStyle != BackdropTextureStyle.PURE && texStrength > 0.01f) {
+            when (texStyle) {
+                BackdropTextureStyle.DIFFUSED_MIST -> {
+                    val isDark = palette.isDark
+                    val bg = palette.background
+                    val accent = palette.accent
+                    // 严控低饱和度温凉双球柔雾：拒绝脏蓝/脏黄大色块，同时给液态玻璃饱满景深折射
+                    val warmBall = if (isDark) {
+                        lerp(accent, Color(0xFF4F78B8), 0.56f)
+                    } else {
+                        lerp(lerp(bg, Color(0xFFFFEFE0), 0.68f), accent, 0.14f)
+                    }
+                    val coolBall = if (isDark) {
+                        lerp(accent, Color(0xFF6B5A96), 0.52f)
+                    } else {
+                        lerp(lerp(bg, Color(0xFFDCEAFF), 0.68f), accent, 0.16f)
+                    }
+                    val midSheen = if (isDark) {
+                        lerp(accent, Color(0xFFDCEBFF), 0.60f)
+                    } else {
+                        Color.White
+                    }
+                    val warmAlpha = (if (isDark) 0.22f else 0.42f) * texStrength
+                    val coolAlpha = (if (isDark) 0.18f else 0.44f) * texStrength
+                    val sheenAlpha = (if (isDark) 0.075f else 0.34f) * texStrength
+                    val topWash = if (isDark) Color(0xFFE6F0FA) else Color.White
+                    val topWashAlpha = (if (isDark) 0.06f else 0.22f) * texStrength
+                    Spacer(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .drawWithCache {
+                                val w = size.width.coerceAtLeast(1f)
+                                val h = size.height.coerceAtLeast(1f)
+                                val maxDim = size.maxDimension.coerceAtLeast(1f)
+                                val warmBrush = Brush.radialGradient(
+                                    0.00f to warmBall.copy(alpha = warmAlpha),
+                                    0.46f to warmBall.copy(alpha = warmAlpha * 0.48f),
+                                    1.00f to Color.Transparent,
+                                    center = Offset(w * 0.16f, h * 0.14f),
+                                    radius = maxDim * 0.72f
+                                )
+                                val coolBrush = Brush.radialGradient(
+                                    0.00f to coolBall.copy(alpha = coolAlpha),
+                                    0.48f to coolBall.copy(alpha = coolAlpha * 0.44f),
+                                    1.00f to Color.Transparent,
+                                    center = Offset(w * 0.86f, h * 0.74f),
+                                    radius = maxDim * 0.74f
+                                )
+                                val midBrush = Brush.radialGradient(
+                                    0.00f to midSheen.copy(alpha = sheenAlpha),
+                                    0.55f to midSheen.copy(alpha = sheenAlpha * 0.32f),
+                                    1.00f to Color.Transparent,
+                                    center = Offset(w * 0.80f, h * 0.26f),
+                                    radius = maxDim * 0.50f
+                                )
+                                val topBrush = Brush.verticalGradient(
+                                    0.00f to topWash.copy(alpha = topWashAlpha),
+                                    0.32f to Color.Transparent,
+                                    1.00f to Color.Transparent
+                                )
+                                onDrawBehind {
+                                    drawRect(brush = warmBrush)
+                                    drawRect(brush = coolBrush)
+                                    drawRect(brush = midBrush)
+                                    drawRect(brush = topBrush)
+                                }
+                            }
+                    )
+                }
+
+                BackdropTextureStyle.SKY_GRAIN -> {
+                    val isDark = palette.isDark
+                    val grainBitmap = remember(isDark) { createBackdropPaperGrainBitmap(isDark) }
+                    val topTint = if (isDark) Color(0xFFEAF2FA) else Color.White
+                    val bottomTint = if (isDark) Color.Black else Color(0xFF0F172A)
+                    val topAlpha = (if (isDark) 0.11f else 0.28f) * texStrength
+                    val bottomAlpha = (if (isDark) 0.12f else 0.045f) * texStrength
+                    val grainAlpha = ((if (isDark) 0.42f else 0.48f) * texStrength).coerceIn(0f, 1f)
+                    Spacer(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .drawWithCache {
+                                val skyBrush = Brush.verticalGradient(
+                                    0.00f to topTint.copy(alpha = topAlpha),
+                                    0.38f to Color.Transparent,
+                                    0.72f to Color.Transparent,
+                                    1.00f to bottomTint.copy(alpha = bottomAlpha)
+                                )
+                                val grainPaint = android.graphics.Paint().apply {
+                                    isFilterBitmap = false
+                                    shader = BitmapShader(grainBitmap, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+                                    alpha = (grainAlpha * 255f).toInt().coerceIn(0, 255)
+                                }
+                                onDrawBehind {
+                                    drawRect(brush = skyBrush)
+                                    drawIntoCanvas { canvas ->
+                                        canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, grainPaint)
+                                    }
+                                }
+                            }
+                    )
+                }
+
+                BackdropTextureStyle.OPTICAL_DOTS -> {
+                    val isDark = palette.isDark
+                    val density = LocalDensity.current
+                    val tilePx = remember(density.density) { with(density) { 20.dp.toPx() }.toInt().coerceIn(28, 96) }
+                    val dotRadiusPx = remember(density.density) { with(density) { 1.05.dp.toPx() }.coerceAtLeast(1.2f) }
+                    val dotBitmap = remember(isDark, tilePx, dotRadiusPx) {
+                        createBackdropOpticalDotBitmap(isDark, tilePx, dotRadiusPx)
+                    }
+                    val topTint = if (isDark) Color(0xFFEAF2FA) else Color.White
+                    val topAlpha = (if (isDark) 0.09f else 0.24f) * texStrength
+                    val dotsAlpha = ((if (isDark) 0.56f else 0.62f) * texStrength).coerceIn(0f, 1f)
+                    Spacer(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .drawWithCache {
+                                val skyBrush = Brush.verticalGradient(
+                                    0.00f to topTint.copy(alpha = topAlpha),
+                                    0.42f to Color.Transparent,
+                                    1.00f to Color.Transparent
+                                )
+                                val dotPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                                    shader = BitmapShader(dotBitmap, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+                                    alpha = (dotsAlpha * 255f).toInt().coerceIn(0, 255)
+                                }
+                                onDrawBehind {
+                                    drawRect(brush = skyBrush)
+                                    drawIntoCanvas { canvas ->
+                                        canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, dotPaint)
+                                    }
+                                }
+                            }
+                    )
+                }
+
+                BackdropTextureStyle.PURE -> Unit
+            }
+        } else if (config.ambientGlowEnabled && config.ambientGlowStrength > 0.01f) {
             val s = config.ambientGlowStrength.coerceIn(0f, 1f)
             val topAlpha = (if (palette.isDark) 0.08f else 0.07f) * s
             val bottomAlpha = (if (palette.isDark) 0.06f else 0.035f) * s
@@ -2581,9 +2769,10 @@ internal class SpatialSweepDrawCache {
         lastAccentRimBucket = accentRimBucket
         lastAccentArgb = accentArgb
 
-        val shift = (((angleBucket - 45f) / 90f) + spatialPhaseShift).coerceIn(-1.05f, 1.05f)
+        // v3.2.11 以 45° 为中心基准，晃动时整屏同频平滑横移 ±38%（平放 40° 顶栏约 0.43w、中卡 0.47w、底栏 0.50w）
+        val shift = (((angleBucket - 45f) / 55f) + spatialPhaseShift).coerceIn(-1.0f, 1.0f)
         val bandHalfW = (w * 0.25f).coerceIn(h * 0.52f, (w * 0.46f).coerceAtLeast(h * 0.52f))
-        val cx = w * (0.50f + shift * 0.52f)
+        val cx = w * (0.50f + shift * 0.38f)
         val skewX = h * 0.46f
         val prism = prismDispersion.coerceIn(0f, 1.5f)
         val accentFactor = if (accentColor.luminance() in 0.06f..0.90f) accentRimTintStrength.coerceIn(0f, 1f) else 0f
@@ -2981,11 +3170,10 @@ fun <T> GlassSegmentedControl(
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val segScope = androidx.compose.runtime.rememberCoroutineScope()
     val tiltAngleProvider = LocalGlassLightAngle.current
-    val pureFrostOnText = LocalGlassPureFrostMode.current
     val motionDisabled = LuminaMotion.isMotionDisabled(config)
-    val useLiquidGlint = !config.eInkFastMode && config.glassMode != GlassMode.PURE_PAPER && !pureFrostOnText
-    val enableSegLens = !pureFrostOnText &&
-        !config.eInkFastMode &&
+    // 局部自包含 Backdrop 绝不采样阅读器正文，因此阅读菜单内的分段滑块也完整呈现清透水滴/沁彩宝石光学质感（静息 0 FBO）
+    val useLiquidGlint = !config.eInkFastMode && config.glassMode != GlassMode.PURE_PAPER
+    val enableSegLens = !config.eInkFastMode &&
         !motionDisabled &&
         config.glassMode == GlassMode.LIQUID_BLUR &&
         config.glassLensEnabled &&
@@ -2994,19 +3182,23 @@ fun <T> GlassSegmentedControl(
     var innerWidthPx by remember { mutableIntStateOf(0) }
     val segmentWidthPx = if (innerWidthPx > 0) innerWidthPx.toFloat() / options.size else 0f
     val segmentWidthDp = if (segmentWidthPx > 0f) with(density) { segmentWidthPx.toDp() } else 0.dp
-    val dragSlopPx = with(density) { 6.dp.toPx() }
+    val dragSlopPx = with(density) { 4.dp.toPx() }
 
     val currentOptions by androidx.compose.runtime.rememberUpdatedState(options)
     val currentSelectedIndex by androidx.compose.runtime.rememberUpdatedState(selectedIndex)
     val currentOnSelect by androidx.compose.runtime.rememberUpdatedState(onSelect)
     val currentSegWidthPx by androidx.compose.runtime.rememberUpdatedState(segmentWidthPx)
 
-    // 统一无冲突点击+拖拽手势状态：同步实时追踪手指停留格子，彻底根治慢拖停留松手未选中的 Bug
-    var dragStartX by remember { mutableStateOf(0f) }
-    var dragCurrentX by remember { mutableStateOf(0f) }
-    var dragDownSlot by remember { mutableIntStateOf(0) }
-    var dragLiveSlot by remember { mutableIntStateOf(0) }
-    var didDragMove by remember { mutableStateOf(false) }
+    // 统一无冲突点击+拖拽纯非快照追踪器（0 高频重组）：实时追踪手指停留格子，彻底根治滑块拖动松手未选中的 Bug
+    val dragTracker = remember {
+        object {
+            var startX = 0f
+            var currentX = 0f
+            var downSlot = 0
+            var liveSlot = 0
+            var didDragMove = false
+        }
+    }
     val segGlintCache = remember { SpatialGlintDrawCache() }
     val segSweepCache = remember { SpatialSweepDrawCache() }
     val segLightFieldMult = resolveEffectiveLightFieldMultiplier(config)
@@ -3020,9 +3212,9 @@ fun <T> GlassSegmentedControl(
             initialScale = 1f,
             pressedScale = 1.07f,
             onDragStarted = { downPos ->
-                dragStartX = downPos.x
-                dragCurrentX = downPos.x
-                didDragMove = false
+                dragTracker.startX = downPos.x
+                dragTracker.currentX = downPos.x
+                dragTracker.didDragMove = false
                 val sw = currentSegWidthPx
                 val opts = currentOptions
                 val hitSlot = if (sw > 1f && opts.isNotEmpty()) {
@@ -3030,24 +3222,23 @@ fun <T> GlassSegmentedControl(
                 } else {
                     currentSelectedIndex
                 }
-                dragDownSlot = hitSlot
-                dragLiveSlot = hitSlot
+                dragTracker.downSlot = hitSlot
+                dragTracker.liveSlot = hitSlot
             },
             onDragStopped = {
                 val opts = currentOptions
                 if (opts.isNotEmpty()) {
-                    val targetIdx = if (didDragMove) {
+                    val targetIdx = if (dragTracker.didDragMove) {
                         val sw = currentSegWidthPx
                         if (sw > 1f) {
-                            // 优先以手指最终停留所在格为准，辅以同步 targetValue 兜底，100% 保证“停哪格选哪格”
-                            (dragCurrentX / sw).toInt().coerceIn(0, opts.lastIndex)
+                            (dragTracker.currentX / sw).toInt().coerceIn(0, opts.lastIndex)
                         } else {
-                            dragLiveSlot.coerceIn(0, opts.lastIndex)
+                            dragTracker.liveSlot.coerceIn(0, opts.lastIndex)
                         }
                     } else {
-                        dragDownSlot.coerceIn(0, opts.lastIndex)
+                        dragTracker.downSlot.coerceIn(0, opts.lastIndex)
                     }
-                    didDragMove = false
+                    dragTracker.didDragMove = false
                     if (targetIdx != currentSelectedIndex) {
                         if (config.hapticsEnabled) {
                             haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
@@ -3062,13 +3253,19 @@ fun <T> GlassSegmentedControl(
                 val opts = currentOptions
                 val maxIdx = (opts.size - 1).coerceAtLeast(0).toFloat()
                 if (sw > 1f && opts.isNotEmpty()) {
-                    dragCurrentX += dragAmount.x
-                    if (!didDragMove && (abs(dragCurrentX - dragStartX) >= dragSlopPx || abs(dragAmount.x) >= dragSlopPx * 0.65f)) {
-                        didDragMove = true
+                    dragTracker.currentX += dragAmount.x
+                    if (!dragTracker.didDragMove && (abs(dragTracker.currentX - dragTracker.startX) >= dragSlopPx || abs(dragAmount.x) >= dragSlopPx * 0.65f)) {
+                        dragTracker.didDragMove = true
                     }
-                    if (didDragMove) {
-                        val fingerSlot = ((dragCurrentX / sw) - 0.5f).coerceIn(0f, maxIdx)
-                        dragLiveSlot = (dragCurrentX / sw).toInt().coerceIn(0, opts.lastIndex)
+                    if (dragTracker.didDragMove) {
+                        val fingerSlot = ((dragTracker.currentX / sw) - 0.5f).coerceIn(0f, maxIdx)
+                        val nextLiveSlot = (dragTracker.currentX / sw).toInt().coerceIn(0, opts.lastIndex)
+                        if (nextLiveSlot != dragTracker.liveSlot) {
+                            dragTracker.liveSlot = nextLiveSlot
+                            if (config.hapticsEnabled) {
+                                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                            }
+                        }
                         updateValue(fingerSlot)
                     }
                 }
@@ -3077,6 +3274,7 @@ fun <T> GlassSegmentedControl(
     }
 
     LaunchedEffect(selectedIndex, motionDisabled, options.size) {
+        if (dragAnim.isUserDragging) return@LaunchedEffect
         val clamped = selectedIndex.coerceIn(0, (options.size - 1).coerceAtLeast(0)).toFloat()
         if (motionDisabled) {
             dragAnim.snapToValue(clamped)
@@ -3295,7 +3493,7 @@ fun <T> GlassSegmentedControl(
                                 val p = dragAnim.pressProgress
                                 if (p > 0.015f) {
                                     drawRect(lensTint.copy(alpha = lensTint.alpha * p))
-                                    val baseDeg = if (config.glassTiltHighlightEnabled) tiltAngleProvider() else 45f
+                                    val baseDeg = if (config.glassTiltHighlightEnabled) tiltAngleProvider() else GOLDEN_STATIC_LIGHT_ANGLE
                                     val velocityTilt = (dragAnim.velocity * 5f).coerceIn(-35f, 35f)
                                     drawLiquidTiltSpecularSweep(
                                         angleDeg = (baseDeg + velocityTilt).coerceIn(-45f, 135f),
@@ -3317,7 +3515,32 @@ fun <T> GlassSegmentedControl(
                 .padding(3.dp)
                 .then(
                     if (!motionDisabled && options.size > 1) {
-                        dragAnim.modifier
+                        dragAnim.dragModifier(
+                            consumeHorizontalDrag = true,
+                            allowVerticalPassThrough = true,
+                            onGestureCancel = {
+                                val opts = currentOptions
+                                if (dragTracker.didDragMove && opts.isNotEmpty()) {
+                                    val sw = currentSegWidthPx
+                                    val fallbackIdx = if (sw > 1f) {
+                                        (dragTracker.currentX / sw).toInt().coerceIn(0, opts.lastIndex)
+                                    } else {
+                                        dragTracker.liveSlot.coerceIn(0, opts.lastIndex)
+                                    }
+                                    dragTracker.didDragMove = false
+                                    if (fallbackIdx != currentSelectedIndex) {
+                                        if (config.hapticsEnabled) {
+                                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                                        }
+                                        currentOnSelect(opts[fallbackIdx].first)
+                                    }
+                                    dragAnim.animateToValue(fallbackIdx.toFloat(), animatePressBloom = false)
+                                } else {
+                                    dragTracker.didDragMove = false
+                                    dragAnim.animateToValue(currentSelectedIndex.toFloat(), animatePressBloom = false)
+                                }
+                            }
+                        )
                     } else {
                         Modifier.pointerInput(options, selected, segmentWidthPx) {
                             inspectDragGestures(
