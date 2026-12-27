@@ -115,8 +115,8 @@ class PageLayoutEngine {
         val contentHash: Int
     )
 
-    // 5 章轻量排版坐标 LRU 缓存（不含位图），覆盖前2/当前/后2章，消除跨章连翻与回翻重排卡顿
-    private val chapterCache = object : LruCache<CacheKey, List<PageModel>>(5) {}
+    // v3.3.0 扩容至 24 章轻量排版坐标 LRU 缓存（不含位图，24 章仅 ~2MB），跳目录/切书回看/连翻彻底 0 重排
+    private val chapterCache = object : LruCache<CacheKey, List<PageModel>>(24) {}
 
     fun clearCache() {
         chapterCache.evictAll()

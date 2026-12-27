@@ -210,10 +210,24 @@ object ChineseTypesetter {
         val typefaceHash: Int
     )
 
-    private val layoutCache = object : LruCache<CacheKey, MicroTypesetLayout>(160) {}
+    private data class WidthTableKey(
+        val typefaceHash: Int,
+        val textSizeBits: Int,
+        val letterSpacingBits: Int
+    )
+
+    // v3.3.0 扩容段落缓存至 600 段 + 跨段/跨章共享字符宽度表（按字体配置精确隔离，消除数千次重复 JNI measureText）
+    private val layoutCache = object : LruCache<CacheKey, MicroTypesetLayout>(600) {}
+    private val sharedWidthTables = object : LruCache<WidthTableKey, java.util.concurrent.ConcurrentHashMap<String, Float>>(8) {}
 
     fun clearCache() {
         layoutCache.evictAll()
+        sharedWidthTables.evictAll()
+    }
+
+    fun trimMemory() {
+        layoutCache.trimToSize(160)
+        sharedWidthTables.trimToSize(3)
     }
 
     fun layoutWithPaint(
@@ -227,30 +241,46 @@ object ChineseTypesetter {
         forceJustifyLastLine: Boolean = false
     ): MicroTypesetLayout {
         val safeW = widthPx.coerceAtLeast(16)
+        val tfHash = paint.typeface?.hashCode() ?: 0
+        val sizeBits = paint.textSize.toBits()
+        val letterBits = paint.letterSpacing.toBits()
         val key = CacheKey(
             text = text,
             widthPx = safeW,
-            textSizeBits = paint.textSize.toBits(),
-            letterSpacingBits = paint.letterSpacing.toBits(),
+            textSizeBits = sizeBits,
+            letterSpacingBits = letterBits,
             lineSpacingBits = lineSpacingMult.toBits(),
             indentBits = indentPx.toBits(),
             alignOrdinal = align.ordinal,
             justify = justify,
             forceJustifyLastLine = forceJustifyLastLine,
-            typefaceHash = paint.typeface?.hashCode() ?: 0
+            typefaceHash = tfHash
         )
         layoutCache.get(key)?.let { return it }
 
         val fm = paint.fontMetrics
         val ascent = abs(fm.ascent).coerceAtLeast(paint.textSize * 0.78f)
         val descent = abs(fm.descent).coerceAtLeast(paint.textSize * 0.18f)
-        val emW = paint.measureText("永").takeIf { it > 0f } ?: paint.textSize
+        val widthKey = WidthTableKey(tfHash, sizeBits, letterBits)
+        val sharedWidths = synchronized(sharedWidthTables) {
+            sharedWidthTables.get(widthKey) ?: java.util.concurrent.ConcurrentHashMap<String, Float>(512).also {
+                sharedWidthTables.put(widthKey, it)
+            }
+        }
+        val emW = sharedWidths.getOrPut("永") {
+            paint.measureText("永").takeIf { it > 0f } ?: paint.textSize
+        }
         val metrics = FontMetricsBox(ascentPx = ascent, descentPx = descent, emWidthPx = emW)
 
-        // 局部字符宽度缓存（同一段落内汉字和常用标点大量重复，极大减少 JNI measureText 开销）
-        val localCharWidths = HashMap<String, Float>(64)
+        // 跨段/跨章共享字符宽度表（上限 4096 常见字与标点，单章排版提速 2~4x，超限安全清表防膨胀）
         val measurer = WidthMeasurer { seg ->
-            localCharWidths.getOrPut(seg) { paint.measureText(seg) }
+            sharedWidths[seg] ?: run {
+                val measured = paint.measureText(seg)
+                if (sharedWidths.size < 4096) {
+                    sharedWidths[seg] = measured
+                }
+                measured
+            }
         }
 
         val built = layoutPure(

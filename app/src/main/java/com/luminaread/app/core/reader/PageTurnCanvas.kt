@@ -176,6 +176,11 @@ private fun resolveTapAction(relX: Float, scheme: TapZoneScheme): TapAction = wh
         relX > 0.84f -> TapAction.NEXT
         else -> TapAction.CENTER
     }
+
+    TapZoneScheme.ALL_NEXT -> when {
+        relX in 0.36f..0.64f -> TapAction.CENTER
+        else -> TapAction.NEXT
+    }
 }
 
 /**
@@ -196,6 +201,7 @@ fun PageTurnCanvas(
     tapZoneScheme: TapZoneScheme = TapZoneScheme.STANDARD_THREE_COL,
     bookTitle: String = "",
     batteryPercent: Int? = null,
+    overallProgress: Float = -1f,
     totalPagesInChapter: Int = 1,
     highlights: List<PageHighlightOverlay> = emptyList(),
     selection: TextSelectionRange? = null,
@@ -315,7 +321,10 @@ fun PageTurnCanvas(
         spec.config.showClock,
         spec.config.showBattery,
         spec.config.showProgress,
+        spec.config.showRemainingChapterPages,
+        spec.config.showOverallBookProgress,
         spec.config.showChapterTitle,
+        if (spec.config.showOverallBookProgress) (overallProgress * 1000f).toInt() else -1,
         highlights,
         totalPagesInChapter,
         bookTitle
@@ -332,7 +341,12 @@ fun PageTurnCanvas(
         h = 31 * h + spec.config.showClock.hashCode()
         h = 31 * h + spec.config.showBattery.hashCode()
         h = 31 * h + spec.config.showProgress.hashCode()
+        h = 31 * h + spec.config.showRemainingChapterPages.hashCode()
+        h = 31 * h + spec.config.showOverallBookProgress.hashCode()
         h = 31 * h + spec.config.showChapterTitle.hashCode()
+        if (spec.config.showOverallBookProgress) {
+            h = 31 * h + (overallProgress * 1000f).toInt()
+        }
         h = 31 * h + highlights.hashCode()
         h = 31 * h + totalPagesInChapter
         h = 31 * h + bookTitle.hashCode()
@@ -359,6 +373,7 @@ fun PageTurnCanvas(
 
     val latestBookTitle by rememberUpdatedState(bookTitle)
     val latestBatteryPercent by rememberUpdatedState(batteryPercent)
+    val latestOverallProgress by rememberUpdatedState(overallProgress)
     val latestTotalPagesInChapter by rememberUpdatedState(totalPagesInChapter)
     val latestHighlights by rememberUpdatedState(highlights)
     val latestBookId by rememberUpdatedState(bookId)
@@ -431,6 +446,7 @@ fun PageTurnCanvas(
                 spec = curSpec,
                 bookTitle = latestBookTitle,
                 batteryPercent = latestBatteryPercent,
+                overallProgress = latestOverallProgress,
                 totalPagesInChapter = latestTotalPagesInChapter,
                 highlights = latestHighlights,
                 selection = null
@@ -513,6 +529,7 @@ fun PageTurnCanvas(
                     spec = spec,
                     bookTitle = bookTitle,
                     batteryPercent = batteryPercent,
+                    overallProgress = overallProgress,
                     totalPagesInChapter = totalPagesInChapter,
                     highlights = highlights,
                     selection = null,
@@ -573,6 +590,7 @@ fun PageTurnCanvas(
                         spec = spec,
                         bookTitle = bookTitle,
                         batteryPercent = batteryPercent,
+                        overallProgress = overallProgress,
                         totalPagesInChapter = totalPagesInChapter,
                         highlights = highlights,
                         selection = null
@@ -611,6 +629,7 @@ fun PageTurnCanvas(
                         spec = spec,
                         bookTitle = bookTitle,
                         batteryPercent = batteryPercent,
+                        overallProgress = overallProgress,
                         totalPagesInChapter = totalPagesInChapter,
                         highlights = highlights,
                         selection = null
@@ -876,6 +895,10 @@ fun PageTurnCanvas(
                         var dragOriginDx = 0f
                         var localForward = true
                         val startedInBottomEdge = downPos.y >= heightPx - 28f * latestSpec.density
+                        // v3.3.0 全面屏/曲面屏左右 18dp 侧滑返回防误触保护带
+                        val sideEdgeGuardPx = 18f * latestSpec.density
+                        val startedInLeftSystemEdge = downPos.x <= sideEdgeGuardPx
+                        val startedInRightSystemEdge = downPos.x >= widthPx - sideEdgeGuardPx
                         var ignoredSystemSwipe = false
                         touchY = downPos.y
 
@@ -1005,8 +1028,20 @@ fun PageTurnCanvas(
                             if (axis == DragAxis.NONE) {
                                 val absX = abs(accumDx)
                                 val absY = abs(accumDy)
+                                // 手指刚微动即取消长按划词，彻底杜绝想轻滑翻页却误触发划词
+                                if (absX > touchSlop * 0.65f || absY > touchSlop * 0.65f) {
+                                    longPressJob?.cancel()
+                                }
                                 if (startedInBottomEdge && accumDy < -touchSlop && absY > absX) {
                                     // 放行底部系统上滑回桌面手势，不消费事件、不触发翻页或点击
+                                    longPressJob?.cancel()
+                                    ignoredSystemSwipe = true
+                                    continue
+                                }
+                                if ((startedInLeftSystemEdge && accumDx > touchSlop * 0.7f && absX > absY) ||
+                                    (startedInRightSystemEdge && accumDx < -touchSlop * 0.7f && absX > absY)
+                                ) {
+                                    // 放行全面屏/曲面屏左右边缘系统侧滑返回手势，防止误翻页
                                     longPressJob?.cancel()
                                     ignoredSystemSwipe = true
                                     continue

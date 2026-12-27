@@ -855,7 +855,7 @@ class ReaderViewModel(
         }
         if (content != null) {
             chapterCache[chapterIndex] = content
-            while (chapterCache.size > 5) {
+            while (chapterCache.size > 16) {
                 val oldestKey = chapterCache.keys.firstOrNull() ?: break
                 chapterCache.remove(oldestKey)
             }
@@ -1027,6 +1027,53 @@ class ReaderViewModel(
         saveProgressNow(force = false)
     }
 
+    fun quickAddPurifyRule(
+        pattern: String,
+        replacement: String = "",
+        scopeToCurrentBook: Boolean = true,
+        isRegex: Boolean = false
+    ) {
+        val cleanPattern = pattern.trim()
+        if (cleanPattern.isEmpty()) return
+        val state = _uiState.value
+        val curBookTitle = state.bookEntity?.title.orEmpty().trim()
+        val curChapterIdx = state.currentChapterIndex
+        val anchorOffset = state.currentCharOffset
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val ruleName = if (replacement.isBlank()) {
+                    "快捷屏蔽：${cleanPattern.take(14)}"
+                } else {
+                    "快捷替换：${cleanPattern.take(8)}→${replacement.take(8)}"
+                }
+                services.replaceRuleRepository.upsert(
+                    com.luminaread.app.data.db.ReplaceRuleEntity(
+                        name = ruleName,
+                        groupName = "划词快捷净化",
+                        pattern = cleanPattern,
+                        replacement = replacement,
+                        isRegex = isRegex,
+                        scope = if (scopeToCurrentBook && curBookTitle.isNotBlank()) curBookTitle else "",
+                        scopeTitle = false,
+                        scopeContent = true,
+                        isEnabled = true,
+                        isBuiltIn = false
+                    )
+                )
+            }
+            if (!state.effectiveConfig.textPurifyEnabled) {
+                services.container.readerPreferences.updateGlobalConfig { it.copy(textPurifyEnabled = true) }
+            }
+            chapterCache.clear()
+            services.pageLayoutEngine.clearCache()
+            loadChapter(
+                chapterIndex = curChapterIdx,
+                targetCharOffset = anchorOffset,
+                isInitial = false
+            )
+        }
+    }
+
     fun jumpToPageForCharOffset(charOffset: Int) {
         val state = _uiState.value
         if (state.pages.isEmpty()) return
@@ -1084,6 +1131,20 @@ class ReaderViewModel(
             if (expectedGeneration == chapterLoadGeneration && _uiState.value.currentChapterIndex == chapterIndex) {
                 _uiState.update {
                     it.copy(prevChapterLastPage = prevLast, nextChapterFirstPage = nextFirst)
+                }
+            }
+
+            // v3.3.0 静默预取并预排后第 2 章进入 24 章排版缓存，连续快翻跨章零等待
+            val nextNextIdx = chapterIndex + 2
+            if (nextNextIdx <= parsed.spine.lastIndex &&
+                expectedGeneration == chapterLoadGeneration &&
+                _uiState.value.currentChapterIndex == chapterIndex
+            ) {
+                fetchChapterContent(nextNextIdx)?.let { ch ->
+                    withContext(Dispatchers.Default) {
+                        val disp = ChineseConverter.convertChapter(ch, spec.config.chineseConvertMode)
+                        services.pageLayoutEngine.layoutChapter(disp, spec, imageAspectResolver, bookId = currentBookId)
+                    }
                 }
             }
         }

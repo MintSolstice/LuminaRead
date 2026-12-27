@@ -642,7 +642,7 @@ private fun LocalBackupCard(
                 color = palette.textPrimary
             )
             Text(
-                text = "无需网盘账号，一键导出/无损合并 .zip 备份（不含 API Key 与密码）",
+                text = "无需网盘账号，一键导出/无损还原全量 .zip（含液态玻璃光场配置、书架进度、书签笔记、书源与净化规则，不含密钥）",
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.textSecondary
             )
@@ -666,7 +666,7 @@ private fun LocalBackupCard(
                 LuminaPrimaryButton(
                     onClick = {
                         if (!canInteract()) return@LuminaPrimaryButton
-                        importLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
+                        importLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
                     },
                     enabled = !isBusy,
                     modifier = Modifier.weight(1f)

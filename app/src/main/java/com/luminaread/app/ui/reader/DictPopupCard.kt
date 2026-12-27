@@ -29,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -93,6 +94,7 @@ fun TextSelectionActionBar(
     onExpandParagraph: () -> Unit = {},
     onAskAi: (() -> Unit)? = null,
     onStartTtsFromHere: (() -> Unit)? = null,
+    onPurifySelected: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     initialHighlightStyle: String = "HIGHLIGHT",
@@ -109,8 +111,8 @@ fun TextSelectionActionBar(
         // 点击选区外空白区域已由底层 PageTurnCanvas / ScrolledReaderContent 负责取消选区。
         val maxWPx = with(density) { maxWidth.toPx() }
         val maxHPx = with(density) { maxHeight.toPx() }
-        val actionCount = 4 + (if (onAskAi != null) 1 else 0) + (if (onStartTtsFromHere != null) 1 else 0)
-        val targetWidthDp = minOf(maxWidth - 20.dp, if (actionCount >= 6) 436.dp else 396.dp)
+        val actionCount = 4 + (if (onAskAi != null) 1 else 0) + (if (onStartTtsFromHere != null) 1 else 0) + (if (onPurifySelected != null) 1 else 0)
+        val targetWidthDp = minOf(maxWidth - 20.dp, if (actionCount >= 6) 444.dp else 396.dp)
         val isCompactBar = targetWidthDp < 416.dp
         val barWPx = with(density) { targetWidthDp.toPx() }
         val barHPx = with(density) { (if (isCompactBar) 162.dp else 146.dp).toPx() }
@@ -245,6 +247,9 @@ fun TextSelectionActionBar(
                     }
                     ActionPill(Icons.Outlined.Style, "书摘", palette.accent, isCompactBar, onCreateQuoteCard)
                     ActionPill(Icons.Outlined.EditNote, "笔记", palette.textPrimary, isCompactBar, onWriteNote)
+                    if (onPurifySelected != null) {
+                        ActionPill(Icons.Outlined.AutoFixHigh, "净化", palette.accent, isCompactBar, onPurifySelected)
+                    }
                     ActionPill(Icons.Outlined.ContentCopy, "复制", palette.textPrimary, isCompactBar, onCopy)
                 }
             }

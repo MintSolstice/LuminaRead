@@ -45,6 +45,9 @@ class StatsViewModel(
     private val _uiState = MutableStateFlow(StatsUiState())
     val uiState: StateFlow<StatsUiState> = _uiState.asStateFlow()
 
+    @Volatile
+    private var lastFreshSignature: String? = null
+
     init {
         viewModelScope.launch {
             readerPrefs.globalConfigFlow.collect { cfg ->
@@ -60,12 +63,27 @@ class StatsViewModel(
         }
     }
 
-    fun refresh() {
+    fun refresh(force: Boolean = false) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
+            val todayEpoch = LocalDate.now().toEpochDay()
+            val prevState = _uiState.value
+            val cachedSig = lastFreshSignature
             val computed = withContext(Dispatchers.IO) {
                 services.readingTimerController.flush()
+                val timerVer = services.readingTimerController.mutationVersion
                 val books = bookDao.getAll()
+                var bookFingerprint = books.size.toLong()
+                for (b in books) {
+                    bookFingerprint = 31L * bookFingerprint + b.bookId.hashCode()
+                    bookFingerprint = 31L * bookFingerprint + b.title.hashCode()
+                    bookFingerprint = 31L * bookFingerprint + (b.coverPath?.hashCode() ?: 0)
+                    bookFingerprint = 31L * bookFingerprint + (b.overallProgress * 1000f).toInt()
+                    bookFingerprint = 31L * bookFingerprint + b.lastReadAt
+                }
+                val nextSig = "$timerVer|$bookFingerprint|$todayEpoch"
+                if (!force && prevState.hasLoadedOnce && cachedSig == nextSig) {
+                    return@withContext null
+                }
                 val bookMap = books.associateBy { it.bookId }
                 val titleMap = books.associate { it.bookId to it.title }
                 val authorMap = books.associate { it.bookId to it.author }
@@ -95,6 +113,7 @@ class StatsViewModel(
                 val weekMins = finalSummary.weeklyDailyMinutes.takeLast(7).sumOf { it.durationMinutes }
                 val days30 = buildPaddedDailyReadingStats(finalSummary, today, 30)
                 val days112 = buildPaddedDailyReadingStats(finalSummary, today, 112)
+                lastFreshSignature = nextSig
                 ComputedStatsSnapshot(
                     summary = finalSummary,
                     bookMap = bookMap,
@@ -103,16 +122,18 @@ class StatsViewModel(
                     last112Days = days112
                 )
             }
-            _uiState.update {
-                it.copy(
-                    summary = computed.summary,
-                    bookProgressMap = computed.bookMap,
-                    weekMinutes = computed.weekMinutes,
-                    last30Days = computed.last30Days,
-                    last112Days = computed.last112Days,
-                    hasLoadedOnce = true,
-                    isLoading = false
-                )
+            if (computed != null) {
+                _uiState.update {
+                    it.copy(
+                        summary = computed.summary,
+                        bookProgressMap = computed.bookMap,
+                        weekMinutes = computed.weekMinutes,
+                        last30Days = computed.last30Days,
+                        last112Days = computed.last112Days,
+                        hasLoadedOnce = true,
+                        isLoading = false
+                    )
+                }
             }
         }
     }

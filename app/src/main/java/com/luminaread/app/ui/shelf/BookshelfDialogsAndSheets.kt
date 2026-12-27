@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.PushPin
@@ -43,6 +44,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -114,6 +116,7 @@ internal fun BoxScope.BookshelfBookActionGlassSheet(
     onEnterOrganize: (BookEntity) -> Unit,
     onTogglePin: (BookEntity) -> Unit,
     onOpenGroupEdit: (BookEntity) -> Unit,
+    onOpenMetadataEdit: (BookEntity) -> Unit = {},
     onToggleFinished: (BookEntity) -> Unit,
     onOpenInfo: (BookEntity) -> Unit,
     onOpenDelete: (BookEntity) -> Unit
@@ -384,6 +387,13 @@ internal fun BoxScope.BookshelfBookActionGlassSheet(
                                 }
                                 DividerIfNeeded()
                                 SheetActionRow(
+                                    icon = Icons.Outlined.Edit,
+                                    label = "编辑书名与作者",
+                                    subtitle = book.author.ifBlank { "点击整理标题或更换作者名" },
+                                    onClick = { onOpenMetadataEdit(book) }
+                                )
+                                DividerIfNeeded()
+                                SheetActionRow(
                                     icon = Icons.Outlined.CheckCircle,
                                     label = if (book.isFinished) "标记为在读" else "标记为已读完",
                                     onClick = { onToggleFinished(book) }
@@ -533,6 +543,9 @@ internal fun BookshelfDialogsHost(
     onDismissBatchDelete: () -> Unit,
     groupEditBook: BookEntity?,
     onDismissGroupEdit: () -> Unit,
+    metadataEditBook: BookEntity? = null,
+    onDismissMetadataEdit: () -> Unit = {},
+    onPickCoverForBook: (BookEntity) -> Unit = {},
     infoBook: BookEntity?,
     onDismissInfo: () -> Unit,
     deleteConfirmBook: BookEntity?,
@@ -812,6 +825,56 @@ internal fun BookshelfDialogsHost(
             },
             confirmButton = {
                 LuminaSecondaryButton(onClick = onDismissInfo) { Text("关闭") }
+            }
+        )
+    }
+
+    metadataEditBook?.let { book ->
+        var editTitle by remember(book.bookId, book.title) { mutableStateOf(book.title) }
+        var editAuthor by remember(book.bookId, book.author) { mutableStateOf(book.author) }
+        LuminaAlertDialog(
+            onDismissRequest = onDismissMetadataEdit,
+            title = { Text("编辑书籍信息") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LuminaTextField(
+                        value = editTitle,
+                        onValueChange = { editTitle = it },
+                        label = "书名",
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    LuminaTextField(
+                        value = editAuthor,
+                        onValueChange = { editAuthor = it },
+                        label = "作者（选填）",
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    LuminaSecondaryButton(
+                        onClick = {
+                            onDismissMetadataEdit()
+                            onPickCoverForBook(book)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("从相册更换高清封面")
+                    }
+                }
+            },
+            confirmButton = {
+                LuminaPrimaryButton(
+                    enabled = editTitle.isNotBlank(),
+                    onClick = {
+                        viewModel.updateBookMetadata(book, editTitle, editAuthor)
+                        onDismissMetadataEdit()
+                    }
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissMetadataEdit) {
+                    Text("取消", color = palette.textSecondary)
+                }
             }
         )
     }

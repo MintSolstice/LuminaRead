@@ -145,54 +145,59 @@ object FontCatalog {
     ): Typeface {
         val clampedWeight = weight.coerceIn(100, 900)
         val opt = findFont(context, fontId, customFonts)
+        val weightedKey = "${opt.id}#w$clampedWeight"
+        typefaceCache[weightedKey]?.let { return it }
+
         val useBundledBold = opt.sourceKind == FontSourceKind.BUNDLED &&
             !opt.boldAssetPath.isNullOrBlank() &&
             clampedWeight >= 550
 
-        if (useBundledBold) {
+        val resolved = if (useBundledBold) {
             val boldPath = requireNotNull(opt.boldAssetPath)
             val boldBase = typefaceCache.getOrPut("${opt.id}#bold") {
                 runCatching {
                     Typeface.createFromAsset(context.assets, boldPath)
                 }.getOrElse { Typeface.SERIF }
             }
-            return if (clampedWeight in 550..750) {
+            if (clampedWeight in 550..750) {
                 boldBase
             } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
                 Typeface.create(boldBase, clampedWeight, false)
             } else {
                 boldBase
             }
-        }
-
-        val base = typefaceCache.getOrPut(opt.id) {
-            when (opt.sourceKind) {
-                FontSourceKind.BUNDLED -> {
-                    val assetPath = opt.assetPath
-                    if (assetPath.isNullOrBlank()) Typeface.SERIF
-                    else runCatching {
-                        Typeface.createFromAsset(context.assets, assetPath)
-                    }.getOrElse { Typeface.SERIF }
-                }
-                FontSourceKind.CUSTOM -> {
-                    val filePath = opt.filePath
-                    if (filePath.isNullOrBlank()) Typeface.SERIF
-                    else runCatching {
-                        Typeface.createFromFile(File(filePath))
-                    }.getOrElse { Typeface.SERIF }
-                }
-                FontSourceKind.SYSTEM -> {
-                    if (opt.id == SYSTEM_SANS_ID) Typeface.SANS_SERIF else Typeface.SERIF
+        } else {
+            val base = typefaceCache.getOrPut(opt.id) {
+                when (opt.sourceKind) {
+                    FontSourceKind.BUNDLED -> {
+                        val assetPath = opt.assetPath
+                        if (assetPath.isNullOrBlank()) Typeface.SERIF
+                        else runCatching {
+                            Typeface.createFromAsset(context.assets, assetPath)
+                        }.getOrElse { Typeface.SERIF }
+                    }
+                    FontSourceKind.CUSTOM -> {
+                        val filePath = opt.filePath
+                        if (filePath.isNullOrBlank()) Typeface.SERIF
+                        else runCatching {
+                            Typeface.createFromFile(File(filePath))
+                        }.getOrElse { Typeface.SERIF }
+                    }
+                    FontSourceKind.SYSTEM -> {
+                        if (opt.id == SYSTEM_SANS_ID) Typeface.SANS_SERIF else Typeface.SERIF
+                    }
                 }
             }
+            if (clampedWeight == 400) {
+                base
+            } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                Typeface.create(base, clampedWeight, false)
+            } else {
+                if (clampedWeight >= 600) Typeface.create(base, Typeface.BOLD) else base
+            }
         }
-        return if (clampedWeight == 400) {
-            base
-        } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-            Typeface.create(base, clampedWeight, false)
-        } else {
-            if (clampedWeight >= 600) Typeface.create(base, Typeface.BOLD) else base
-        }
+        typefaceCache[weightedKey] = resolved
+        return resolved
     }
 
     fun getCachedFontFamily(option: ReaderFontOption): FontFamily? {
@@ -265,13 +270,15 @@ object FontCatalog {
     suspend fun warmUpSelectedFontAsync(
         context: Context,
         selectedFontId: String,
-        customFonts: List<CustomFontEntry>
+        customFonts: List<CustomFontEntry>,
+        fontWeight: Int = 400
     ) = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
         val selected = findFont(appCtx, selectedFontId, customFonts)
         if (getCachedFontFamily(selected) == null) {
             resolveFontFamily(appCtx, selected)
         }
+        resolveTypeface(appCtx, selectedFontId, customFonts, weight = fontWeight)
     }
 
     /**

@@ -53,12 +53,35 @@ fun SourceSwitchDialog(
     val service = remember(context) { AppServices.get(context).onlineBookService }
 
     var candidates by remember(title, author, mediaType) { mutableStateOf<List<OnlineBookItem>>(emptyList()) }
+    var firstSeenMsMap by remember(title, author, mediaType) { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    var sourceLatencyMap by remember(title, author, mediaType) { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var isSearching by remember(title, author, mediaType) { mutableStateOf(true) }
 
     LaunchedEffect(title, author, mediaType) {
         isSearching = true
+        val startMs = android.os.SystemClock.elapsedRealtime()
+        val knownLatencies: Map<String, Long> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                service.getEnabledSources().associate { src -> src.bookSourceUrl to src.respondTime }
+            }.getOrDefault(emptyMap())
+        }
+        sourceLatencyMap = knownLatencies
+        val seen = LinkedHashMap<String, Long>()
         service.searchAlternativeSourcesForBook(title, author, mediaType).collect { list ->
-            candidates = list
+            val elapsed = (android.os.SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
+            for (item in list) {
+                if (item.sourceUrl !in seen) {
+                    seen[item.sourceUrl] = elapsed
+                }
+            }
+            firstSeenMsMap = seen.toMap()
+            // v3.3.0 智能置顶排序：有最新章节名优先 + 实测响应更快优先
+            candidates = list.sortedWith(
+                compareBy<OnlineBookItem>(
+                    { it.latestChapter.isNullOrBlank() },
+                    { item -> seen[item.sourceUrl] ?: knownLatencies[item.sourceUrl] ?: 9999L }
+                )
+            )
         }
         isSearching = false
     }
@@ -88,6 +111,14 @@ fun SourceSwitchDialog(
                         key = { index, item -> "${index}::${item.sourceUrl}::${item.bookUrl}" }
                     ) { _, item ->
                         val isCurrent = item.sourceUrl == currentSourceUrl
+                        val latencyMs = firstSeenMsMap[item.sourceUrl]
+                            ?: sourceLatencyMap[item.sourceUrl]?.takeIf { it in 1L..29_999L }
+                        val latencyColor = when {
+                            latencyMs == null -> palette.textSecondary
+                            latencyMs <= 900L -> androidx.compose.ui.graphics.Color(0xFF2E8B57)
+                            latencyMs <= 2400L -> androidx.compose.ui.graphics.Color(0xFFD48806)
+                            else -> androidx.compose.ui.graphics.Color(0xFFC94A4A)
+                        }
                         LuminaSubCard(
                             selected = isCurrent,
                             modifier = Modifier.fillMaxWidth(),
@@ -99,13 +130,26 @@ fun SourceSwitchDialog(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = item.sourceName,
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = if (isCurrent) palette.accent else palette.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = item.sourceName,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = if (isCurrent) palette.accent else palette.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (latencyMs != null) {
+                                            Text(
+                                                text = "${latencyMs}ms",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                                color = latencyColor
+                                            )
+                                        }
+                                    }
                                     Text(
                                         text = item.latestChapter?.takeIf { it.isNotBlank() } ?: "点击切换并自动对齐章节",
                                         style = MaterialTheme.typography.labelSmall,

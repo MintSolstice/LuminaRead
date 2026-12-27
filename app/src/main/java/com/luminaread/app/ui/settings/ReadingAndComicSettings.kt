@@ -361,6 +361,7 @@ internal fun ReadingInteractionSectionContent(
             TapZoneScheme.LEFT_HAND -> "左手"
             TapZoneScheme.RIGHT_HAND -> "右手"
             TapZoneScheme.EDGE_ONLY -> "边缘"
+            TapZoneScheme.ALL_NEXT -> "全屏下页"
         }
         val statusLabel = when (config.statusBarMode) {
             StatusBarMode.HIDE_IN_READER -> "阅读隐藏"
@@ -376,7 +377,8 @@ internal fun ReadingInteractionSectionContent(
                     TapZoneScheme.STANDARD_THREE_COL to "标准",
                     TapZoneScheme.LEFT_HAND to "左手",
                     TapZoneScheme.RIGHT_HAND to "右手",
-                    TapZoneScheme.EDGE_ONLY to "边缘"
+                    TapZoneScheme.EDGE_ONLY to "边缘",
+                    TapZoneScheme.ALL_NEXT to "全屏下页"
                 )
             }
             GlassSegmentedControl(

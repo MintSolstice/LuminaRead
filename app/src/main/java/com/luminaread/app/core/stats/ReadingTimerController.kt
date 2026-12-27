@@ -37,6 +37,10 @@ class ReadingTimerController(
     private val stateLock = Any()
     private val flushMutex = Mutex()
     private val dayFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
+    private val mutationCounter = java.util.concurrent.atomic.AtomicLong(0L)
+
+    /** 每次有新阅读记录真实落库时递增，供统计页精确判断缓存是否仍新鲜。 */
+    val mutationVersion: Long get() = mutationCounter.get()
 
     private data class PendingSnapshot(
         val bookId: String,
@@ -241,6 +245,7 @@ class ReadingTimerController(
                             pagesTurned = seg.pagesTurned
                         )
                     )
+                    mutationCounter.incrementAndGet()
                 }
             }
         }

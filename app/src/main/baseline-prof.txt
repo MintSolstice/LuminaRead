@@ -1,23 +1,34 @@
-# LuminaRead Custom Baseline Profile (v3.2.23+)
-# Pre-compiles hot startup, Liquid Glass AGSL rendering, Bookshelf/Tab Pager scrolling,
-# Reader pagination & PageTurnCanvas drawing, and Offline Dictionary / OpenCC paths
-# via ART speed-profile AOT at install time (eliminating runtime 7.8MB JIT spikes).
+# LuminaRead Custom Baseline Profile (v3.3.0+)
+# Pre-compiles hot startup, Liquid Glass AGSL rendering, Direct-Slide 4-Tab switching,
+# Reader pagination (PageLayoutEngine + ChineseTypesetter), PageTurnCanvas drawing,
+# RuleAnalyzer, CoverPaletteExtractor, FontCatalog & Offline OpenCC paths
+# via ART speed-profile AOT at install time (eliminating runtime JIT spikes).
 
-# 1. Application & MainActivity cold start + navigation shell
+# 1. Application & MainActivity cold start + Direct-Slide navigation shell
 HSPLcom/luminaread/app/LuminaApp;->**(**)**
 Lcom/luminaread/app/LuminaApp;
 HSPLcom/luminaread/app/MainActivity**;->**(**)**
 Lcom/luminaread/app/MainActivity**;
 HSPLcom/luminaread/app/MainActivityKt**;->**(**)**
 Lcom/luminaread/app/MainActivityKt**;
+HSPLcom/luminaread/app/MainTabTransitionVisual**;->**(**)**
+Lcom/luminaread/app/MainTabTransitionVisual**;
 
-# 2. Liquid Glass AGSL shaders, physics, sensors & motion curves (120Hz hot path)
+# 2. Liquid Glass AGSL shaders, physics, sensors, themes, fonts & cover palette (120Hz hot path)
 HSPLcom/luminaread/app/ui/glass/**;->**(**)**
 Lcom/luminaread/app/ui/glass/**;
 HSPLcom/luminaread/app/ui/theme/**;->**(**)**
 Lcom/luminaread/app/ui/theme/**;
 
-# 3. Core Reader rendering, pagination, page-turn animations & paper texture
+# 3. Core Reader rendering, pagination, Chinese micro-typesetting, purification & paper texture
+HSPLcom/luminaread/app/core/reader/PageLayoutEngine**;->**(**)**
+Lcom/luminaread/app/core/reader/PageLayoutEngine**;
+HSPLcom/luminaread/app/core/reader/LayoutSpec**;->**(**)**
+Lcom/luminaread/app/core/reader/LayoutSpec**;
+HSPLcom/luminaread/app/core/reader/ChineseTypesetter**;->**(**)**
+Lcom/luminaread/app/core/reader/ChineseTypesetter**;
+HSPLcom/luminaread/app/core/reader/TextPurifierAndFormatter**;->**(**)**
+Lcom/luminaread/app/core/reader/TextPurifierAndFormatter**;
 HSPLcom/luminaread/app/core/reader/PageTurnCanvasKt**;->**(**)**
 Lcom/luminaread/app/core/reader/PageTurnCanvasKt**;
 HSPLcom/luminaread/app/core/reader/PageTurnRenderer**;->**(**)**
@@ -26,14 +37,12 @@ HSPLcom/luminaread/app/core/reader/PaperTextureHelper**;->**(**)**
 Lcom/luminaread/app/core/reader/PaperTextureHelper**;
 HSPLcom/luminaread/app/core/reader/ChineseConverter**;->**(**)**
 Lcom/luminaread/app/core/reader/ChineseConverter**;
-HSPLcom/luminaread/app/core/reader/PaginationEngine**;->**(**)**
-Lcom/luminaread/app/core/reader/PaginationEngine**;
-HSPLcom/luminaread/app/ui/reader/ReaderScreen**;->**(**)**
-Lcom/luminaread/app/ui/reader/ReaderScreen**;
-HSPLcom/luminaread/app/ui/reader/ScrolledReaderContent**;->**(**)**
-Lcom/luminaread/app/ui/reader/ScrolledReaderContent**;
+HSPLcom/luminaread/app/ui/reader/**;->**(**)**
+Lcom/luminaread/app/ui/reader/**;
+HSPLcom/luminaread/app/ui/comic/**;->**(**)**
+Lcom/luminaread/app/ui/comic/**;
 
-# 4. Primary 4-Tab screens (Bookshelf, Stats, Source, Settings)
+# 4. Primary 4-Tab screens (Bookshelf, Stats, Source, Settings) & shared primitives
 HSPLcom/luminaread/app/ui/shelf/**;->**(**)**
 Lcom/luminaread/app/ui/shelf/**;
 HSPLcom/luminaread/app/ui/stats/**;->**(**)**
@@ -45,9 +54,15 @@ Lcom/luminaread/app/ui/source/**;
 HSPLcom/luminaread/app/ui/components/**;->**(**)**
 Lcom/luminaread/app/ui/components/**;
 
-# 5. ViewModels, DataStore preferences, Room DB & Audio/Dict engines
+# 5. ViewModels, RuleAnalyzer, DataStore preferences, Room DB & Audio/Dict engines
 HSPLcom/luminaread/app/viewmodel/**;->**(**)**
 Lcom/luminaread/app/viewmodel/**;
+HSPLcom/luminaread/app/core/source/RuleAnalyzer**;->**(**)**
+Lcom/luminaread/app/core/source/RuleAnalyzer**;
+HSPLcom/luminaread/app/core/source/BookMatchScorer**;->**(**)**
+Lcom/luminaread/app/core/source/BookMatchScorer**;
+HSPLcom/luminaread/app/core/stats/**;->**(**)**
+Lcom/luminaread/app/core/stats/**;
 HSPLcom/luminaread/app/data/prefs/**;->**(**)**
 Lcom/luminaread/app/data/prefs/**;
 HSPLcom/luminaread/app/data/db/**;->**(**)**

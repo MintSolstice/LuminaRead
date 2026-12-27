@@ -284,8 +284,15 @@ internal fun rememberBookCoverMood(
     enabled: Boolean
 ): MorandiCoverMood? {
     val context = LocalContext.current
+    val initialSyncMood = remember(book?.bookId, book?.coverPath, isDark, enabled) {
+        if (enabled && book != null) {
+            CoverPaletteExtractor.peekCachedMood(book.bookId, book.coverPath, isDark)
+        } else {
+            null
+        }
+    }
     val mood by produceState<MorandiCoverMood?>(
-        initialValue = null,
+        initialValue = initialSyncMood,
         book?.bookId,
         book?.coverPath,
         isDark,

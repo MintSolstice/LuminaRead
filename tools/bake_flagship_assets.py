@@ -15,6 +15,7 @@ import argparse
 import gzip
 import math
 import os
+import struct
 import sys
 import urllib.request
 from pathlib import Path
@@ -394,6 +395,80 @@ def bake_thin_film_lut() -> None:
     print(f"[lut] Baked {out_path.name}: {out_path.stat().st_size} B")
 
 
+def bake_backdrop_sky_grain() -> None:
+    """Offline bake 512x512 seamless sky-grain paper backdrop textures (light/dark WebP) to replace runtime CPU loops."""
+    TEXTURES_DIR.mkdir(parents=True, exist_ok=True)
+    size = 512
+    for is_dark in (False, True):
+        suffix = "dark" if is_dark else "light"
+        rng = np.random.default_rng(7711 if is_dark else 3317)
+        fine = rng.uniform(0.0, 1.0, (size, size)).astype(np.float32)
+        soft = seamless_value_noise(size, 24, rng) * 0.14 + seamless_value_noise(size, 64, rng) * 0.10
+        grain = np.clip((fine - 0.48) * 1.92 + soft, 0.0, 1.0)
+        alpha = np.where(grain > 0.04, 12.0 + grain * (36.0 if is_dark else 40.0), 0.0)
+        rgba = np.zeros((size, size, 4), dtype=np.uint8)
+        if is_dark:
+            rgba[..., 0] = 244
+            rgba[..., 1] = 248
+            rgba[..., 2] = 255
+        else:
+            rgba[..., 0] = 43
+            rgba[..., 1] = 36
+            rgba[..., 2] = 29
+        rgba[..., 3] = np.clip(alpha, 0.0, 56.0).astype(np.uint8)
+        img = Image.fromarray(rgba, mode="RGBA")
+        img = _draw_seamless_fibers(
+            img,
+            count=260,
+            length_range=(10.0, 32.0),
+            width_range=(0.55, 1.05),
+            is_dark=is_dark,
+            rng=rng,
+            warm_dark_rgb=(218, 228, 244) if is_dark else (72, 58, 44),
+            warm_light_rgb=(242, 248, 255) if is_dark else (106, 92, 74),
+            alpha_range=(16, 30) if is_dark else (18, 34),
+        )
+        out_path = TEXTURES_DIR / f"backdrop_sky_grain_{suffix}.webp"
+        img.save(out_path, format="WEBP", quality=90, method=6)
+        print(f"[sky_grain] Baked {out_path.name}: {out_path.stat().st_size / 1024:.1f} KB")
+
+
+def compile_opencc_bins_from_existing_gz() -> None:
+    """Compile existing opencc/*.tsv.gz into zero-decompress compact binary .bin dictionaries."""
+    OPENCC_DIR.mkdir(parents=True, exist_ok=True)
+    for stem in ("st_phrases", "ts_phrases"):
+        gz_path = OPENCC_DIR / f"{stem}.tsv.gz"
+        if not gz_path.is_file():
+            continue
+        entries: List[Tuple[str, str]] = []
+        max_key_len = 1
+        with gzip.open(gz_path, "rt", encoding="utf-8") as f:
+            for line in f:
+                line = line.rstrip("\r\n")
+                tab = line.find("\t")
+                if tab <= 0 or tab >= len(line) - 1:
+                    continue
+                k = line[:tab]
+                v = line[tab + 1 :]
+                entries.append((k, v))
+                if len(k) > max_key_len:
+                    max_key_len = len(k)
+        out_path = OPENCC_DIR / f"{stem}.bin"
+        buf = bytearray()
+        buf.extend(b"LOCC")
+        buf.extend(struct.pack(">HIH", 1, len(entries), max_key_len))
+        for k, v in entries:
+            kb = k.encode("utf-8")
+            vb = v.encode("utf-8")
+            if len(kb) > 65535 or len(vb) > 65535:
+                continue
+            buf.extend(struct.pack(">HH", len(kb), len(vb)))
+            buf.extend(kb)
+            buf.extend(vb)
+        out_path.write_bytes(buf)
+        print(f"[opencc-bin] Compiled {out_path.name}: {len(entries):,} entries, {len(buf) / 1024:.1f} KB")
+
+
 def _download_text(rel_name: str, opener: urllib.request.OpenerDirector) -> str:
     last_err = None
     for base in OPENCC_BASE_URLS:
@@ -482,15 +557,22 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Bake LuminaRead offline flagship assets.")
     parser.add_argument("--textures", action="store_true")
     parser.add_argument("--opencc", action="store_true")
+    parser.add_argument("--v330", action="store_true")
     parser.add_argument("--all", action="store_true")
     args = parser.parse_args()
+    if args.v330:
+        bake_backdrop_sky_grain()
+        compile_opencc_bins_from_existing_gz()
+        return 0
     run_all = args.all or (not args.textures and not args.opencc)
     if run_all or args.textures:
         bake_paper_textures()
         bake_wood_plank_textures()
         bake_thin_film_lut()
+        bake_backdrop_sky_grain()
     if run_all or args.opencc:
         bake_opencc_dicts()
+        compile_opencc_bins_from_existing_gz()
     return 0
 
 

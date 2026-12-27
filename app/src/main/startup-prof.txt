@@ -1,13 +1,19 @@
-# LuminaRead Startup Profile (DEX layout optimization for cold start)
+# LuminaRead Startup Profile (DEX layout optimization for cold start, v3.3.0+)
 Lcom/luminaread/app/LuminaApp;
 Lcom/luminaread/app/MainActivity**;
 Lcom/luminaread/app/MainActivityKt**;
+Lcom/luminaread/app/MainTabTransitionVisual**;
 Lcom/luminaread/app/ui/glass/LuminaGlassKt**;
 Lcom/luminaread/app/ui/glass/LiquidGlassPhysicsKt**;
+Lcom/luminaread/app/ui/glass/LuminaMotion**;
+Lcom/luminaread/app/ui/theme/CoverPaletteExtractor**;
+Lcom/luminaread/app/ui/theme/FontCatalog**;
 Lcom/luminaread/app/ui/theme/**;
 Lcom/luminaread/app/ui/shelf/BookshelfScreen**;
 Lcom/luminaread/app/ui/shelf/BookshelfStyleComponents**;
 Lcom/luminaread/app/ui/shelf/BookshelfItemComponents**;
+Lcom/luminaread/app/core/reader/PageLayoutEngine**;
+Lcom/luminaread/app/core/reader/ChineseTypesetter**;
 Lcom/luminaread/app/data/prefs/**;
 Lcom/luminaread/app/viewmodel/**;
 Lcom/kyant/backdrop/**;

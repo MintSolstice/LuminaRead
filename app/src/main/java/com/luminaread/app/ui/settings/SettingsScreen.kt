@@ -789,6 +789,7 @@ private fun SettingsCategoryPane(
         TapZoneScheme.LEFT_HAND -> "左手模式"
         TapZoneScheme.RIGHT_HAND -> "右手模式"
         TapZoneScheme.EDGE_ONLY -> "仅边缘"
+        TapZoneScheme.ALL_NEXT -> "单手全屏下页"
     }
     val statusLabel = when (config.statusBarMode) {
         StatusBarMode.HIDE_IN_READER -> "阅读隐藏"

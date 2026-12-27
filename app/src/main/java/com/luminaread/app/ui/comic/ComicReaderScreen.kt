@@ -257,7 +257,8 @@ fun ComicReaderScreen(
     }
 
     // 音量键翻页
-    val interceptVol = config.volumeKeyTurnPage && !showChapterDrawer
+    // v3.3.0 漫画阅读器同步防音量键冲突：打开控制栏或目录抽屉时归还实体音量键给系统调音量
+    val interceptVol = config.volumeKeyTurnPage && !showChapterDrawer && !showControls
     LaunchedEffect(interceptVol) { onVolumeTurnEnabledChanged(interceptVol) }
     DisposableEffect(Unit) {
         onDispose { onVolumeTurnEnabledChanged(false) }
@@ -1154,6 +1155,26 @@ private fun WebtoonScrollViewer(
 
     var scale by remember { mutableFloatStateOf(1f) }
     var offsetX by remember { mutableFloatStateOf(0f) }
+    val scaleAnim = remember { androidx.compose.animation.core.Animatable(1f) }
+    val offsetXAnim = remember { androidx.compose.animation.core.Animatable(0f) }
+    val config = com.luminaread.app.ui.glass.LocalLuminaConfig.current
+
+    fun animateZoomTo(targetScale: Float, targetOffsetX: Float) {
+        scope.launch {
+            if (com.luminaread.app.ui.glass.LuminaMotion.isMotionDisabled(config)) {
+                scale = targetScale
+                offsetX = targetOffsetX
+                scaleAnim.snapTo(targetScale)
+                offsetXAnim.snapTo(targetOffsetX)
+            } else {
+                val spec = com.luminaread.app.ui.glass.LuminaMotion.detentSpring<Float>(config)
+                scaleAnim.snapTo(scale)
+                offsetXAnim.snapTo(offsetX)
+                launch { scaleAnim.animateTo(targetScale, spec) { scale = value } }
+                launch { offsetXAnim.animateTo(targetOffsetX, spec) { offsetX = value } }
+            }
+        }
+    }
 
     LaunchedEffect(jumpTarget) {
         val target = jumpTarget?.first ?: return@LaunchedEffect
@@ -1185,30 +1206,44 @@ private fun WebtoonScrollViewer(
             .pointerInput(Unit) {
                 detectTapGestures(
                     onTap = { onToggleControls() },
-                    onDoubleTap = {
-                        scale = if (scale > 1.2f) 1f else 2f
-                        if (scale == 1f) offsetX = 0f
+                    onDoubleTap = { tapOffset ->
+                        // v3.3.0 条漫流体弹簧双击缩放 + 焦点居中跟随
+                        if (scale > 1.2f) {
+                            animateZoomTo(1f, 0f)
+                        } else {
+                            val targetScale = 2.15f
+                            val centerX = size.width * 0.5f
+                            val desiredOffset = ((centerX - tapOffset.x) * (targetScale - 1f))
+                                .coerceIn(-size.width * 0.55f, size.width * 0.55f)
+                            animateZoomTo(targetScale, desiredOffset)
+                        }
                     }
                 )
             }
             .pointerInput(Unit) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
+                    var pinched = false
                     do {
                         val event = awaitPointerEvent()
                         if (event.changes.size >= 2) {
+                            pinched = true
                             val zoom = event.calculateZoom()
                             val pan = event.calculatePan()
                             val nextScale = (scale * zoom).coerceIn(1f, 3.5f)
                             scale = nextScale
                             if (nextScale > 1.05f) {
-                                offsetX = (offsetX + pan.x).coerceIn(-size.width * 0.6f, size.width * 0.6f)
+                                val maxPanX = size.width * (nextScale - 1f) * 0.52f
+                                offsetX = (offsetX + pan.x).coerceIn(-maxPanX, maxPanX)
                             } else {
                                 offsetX = 0f
                             }
                             event.changes.forEach { it.consume() }
                         }
                     } while (event.changes.any { it.pressed })
+                    if (pinched && scale < 1.06f) {
+                        animateZoomTo(1f, 0f)
+                    }
                 }
             }
     ) {

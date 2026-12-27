@@ -91,6 +91,7 @@ object TapZoneGridCodec {
                 TapZoneAction.PREV_PAGE, TapZoneAction.TOGGLE_MENU, TapZoneAction.NEXT_PAGE,
                 TapZoneAction.PREV_PAGE, TapZoneAction.TOGGLE_MENU, TapZoneAction.NEXT_PAGE
             )
+            TapZoneScheme.ALL_NEXT -> PRESET_ALL_NEXT
             TapZoneScheme.STANDARD_THREE_COL -> PRESET_CLASSIC
         }
     }
@@ -133,6 +134,10 @@ object TapZoneGridCodec {
                 relX < 0.18f -> TapZoneAction.PREV_PAGE
                 relX > 0.82f -> TapZoneAction.NEXT_PAGE
                 else -> TapZoneAction.TOGGLE_MENU
+            }
+            TapZoneScheme.ALL_NEXT -> when {
+                relX in 0.36f..0.64f && relY in 0.34f..0.66f -> TapZoneAction.TOGGLE_MENU
+                else -> TapZoneAction.NEXT_PAGE
             }
         }
     }
@@ -271,7 +276,7 @@ fun TapZoneGridEditorDialog(
             }
         },
         confirmButton = {
-            Button(onClick = {
+            com.luminaread.app.ui.components.LuminaPrimaryButton(onClick = {
                 onApply(true, TapZoneGridCodec.encode(grid))
                 onDismiss()
             }) { Text("保存并启用") }

@@ -18,7 +18,7 @@ import java.util.zip.GZIPInputStream
  */
 object ChineseConverter {
 
-    private class PhraseDict(
+    internal class PhraseDict(
         val phrases: HashMap<String, String>,
         val maxKeyLen: Int,
         val firstCharMaxLen: HashMap<Char, Int>
@@ -104,18 +104,73 @@ object ChineseConverter {
         return synchronized(loadLock) {
             val again = if (isToTraditional) stDict else tsDict
             if (again != null) return@synchronized again
-            val plainPath = if (isToTraditional) "opencc/st_phrases.tsv" else "opencc/ts_phrases.tsv"
-            val gzPath = "$plainPath.gz"
+            val stem = if (isToTraditional) "opencc/st_phrases" else "opencc/ts_phrases"
+            // 优先毫秒级零解压直读预编译二进制 .bin（noCompress），缺失时回退 .tsv / .tsv.gz
             val loaded = runCatching {
+                ctx.assets.open("$stem.bin").use { parseBinaryDict(it) }
+            }.getOrNull() ?: runCatching {
                 try {
-                    ctx.assets.open(plainPath).use { parsePlainTsvDict(it) }
+                    ctx.assets.open("$stem.tsv").use { parsePlainTsvDict(it) }
                 } catch (_: java.io.FileNotFoundException) {
-                    ctx.assets.open(gzPath).use { parseGzipDict(it) }
+                    ctx.assets.open("$stem.tsv.gz").use { parseGzipDict(it) }
                 }
             }.getOrNull()
             if (isToTraditional) stDict = loaded else tsDict = loaded
             loaded
         }
+    }
+
+    internal fun parseBinaryDict(input: InputStream): PhraseDict? {
+        val data = input.readBytes()
+        if (data.size < 12) return null
+        if (data[0] != 'L'.code.toByte() || data[1] != 'O'.code.toByte() ||
+            data[2] != 'C'.code.toByte() || data[3] != 'C'.code.toByte()
+        ) {
+            return null
+        }
+        var offset = 4
+        fun readU16(): Int {
+            val v = ((data[offset].toInt() and 0xFF) shl 8) or (data[offset + 1].toInt() and 0xFF)
+            offset += 2
+            return v
+        }
+        fun readU32(): Int {
+            val v = ((data[offset].toInt() and 0xFF) shl 24) or
+                ((data[offset + 1].toInt() and 0xFF) shl 16) or
+                ((data[offset + 2].toInt() and 0xFF) shl 8) or
+                (data[offset + 3].toInt() and 0xFF)
+            offset += 4
+            return v
+        }
+        val version = readU16()
+        if (version != 1) return null
+        val entryCount = readU32().coerceAtLeast(0)
+        val headerMaxKeyLen = readU16().coerceAtLeast(1)
+        val phrases = HashMap<String, String>((entryCount * 4 / 3) + 16)
+        val firstCharMaxLen = HashMap<Char, Int>(8_192)
+        var maxLen = headerMaxKeyLen
+        var readEntries = 0
+        while (readEntries < entryCount && offset + 4 <= data.size) {
+            val kBytes = readU16()
+            val vBytes = readU16()
+            if (offset + kBytes + vBytes > data.size) break
+            val key = String(data, offset, kBytes, Charsets.UTF_8)
+            offset += kBytes
+            val value = String(data, offset, vBytes, Charsets.UTF_8)
+            offset += vBytes
+            phrases[key] = value
+            if (key.isNotEmpty()) {
+                val kLen = key.length
+                if (kLen > maxLen) maxLen = kLen
+                val first = key[0]
+                val prev = firstCharMaxLen[first]
+                if (prev == null || kLen > prev) {
+                    firstCharMaxLen[first] = kLen
+                }
+            }
+            readEntries++
+        }
+        return PhraseDict(phrases = phrases, maxKeyLen = maxLen, firstCharMaxLen = firstCharMaxLen)
     }
 
     private fun parseGzipDict(input: InputStream): PhraseDict =

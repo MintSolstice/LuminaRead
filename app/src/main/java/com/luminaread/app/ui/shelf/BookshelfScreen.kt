@@ -197,6 +197,7 @@ fun BookshelfScreen(
     }
     var pendingCoverBook by remember { mutableStateOf<BookEntity?>(null) }
     var groupEditBook by remember { mutableStateOf<BookEntity?>(null) }
+    var metadataEditBook by remember { mutableStateOf<BookEntity?>(null) }
     var infoBook by remember { mutableStateOf<BookEntity?>(null) }
     var deleteConfirmBook by remember { mutableStateOf<BookEntity?>(null) }
     var showWebArticleDialog by remember { mutableStateOf(false) }
@@ -1050,6 +1051,29 @@ fun BookshelfScreen(
                 }
             }
 
+            // v3.3.0 书架原生下拉刷新追更：顶部轻拉即可给在追在线书/漫画批量查新章（非整理且有在线书时响应）
+            val pullRefreshState = androidx.compose.material3.pulltorefresh.rememberPullToRefreshState()
+            androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+                isRefreshing = state.isRefreshingUpdates,
+                onRefresh = {
+                    if (!isOrganizing) {
+                        viewModel.refreshOnlineBooksUpdates()
+                    }
+                },
+                state = pullRefreshState,
+                indicator = {
+                    androidx.compose.material3.pulltorefresh.PullToRefreshDefaults.Indicator(
+                        state = pullRefreshState,
+                        isRefreshing = state.isRefreshingUpdates,
+                        containerColor = palette.surface,
+                        color = palette.accent,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = topHeaderClearance)
+                    )
+                },
+                modifier = Modifier.weight(1f)
+            ) {
             AnimatedContent(
                 targetState = if (state.allBooks.isEmpty()) null else config.shelfLayoutStyle,
                 transitionSpec = {
@@ -1074,7 +1098,7 @@ fun BookshelfScreen(
                             )
                     }
                 },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxSize(),
                 label = "shelf_layout_style_transition"
             ) { activeStyle ->
                 when (activeStyle) {
@@ -1380,6 +1404,7 @@ fun BookshelfScreen(
                     }
                 }
             }
+            }
                 }
             }
         )
@@ -1509,6 +1534,10 @@ fun BookshelfScreen(
                 activeMenuBook = null
                 groupEditBook = book
             },
+            onOpenMetadataEdit = { book ->
+                activeMenuBook = null
+                metadataEditBook = book
+            },
             onToggleFinished = { book ->
                 viewModel.toggleFinished(book)
                 activeMenuBook = null
@@ -1553,6 +1582,12 @@ fun BookshelfScreen(
         onDismissBatchDelete = { showBatchDeleteConfirm = false },
         groupEditBook = groupEditBook,
         onDismissGroupEdit = { groupEditBook = null },
+        metadataEditBook = metadataEditBook,
+        onDismissMetadataEdit = { metadataEditBook = null },
+        onPickCoverForBook = { book ->
+            pendingCoverBook = book
+            replaceCoverLauncher.launch(arrayOf("image/*"))
+        },
         infoBook = infoBook,
         onDismissInfo = { infoBook = null },
         deleteConfirmBook = deleteConfirmBook,

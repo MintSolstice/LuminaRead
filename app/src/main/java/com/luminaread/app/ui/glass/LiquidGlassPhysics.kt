@@ -483,6 +483,9 @@ val LocalGlassBreathShift = staticCompositionLocalOf<() -> Float> { { 0f } }
 /** 滑屏/剧烈转场期间冻结 highlight 角度重建（保持上一次高光角连续无跳变，避免 RenderEffect 临时 RT 抖动） */
 val LocalGlassHighlightFrozen = staticCompositionLocalOf<() -> Boolean> { { false } }
 
+/** 方案 3B：主 Tab 250ms 滑屏期顶栏轻量化模糊信号（仅悬浮顶栏消费、仅 Draw/Effects 阶段读取 0 重组，底栏保持实时全血折射） */
+val LocalTopChromeFastSlide = staticCompositionLocalOf<() -> Boolean> { { false } }
+
 /**
  * 悬浮顶栏下方滚动重叠进度提供者（0f = 顶部静息无重叠，1f = 列表内容已滚入顶栏下方），
  * 仅在渲染阶段读取，全程 0 Compose 重组。

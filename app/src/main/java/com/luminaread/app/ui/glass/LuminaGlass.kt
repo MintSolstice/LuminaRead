@@ -1511,7 +1511,33 @@ fun agslLiquidGlassAvailable(backdrop: Backdrop?, config: ReaderConfig): Boolean
         config.glassMode == GlassMode.LIQUID_BLUR
 
 /**
- * 确定性单色光学纸噪 tile（192×192，零运行随机数分配，全屏仅 1 次 BitmapShader 绘制）。
+ * 离线预烘焙 512×512 天光纸纹 WebP 全局缓存（0 主线程像素循环，退后台自动释放）。
+ */
+private val backdropSkyGrainCache = android.util.LruCache<Boolean, Bitmap>(2)
+
+internal fun clearBackdropSkyGrainCache() {
+    backdropSkyGrainCache.evictAll()
+}
+
+private fun resolveBackdropPaperGrainBitmap(context: android.content.Context, isDark: Boolean): Bitmap {
+    backdropSkyGrainCache.get(isDark)?.takeIf { !it.isRecycled }?.let { return it }
+    val assetPath = if (isDark) "textures/backdrop_sky_grain_dark.webp" else "textures/backdrop_sky_grain_light.webp"
+    val baked = runCatching {
+        context.assets.open(assetPath).use { stream ->
+            val opts = BitmapFactory.Options().apply {
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inScaled = false
+            }
+            BitmapFactory.decodeStream(stream, null, opts)
+        }
+    }.getOrNull()
+    val result = baked ?: createBackdropPaperGrainBitmap(isDark)
+    backdropSkyGrainCache.put(isDark, result)
+    return result
+}
+
+/**
+ * 程序化兜底单色光学纸噪 tile（192×192，离线资产异常时回退）：
  * 必须创建可变 Bitmap 并通过 setPixels 填充后才能交给 Canvas 绘纤维；
  * 同时对跨界短纤维做 3×3 周期性回绕，消除平铺接缝。
  */
@@ -1702,7 +1728,7 @@ fun LuminaBackdrop(
 
                 BackdropTextureStyle.SKY_GRAIN -> {
                     val isDark = palette.isDark
-                    val grainBitmap = remember(isDark) { createBackdropPaperGrainBitmap(isDark) }
+                    val grainBitmap = remember(context, isDark) { resolveBackdropPaperGrainBitmap(context, isDark) }
                     val topTint = if (isDark) Color(0xFFDCE8F8) else Color(0xFFFFF0D8)
                     val bottomTint = if (isDark) Color.Black else Color(0xFF8C7E6D)
                     val topAlpha = (if (isDark) 0.22f else 0.32f) * texStrength
@@ -2095,6 +2121,7 @@ fun GlassSurface(
         val swipeShiftProvider = LocalGlassSwipeShift.current
         val breathShiftProvider = LocalGlassBreathShift.current
         val highlightFrozenProvider = LocalGlassHighlightFrozen.current
+        val topChromeFastSlideProvider = LocalTopChromeFastSlide.current
         val lastHighlightAngleRef = remember { floatArrayOf(GOLDEN_STATIC_LIGHT_ANGLE) }
         val lastQuantizedExtraBlurRef = remember { floatArrayOf(0f) }
         val lightFieldMultiplier = resolveEffectiveLightFieldMultiplier(config)
@@ -2203,6 +2230,7 @@ fun GlassSurface(
                                 }
                             }
                             // 滚动期将 extraBlurDp 按 2dp 步进量化（最多 3 个缓存档），主 Tab 水平滑动期间冻结模糊阶跃，100% 命中 RenderTarget 缓存不重建
+                            val isTopChromeFastSlide = tier == GlassTier.CHROME && topChromeFastSlideProvider()
                             val quantizedExtraBlur = if (highlightFrozenProvider()) {
                                 lastQuantizedExtraBlurRef[0]
                             } else {
@@ -2210,7 +2238,12 @@ fun GlassSurface(
                                     lastQuantizedExtraBlurRef[0] = it
                                 }
                             }
-                            val dynamicBlurDp = (blurRadius.value + quantizedExtraBlur).coerceIn(4f, 34f)
+                            // 方案 3B：主 Tab 250ms 滑屏期顶栏降载至固定轻量 6dp 模糊 + 微折射（节点拓扑 100% 恒定、0 重组），落定 0ms 恢复全血折射
+                            val dynamicBlurDp = if (isTopChromeFastSlide) {
+                                6f
+                            } else {
+                                (blurRadius.value + quantizedExtraBlur).coerceIn(4f, 34f)
+                            }
                             blur(dynamicBlurDp.dp.toPx())
                             if (opticalPlan.enableLens && size.minDimension > 2f) {
                                 val cornerCapPx = if (tierCornerRadiusDp >= 900.dp) {
@@ -2218,12 +2251,13 @@ fun GlassSurface(
                                 } else {
                                     tierCornerRadiusDp.toPx()
                                 }
+                                val lensScale = if (isTopChromeFastSlide) 0.35f else 1f
                                 val clampedH = minOf(
-                                    refractHeight.dp.toPx(),
+                                    refractHeight.dp.toPx() * lensScale,
                                     size.minDimension * 0.42f,
                                     (cornerCapPx * 0.85f).coerceAtLeast(2f)
                                 )
-                                val clampedA = minOf(refractAmount.dp.toPx(), size.minDimension * 0.64f)
+                                val clampedA = minOf(refractAmount.dp.toPx() * lensScale, size.minDimension * 0.64f)
                                 lens(
                                     refractionHeight = clampedH,
                                     refractionAmount = clampedA,
@@ -2287,14 +2321,20 @@ fun GlassSurface(
                             }
                         },
                         onDrawSurface = {
+                            val isTopChromeFastSlide = tier == GlassTier.CHROME && topChromeFastSlideProvider()
                             val scrollOptics = if (effectiveScrollOverlapProvider != null && !pureFrostOnText && !isSolidTint && !hasExplicitTranslucentTint) {
                                 resolveFloatingHeaderOptics(config, palette.isDark, effectiveScrollOverlapProvider.invoke())
                             } else {
                                 FloatingHeaderOptics(0f, 0f)
                             }
-                            val finalSurfaceColor = if (scrollOptics.extraTintAlpha > 0.001f) {
+                            val fastSlideBoost = if (isTopChromeFastSlide && !isSolidTint) {
+                                if (palette.isDark) 0.12f else 0.14f
+                            } else {
+                                0f
+                            }
+                            val finalSurfaceColor = if (scrollOptics.extraTintAlpha > 0.001f || fastSlideBoost > 0.001f) {
                                 effectiveAgslSurfaceColor.copy(
-                                    alpha = (effectiveAgslSurfaceColor.alpha + scrollOptics.extraTintAlpha).coerceIn(0.06f, 0.92f)
+                                    alpha = (effectiveAgslSurfaceColor.alpha + scrollOptics.extraTintAlpha + fastSlideBoost).coerceIn(0.06f, 0.92f)
                                 )
                             } else {
                                 effectiveAgslSurfaceColor
@@ -2302,7 +2342,7 @@ fun GlassSurface(
                             drawRect(finalSurfaceColor)
                             if (tintOverride == null) {
                                 drawRect(sheenBrush)
-                                if (useTiltSpecular && (tier == GlassTier.CHROME || tier == GlassTier.SHEET)) {
+                                if (useTiltSpecular && !isTopChromeFastSlide && (tier == GlassTier.CHROME || tier == GlassTier.SHEET)) {
                                     agslSpatialAnchor.observeDrawTick()
                                     val globalAngle = if (config.glassTiltHighlightEnabled) tiltAngleProvider() else GOLDEN_STATIC_LIGHT_ANGLE
                                     val localAngle = computeSpatialGlassLightAngle(
@@ -2543,11 +2583,13 @@ fun GlassSurface(
     val enableCardTouchSpecular = useCardSpatialGlint && config.glassTouchSpecularEnabled
     val cardSpatialAnchor = remember { SpatialWindowAnchor() }
     val cardGlintCache = remember { SpatialGlintDrawCache() }
+    val cardSweepCache = remember { SpatialSweepDrawCache() }
     val cardTouchState = remember { TouchSpecularHighlightState() }
     val cardTouchScope = androidx.compose.runtime.rememberCoroutineScope()
     val cardHostView = LocalView.current
 
-    // 根治 Fallback 白雾盖字：顶高光在 drawContent() 之前，双极空间转角聚光 + 内侧焦散 + 触控涟漪在圆角轮廓零分配呈现
+    // v3.3.0 彻底消除光效糊字：全部斜光束、边缘因果流光与触控反光严格绘制在 drawContent() 之前，
+    // 100% 保留天窗 2~3 道错落光质感，同时让卡片文字与图标像丝印般锐利浮于最表层。
     Box(
         modifier = modifier
             .onGloballyPositioned { coords ->
@@ -2579,7 +2621,6 @@ fun GlassSurface(
                 if (!config.eInkFastMode && config.glassMode != GlassMode.PURE_PAPER && tintOverride == null) {
                     drawRect(brush = fallbackTopGlowBrush)
                 }
-                drawContent()
                 if (useCardSpatialGlint) {
                     cardSpatialAnchor.observeDrawTick()
                     val baseAngle = if (config.glassTiltHighlightEnabled && !LuminaMotion.isMotionDisabled(config)) {
@@ -2639,7 +2680,7 @@ fun GlassSurface(
                         whitePeakScale = effectiveOpticalRole.whitePeakScale,
                         worldAnchor = cardSpatialAnchor.takeIf { it.isValid },
                         worldBeams = cardWorldBeams,
-                        cache = null
+                        cache = cardSweepCache
                     )
                     drawLiquidSpatialCornerGlint(
                         cornerRadiusPx = cardCornerPx,
@@ -2666,6 +2707,7 @@ fun GlassSurface(
                         )
                     }
                 }
+                drawContent()
             }
             .border(fallbackBorderWidth, fallbackBorderBrush, effectiveShape),
     ) {
@@ -4472,8 +4514,9 @@ fun <T> GlassSegmentedControl(
                                     drawLiquidTiltSpecularSweep(
                                         angleDeg = (baseDeg + velocityTilt).coerceIn(-45f, 135f),
                                         isDark = isDarkTheme,
-                                        intensity = 0.95f * p,
-                                        includeThinFilmRim = true
+                                        intensity = 0.68f * p,
+                                        includeThinFilmRim = true,
+                                        whitePeakScale = 0.52f
                                     )
                                 }
                             }

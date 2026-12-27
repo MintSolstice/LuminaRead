@@ -1019,9 +1019,22 @@ internal class OnlineSearchAndExploreEngine(
                             else -> 5
                         }
                     },
+                    // v3.3.0 慢源/劣质源自动沉底：连续超时或负权重源排到最后
+                    { (src, _) -> if (src.weight < 0 || src.respondTime >= 8_000L) 1 else 0 },
+                    // 同名聚合择优：有高清封面 + 有最新章节信息显著优先
+                    { (_, item) ->
+                        val hasCover = !item.coverUrl.isNullOrBlank()
+                        val hasLatest = !item.latestChapter.isNullOrBlank()
+                        when {
+                            hasCover && hasLatest -> 0
+                            hasCover -> 1
+                            hasLatest -> 2
+                            else -> 3
+                        }
+                    },
                     { (_, item) -> -item.alternateSources.size },
                     { (src, _) -> -src.weight },
-                    { (src, _) -> src.respondTime }
+                    { (src, _) -> src.respondTime.coerceAtLeast(0L) }
                 )
             )
             .map { it.second }

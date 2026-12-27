@@ -15,7 +15,8 @@ data class LocalBackupArchive(
     val stats: StatsBundle? = null,
     val sources: SourcesBundle? = null,
     val appearance: SyncedAppearance? = null,
-    val aiHistory: AiHistoryBundle? = null
+    val aiHistory: AiHistoryBundle? = null,
+    val replaceRules: ReplaceRulesBundle? = null
 )
 
 /**
@@ -36,6 +37,7 @@ object LocalBackupZipCodec {
     const val ENTRY_SOURCES = "sources.json"
     const val ENTRY_APPEARANCE = "appearance.json"
     const val ENTRY_AI_HISTORY = "ai_history.json"
+    const val ENTRY_REPLACE_RULES = "replace_rules.json"
 
     fun encode(archive: LocalBackupArchive): ByteArray {
         val baos = ByteArrayOutputStream()
@@ -47,6 +49,7 @@ object LocalBackupZipCodec {
             archive.sources?.let { putJson(zos, ENTRY_SOURCES, json.encodeToString(it)) }
             archive.appearance?.let { putJson(zos, ENTRY_APPEARANCE, json.encodeToString(it)) }
             archive.aiHistory?.let { putJson(zos, ENTRY_AI_HISTORY, json.encodeToString(it)) }
+            archive.replaceRules?.let { putJson(zos, ENTRY_REPLACE_RULES, json.encodeToString(it)) }
         }
         return baos.toByteArray()
     }
@@ -86,6 +89,9 @@ object LocalBackupZipCodec {
         val aiHistory = map[ENTRY_AI_HISTORY]?.let {
             runCatching { json.decodeFromString<AiHistoryBundle>(it) }.getOrNull()
         }
+        val replaceRules = map[ENTRY_REPLACE_RULES]?.let {
+            runCatching { json.decodeFromString<ReplaceRulesBundle>(it) }.getOrNull()
+        }
         return LocalBackupArchive(
             manifest = manifest,
             books = books,
@@ -93,7 +99,8 @@ object LocalBackupZipCodec {
             stats = stats,
             sources = sources,
             appearance = appearance,
-            aiHistory = aiHistory
+            aiHistory = aiHistory,
+            replaceRules = replaceRules
         )
     }
 

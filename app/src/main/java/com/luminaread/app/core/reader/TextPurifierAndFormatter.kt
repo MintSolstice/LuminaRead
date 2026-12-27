@@ -75,6 +75,9 @@ object TextPurifierAndFormatter {
     private val ADJACENT_QUOTE_SPLIT_REGEX = Regex("([”’」』])\\s*([“‘「『])")
     private val LONG_DIALOGUE_SPLIT_REGEX = Regex("([。！？!?…])\\s*(?=([“「『][^”」』]{8,}[”」』]))")
     private val ELLIPSIS_NORMALIZE_REGEX = Regex("\\.{3,}|。{3,}")
+    private val DASH_NORMALIZE_REGEX = Regex("(?<=[\\u4e00-\\u9fff，。！？、”」])[-—]{2,4}(?=[\\u4e00-\\u9fff“「])")
+    private val EXCESS_EXCLAIM_REGEX = Regex("[！!]{3,}")
+    private val EXCESS_QUESTION_REGEX = Regex("[？?]{3,}")
     private val TITLE_COMPARE_CLEAN_REGEX = Regex("[\\s\\u3000:：、.·\\-—_()（）【】\\[\\]]+")
     private val BARE_U0026_REGEX = Regex("(?<![A-Za-z0-9_])u0026(?![A-Za-z0-9_])")
 
@@ -536,13 +539,22 @@ object TextPurifierAndFormatter {
     }
 
     private fun normalizePunctuationMild(line: String): String {
-        return line
+        var s = line
             .replace(ELLIPSIS_NORMALIZE_REGEX, "……")
             .trim()
+        if (s.any { it in '\u4e00'..'\u9fff' }) {
+            s = s.replace(DASH_NORMALIZE_REGEX, "——")
+        }
+        return s
     }
 
     private fun normalizePunctuationForWebNovel(line: String): String {
         var s = normalizePunctuationMild(line)
+        if (s.any { it in '\u4e00'..'\u9fff' }) {
+            s = s
+                .replace(EXCESS_EXCLAIM_REGEX, "！！")
+                .replace(EXCESS_QUESTION_REGEX, "？？")
+        }
         // 成对英文双引号转为中文弯引号（仅在包含中文字符的行里转换，避免误伤代码）
         if (s.contains('"') && s.any { it in '\u4e00'..'\u9fff' }) {
             val count = s.count { it == '"' }
@@ -803,6 +815,119 @@ object TextPurifierAndFormatter {
                 group = "标题与排版",
                 pattern = "(?m)^\\s*>+\\s*"
             ),
+            // === v3.3.0 出版级净化 2.0 扩容（21 条高频网文排版实战规则） ===
+            rule(
+                name = "去除书友群/QQ群/微信加群引流行",
+                group = "网址与水印",
+                pattern = "(?im)^.*(?:书友群|读者群|交流群|粉丝群|官方群|QQ群|扣扣群|微信号|微信公众号|关注公众号).*\\d{5,}.*$"
+            ),
+            rule(
+                name = "去除小说站 APP 下载与扫码导流",
+                group = "网址与水印",
+                pattern = "(?im)^.*(?:下载.*?(?:APP|客户端|阅读器)|扫码关注|点击下载|安装.*阅读软件|去广告版).*$"
+            ),
+            rule(
+                name = "去除“最新章节请访问/无错小说”广告行",
+                group = "网址与水印",
+                pattern = "(?im)^.*(?:最新章节请访问|无错小说网|新笔趣阁|思路客|乐文小说|八一中文|燃文小说|书趣阁|起点女生网|纵横中文网免费).*$"
+            ),
+            rule(
+                name = "去除双层书名号/方括号插播站名水印",
+                group = "网址与水印",
+                pattern = "(?i)[〖『【\\[][^〗』】\\]]{0,32}(?:首发|最新章节|更新最快|无弹窗|书库|小说网|免费看|全文字)[^〗』】\\]]{0,16}[〗』】\\]]"
+            ),
+            rule(
+                name = "去除段尾免费礼物/催更/五星好评求赞行",
+                group = "分页与尾注",
+                pattern = "(?im)^.*(?:点个催更|免费小礼物|为爱发电|给个五星好评|求五星好评|段评走一走|加书架不迷路|点点催更).*$"
+            ),
+            rule(
+                name = "去除“敬请期待 / 明日加更 / 感谢支持”独立尾注",
+                group = "分页与尾注",
+                pattern = "(?im)^\\s*(?:下章更精彩|敬请期待|明日继续|明天加更|感谢各位书友|感谢大家的支持|谢谢大家支持)[。.~！!，,]*.*$"
+            ),
+            rule(
+                name = "去除网页加载中/转码提示残片",
+                group = "防盗与乱码",
+                pattern = "(?im)^\\s*(?:正在加载中|内容加载中|章节加载失败|转码页面|原网页阅读|点击此处查看原文|如果内容显示不全).*$"
+            ),
+            rule(
+                name = "去除盗版源“看正版请到…”整行提示",
+                group = "防盗与乱码",
+                pattern = "(?im)^.*(?:看正版.*?请到|支持正版阅读|请到.*?看正版|抵制盗版|盗版猖獗).*$"
+            ),
+            rule(
+                name = "清理正文行内孤立“（本章完）”尾标",
+                group = "分页与尾注",
+                pattern = "[（(\\[【]\\s*(?:本章完|未完待续|全书完)\\s*[）)\\]】]"
+            ),
+            rule(
+                name = "去除纯符号乱码装饰行（连续=/-/_/~）",
+                group = "标题与排版",
+                pattern = "(?m)^\\s*[=\\-_~·•★☆◆◇■□●○]{5,}\\s*$"
+            ),
+            rule(
+                name = "清理章节名中的分页后缀（1/2、上中下）",
+                group = "标题与排版",
+                pattern = "(?i)\\s*[（(\\[【]\\s*(?:\\d+\\s*/\\s*\\d+|第\\d+页)\\s*[）)\\]】]\\s*$",
+                scopeTitle = true,
+                scopeContent = false
+            ),
+            rule(
+                name = "清理章节名中的字数/节日括注",
+                group = "标题与排版",
+                pattern = "(?i)\\s*[（(\\[【][^）)\\]】]{0,20}(?:大章|二合一|三合一|祝大家|快乐|求追读|求全订|求首订)[^）)\\]】]{0,12}[）)\\]】]\\s*$",
+                scopeTitle = true,
+                scopeContent = false
+            ),
+            rule(
+                name = "去除正文首行孤立“正文”/“章节内容”占位标签",
+                group = "标题与排版",
+                pattern = "(?m)^\\s*(?:正文|正文卷|章节内容|内容简介)[：:]*\\s*$"
+            ),
+            rule(
+                name = "清理混入正文的 HTML 残余标签",
+                group = "防盗与乱码",
+                pattern = "(?i)</?(?:p|div|span|br|font|script|style|a|img|strong|em)[^>]*>"
+            ),
+            rule(
+                name = "清理零宽隐形水印与多余软连字符",
+                group = "防盗与乱码",
+                pattern = "[\\u200B-\\u200F\\u202A-\\u202E\\u2060\\uFEFF\\u00AD]"
+            ),
+            rule(
+                name = "清理段首误加的全角序号符号杂点",
+                group = "标题与排版",
+                pattern = "(?m)^\\s*[•●◆■▶▷►]+\\s*"
+            ),
+            rule(
+                name = "去除“手机看书/护眼模式”网站页脚残片",
+                group = "网址与水印",
+                pattern = "(?im)^.*(?:手机看书|电脑版|触屏版|极速版|离线缓存|版权声明|免责声明|联系我们).*$"
+            ),
+            rule(
+                name = "去除段落末尾插入的网站缩写水印（如 biquge）",
+                group = "网址与水印",
+                pattern = "(?i)(?:biquge|bqg\\d*|dingdian|piaotian|69shu|xbqg)[a-z0-9.]*"
+            ),
+            rule(
+                name = "清理多余连续半角逗号与句号",
+                group = "标题与排版",
+                pattern = ",,+",
+                replacement = "，"
+            ),
+            rule(
+                name = "规范中文句内误用的英文双连字符为破折号",
+                group = "标题与排版",
+                pattern = "(?<=[\\u4e00-\\u9fff])--+(?=[\\u4e00-\\u9fff])",
+                replacement = "——"
+            ),
+            rule(
+                name = "去除章节末尾“作者碎碎念/本章说引导”（默认关，按需开启）",
+                group = "分页与尾注",
+                pattern = "(?im)^.*(?:欢迎在评论区|评论区留言|下方留言|本章说|段评区).*$",
+                enabled = false
+            ),
             rule(
                 name = "角色改名示例（默认关闭，可复制改单书生效）",
                 group = "自定义",
@@ -816,7 +941,7 @@ object TextPurifierAndFormatter {
 }
 
 /**
- * 净化规则仓库（内存缓存 + 自动预置内置规则库，避免阅读切章时反复查 SQLite）。
+ * 净化规则仓库（内存缓存 + 自动增量同步内置规则库，避免阅读切章时反复查 SQLite）。
  */
 class ReplaceRuleRepository(
     private val dao: ReplaceRuleDao
@@ -833,8 +958,17 @@ class ReplaceRuleRepository(
         if (initialized) return
         initMutex.withLock {
             if (initialized) return
-            if (dao.count() == 0) {
+            val existing = dao.getAll()
+            if (existing.isEmpty()) {
                 dao.upsertAll(TextPurifierAndFormatter.builtInRules())
+            } else {
+                // 平滑增量补齐新版本新增的内置规则，绝不覆盖用户已有的规则或开关状态
+                val existingNames = existing.map { it.name }.toSet()
+                val additions = TextPurifierAndFormatter.builtInRules().filter { it.name !in existingNames }
+                if (additions.isNotEmpty()) {
+                    dao.upsertAll(additions)
+                    cachedEnabledRules = null
+                }
             }
             initialized = true
         }

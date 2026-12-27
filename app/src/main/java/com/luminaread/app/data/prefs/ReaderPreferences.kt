@@ -59,7 +59,8 @@ enum class TapZoneScheme {
     STANDARD_THREE_COL,
     LEFT_HAND,
     RIGHT_HAND,
-    EDGE_ONLY
+    EDGE_ONLY,
+    ALL_NEXT
 }
 
 @Serializable
@@ -460,6 +461,8 @@ data class ReaderConfig(
     val showBattery: Boolean = true,
     val showChapterTitle: Boolean = true,
     val showProgress: Boolean = true,
+    val showRemainingChapterPages: Boolean = false,
+    val showOverallBookProgress: Boolean = false,
     val volumeKeyTurnPage: Boolean = true,
     val tapZoneScheme: TapZoneScheme = TapZoneScheme.STANDARD_THREE_COL,
     val brightnessOverride: Float? = null,
@@ -682,6 +685,8 @@ data class BookReaderOverrides(
     val showBattery: Boolean? = null,
     val showChapterTitle: Boolean? = null,
     val showProgress: Boolean? = null,
+    val showRemainingChapterPages: Boolean? = null,
+    val showOverallBookProgress: Boolean? = null,
     val volumeKeyTurnPage: Boolean? = null,
     val tapZoneScheme: TapZoneScheme? = null,
     val brightnessOverride: Float? = null,
@@ -731,6 +736,8 @@ data class BookReaderOverrides(
         showBattery = showBattery ?: base.showBattery,
         showChapterTitle = showChapterTitle ?: base.showChapterTitle,
         showProgress = showProgress ?: base.showProgress,
+        showRemainingChapterPages = showRemainingChapterPages ?: base.showRemainingChapterPages,
+        showOverallBookProgress = showOverallBookProgress ?: base.showOverallBookProgress,
         volumeKeyTurnPage = volumeKeyTurnPage ?: base.volumeKeyTurnPage,
         tapZoneScheme = tapZoneScheme ?: base.tapZoneScheme,
         brightnessOverride = brightnessOverride ?: base.brightnessOverride,

@@ -44,6 +44,17 @@ object PaperTextureHelper {
         appContext = context.applicationContext
     }
 
+    /** 后台空闲静默预解码当前选中纸纹进入缓存，消除点书进阅读器首帧解码抖动。 */
+    fun warmUpPaperTexture(textureType: PaperTextureType, isDark: Boolean) {
+        if (textureType == PaperTextureType.NONE) return
+        val key = TextureKey(textureType, isDark)
+        if (shaderCache.get(key) != null) return
+        val ctx = appContext ?: return
+        val baked = assetPathForPaper(textureType, isDark)?.let { decodeAssetBitmap(ctx, it) } ?: return
+        bitmapCache.put(key, baked)
+        shaderCache.put(key, BitmapShader(baked, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT))
+    }
+
     internal fun assetPathForPaper(type: PaperTextureType, isDark: Boolean): String? {
         val name = when (type) {
             PaperTextureType.RICE_PAPER -> "rice_paper"

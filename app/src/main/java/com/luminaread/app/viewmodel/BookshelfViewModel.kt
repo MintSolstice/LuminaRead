@@ -561,8 +561,10 @@ class BookshelfViewModel(
                 }.getOrNull()
             }
             if (savedPath != null) {
+                com.luminaread.app.ui.theme.CoverPaletteExtractor.invalidateCover(book.coverPath)
+                com.luminaread.app.ui.theme.CoverPaletteExtractor.invalidateCover(savedPath)
                 bookDao.update(book.copy(coverPath = savedPath, updatedAt = System.currentTimeMillis()))
-                _toastMessage.value = "已更换封面"
+                _toastMessage.value = "已更换高清封面"
             } else {
                 _toastMessage.value = "封面更换失败"
             }
@@ -571,8 +573,31 @@ class BookshelfViewModel(
 
     fun resetBookCover(book: BookEntity) {
         viewModelScope.launch {
+            com.luminaread.app.ui.theme.CoverPaletteExtractor.invalidateCover(book.coverPath)
             bookDao.update(book.copy(coverPath = null, updatedAt = System.currentTimeMillis()))
             _toastMessage.value = "已恢复默认装帧"
+        }
+    }
+
+    /** v3.3.0 书架强迫症打磨：自由修改任意书籍书名与作者（兼容本地 TXT 乱文件名与在线书修正）。 */
+    fun updateBookMetadata(book: BookEntity, newTitle: String, newAuthor: String) {
+        val cleanTitle = newTitle.trim()
+        if (cleanTitle.isEmpty()) {
+            _toastMessage.value = "书名不能为空"
+            return
+        }
+        val cleanAuthor = newAuthor.trim()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                bookDao.update(
+                    book.copy(
+                        title = cleanTitle,
+                        author = cleanAuthor,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+            }
+            _toastMessage.value = "已更新《$cleanTitle》"
         }
     }
 

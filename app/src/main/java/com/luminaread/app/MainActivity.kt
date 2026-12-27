@@ -164,6 +164,7 @@ import com.luminaread.app.ui.glass.LocalGlassLightAngle
 import com.luminaread.app.ui.glass.LocalGlassSwipeShift
 import com.luminaread.app.ui.glass.LocalMainTopChromeHost
 import com.luminaread.app.ui.glass.LocalTabToken
+import com.luminaread.app.ui.glass.LocalTopChromeFastSlide
 import com.luminaread.app.ui.glass.rememberLiquidGlassBreathShiftProvider
 import com.luminaread.app.ui.glass.warmupSharedGlassShaders
 import androidx.compose.ui.input.pointer.pointerInput
@@ -272,21 +273,28 @@ class MainActivity : ComponentActivity() {
             val factory = remember { LuminaViewModelFactory(this) }
 
             var activeTab by rememberSaveable { mutableStateOf(LuminaTab.SHELF) }
-            var pendingProgrammaticTarget by remember { mutableStateOf<Int?>(null) }
+            // v3.3.0 单时钟同步切页触发器（点击底栏/返回键/外部跳转同一帧原子锁定起终点，0 帧延迟、0 闪屏）
+            var externalTabNavHandler by remember { mutableStateOf<((LuminaTab) -> Unit)?>(null) }
             val visitedTabs = remember { androidx.compose.runtime.mutableStateListOf(LuminaTab.SHELF) }
             var savedSettingsCategoryName by rememberSaveable { mutableStateOf("APPEARANCE") }
             val settingsScrollMap = remember { mutableMapOf<String, Pair<Int, Int>>() }
             val navigateToTab: (LuminaTab) -> Unit = { target ->
                 if (target !in visitedTabs) visitedTabs.add(target)
-                pendingProgrammaticTarget = target.ordinal
-                if (target != activeTab) {
+                val handler = externalTabNavHandler
+                if (handler != null) {
+                    handler(target)
+                } else if (target != activeTab) {
                     activeTab = target
                 }
             }
             val navigateToTabClearingStack: (LuminaTab) -> Unit = { target ->
                 if (target !in visitedTabs) visitedTabs.add(target)
-                pendingProgrammaticTarget = target.ordinal
-                activeTab = target
+                val handler = externalTabNavHandler
+                if (handler != null) {
+                    handler(target)
+                } else {
+                    activeTab = target
+                }
             }
             var openingBookId by rememberSaveable { mutableStateOf<String?>(null) }
             var showNotesHub by rememberSaveable { mutableStateOf(false) }
@@ -363,6 +371,22 @@ class MainActivity : ComponentActivity() {
                 withFrameNanos {}
                 if (openingBookId == null && LuminaTab.SOURCE !in visitedTabs) {
                     visitedTabs.add(LuminaTab.SOURCE)
+                }
+                // v3.3.0 启动尾帧静默预热当前选中阅读字体与纸纹 Shader，点书秒开 0 首帧解码卡顿
+                delay(240L)
+                val warmCfg = prefState.globalConfig
+                val warmDark = ReaderThemes.resolve(warmCfg).isDark
+                com.luminaread.app.ui.theme.FontCatalog.warmUpSelectedFontAsync(
+                    context = this@MainActivity,
+                    selectedFontId = warmCfg.fontId,
+                    customFonts = prefState.customFonts,
+                    fontWeight = warmCfg.fontWeight
+                )
+                withContext(Dispatchers.IO) {
+                    com.luminaread.app.core.reader.PaperTextureHelper.warmUpPaperTexture(
+                        textureType = warmCfg.paperTexture,
+                        isDark = warmDark
+                    )
                 }
             }
 
@@ -665,65 +689,151 @@ class MainActivity : ComponentActivity() {
                                     }
                                     val tabMotionDisabled = LuminaMotion.isMotionDisabled(effectiveConfig)
                                     val maxTabIdx = LuminaTab.entries.lastIndex
+                                    // v3.3.0 单一权威同步状态机：
+                                    // 1. 拆离 activeTab（底栏高亮/返回键实时响应）与 settledActiveTab（滑屏完全落定后更新 LocalIsActiveTab，滑屏全程 0 页面重组）；
+                                    // 2. pendingStartProgress 在点击/松手同一同步帧锁死起始进度，彻底消灭 progress==0f 闪目标页与松手 1 帧回跳；
+                                    // 3. 底栏滑块、悬浮顶栏与正文 100% 绑定同一时钟源，绝无双弹簧打架。
+                                    var settledActiveTab by remember { mutableStateOf(activeTab) }
                                     val scrubPosition = remember { androidx.compose.runtime.mutableFloatStateOf(-1f) }
                                     val directSlideAnim = remember { Animatable(1f) }
                                     var slideFromIdx by remember { mutableIntStateOf(activeTab.ordinal) }
                                     var slideToIdx by remember { mutableIntStateOf(activeTab.ordinal) }
                                     var slideDir by remember { mutableIntStateOf(1) }
+                                    var pendingStartProgress by remember { mutableStateOf<Float?>(null) }
+                                    var activeSlideJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
                                     var isFingerDragging by remember { mutableStateOf(false) }
                                     var fingerBaseIdx by remember { mutableIntStateOf(activeTab.ordinal) }
                                     var fingerDragFraction by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
                                     val currentActiveTabRef by androidx.compose.runtime.rememberUpdatedState(activeTab)
                                     val currentConfigRef by androidx.compose.runtime.rememberUpdatedState(effectiveConfig)
+                                    val currentMotionDisabledRef by androidx.compose.runtime.rememberUpdatedState(tabMotionDisabled)
 
-                                    // 方案 A：零中转直连 1 格同款滑动状态机（点击相邻/跨 2 格/跨 3 格全走同一套紧贴推拉滑动，0 中间页闪过、0 两段式闪烁）
-                                    LaunchedEffect(activeTab, pendingProgrammaticTarget, tabMotionDisabled) {
-                                        val pending = pendingProgrammaticTarget
-                                        if (pending == -1) return@LaunchedEffect
-                                        val targetPage = activeTab.ordinal
-                                        if (isFingerDragging) return@LaunchedEffect
-                                        if (slideToIdx == targetPage && slideFromIdx == targetPage && directSlideAnim.value >= 0.999f) {
-                                            if (pending == targetPage) pendingProgrammaticTarget = null
-                                            return@LaunchedEffect
-                                        }
-                                        // 已经由手势松手接管到同目标页且正在丝滑滑完：无需重置起点，仅等它收尾
-                                        if (slideToIdx == targetPage && slideFromIdx != targetPage && directSlideAnim.isRunning) {
-                                            return@LaunchedEffect
-                                        }
-                                        try {
-                                            if (tabMotionDisabled) {
-                                                slideFromIdx = targetPage
-                                                slideToIdx = targetPage
+                                    fun launchDirectSlideSync(
+                                        from: Int,
+                                        to: Int,
+                                        dir: Int,
+                                        startProgress: Float,
+                                        initialVelocity: Float = 0f,
+                                        targetTab: LuminaTab
+                                    ) {
+                                        activeSlideJob?.cancel()
+                                        if (targetTab !in visitedTabs) visitedTabs.add(targetTab)
+                                        val clampedStart = startProgress.coerceIn(0f, 1f)
+                                        isFingerDragging = false
+                                        fingerDragFraction = 0f
+                                        scrubPosition.floatValue = -1f
+                                        activeTab = targetTab
+
+                                        if (currentMotionDisabledRef || from == to || clampedStart >= 0.999f) {
+                                            slideFromIdx = to
+                                            slideToIdx = to
+                                            slideDir = if (dir >= 0) 1 else -1
+                                            pendingStartProgress = null
+                                            settledActiveTab = targetTab
+                                            activeSlideJob = scope.launch {
                                                 directSlideAnim.snapTo(1f)
-                                            } else {
-                                                val visualFrom = if (directSlideAnim.value >= 0.5f) slideToIdx else slideFromIdx
-                                                val effectiveFrom = if (visualFrom != targetPage) visualFrom else slideFromIdx
-                                                if (effectiveFrom == targetPage) {
-                                                    slideFromIdx = targetPage
-                                                    slideToIdx = targetPage
-                                                    directSlideAnim.snapTo(1f)
-                                                } else {
-                                                    val initialP = if (slideFromIdx == effectiveFrom && slideToIdx == targetPage) {
-                                                        directSlideAnim.value.coerceIn(0f, 1f)
-                                                    } else {
-                                                        0f
-                                                    }
-                                                    slideFromIdx = effectiveFrom
-                                                    slideToIdx = targetPage
-                                                    slideDir = if (targetPage >= effectiveFrom) 1 else -1
-                                                    directSlideAnim.snapTo(initialP)
-                                                    directSlideAnim.animateTo(
-                                                        targetValue = 1f,
-                                                        animationSpec = LuminaMotion.fluidPageSpring(currentConfigRef)
+                                            }
+                                            return
+                                        }
+
+                                        // 同步原子锁定起终点与起始进度，第 0 帧即旧页稳在 x=0、新页紧贴侧边待命，0 帧闪屏
+                                        slideFromIdx = from
+                                        slideToIdx = to
+                                        slideDir = if (dir >= 0) 1 else -1
+                                        pendingStartProgress = clampedStart
+                                        activeSlideJob = scope.launch {
+                                            try {
+                                                directSlideAnim.snapTo(clampedStart)
+                                                pendingStartProgress = null
+                                                directSlideAnim.animateTo(
+                                                    targetValue = 1f,
+                                                    initialVelocity = initialVelocity,
+                                                    animationSpec = LuminaMotion.fluidPageSpring(currentConfigRef)
+                                                )
+                                                slideFromIdx = to
+                                                slideToIdx = to
+                                                directSlideAnim.snapTo(1f)
+                                                settledActiveTab = targetTab
+                                            } catch (_: kotlinx.coroutines.CancellationException) {
+                                                // 被新一轮连点或手势平稳接管，保持现状零闪烁
+                                            }
+                                        }
+                                    }
+
+                                    val startProgrammaticTabSlide: (LuminaTab) -> Unit = { target ->
+                                        val targetIdx = target.ordinal
+                                        val curVisual = computeDirectTabTransitionVisual(
+                                            scrubPos = scrubPosition.floatValue,
+                                            isFingerDragging = isFingerDragging,
+                                            fingerBaseIdx = fingerBaseIdx,
+                                            fingerDragFraction = fingerDragFraction,
+                                            slideFromIdx = slideFromIdx,
+                                            slideToIdx = slideToIdx,
+                                            slideProgress = pendingStartProgress ?: directSlideAnim.value,
+                                            slideDir = slideDir,
+                                            maxPage = maxTabIdx
+                                        )
+                                        if (curVisual.isTransitioning && curVisual.fromIdx != curVisual.toIdx) {
+                                            when {
+                                                targetIdx == curVisual.toIdx -> {
+                                                    // 正在滑向同一目标页：不重来，顺势继续滑完
+                                                    activeTab = target
+                                                }
+                                                targetIdx == curVisual.fromIdx -> {
+                                                    // 连点反向退回原页：从当前进度 1-p 无缝倒回，绝不闪跳
+                                                    launchDirectSlideSync(
+                                                        from = curVisual.toIdx,
+                                                        to = curVisual.fromIdx,
+                                                        dir = -curVisual.direction,
+                                                        startProgress = 1f - curVisual.progress,
+                                                        targetTab = target
                                                     )
-                                                    slideFromIdx = targetPage
-                                                    directSlideAnim.snapTo(1f)
+                                                }
+                                                else -> {
+                                                    val dominant = if (curVisual.progress >= 0.5f) curVisual.toIdx else curVisual.fromIdx
+                                                    launchDirectSlideSync(
+                                                        from = dominant,
+                                                        to = targetIdx,
+                                                        dir = if (targetIdx >= dominant) 1 else -1,
+                                                        startProgress = 0f,
+                                                        targetTab = target
+                                                    )
                                                 }
                                             }
-                                        } finally {
-                                            if (pendingProgrammaticTarget == targetPage) {
-                                                pendingProgrammaticTarget = null
+                                        } else {
+                                            val fromIdx = curVisual.toIdx.coerceIn(0, maxTabIdx)
+                                            if (fromIdx != targetIdx) {
+                                                launchDirectSlideSync(
+                                                    from = fromIdx,
+                                                    to = targetIdx,
+                                                    dir = if (targetIdx >= fromIdx) 1 else -1,
+                                                    startProgress = 0f,
+                                                    targetTab = target
+                                                )
+                                            } else {
+                                                activeTab = target
+                                                settledActiveTab = target
                                             }
+                                        }
+                                    }
+
+                                    androidx.compose.runtime.DisposableEffect(startProgrammaticTabSlide) {
+                                        externalTabNavHandler = startProgrammaticTabSlide
+                                        onDispose {
+                                            if (externalTabNavHandler === startProgrammaticTabSlide) {
+                                                externalTabNavHandler = null
+                                            }
+                                        }
+                                    }
+
+                                    // 仅在阅读器返回主页或外部状态同步导致 settledActiveTab 落后且当前无动画时自愈对齐
+                                    LaunchedEffect(activeTab) {
+                                        if (activeSlideJob?.isActive != true && !isFingerDragging && scrubPosition.floatValue < 0f) {
+                                            slideFromIdx = activeTab.ordinal
+                                            slideToIdx = activeTab.ordinal
+                                            pendingStartProgress = null
+                                            directSlideAnim.snapTo(1f)
+                                            settledActiveTab = activeTab
                                         }
                                     }
 
@@ -736,7 +846,7 @@ class MainActivity : ComponentActivity() {
                                                 fingerDragFraction = fingerDragFraction,
                                                 slideFromIdx = slideFromIdx,
                                                 slideToIdx = slideToIdx,
-                                                slideProgress = directSlideAnim.value,
+                                                slideProgress = pendingStartProgress ?: directSlideAnim.value,
                                                 slideDir = slideDir,
                                                 maxPage = maxTabIdx
                                             )
@@ -780,9 +890,10 @@ class MainActivity : ComponentActivity() {
                                         pagerProgressProvider = pagerProgressProvider,
                                         transitionVisualProvider = transitionVisualProvider,
                                         isPagerScrollingProvider = isPagerScrollingProvider,
-                                        onSelectTab = navigateToTab,
+                                        onSelectTab = startProgrammaticTabSlide,
                                         onScrubStart = {
-                                            pendingProgrammaticTarget = -1
+                                            activeSlideJob?.cancel()
+                                            pendingStartProgress = null
                                         },
                                         onScrubFraction = { pos ->
                                             val clamped = pos.coerceIn(0f, maxTabIdx.toFloat())
@@ -797,28 +908,42 @@ class MainActivity : ComponentActivity() {
                                         onScrubEnd = { target ->
                                             val lastScrub = scrubPosition.floatValue
                                             scrubPosition.floatValue = -1f
-                                            if (target !in visitedTabs) visitedTabs.add(target)
                                             if (lastScrub >= 0f && !tabMotionDisabled) {
                                                 val l = kotlin.math.floor(lastScrub).toInt().coerceIn(0, maxTabIdx)
                                                 val r = kotlin.math.ceil(lastScrub).toInt().coerceIn(0, maxTabIdx)
                                                 val frac = (lastScrub - l).coerceIn(0f, 1f)
                                                 when {
                                                     target.ordinal == r && l != r -> {
-                                                        slideFromIdx = l
-                                                        slideToIdx = r
-                                                        slideDir = 1
-                                                        scope.launch { directSlideAnim.snapTo(frac) }
+                                                        launchDirectSlideSync(
+                                                            from = l,
+                                                            to = r,
+                                                            dir = 1,
+                                                            startProgress = frac,
+                                                            targetTab = target
+                                                        )
                                                     }
                                                     target.ordinal == l && l != r -> {
-                                                        slideFromIdx = r
-                                                        slideToIdx = l
-                                                        slideDir = -1
-                                                        scope.launch { directSlideAnim.snapTo(1f - frac) }
+                                                        launchDirectSlideSync(
+                                                            from = r,
+                                                            to = l,
+                                                            dir = -1,
+                                                            startProgress = 1f - frac,
+                                                            targetTab = target
+                                                        )
+                                                    }
+                                                    else -> {
+                                                        launchDirectSlideSync(
+                                                            from = target.ordinal,
+                                                            to = target.ordinal,
+                                                            dir = 1,
+                                                            startProgress = 1f,
+                                                            targetTab = target
+                                                        )
                                                     }
                                                 }
+                                            } else {
+                                                startProgrammaticTabSlide(target)
                                             }
-                                            pendingProgrammaticTarget = target.ordinal
-                                            activeTab = target
                                         },
                                         hasAppUpdate = availableRelease != null,
                                         hideBottomBar = hideBottomBar,
@@ -914,11 +1039,12 @@ class MainActivity : ComponentActivity() {
                                                                 if (kotlin.math.abs(totalDx) > slop * 1.15f && kotlin.math.abs(totalDx) > kotlin.math.abs(totalDy) * 1.25f) {
                                                                     lockedHorizontal = true
                                                                     velocityTracker = VelocityTracker()
+                                                                    activeSlideJob?.cancel()
+                                                                    pendingStartProgress = null
                                                                     baseIdx = currentActiveTabRef.ordinal
                                                                     fingerBaseIdx = baseIdx
                                                                     fingerDragFraction = 0f
                                                                     isFingerDragging = true
-                                                                    pendingProgrammaticTarget = -1
                                                                     // 提前挂载邻页确保第 0 帧即就绪
                                                                     val leftNeighbor = (baseIdx - 1).coerceAtLeast(0)
                                                                     val rightNeighbor = (baseIdx + 1).coerceAtMost(maxTabIdx)
@@ -963,66 +1089,44 @@ class MainActivity : ComponentActivity() {
 
                                                             if (shouldCommit) {
                                                                 val targetTab = LuminaTab.entries[targetNeighbor]
-                                                                slideFromIdx = baseIdx
-                                                                slideToIdx = targetNeighbor
-                                                                slideDir = commitDir
-                                                                isFingerDragging = false
-                                                                fingerDragFraction = 0f
-                                                                pendingProgrammaticTarget = targetNeighbor
-                                                                activeTab = targetTab
-                                                                scope.launch {
-                                                                    directSlideAnim.snapTo(progressAbs)
-                                                                    if (tabMotionDisabled) {
-                                                                        directSlideAnim.snapTo(1f)
-                                                                    } else {
-                                                                        directSlideAnim.animateTo(
-                                                                            targetValue = 1f,
-                                                                            initialVelocity = normVel,
-                                                                            animationSpec = LuminaMotion.fluidPageSpring(currentConfigRef)
-                                                                        )
-                                                                    }
-                                                                    slideFromIdx = targetNeighbor
-                                                                    directSlideAnim.snapTo(1f)
-                                                                    if (pendingProgrammaticTarget == targetNeighbor) {
-                                                                        pendingProgrammaticTarget = null
-                                                                    }
-                                                                }
+                                                                launchDirectSlideSync(
+                                                                    from = baseIdx,
+                                                                    to = targetNeighbor,
+                                                                    dir = commitDir,
+                                                                    startProgress = progressAbs,
+                                                                    initialVelocity = normVel,
+                                                                    targetTab = targetTab
+                                                                )
+                                                            } else if (canAdvance && progressAbs > 0.002f) {
+                                                                // 丝滑回弹至当前页（同帧锁定 1-progressAbs，绝无 1 帧闪跳）
+                                                                launchDirectSlideSync(
+                                                                    from = targetNeighbor,
+                                                                    to = baseIdx,
+                                                                    dir = -commitDir,
+                                                                    startProgress = 1f - progressAbs,
+                                                                    targetTab = LuminaTab.entries[baseIdx]
+                                                                )
                                                             } else {
-                                                                // 丝滑回弹至当前页（无任何闪跳）
-                                                                val visualNeighbor = if (canAdvance) targetNeighbor else baseIdx
-                                                                slideFromIdx = visualNeighbor
-                                                                slideToIdx = baseIdx
-                                                                slideDir = -commitDir
-                                                                isFingerDragging = false
-                                                                fingerDragFraction = 0f
-                                                                pendingProgrammaticTarget = null
-                                                                scope.launch {
-                                                                    if (canAdvance && progressAbs > 0.002f && !tabMotionDisabled) {
-                                                                        directSlideAnim.snapTo(1f - progressAbs)
-                                                                        directSlideAnim.animateTo(
-                                                                            targetValue = 1f,
-                                                                            animationSpec = LuminaMotion.fluidPageSpring(currentConfigRef)
-                                                                        )
-                                                                    }
-                                                                    slideFromIdx = baseIdx
-                                                                    slideToIdx = baseIdx
-                                                                    directSlideAnim.snapTo(1f)
-                                                                }
+                                                                launchDirectSlideSync(
+                                                                    from = baseIdx,
+                                                                    to = baseIdx,
+                                                                    dir = 1,
+                                                                    startProgress = 1f,
+                                                                    targetTab = LuminaTab.entries[baseIdx]
+                                                                )
                                                             }
                                                         } else if (isFingerDragging) {
                                                             isFingerDragging = false
                                                             fingerDragFraction = 0f
-                                                            if (pendingProgrammaticTarget == -1) {
-                                                                pendingProgrammaticTarget = null
-                                                            }
                                                         }
                                                     }
                                                 }
                                         ) { tab ->
-                                            val isSelected = tab == activeTab
+                                            // 仅在滑屏完全落定后切换 LocalIsActiveTab：滑屏 250ms 期间 0 页面重组、0 副作用抢主线程
+                                            val isSettledSelected = tab == settledActiveTab
                                             Box(modifier = Modifier.fillMaxSize()) {
                                                 CompositionLocalProvider(
-                                                    LocalIsActiveTab provides isSelected,
+                                                    LocalIsActiveTab provides isSettledSelected,
                                                     LocalTabToken provides tab
                                                 ) {
                                                     when (tab) {
@@ -1395,7 +1499,15 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (interceptVolumeKeys) {
+        if (interceptVolumeKeys &&
+            (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP)
+        ) {
+            // v3.3.0 全场景音量键冲突治理：后台有音乐/播客/白噪音/听书正在播音时，自动归还音量键给系统调节媒体音量
+            val audioMgr = getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+            val mediaActive = runCatching { audioMgr?.isMusicActive == true }.getOrDefault(false)
+            if (mediaActive) {
+                return super.onKeyDown(keyCode, event)
+            }
             when (keyCode) {
                 KeyEvent.KEYCODE_VOLUME_DOWN -> {
                     _volumeKeyEvents.tryEmit(VolumeKeyDirection.NEXT)
@@ -1468,8 +1580,9 @@ internal data class MainTabTransitionVisual(
     val direction: Int,
     val edgeOverscrollFraction: Float = 0f
 ) {
+    // 根治第 0 帧闪目标页：只要 fromIdx != toIdx 且尚未到达终点 (< 0.999f)，包含 progress == 0f 均严格处于过渡态！
     val isTransitioning: Boolean
-        get() = (fromIdx != toIdx && progress in 0.001f..0.999f) || kotlin.math.abs(edgeOverscrollFraction) > 0.001f
+        get() = (fromIdx != toIdx && progress < 0.999f) || kotlin.math.abs(edgeOverscrollFraction) > 0.001f
 }
 
 internal fun computeDirectTabTransitionVisual(
@@ -1568,7 +1681,10 @@ private fun LuminaDirectSlideTabHost(
                 val targetTab = LuminaTab.entries.getOrNull(visual.toIdx) ?: activeTab
                 val idxInMounted = mountedTabs.indexOf(targetTab)
                 if (idxInMounted >= 0) {
-                    placeables[idxInMounted].placeRelative(0, 0)
+                    // 保持稳定轻量硬件平移层（CompositingStrategy.Auto 零额外 FBO），杜绝起手第 1 帧从 placeRelative 切层重录 DisplayList 顿挫
+                    placeables[idxInMounted].placeWithLayer(0, 0) {
+                        translationX = 0f
+                    }
                 }
             } else if (visual.fromIdx == visual.toIdx) {
                 val targetTab = LuminaTab.entries.getOrNull(visual.toIdx) ?: activeTab
@@ -1756,89 +1872,90 @@ private fun MainAdaptiveGlassShell(
                             }
                     )
                 }
-                // 各 Tab 顶栏 4 槽预挂保活 + 与正文 1:1 同向同速整块推拉（静息态 0 多余绘制/模糊，滑动起手 0 冷初始化卡顿）
+                // 各 Tab 顶栏 4 槽预挂保活 + 与正文 1:1 同向同速整块推拉：
+                // 1. 方案 3B：滑屏 250ms 期间通过 LocalTopChromeFastSlide 让横移顶栏切轻量模糊，落定 0ms 无缝恢复全血折射；
+                // 2. 彻底移出 Measure 阶段对 transitionVisualProvider 的读取，滑屏 120 帧 = 0 次顶栏重测！
                 if (navVisibleProgress > 0.01f) {
                     val registeredEntries = LuminaTab.entries.mapNotNull { tab ->
                         val slot = topChromeHost.slotsByTab[tab] ?: if (tab == activeTab) topChromeHost.activeSlot else null
                         if (slot != null) tab to slot else null
                     }
                     if (registeredEntries.isNotEmpty()) {
-                        Layout(
-                            content = {
-                                registeredEntries.forEach { (tab, slot) ->
-                                    androidx.compose.runtime.key(tab.name) {
-                                        CompositionLocalProvider(LocalFloatingHeaderScrollOverlap provides slot.scrollOverlapProvider) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(
-                                                        start = slot.headerHorizontalStart,
-                                                        end = slot.headerHorizontalEnd,
-                                                        top = slot.effectiveHeaderTop
-                                                    )
-                                                    .onSizeChanged { sz ->
-                                                        if (sz.height > 0) {
-                                                            slot.onMeasuredHeightPx(sz.height)
+                        CompositionLocalProvider(LocalTopChromeFastSlide provides isPagerScrollingProvider) {
+                            Layout(
+                                content = {
+                                    registeredEntries.forEach { (tab, slot) ->
+                                        androidx.compose.runtime.key(tab.name) {
+                                            CompositionLocalProvider(LocalFloatingHeaderScrollOverlap provides slot.scrollOverlapProvider) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(
+                                                            start = slot.headerHorizontalStart,
+                                                            end = slot.headerHorizontalEnd,
+                                                            top = slot.effectiveHeaderTop
+                                                        )
+                                                        .onSizeChanged { sz ->
+                                                            if (sz.height > 0) {
+                                                                slot.onMeasuredHeightPx(sz.height)
+                                                            }
                                                         }
-                                                    }
-                                            ) {
-                                                val renderHeader = slot.headerContent
-                                                renderHeader(if (useAgslBackdrop) mainBackdrop else null)
+                                                ) {
+                                                    val renderHeader = slot.headerContent
+                                                    renderHeader(if (useAgslBackdrop) mainBackdrop else null)
+                                                }
                                             }
                                         }
                                     }
-                                }
-                            },
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .fillMaxWidth()
-                                .then(
-                                    if (navVisibleProgress < 0.999f) {
-                                        Modifier.graphicsLayer { alpha = navVisibleProgress }
+                                },
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (navVisibleProgress < 0.999f) {
+                                            Modifier.graphicsLayer { alpha = navVisibleProgress }
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                            ) { measurables, constraints ->
+                                val childConstraints = constraints.copy(minWidth = constraints.maxWidth, minHeight = 0)
+                                val placeables = measurables.map { it.measure(childConstraints) }
+                                // 容器高度仅依赖静态测量结果，绝不在 Measure 阶段读 transitionVisualProvider()！
+                                val layoutH = placeables.maxOfOrNull { it.height } ?: 0
+                                val wf = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                                layout(constraints.maxWidth, layoutH) {
+                                    val visual = transitionVisualProvider()
+                                    val fromTab = LuminaTab.entries.getOrNull(visual.fromIdx) ?: activeTab
+                                    val toTab = LuminaTab.entries.getOrNull(visual.toIdx) ?: activeTab
+                                    val fromIdx = registeredEntries.indexOfFirst { it.first == fromTab }
+                                    val toIdx = registeredEntries.indexOfFirst { it.first == toTab }
+                                    if (motionDisabled || !visual.isTransitioning) {
+                                        val showIdx = if (toIdx >= 0) toIdx else fromIdx
+                                        if (showIdx >= 0) {
+                                            placeables[showIdx].placeWithLayer(0, 0) {
+                                                translationX = 0f
+                                            }
+                                        }
+                                    } else if (visual.fromIdx == visual.toIdx) {
+                                        val showIdx = if (toIdx >= 0) toIdx else fromIdx
+                                        if (showIdx >= 0) {
+                                            placeables[showIdx].placeWithLayer(0, 0) {
+                                                translationX = visual.edgeOverscrollFraction * wf
+                                            }
+                                        }
                                     } else {
-                                        Modifier
-                                    }
-                                )
-                        ) { measurables, constraints ->
-                            val childConstraints = constraints.copy(minWidth = constraints.maxWidth, minHeight = 0)
-                            val placeables = measurables.map { it.measure(childConstraints) }
-                            val visual = transitionVisualProvider()
-                            val fromTab = LuminaTab.entries.getOrNull(visual.fromIdx) ?: activeTab
-                            val toTab = LuminaTab.entries.getOrNull(visual.toIdx) ?: activeTab
-                            val fromIdx = registeredEntries.indexOfFirst { it.first == fromTab }
-                            val toIdx = registeredEntries.indexOfFirst { it.first == toTab }
-                            val layoutH = when {
-                                !visual.isTransitioning && toIdx >= 0 -> placeables[toIdx].height
-                                fromIdx >= 0 && toIdx >= 0 -> maxOf(placeables[fromIdx].height, placeables[toIdx].height)
-                                toIdx >= 0 -> placeables[toIdx].height
-                                fromIdx >= 0 -> placeables[fromIdx].height
-                                else -> 0
-                            }
-                            val wf = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-                            layout(constraints.maxWidth, layoutH) {
-                                if (motionDisabled || !visual.isTransitioning) {
-                                    val showIdx = if (toIdx >= 0) toIdx else fromIdx
-                                    if (showIdx >= 0) {
-                                        placeables[showIdx].placeRelative(0, 0)
-                                    }
-                                } else if (visual.fromIdx == visual.toIdx) {
-                                    val showIdx = if (toIdx >= 0) toIdx else fromIdx
-                                    if (showIdx >= 0) {
-                                        placeables[showIdx].placeWithLayer(0, 0) {
-                                            translationX = visual.edgeOverscrollFraction * wf
+                                        val p = visual.progress.coerceIn(0f, 1f)
+                                        val dir = visual.direction
+                                        if (fromIdx >= 0) {
+                                            placeables[fromIdx].placeWithLayer(0, 0) {
+                                                translationX = -dir * p * wf
+                                            }
                                         }
-                                    }
-                                } else {
-                                    val p = visual.progress.coerceIn(0f, 1f)
-                                    val dir = visual.direction
-                                    if (fromIdx >= 0) {
-                                        placeables[fromIdx].placeWithLayer(0, 0) {
-                                            translationX = -dir * p * wf
-                                        }
-                                    }
-                                    if (toIdx >= 0 && toIdx != fromIdx) {
-                                        placeables[toIdx].placeWithLayer(0, 0) {
-                                            translationX = dir * (1f - p) * wf
+                                        if (toIdx >= 0 && toIdx != fromIdx) {
+                                            placeables[toIdx].placeWithLayer(0, 0) {
+                                                translationX = dir * (1f - p) * wf
+                                            }
                                         }
                                     }
                                 }
@@ -1873,9 +1990,9 @@ private fun MainAdaptiveGlassShell(
                         val currentOnScrubEnd by androidx.compose.runtime.rememberUpdatedState(onScrubEnd)
                         val currentTabWidthPx by androidx.compose.runtime.rememberUpdatedState(tabWidthPx)
                         val currentHideBottomBar by androidx.compose.runtime.rememberUpdatedState(hideBottomBar)
-                        // 响应式拖拽掌控状态：消除松手瞬间 @Volatile isUserDragging 变 false 导致水滴瞬移回旧 Tab 的 Bug
+                        // 响应式拖拽掌控状态（仅手指实际按住拖动底栏水滴时启用；点击切页与正文横滑 100% 走单一 pagerProgressProvider 时钟源）
                         var navHoldingThumb by remember { mutableStateOf(false) }
-                        var navSettlingTarget by remember { mutableStateOf<Int?>(null) }
+                        var navScrubbingThumb by remember { mutableStateOf(false) }
                         val navDragState = remember {
                             object {
                                 var startX = 0f
@@ -1898,7 +2015,7 @@ private fun MainAdaptiveGlassShell(
                                     navDragState.currentX = downPos.x
                                     navDragState.didDragMove = false
                                     navHoldingThumb = true
-                                    navSettlingTarget = null
+                                    navScrubbingThumb = false
                                     val tw = currentTabWidthPx
                                     val hitSlot = if (tw > 1f) {
                                         (downPos.x / tw).toInt().coerceIn(0, tabCount - 1)
@@ -1907,16 +2024,17 @@ private fun MainAdaptiveGlassShell(
                                     }
                                     navDragState.downSlot = hitSlot
                                     navDragState.liveSlot = hitSlot
-                                    // v3.2.23 修复跨格跳动脱节：手指按下瞬间绝不抢跑拉动水滴，仅在横向拖动超阈值或松手确认点击时再与主页面同频出发
+                                    // 按下瞬间先对齐当前实时进度，绝不抢跑跳槽
+                                    updateValue(pagerProgressProvider())
                                 },
                                 onDragStopped = {
                                     navHoldingThumb = false
                                     val wasDrag = navDragState.didDragMove
                                     navDragState.didDragMove = false
+                                    navScrubbingThumb = false
                                     if (currentHideBottomBar) {
                                         val curIdx = LuminaTab.entries.indexOf(currentActiveTab).coerceAtLeast(0)
-                                        navSettlingTarget = curIdx
-                                        animateToValue(curIdx.toFloat(), animatePressBloom = false)
+                                        snapToValue(curIdx.toFloat())
                                     } else {
                                         val tw = currentTabWidthPx
                                         val snapped = if (wasDrag) {
@@ -1929,12 +2047,10 @@ private fun MainAdaptiveGlassShell(
                                             navDragState.downSlot.coerceIn(0, tabCount - 1)
                                         }
                                         val snappedTab = LuminaTab.entries[snapped]
-                                        navSettlingTarget = snapped
                                         if (snappedTab != currentActiveTab && config.hapticsEnabled) {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         }
-                                        val fromIdx = LuminaTab.entries.indexOf(currentActiveTab).coerceAtLeast(0)
-                                        val isMultiJump = !wasDrag && kotlin.math.abs(snapped - fromIdx) >= 2
+                                        // 同步单时钟启动页面滑动，底栏滑块直接跟随同一 pagerProgressProvider 曲线（0 双弹簧打架）
                                         if (wasDrag) {
                                             currentOnScrubEnd(snappedTab)
                                         } else {
@@ -1943,7 +2059,7 @@ private fun MainAdaptiveGlassShell(
                                         animateToValue(
                                             newValue = snapped.toFloat(),
                                             animatePressBloom = false,
-                                            customValueSpec = LuminaMotion.fluidPageSpring(config, stiffnessBase = if (isMultiJump) 460f else 430f)
+                                            customValueSpec = LuminaMotion.fluidPageSpring(config)
                                         )
                                     }
                                 },
@@ -1956,6 +2072,7 @@ private fun MainAdaptiveGlassShell(
                                                 kotlin.math.abs(dragAmount.x) >= dragSlopPx * 0.65f)
                                         ) {
                                             navDragState.didDragMove = true
+                                            navScrubbingThumb = true
                                             currentOnScrubStart()
                                         }
                                         if (navDragState.didDragMove) {
@@ -1974,41 +2091,19 @@ private fun MainAdaptiveGlassShell(
                                 }
                             )
                         }
-                        // 松手后等 HorizontalPager 抵达目标槽位再平稳交还坐标控制权（含 220ms 超时兜底，永不卡死永不回弹）
-                        LaunchedEffect(navSettlingTarget) {
-                            val target = navSettlingTarget ?: return@LaunchedEffect
-                            kotlinx.coroutines.withTimeoutOrNull(220L) {
-                                snapshotFlow {
-                                    kotlin.math.abs(pagerProgressProvider() - target.toFloat())
-                                }.collect { diff ->
-                                    if (diff < 0.025f && kotlin.math.abs(dragAnim.value - target.toFloat()) < 0.04f) {
-                                        navSettlingTarget = null
-                                        return@collect
-                                    }
-                                }
-                            }
-                            if (navSettlingTarget == target) {
-                                navSettlingTarget = null
-                            }
-                        }
-                        LaunchedEffect(activeIdx, motionDisabled) {
-                            if (navHoldingThumb || navSettlingTarget != null || dragAnim.isUserDragging) return@LaunchedEffect
-                            if (motionDisabled) {
+                        // 非拖拽期静默对齐 dragAnim 基准槽位，确保下次按下水滴精确就位
+                        LaunchedEffect(activeIdx) {
+                            if (!navHoldingThumb && !navScrubbingThumb && !dragAnim.isUserDragging) {
                                 dragAnim.snapToValue(activeIdx.toFloat())
-                            } else {
-                                dragAnim.animateToValue(
-                                    newValue = activeIdx.toFloat(),
-                                    animatePressBloom = false,
-                                    customValueSpec = LuminaMotion.fluidPageSpring(config)
-                                )
                             }
                         }
-                        // 仅底栏图标/文字读实时高亮索引：手指滑动过中线即 0ms 变色跟手，且绝不引爆主页面整树重组
-                        val liveHighlightIdx by remember(pagerProgressProvider, navHoldingThumb, navSettlingTarget, activeIdx) {
+                        // 仅底栏图标/文字读实时高亮索引：过中线即 0ms 变色跟手，且绝不引爆主页面整树重组
+                        val liveHighlightIdx by remember(pagerProgressProvider, navScrubbingThumb) {
                             derivedStateOf {
-                                when {
-                                    navHoldingThumb || navSettlingTarget != null -> kotlin.math.round(dragAnim.value).toInt().coerceIn(0, tabCount - 1)
-                                    else -> kotlin.math.round(pagerProgressProvider()).toInt().coerceIn(0, tabCount - 1)
+                                if (navScrubbingThumb) {
+                                    kotlin.math.round(dragAnim.value).toInt().coerceIn(0, tabCount - 1)
+                                } else {
+                                    kotlin.math.round(pagerProgressProvider()).toInt().coerceIn(0, tabCount - 1)
                                 }
                             }
                         }
@@ -2097,7 +2192,7 @@ private fun MainAdaptiveGlassShell(
                                         Box(
                                             modifier = Modifier
                                                 .graphicsLayer {
-                                                    val livePos = if (navHoldingThumb || navSettlingTarget != null || dragAnim.isUserDragging) {
+                                                    val livePos = if (navScrubbingThumb) {
                                                         dragAnim.value
                                                     } else {
                                                         pagerProgressProvider()
@@ -2255,7 +2350,7 @@ private fun MainAdaptiveGlassShell(
                                     Box(
                                         modifier = Modifier
                                             .graphicsLayer {
-                                                val livePos = if (navHoldingThumb || navSettlingTarget != null || dragAnim.isUserDragging) {
+                                                val livePos = if (navScrubbingThumb) {
                                                     dragAnim.value
                                                 } else {
                                                     pagerProgressProvider()
@@ -2281,13 +2376,13 @@ private fun MainAdaptiveGlassShell(
                                                     navHoldingThumb = false
                                                     val wasDrag = navDragState.didDragMove
                                                     navDragState.didDragMove = false
+                                                    navScrubbingThumb = false
                                                     val targetSlot = if (wasDrag && currentTabWidthPx > 1f) {
                                                         (navDragState.currentX / currentTabWidthPx).toInt().coerceIn(0, tabCount - 1)
                                                     } else {
                                                         LuminaTab.entries.indexOf(currentActiveTab).coerceAtLeast(0)
                                                     }
                                                     val targetTab = LuminaTab.entries[targetSlot]
-                                                    navSettlingTarget = targetSlot
                                                     currentOnScrubEnd(targetTab)
                                                     dragAnim.animateToValue(targetSlot.toFloat(), animatePressBloom = false)
                                                 }

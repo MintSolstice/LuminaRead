@@ -45,10 +45,79 @@ data class MorandiCoverMood(
  * - 提供 `adjustCoverAccentForTheme` 纯算法调制，使「随书流光」在日/夜主题下均保饱和且高可读。
  */
 object CoverPaletteExtractor {
+    private const val DISK_PREFS_NAME = "lumina_cover_palette_cache_v1"
+    private const val DISK_KEY_PREFIX = "v1|"
+    private const val MAX_DISK_ENTRIES = 160
+
     private val moodCache = object : LruCache<String, MorandiCoverMood>(128) {}
     private val rawAccentCache = object : LruCache<String, Int>(128) {}
 
+    @Volatile
+    private var diskPrefs: android.content.SharedPreferences? = null
+
     private val FALLBACK_HUES = floatArrayOf(28f, 152f, 208f, 342f, 44f, 186f, 265f)
+
+    /**
+     * 应用冷启初始化：将轻量化持久化封面主色表（每本书仅存 1 个 Int ARGB）同步装入内存，
+     * 使书架首帧续读卡溢光与「随书流光」0ms 直出真实封面色，彻底告别冷启闪色。
+     */
+    fun initDiskCache(context: Context) {
+        if (diskPrefs != null) return
+        val prefs = context.applicationContext.getSharedPreferences(DISK_PREFS_NAME, Context.MODE_PRIVATE)
+        diskPrefs = prefs
+        runCatching {
+            val all = prefs.all
+            for ((k, v) in all) {
+                if (k.startsWith(DISK_KEY_PREFIX) && v is Int) {
+                    rawAccentCache.put(k, v)
+                }
+            }
+        }
+    }
+
+    /** 换封面/编辑书籍封面后立即精准失效旧色缓存，绝不串色。 */
+    fun invalidateCover(coverPathOrUrl: String?) {
+        val raw = coverPathOrUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        rawAccentCache.remove(raw)
+        val diskKey = buildDiskKey(raw)
+        rawAccentCache.remove(diskKey)
+        moodCache.evictAll()
+        diskPrefs?.edit()?.remove(diskKey)?.apply()
+    }
+
+    private fun buildDiskKey(coverPathOrUrl: String): String {
+        val trimmed = coverPathOrUrl.trim()
+        if (trimmed.startsWith("http://", true) ||
+            trimmed.startsWith("https://", true) ||
+            trimmed.startsWith("content://", true)
+        ) {
+            return "$DISK_KEY_PREFIX$trimmed"
+        }
+        val file = File(trimmed.removePrefix("file://"))
+        val mtime = if (file.isFile) file.lastModified() else 0L
+        return "$DISK_KEY_PREFIX$trimmed#$mtime"
+    }
+
+    private fun persistDiskAccent(diskKey: String, argb: Int) {
+        val prefs = diskPrefs ?: return
+        runCatching {
+            val editor = prefs.edit()
+            if (prefs.all.size >= MAX_DISK_ENTRIES) {
+                editor.clear()
+            }
+            editor.putInt(diskKey, argb).apply()
+        }
+    }
+
+    /** 供冷启首帧同步零阻塞读取已持久化的封面主色。 */
+    fun peekCachedMood(bookId: String, coverPathOrUrl: String?, isDark: Boolean): MorandiCoverMood? {
+        val cacheKey = "$bookId|${coverPathOrUrl.orEmpty()}|$isDark"
+        moodCache.get(cacheKey)?.let { return it }
+        val raw = coverPathOrUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val diskKey = buildDiskKey(raw)
+        val argb = rawAccentCache.get(diskKey) ?: rawAccentCache.get(raw) ?: return null
+        return toMorandiMood(argb, isDark).also { moodCache.put(cacheKey, it) }
+    }
 
     suspend fun extractMood(
         bookId: String,
@@ -58,10 +127,16 @@ object CoverPaletteExtractor {
     ): MorandiCoverMood {
         val cacheKey = "$bookId|${coverPathOrUrl.orEmpty()}|$isDark"
         moodCache.get(cacheKey)?.let { return it }
+        peekCachedMood(bookId, coverPathOrUrl, isDark)?.let { return it }
 
         val computed = withContext(Dispatchers.IO) {
-            val dominantArgb = extractDominantFromLocalFile(coverPathOrUrl)
-                ?: deterministicSeedArgb(title.ifBlank { bookId })
+            val dominantArgb = extractDominantFromLocalFile(coverPathOrUrl)?.also { argb ->
+                if (!coverPathOrUrl.isNullOrBlank()) {
+                    val dk = buildDiskKey(coverPathOrUrl)
+                    rawAccentCache.put(dk, argb)
+                    persistDiskAccent(dk, argb)
+                }
+            } ?: deterministicSeedArgb(title.ifBlank { bookId })
             toMorandiMood(dominantArgb, isDark)
         }
         moodCache.put(cacheKey, computed)
@@ -70,12 +145,16 @@ object CoverPaletteExtractor {
 
     /**
      * 全站/在线书「随书流光」动态强调色提取：
-     * 1. 优先命中内存有界缓存；
+     * 1. 优先命中内存+持久化精准缓存（按路径+文件修改时间精准隔离，0ms 直出）；
      * 2. 本地文件与 content:// 路径直接降采样解码；
      * 3. http/https 在线封面优先读取 Coil 3 DiskCache 落盘文件（零网络开销），未命中时通过 Coil 3 轻量拉取缩略图。
      */
     suspend fun extractAccentFromCover(context: Context, coverPath: String?): Color? {
         val key = coverPath?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val diskKey = buildDiskKey(key)
+        rawAccentCache.get(diskKey)?.let { cachedArgb ->
+            return Color(cachedArgb)
+        }
         rawAccentCache.get(key)?.let { cachedArgb ->
             return Color(cachedArgb)
         }
@@ -96,6 +175,8 @@ object CoverPaletteExtractor {
         } ?: return null
 
         rawAccentCache.put(key, argb)
+        rawAccentCache.put(diskKey, argb)
+        persistDiskAccent(diskKey, argb)
         return Color(argb)
     }
 

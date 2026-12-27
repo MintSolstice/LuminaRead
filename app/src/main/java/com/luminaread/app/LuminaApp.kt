@@ -94,10 +94,11 @@ class LuminaApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
-        // 绑定离线预打包资产（768px 无缝纸/木纹 WebP、256x2 物理薄膜干涉 LUT、OpenCC 短语级简繁词典懒加载）
+        // 绑定离线预打包资产（768px 无缝纸/木纹 WebP、512px 天光纸纹、256x2 物理薄膜干涉 LUT、OpenCC 二进制短语词典）与封面色持久化缓存
         com.luminaread.app.core.reader.PaperTextureHelper.initAssets(this)
         com.luminaread.app.core.reader.ChineseConverter.initAssets(this)
         com.luminaread.app.ui.glass.ThinFilmLutPalette.loadFromAssets(this)
+        com.luminaread.app.ui.theme.CoverPaletteExtractor.initDiskCache(this)
         container = AppContainer(this)
     }
 
@@ -175,12 +176,20 @@ class LuminaApp : Application(), SingletonImageLoader.Factory {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-            // 退后台立即释放纸面纹理与 Coil 位图内存缓存，压降后台 Bitmap 驻留峰值（对齐 bitmap-memory-analyzer 最佳实践）
+            // 退后台立即释放纸面纹理、天光背景纹理与 Coil 位图内存缓存，压降后台 Bitmap 驻留峰值（对齐 bitmap-memory-analyzer 最佳实践）
             runCatching {
                 com.luminaread.app.core.reader.PaperTextureHelper.clearCache()
             }
             runCatching {
+                com.luminaread.app.ui.glass.clearBackdropSkyGrainCache()
+            }
+            runCatching {
                 SingletonImageLoader.get(this).memoryCache?.clear()
+            }
+        }
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            runCatching {
+                com.luminaread.app.core.reader.ChineseTypesetter.trimMemory()
             }
         }
     }

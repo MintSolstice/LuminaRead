@@ -96,6 +96,7 @@ class PageCanvasRenderer(
         spec: LayoutSpec,
         bookTitle: String = "",
         batteryPercent: Int? = null,
+        overallProgress: Float = -1f,
         totalPagesInChapter: Int = 1,
         highlights: List<PageHighlightOverlay> = emptyList(),
         selection: TextSelectionRange? = null,
@@ -115,6 +116,7 @@ class PageCanvasRenderer(
             spec = spec,
             bookTitle = bookTitle,
             batteryPercent = batteryPercent,
+            overallProgress = overallProgress,
             totalPagesInChapter = totalPagesInChapter,
             highlights = highlights,
             selection = selection,
@@ -129,6 +131,7 @@ class PageCanvasRenderer(
         spec: LayoutSpec,
         bookTitle: String = "",
         batteryPercent: Int? = null,
+        overallProgress: Float = -1f,
         totalPagesInChapter: Int = 1,
         highlights: List<PageHighlightOverlay> = emptyList(),
         selection: TextSelectionRange? = null,
@@ -161,7 +164,7 @@ class PageCanvasRenderer(
             drawHeader(canvas, spec, bookTitle, page.chapterTitle, isDark)
         }
         if (spec.config.showFooter) {
-            drawFooter(canvas, spec, page, totalPagesInChapter, batteryPercent, isDark)
+            drawFooter(canvas, spec, page, totalPagesInChapter, batteryPercent, overallProgress, isDark)
         }
 
         // 5. 正文栏绘制
@@ -243,6 +246,7 @@ class PageCanvasRenderer(
         page: PageModel,
         totalPagesInChapter: Int,
         batteryPercent: Int?,
+        overallProgress: Float,
         isDark: Boolean
     ) {
         val d = spec.density
@@ -280,9 +284,25 @@ class PageCanvasRenderer(
             metaPaint.color = withAlpha(spec.secondaryColor, 158)
         }
 
+        // v3.3.0 页脚右侧自由组合：页码进度 / 本章剩余页数 / 全书总进度
+        val rightParts = ArrayList<String>(3)
         if (spec.config.showProgress) {
             val pct = (page.progressInChapter * 100f).roundToInt().coerceIn(0, 100)
-            val rightText = "${page.pageIndex + 1}/$totalPagesInChapter  ·  $pct%"
+            rightParts.add("${page.pageIndex + 1}/$totalPagesInChapter")
+            if (!spec.config.showOverallBookProgress) {
+                rightParts.add("$pct%")
+            }
+        }
+        if (spec.config.showRemainingChapterPages) {
+            val remain = (totalPagesInChapter - (page.pageIndex + 1)).coerceAtLeast(0)
+            rightParts.add(if (remain == 0) "本章末页" else "余${remain}页")
+        }
+        if (spec.config.showOverallBookProgress && overallProgress >= 0f) {
+            val bookPct = String.format(java.util.Locale.US, "%.1f%%", (overallProgress * 100f).coerceIn(0f, 100f))
+            rightParts.add("全书$bookPct")
+        }
+        if (rightParts.isNotEmpty()) {
+            val rightText = rightParts.joinToString(" · ")
             val tw = metaPaint.measureText(rightText)
             canvas.drawText(rightText, rightX - tw, baseline, metaPaint)
         }

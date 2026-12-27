@@ -21,15 +21,18 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
@@ -41,6 +44,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -221,6 +225,7 @@ fun ReaderScreen(
     var aiHasUnreadWhileMinimized by remember(bookId) { mutableStateOf(false) }
     var showQuickAiConfigDialog by remember { mutableStateOf(false) }
     var showSwitchSourceDialog by remember(bookId) { mutableStateOf(false) }
+    var quickPurifySeedText by remember(bookId) { mutableStateOf<String?>(null) }
     var showAmbientDialog by remember { mutableStateOf(false) }
     var quoteCardText by remember { mutableStateOf<String?>(null) }
 
@@ -390,8 +395,20 @@ fun ReaderScreen(
         viewModel.openBook(bookId)
     }
 
-    // 通知 MainActivity 当前是否启用音量键翻页拦截（听书期间/打开听书面板时自动归还系统调音量）
-    val shouldInterceptVolume = config.volumeKeyTurnPage && !isTtsActive && !showTtsSheet
+    // v3.3.0 全场景音量键拦截治理：听书、白噪音播放/面板打开、或任何阅读器浮层弹窗显示期间全部自动归还系统调音量
+    val shouldInterceptVolume = config.volumeKeyTurnPage &&
+        !isTtsActive &&
+        !showTtsSheet &&
+        !isAmbientRunning &&
+        !showAmbientDialog &&
+        !showControls &&
+        !showSettingsPanel &&
+        !showDrawer &&
+        !showSwitchSourceDialog &&
+        quickPurifySeedText == null &&
+        !state.showDictPopup &&
+        !isFocusEyeBreakVisible &&
+        aiPanelMode != AiPanelMode.EXPANDED_CHAT
     LaunchedEffect(shouldInterceptVolume) {
         onVolumeTurnEnabledChanged(shouldInterceptVolume)
     }
@@ -861,11 +878,38 @@ fun ReaderScreen(
 
                         state.errorMessage != null -> {
                             val errMsg = state.errorMessage.orEmpty()
+                            val canSwitchOnline = state.bookEntity?.originType == com.luminaread.app.core.model.BookOriginType.ONLINE.name
                             Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
                                     Text(errMsg, color = palette.textPrimary, textAlign = TextAlign.Center)
-                                    Spacer(modifier = Modifier.height(16.dp))
-                                    Button(onClick = onBack) { Text("返回书架") }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        if (canSwitchOnline) {
+                                            com.luminaread.app.ui.components.LuminaPrimaryButton(
+                                                onClick = { showSwitchSourceDialog = true }
+                                            ) { Text("一键换源继续读") }
+                                            com.luminaread.app.ui.components.LuminaSecondaryButton(
+                                                onClick = {
+                                                    viewModel.loadChapter(
+                                                        chapterIndex = state.currentChapterIndex,
+                                                        targetCharOffset = state.currentCharOffset,
+                                                        isInitial = false
+                                                    )
+                                                }
+                                            ) { Text("重试本章") }
+                                        } else {
+                                            com.luminaread.app.ui.components.LuminaPrimaryButton(onClick = onBack) {
+                                                Text("返回书架")
+                                            }
+                                        }
+                                    }
+                                    if (canSwitchOnline) {
+                                        TextButton(onClick = onBack) {
+                                            Text("返回书架", color = palette.textSecondary)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -934,6 +978,7 @@ fun ReaderScreen(
                                     tapZoneScheme = config.tapZoneScheme,
                                     bookTitle = state.bookEntity?.title.orEmpty(),
                                     batteryPercent = batteryPercent,
+                                    overallProgress = state.overallProgress,
                                     totalPagesInChapter = state.pages.size.coerceAtLeast(1),
                                     highlights = currentPageHighlights,
                                     selection = state.selectionRange,
@@ -1095,6 +1140,10 @@ fun ReaderScreen(
                                 startTtsFrom(activeSelection.startOffset, null)
                                 viewModel.clearSelection()
                                 onShowMessage("已从选中位置开始听书")
+                            },
+                            onPurifySelected = {
+                                quickPurifySeedText = activeSelection.selectedText.trim()
+                                viewModel.clearSelection()
                             },
                             onDismiss = { viewModel.clearSelection() }
                         )
@@ -1710,6 +1759,65 @@ fun ReaderScreen(
 
     // 在线小说一键换源弹窗
     val switchBook = state.bookEntity
+    val purifySeed = quickPurifySeedText
+    if (purifySeed != null) {
+        var purifyPattern by remember(purifySeed) { mutableStateOf(purifySeed) }
+        var purifyReplacement by remember(purifySeed) { mutableStateOf("") }
+        var scopeCurrentBookOnly by remember(purifySeed) { mutableStateOf(true) }
+        com.luminaread.app.ui.glass.LuminaAlertDialog(
+            onDismissRequest = { quickPurifySeedText = null },
+            title = { Text("一键净化正文") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "留空替换内容即可直接抹除广告/水印；填写替换字可批量改错别字或人名。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary
+                    )
+                    com.luminaread.app.ui.components.LuminaTextField(
+                        value = purifyPattern,
+                        onValueChange = { purifyPattern = it },
+                        label = "要屏蔽或替换的原文",
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    com.luminaread.app.ui.components.LuminaTextField(
+                        value = purifyReplacement,
+                        onValueChange = { purifyReplacement = it },
+                        label = "替换为（留空即删除）",
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    com.luminaread.app.ui.glass.GlassSegmentedControl(
+                        options = listOf(true to "仅本书生效", false to "全局生效"),
+                        selected = scopeCurrentBookOnly,
+                        onSelect = { scopeCurrentBookOnly = it },
+                        height = 36.dp
+                    )
+                }
+            },
+            confirmButton = {
+                com.luminaread.app.ui.components.LuminaPrimaryButton(
+                    enabled = purifyPattern.isNotBlank(),
+                    onClick = {
+                        viewModel.quickAddPurifyRule(
+                            pattern = purifyPattern,
+                            replacement = purifyReplacement,
+                            scopeToCurrentBook = scopeCurrentBookOnly
+                        )
+                        quickPurifySeedText = null
+                        onShowMessage("已加入净化规则并立即重排本章")
+                    }
+                ) { Text("立即净化") }
+            },
+            dismissButton = {
+                TextButton(onClick = { quickPurifySeedText = null }) {
+                    Text("取消", color = palette.textSecondary)
+                }
+            }
+        )
+    }
+
     if (showSwitchSourceDialog && switchBook != null) {
         val curBook = switchBook
         val scopeForSwitch = rememberCoroutineScope()

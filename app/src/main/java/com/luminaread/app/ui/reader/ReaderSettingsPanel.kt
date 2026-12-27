@@ -1089,6 +1089,141 @@ private fun TypographyTabContent(
         else fonts.filter { it.category == selectedFontCategory }
     }
 
+    // 0. v3.3.0 一键黄金排版套装（出版精装 / 畅读网文 / 轻小说 / 极简留白，一键联动全套黄金比例）
+    SectionTitle("一键黄金排版套装")
+    val goldenPresets = remember {
+        listOf(
+            Triple("出版精装", "18.5sp · 典雅微排") { cfg: ReaderConfig ->
+                cfg.copy(
+                    fontSizeSp = 18.5f,
+                    fontWeight = 400,
+                    lineHeightMultiplier = 1.75f,
+                    paragraphSpacingEm = 0.65f,
+                    firstLineIndentEm = 2.0f,
+                    marginHorizontalDp = 24f,
+                    marginTopDp = 34f,
+                    marginBottomDp = 34f,
+                    justifyText = true,
+                    chineseMicroTypographyEnabled = true,
+                    textLayoutPreset = TextLayoutPreset.PUBLISHED,
+                    chapterTitleStyle = com.luminaread.app.data.prefs.ChapterTitleStyle.CLASSIC_BOOK
+                )
+            },
+            Triple("畅读网文", "19.5sp · 疏朗护眼") { cfg: ReaderConfig ->
+                cfg.copy(
+                    fontSizeSp = 19.5f,
+                    fontWeight = 400,
+                    lineHeightMultiplier = 1.85f,
+                    paragraphSpacingEm = 0.78f,
+                    firstLineIndentEm = 2.0f,
+                    marginHorizontalDp = 18f,
+                    marginTopDp = 30f,
+                    marginBottomDp = 30f,
+                    justifyText = true,
+                    smartTypesettingEnabled = true,
+                    chineseMicroTypographyEnabled = true,
+                    textLayoutPreset = TextLayoutPreset.WEB_NOVEL,
+                    chapterTitleStyle = com.luminaread.app.data.prefs.ChapterTitleStyle.COMPACT_NOVEL
+                )
+            },
+            Triple("轻小说", "18sp · 轻快对话") { cfg: ReaderConfig ->
+                cfg.copy(
+                    fontSizeSp = 18.0f,
+                    fontWeight = 400,
+                    lineHeightMultiplier = 1.68f,
+                    paragraphSpacingEm = 0.52f,
+                    firstLineIndentEm = 2.0f,
+                    marginHorizontalDp = 20f,
+                    marginTopDp = 32f,
+                    marginBottomDp = 32f,
+                    justifyText = true,
+                    chineseMicroTypographyEnabled = true,
+                    textLayoutPreset = TextLayoutPreset.LIGHT_NOVEL,
+                    chapterTitleStyle = com.luminaread.app.data.prefs.ChapterTitleStyle.MINIMAL_MAGAZINE
+                )
+            },
+            Triple("极简留白", "17.5sp · 宽边齐头") { cfg: ReaderConfig ->
+                cfg.copy(
+                    fontSizeSp = 17.5f,
+                    fontWeight = 400,
+                    lineHeightMultiplier = 1.95f,
+                    paragraphSpacingEm = 0.90f,
+                    firstLineIndentEm = 0.0f,
+                    marginHorizontalDp = 32f,
+                    marginTopDp = 40f,
+                    marginBottomDp = 40f,
+                    justifyText = true,
+                    chineseMicroTypographyEnabled = true,
+                    textLayoutPreset = TextLayoutPreset.AUTO,
+                    chapterTitleStyle = com.luminaread.app.data.prefs.ChapterTitleStyle.MINIMAL_MAGAZINE
+                )
+            }
+        )
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        goldenPresets.forEach { (title, sub, transform) ->
+            val targetSample = transform(config)
+            val isMatched = kotlin.math.abs(config.fontSizeSp - targetSample.fontSizeSp) < 0.3f &&
+                kotlin.math.abs(config.lineHeightMultiplier - targetSample.lineHeightMultiplier) < 0.04f &&
+                kotlin.math.abs(config.marginHorizontalDp - targetSample.marginHorizontalDp) < 2f
+            val chipGlaze = if (isMatched) AccentGlazeTokens.saturated(palette.accent, palette.isDark, config) else null
+            Box(
+                modifier = Modifier
+                    .clip(fontCardShape)
+                    .then(
+                        if (chipGlaze != null) {
+                            Modifier
+                                .background(chipGlaze.fillBrush, fontCardShape)
+                                .border(0.9.dp, chipGlaze.borderBrush, fontCardShape)
+                        } else {
+                            Modifier
+                                .background(palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.45f else 0.56f), fontCardShape)
+                                .border(0.6.dp, palette.divider.copy(alpha = 0.72f), fontCardShape)
+                        }
+                    )
+                    .luminaPressable(pressedScale = 0.96f) {
+                        onUpdateConfig(
+                            { transform(it) },
+                            { b ->
+                                val applied = transform(config)
+                                b.copy(
+                                    fontSizeSp = applied.fontSizeSp,
+                                    fontWeight = applied.fontWeight,
+                                    lineHeightMultiplier = applied.lineHeightMultiplier,
+                                    paragraphSpacingEm = applied.paragraphSpacingEm,
+                                    firstLineIndentEm = applied.firstLineIndentEm,
+                                    marginHorizontalDp = applied.marginHorizontalDp,
+                                    marginTopDp = applied.marginTopDp,
+                                    marginBottomDp = applied.marginBottomDp
+                                )
+                            }
+                        )
+                    }
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = chipGlaze?.contentColor ?: palette.textPrimary,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = sub,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = chipGlaze?.contentColor?.copy(alpha = 0.82f) ?: palette.textSecondary,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+
     // 1. 高频 3 项常用滑块最前（Apple Books 级直达调字号 / 行距 / 边距）
     LabeledSlider(
         label = "字号",
@@ -1659,7 +1794,8 @@ private fun ReadingModeTabContent(
                 TapZoneScheme.STANDARD_THREE_COL to "标准三列",
                 TapZoneScheme.LEFT_HAND to "左手模式",
                 TapZoneScheme.RIGHT_HAND to "右手模式",
-                TapZoneScheme.EDGE_ONLY to "仅边缘翻页"
+                TapZoneScheme.EDGE_ONLY to "仅边缘翻页",
+                TapZoneScheme.ALL_NEXT to "单手全屏下页"
             ),
             selected = config.tapZoneScheme,
             onSelect = { scheme ->
@@ -1697,6 +1833,12 @@ private fun ReadingModeTabContent(
     }
     SwitchRow("显示页码进度", null, config.showProgress) { v ->
         onUpdateConfig({ it.copy(showProgress = v) }, { it.copy(showProgress = v) })
+    }
+    SwitchRow("显示本章剩余页数", "页脚柔和标注本章还剩几页", config.showRemainingChapterPages) { v ->
+        onUpdateConfig({ it.copy(showRemainingChapterPages = v) }, { it.copy(showRemainingChapterPages = v) })
+    }
+    SwitchRow("显示全书总进度", "页脚展示全书累计百分比", config.showOverallBookProgress) { v ->
+        onUpdateConfig({ it.copy(showOverallBookProgress = v) }, { it.copy(showOverallBookProgress = v) })
     }
     SwitchRow("显示时间", null, config.showClock) { v ->
         onUpdateConfig({ it.copy(showClock = v) }, { it.copy(showClock = v) })

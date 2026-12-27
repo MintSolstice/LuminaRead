@@ -114,7 +114,7 @@ class V3214FixesAndOpticsContractTest {
         val mainSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/MainActivity.kt").readText()
         assertTrue(
             "MainActivity must coordinate programmatic tab transitions cleanly without feedback race",
-            mainSrc.contains("pendingProgrammaticTarget") && mainSrc.contains("LuminaDirectSlideTabHost")
+            mainSrc.contains("launchDirectSlideSync") && mainSrc.contains("pendingStartProgress") && mainSrc.contains("LuminaDirectSlideTabHost")
         )
         assertTrue(
             "MainActivity must isolate breathShift from mainBackdrop content subtree",
@@ -125,8 +125,8 @@ class V3214FixesAndOpticsContractTest {
             mainSrc.contains("LocalGlassHighlightFrozen provides isPagerScrollingProvider")
         )
         assertTrue(
-            "Bottom nav thumb must hold responsive ownership across release settle",
-            mainSrc.contains("navHoldingThumb") && mainSrc.contains("navSettlingTarget")
+            "Bottom nav thumb must hold single-clock scrub authority without dual-spring fight",
+            mainSrc.contains("navHoldingThumb") && mainSrc.contains("navScrubbingThumb")
         )
 
         val turnSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/core/reader/PageTurnCanvas.kt").readText()
@@ -405,6 +405,132 @@ class V3214FixesAndOpticsContractTest {
 
         val statsSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/stats/ReadingStatsScreen.kt").readText()
         assertTrue("ReadingStatsScreen ring must defer animatedRatioState read into Canvas draw scope", statsSrc.contains("val animatedRatio = animatedRatioState.value"))
+    }
+
+    @Test
+    fun v330_zeroFlashTabSlideSharpCardTextOfflineCachesPurify20AndBackupContractsHold() {
+        // 1. 零闪屏数学契约：点击底栏第 0 帧 (progress == 0f) 必须保持 isTransitioning == true，绝不闪现目标页
+        val zeroFrameJump = com.luminaread.app.computeDirectTabTransitionVisual(
+            scrubPos = -1f,
+            isFingerDragging = false,
+            fingerBaseIdx = 0,
+            fingerDragFraction = 0f,
+            slideFromIdx = 0,
+            slideToIdx = 3,
+            slideProgress = 0f,
+            slideDir = 1,
+            maxPage = 3
+        )
+        assertTrue("Frame 0 (progress=0f) of tab switch must be transitioning to prevent target flash", zeroFrameJump.isTransitioning)
+        assertEquals(0, zeroFrameJump.fromIdx)
+        assertEquals(3, zeroFrameJump.toIdx)
+        assertEquals(0f, zeroFrameJump.progress, 0.0001f)
+
+        val settledFrame = com.luminaread.app.computeDirectTabTransitionVisual(
+            scrubPos = -1f,
+            isFingerDragging = false,
+            fingerBaseIdx = 0,
+            fingerDragFraction = 0f,
+            slideFromIdx = 0,
+            slideToIdx = 3,
+            slideProgress = 1f,
+            slideDir = 1,
+            maxPage = 3
+        )
+        assertFalse("Completed slide (progress=1f) must settle cleanly", settledFrame.isTransitioning)
+        assertEquals(3, settledFrame.toIdx)
+
+        // 2. 光效去糊字契约：GlassTier.CARD 的斜光束、边缘流光与触控反光必须在 drawContent() 之前绘制
+        val glassSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/glass/LuminaGlass.kt").readText()
+        val cardSweepIdx = glassSrc.indexOf("cache = cardSweepCache")
+        assertTrue("GlassTier.CARD must reuse SpatialSweepDrawCache", cardSweepIdx > 0)
+        val afterCardSweep = glassSrc.substring(cardSweepIdx, (cardSweepIdx + 2200).coerceAtMost(glassSrc.length))
+        assertTrue("GlassTier.CARD drawContent() must occur AFTER card optical sweep/glint so text stays razor sharp", afterCardSweep.contains("drawContent()"))
+
+        // 3. 离线预打包天光纸纹 WebP 与 OpenCC 预编译二进制 .bin 全真校验
+        val skyLight = resolveRepoFile("app/src/main/assets/textures/backdrop_sky_grain_light.webp")
+        val skyDark = resolveRepoFile("app/src/main/assets/textures/backdrop_sky_grain_dark.webp")
+        assertTrue("Baked light sky grain WebP must exist and be non-trivial", skyLight.length() > 30_000L)
+        assertTrue("Baked dark sky grain WebP must exist and be non-trivial", skyDark.length() > 30_000L)
+
+        val stBin = resolveRepoFile("app/src/main/assets/opencc/st_phrases.bin")
+        val tsBin = resolveRepoFile("app/src/main/assets/opencc/ts_phrases.bin")
+        assertTrue("Pre-compiled OpenCC st_phrases.bin must exist", stBin.length() > 200_000L)
+        assertTrue("Pre-compiled OpenCC ts_phrases.bin must exist", tsBin.length() > 10_000L)
+        val stDict = stBin.inputStream().use { com.luminaread.app.core.reader.ChineseConverter.parseBinaryDict(it) }
+        val tsDict = tsBin.inputStream().use { com.luminaread.app.core.reader.ChineseConverter.parseBinaryDict(it) }
+        assertTrue("Parsed binary ST dict must preserve 皇后 and convert 以后->以後", stDict != null && stDict.convert("皇后以后发展头发") == "皇后以後發展頭髮")
+        assertTrue("Parsed binary TS dict must convert 發展頭髮->发展头发", tsDict != null && tsDict.convert("發展頭髮") == "发展头发")
+
+        // 4. Baseline Profile 精准热路径修复校验
+        val baselineProf = resolveRepoFile("app/src/main/baseline-prof.txt").readText()
+        assertTrue("Baseline profile must include real PageLayoutEngine", baselineProf.contains("PageLayoutEngine"))
+        assertTrue("Baseline profile must include ChineseTypesetter", baselineProf.contains("ChineseTypesetter"))
+        assertFalse("Baseline profile must not contain obsolete PaginationEngine class name", baselineProf.contains("PaginationEngine"))
+
+        // 5. 出版级净化 2.0：规则扩容至 45+ 条 + 直引号转弯引号 + 破折号规整 + 广告过滤
+        val builtIn = com.luminaread.app.core.reader.TextPurifierAndFormatter.builtInRules()
+        assertTrue("Built-in purify rules must expand to >= 45 high-precision rules, got ${builtIn.size}", builtIn.size >= 45)
+        val purified = com.luminaread.app.core.reader.TextPurifierAndFormatter.purifyAndFormat(
+            rawTitle = "第100章 决战（求月票）",
+            rawText = "他说道：\"剑来--快点!\"\n加入书友群12345678一起讨论\n点个催更送免费小礼物",
+            bookId = "b1",
+            bookTitle = "测试书",
+            rules = builtIn,
+            purifyEnabled = true,
+            smartTypesettingEnabled = true,
+            preset = com.luminaread.app.data.prefs.TextLayoutPreset.WEB_NOVEL,
+            isOnline = true
+        )
+        assertEquals("第100章 决战", purified.title)
+        assertTrue("Straight quotes and double-dash should normalize cleanly: ${purified.text}", purified.text.contains("“剑来——快点!”"))
+        assertFalse("QQ group spam line should be stripped", purified.text.contains("12345678"))
+        assertFalse("Urge-update spam line should be stripped", purified.text.contains("免费小礼物"))
+
+        // 6. 单手全屏下页热区（TapZoneScheme.ALL_NEXT）校验
+        val allNextCfg = com.luminaread.app.data.prefs.ReaderConfig(tapZoneScheme = com.luminaread.app.data.prefs.TapZoneScheme.ALL_NEXT, useCustomTapGrid = false)
+        assertEquals(com.luminaread.app.data.prefs.TapZoneAction.NEXT_PAGE, com.luminaread.app.ui.reader.TapZoneGridCodec.resolveAction(0.10f, 0.50f, allNextCfg))
+        assertEquals(com.luminaread.app.data.prefs.TapZoneAction.NEXT_PAGE, com.luminaread.app.ui.reader.TapZoneGridCodec.resolveAction(0.90f, 0.50f, allNextCfg))
+        assertEquals(com.luminaread.app.data.prefs.TapZoneAction.TOGGLE_MENU, com.luminaread.app.ui.reader.TapZoneGridCodec.resolveAction(0.50f, 0.50f, allNextCfg))
+
+        // 7. 全量离线 .zip 备份无损往返校验（含液态玻璃光场参数与净化规则）
+        val richConfig = com.luminaread.app.data.prefs.ReaderConfig(
+            glassLightFieldTier = com.luminaread.app.data.prefs.GlassLightFieldTier.VIVID,
+            glassLightIntensity = 1.28f,
+            glassPrismDispersion = 1.15f,
+            glassInnerCausticStrength = 0.92f,
+            glassAccentRimTintStrength = 0.64f,
+            showRemainingChapterPages = true,
+            showOverallBookProgress = true,
+            tapZoneScheme = com.luminaread.app.data.prefs.TapZoneScheme.ALL_NEXT
+        )
+        val archive = com.luminaread.app.core.sync.LocalBackupArchive(
+            manifest = com.luminaread.app.core.sync.SyncManifest(appVersion = "3.3.0"),
+            appearance = com.luminaread.app.core.sync.SyncedAppearance.fromConfig(richConfig, 1234L),
+            replaceRules = com.luminaread.app.core.sync.ReplaceRulesBundle(
+                updatedAt = 1234L,
+                rules = listOf(
+                    com.luminaread.app.core.sync.SyncedReplaceRule(
+                        name = "自定义屏蔽测试",
+                        pattern = "广告词",
+                        replacement = "",
+                        isRegex = false
+                    )
+                )
+            )
+        )
+        val encoded = com.luminaread.app.core.sync.LocalBackupZipCodec.encode(archive)
+        val decoded = com.luminaread.app.core.sync.LocalBackupZipCodec.decode(encoded)
+        val restored = decoded.appearance?.applyTo(com.luminaread.app.data.prefs.ReaderConfig())
+        assertTrue("Restored appearance must preserve vivid light field & custom footer toggles", restored != null &&
+            restored.glassLightFieldTier == com.luminaread.app.data.prefs.GlassLightFieldTier.VIVID &&
+            kotlin.math.abs(restored.glassLightIntensity - 1.28f) < 0.001f &&
+            restored.showRemainingChapterPages &&
+            restored.showOverallBookProgress &&
+            restored.tapZoneScheme == com.luminaread.app.data.prefs.TapZoneScheme.ALL_NEXT
+        )
+        assertEquals(1, decoded.replaceRules?.rules?.size)
+        assertEquals("广告词", decoded.replaceRules?.rules?.first()?.pattern)
     }
 
     private fun resolveRepoFile(relativePath: String): File {

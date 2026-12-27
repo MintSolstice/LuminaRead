@@ -351,7 +351,7 @@ class RuleAnalyzer(
             is Element -> content.outerHtml()
             else -> content.toString()
         }
-        val regex = runCatching { Regex(pattern, setOf(RegexOption.DOT_MATCHES_ALL)) }.getOrNull() ?: return emptyList()
+        val regex = getOrCompileDotAllRegex(pattern) ?: return emptyList()
         val matches = regex.findAll(rawText).map { m ->
             if (m.groupValues.size > 1) m.groupValues[1] else m.value
         }.filter { it.isNotBlank() }.toList()
@@ -668,7 +668,7 @@ class RuleAnalyzer(
     }
 
     private fun applyRegex(rawResult: Any?, spec: RegexSpec, asList: Boolean): Any {
-        val regex = runCatching { Regex(spec.pattern, setOf(RegexOption.DOT_MATCHES_ALL)) }.getOrNull()
+        val regex = getOrCompileDotAllRegex(spec.pattern)
             ?: return rawResult ?: if (asList) emptyList<String>() else ""
 
         fun transform(input: String): String {
@@ -777,6 +777,16 @@ class RuleAnalyzer(
         private val SINGLE_HASH_EXTRACTORS = KNOWN_EXTRACTORS + URL_ATTRS + setOf("title", "content", "value", "onclick")
 
         private val JS_TAG_REGEX = Regex("<js>([\\s\\S]*?)</js>", RegexOption.IGNORE_CASE)
+        // v3.3.0 书源规则正则有界精准编译缓存（上限 256，消灭并发搜书/发现页重复编译正则 CPU 飙升）
+        private val dotAllRegexCache = android.util.LruCache<String, Regex>(256)
+
+        private fun getOrCompileDotAllRegex(pattern: String): Regex? {
+            if (pattern.isEmpty()) return null
+            dotAllRegexCache.get(pattern)?.let { return it }
+            return runCatching { Regex(pattern, setOf(RegexOption.DOT_MATCHES_ALL)) }.getOrNull()?.also { compiled ->
+                dotAllRegexCache.put(pattern, compiled)
+            }
+        }
         private val INLINE_TEMPLATE_REGEX = Regex("\\{\\{([\\s\\S]*?)\\}\\}")
         private val JS_RULE_TEMPLATE_REGEX = Regex("\\{\\{\\s*((?:@@|@json:|@xpath:|\\$\\.|\$\\[|//|\\.//)[\\s\\S]*?)\\s*\\}\\}", RegexOption.IGNORE_CASE)
         private val SINGLE_BRACE_JSONPATH_REGEX = Regex("(?<!\\{)\\{(\\$\\.[^{}]+|\\$\\[[^{}]+\\])\\}(?!\\})")

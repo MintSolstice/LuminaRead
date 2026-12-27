@@ -348,6 +348,25 @@ class SyncEngine(
             val sourcesBundle = buildLocalSourcesBundle(now)
             val appearance = SyncedAppearance.fromConfig(config, now)
             val aiBundle = buildLocalAiHistoryBundle(now)
+            val replaceRulesBundle = ReplaceRulesBundle(
+                updatedAt = now,
+                rules = database.replaceRuleDao().getAll().map { r ->
+                    SyncedReplaceRule(
+                        name = r.name,
+                        groupName = r.groupName,
+                        pattern = r.pattern,
+                        replacement = r.replacement,
+                        isRegex = r.isRegex,
+                        scope = r.scope,
+                        excludeScope = r.excludeScope,
+                        scopeTitle = r.scopeTitle,
+                        scopeContent = r.scopeContent,
+                        isEnabled = r.isEnabled,
+                        isBuiltIn = r.isBuiltIn,
+                        updatedAt = r.updatedAt
+                    )
+                }
+            )
 
             LocalBackupZipCodec.encode(
                 LocalBackupArchive(
@@ -357,7 +376,8 @@ class SyncEngine(
                     stats = statsBundle,
                     sources = sourcesBundle,
                     appearance = appearance,
-                    aiHistory = aiBundle
+                    aiHistory = aiBundle,
+                    replaceRules = replaceRulesBundle
                 )
             )
         }
@@ -382,8 +402,33 @@ class SyncEngine(
                     prefs.updateGlobalConfig { app.applyTo(it) }
                 }
                 archive.aiHistory?.let { mergeAiHistory(it, tombstoneMap, now) }
+                archive.replaceRules?.let { bundle ->
+                    if (bundle.rules.isNotEmpty()) {
+                        val existing = database.replaceRuleDao().getAll()
+                        val byNamePattern = existing.associateBy { "${it.name}::${it.pattern}" }
+                        val toUpsert = bundle.rules.map { sr ->
+                            val old = byNamePattern["${sr.name}::${sr.pattern}"]
+                            com.luminaread.app.data.db.ReplaceRuleEntity(
+                                id = old?.id ?: 0L,
+                                name = sr.name,
+                                groupName = sr.groupName,
+                                pattern = sr.pattern,
+                                replacement = sr.replacement,
+                                isRegex = sr.isRegex,
+                                scope = sr.scope,
+                                excludeScope = sr.excludeScope,
+                                scopeTitle = sr.scopeTitle,
+                                scopeContent = sr.scopeContent,
+                                isEnabled = sr.isEnabled,
+                                isBuiltIn = sr.isBuiltIn,
+                                updatedAt = sr.updatedAt.takeIf { it > 0L } ?: now
+                            )
+                        }
+                        database.replaceRuleDao().upsertAll(toUpsert)
+                    }
+                }
 
-                val msg = "已从备份无损合并数据"
+                val msg = "已从备份无损恢复外观、书架、笔记、书源与净化规则"
                 _state.value = _state.value.copy(statusText = msg, lastSyncedAt = now, lastError = null)
                 msg
             }
