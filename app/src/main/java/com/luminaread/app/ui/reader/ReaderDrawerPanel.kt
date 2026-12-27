@@ -183,10 +183,10 @@ internal fun ReaderDrawerPanel(
                     } else {
                         val sign = if (targetState >= initialState) 1 else -1
                         (slideInHorizontally(tween(ms, easing = LuminaMotion.StandardEasing)) { sign * 28 } +
-                            fadeIn(tween(ms, easing = LuminaMotion.StandardEasing)))
+                            fadeIn(LuminaMotion.alphaSpec(LuminaMotion.QUICK_MS, state.effectiveConfig)))
                             .togetherWith(
-                                slideOutHorizontally(tween(ms, easing = LuminaMotion.StandardEasing)) { -sign * 22 } +
-                                    fadeOut(tween(ms, easing = LuminaMotion.StandardEasing))
+                                slideOutHorizontally(tween(ms, easing = LuminaMotion.ExitEasing)) { -sign * 22 } +
+                                    fadeOut(LuminaMotion.exitAlphaSpec(LuminaMotion.QUICK_MS, state.effectiveConfig))
                             )
                     }
                 },

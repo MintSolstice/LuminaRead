@@ -192,13 +192,39 @@ object LuminaMotion {
         }
     }
 
-    /** IntOffset 位移弹性（用于侧栏/抽屉滑入滑出） */
-    fun intOffsetSpring(config: ReaderConfig): FiniteAnimationSpec<IntOffset> =
-        spatialSpring(config, dampingFluid = 0.82f, stiffnessBase = 360f)
+    /** 手感 A 主页面 / 二级页流体临界阻尼弹簧（丝滑连贯、柔顺收尾、0 多余回弹，120Hz 满帧） */
+    fun fluidPageSpring(
+        config: ReaderConfig,
+        stiffnessBase: Float = 430f
+    ): FiniteAnimationSpec<Float> {
+        if (isMotionDisabled(config)) return snap()
+        val scale = config.motionSpeedScale.coerceIn(0.6f, 1.4f)
+        return spring(
+            dampingRatio = 0.95f,
+            stiffness = stiffnessBase * scale
+        )
+    }
 
-    /** IntSize 展开收起弹性（用于折叠卡片与条件项） */
+    /** 手感 A 抽屉 / 弹窗临界柔和弹簧（优雅展开、无生硬抖动） */
+    fun <T> fluidSheetSpring(
+        config: ReaderConfig,
+        stiffnessBase: Float = 400f
+    ): FiniteAnimationSpec<T> {
+        if (isMotionDisabled(config)) return snap()
+        val scale = config.motionSpeedScale.coerceIn(0.6f, 1.4f)
+        return spring(
+            dampingRatio = 0.93f,
+            stiffness = stiffnessBase * scale
+        )
+    }
+
+    /** IntOffset 位移弹性（手感 A：临界柔和顺滑，用于侧栏/抽屉滑入滑出） */
+    fun intOffsetSpring(config: ReaderConfig): FiniteAnimationSpec<IntOffset> =
+        fluidSheetSpring(config, stiffnessBase = 390f)
+
+    /** IntSize 展开收起弹性（手感 A：无过冲柔和舒展，用于折叠卡片与条件项） */
     fun intSizeSpring(config: ReaderConfig): FiniteAnimationSpec<IntSize> =
-        spatialSpring(config, dampingFluid = 0.82f, stiffnessBase = 380f)
+        fluidSheetSpring(config, stiffnessBase = 420f)
 
     /** 主 Tab 瞬切微浮显：新页 150ms 快淡入 + 8dp 轻柔落位（旧页干净消失零重影） */
     fun tabFadeInSpec(config: ReaderConfig): FiniteAnimationSpec<Float> {
@@ -224,10 +250,14 @@ object LuminaMotion {
         return if (ms <= 0) snap() else tween(durationMillis = ms, easing = StandardEasing)
     }
 
-    /** 设置页二级导航推入/返回位移规格 */
+    /** 设置页二级导航推入/返回位移规格（手感 A：柔顺丝滑连贯） */
     fun settingsSubPageSlideSpec(config: ReaderConfig): FiniteAnimationSpec<IntOffset> {
-        val ms = durationMs(SETTINGS_SUBPAGE_MS, config)
-        return if (ms <= 0) snap() else tween(durationMillis = ms, easing = StandardEasing)
+        if (isMotionDisabled(config)) return snap()
+        val scale = config.motionSpeedScale.coerceIn(0.6f, 1.4f)
+        return spring(
+            dampingRatio = 0.94f,
+            stiffness = 460f * scale
+        )
     }
 
     /** 临界阻尼 IntOffset 弹性（dampingRatio = 1.0f，专用于贴边顶/底控制栏入场，杜绝过冲露缝） */
@@ -432,10 +462,15 @@ private class SelectionPopNode(
     ): MeasureResult {
         val placeable = measurable.measure(constraints)
         return layout(placeable.width, placeable.height) {
-            placeable.placeWithLayer(0, 0) {
-                val s = scaleAnim.value
-                scaleX = s
-                scaleY = s
+            val s = scaleAnim.value
+            if (kotlin.math.abs(s - 1f) <= 0.001f) {
+                // 静息态零离屏层：释放所有选中胶囊/按钮的常驻 RenderLayer
+                placeable.placeRelative(0, 0)
+            } else {
+                placeable.placeWithLayer(0, 0) {
+                    scaleX = s
+                    scaleY = s
+                }
             }
         }
     }

@@ -504,6 +504,8 @@ val LocalGlassLightAngle = staticCompositionLocalOf<() -> Float> { { GOLDEN_STAT
  * - 列表滚动移动 >= 6px 时仅触发精确局部 Draw 失效，实现 0 Compose 重组、0 重新布局的 120Hz 滚动视差流光。
  */
 internal class SpatialWindowAnchor {
+    var originX: Float = -1f
+    var originY: Float = -1f
     var centerX: Float = -1f
     var centerY: Float = -1f
     var viewportWidth: Float = 0f
@@ -524,6 +526,8 @@ internal class SpatialWindowAnchor {
         if (!coordinates.isAttached) return
         val pos = coordinates.positionInWindow()
         val sz = coordinates.size
+        originX = pos.x
+        originY = pos.y
         val nextX = pos.x + sz.width * 0.5f
         val nextY = pos.y + sz.height * 0.5f
         centerX = nextX
@@ -714,6 +718,75 @@ internal fun computeCardOpticalStaggerShift(
     val verticalWave = sin(ny * 25.0f) * 0.22f * columnDamp
     val diagonalWave = sin(ny * 22.0f + 1.1f) * nx * 0.92f
     return ((verticalWave + diagonalWave) * p).coerceIn(-0.28f, 0.28f)
+}
+
+/**
+ * 屏幕级「天窗 2~3 道全局错落光束」（方案 C：不含小滑块内部流光）：
+ * - 全屏在统一世界斜坐标 `u = (worldX + (worldY - vpH/2) * 0.44) / vpW` 上布置 2 道主力错落天光 + 1 道边缘极轻伴光；
+ * - 静态平放/自然握持时视口内稳定呈现 2~3 道间距优雅（约 0.44 屏宽留白呼吸）的直斜光束，杜绝满屏 8~9 道杂乱或仅 1 道过素；
+ * - 手持微倾或滑动列表时整组 2~3 道天光平滑掠过所有玻璃卡片，跨卡连贯又在卡缝处保留极细微厚玻璃折射微漂移。
+ */
+@androidx.compose.runtime.Immutable
+internal data class WorldBeamField(
+    val beam1: Float,
+    val beam2: Float,
+    val beam3: Float,
+    val globalShift: Float
+)
+
+internal const val WORLD_BEAM_SLOPE = 0.44f
+
+internal fun computeWorldBeamField(
+    globalAngleDeg: Float,
+    swipeShift: Float = 0f,
+    breathShift: Float = 0f,
+    localRefractionDrift: Float = 0f
+): WorldBeamField {
+    val tiltNorm = ((globalAngleDeg - GOLDEN_STATIC_LIGHT_ANGLE) / 145f).coerceIn(-0.42f, 0.42f)
+    val globalShift = (tiltNorm + swipeShift * 0.52f + breathShift * 0.45f).coerceIn(-0.54f, 0.54f)
+    val drift = localRefractionDrift.coerceIn(-0.024f, 0.024f)
+    return WorldBeamField(
+        beam1 = 0.33f + globalShift + drift,
+        beam2 = 0.77f + globalShift + drift * 0.85f,
+        beam3 = -0.11f + globalShift + drift * 1.05f,
+        globalShift = globalShift
+    )
+}
+
+/**
+ * 将当前玻璃卡片的屏幕坐标映射到最邻近的世界天光束，供 360° 倒角边缘流光实现物理因果联动：
+ * 被 2~3 道天光划过的区域边框自动绽放棱彩锋芒，未落入光束的区域保持静谧清透。
+ */
+internal fun computeCardWorldBeamCoupling(
+    originX: Float,
+    centerY: Float,
+    cardWidthPx: Float,
+    viewportWidthPx: Float,
+    viewportHeightPx: Float,
+    field: WorldBeamField
+): Pair<Float, Float> {
+    if (viewportWidthPx <= 1f || viewportHeightPx <= 1f || cardWidthPx <= 1f) {
+        return 0.5f to 0.72f
+    }
+    val cardCenterX = originX + cardWidthPx * 0.5f
+    val skewX = (centerY - viewportHeightPx * 0.5f) * WORLD_BEAM_SLOPE
+    val cardWorldU = (cardCenterX + skewX) / viewportWidthPx
+    val candidates = floatArrayOf(field.beam1, field.beam2, field.beam3)
+    val weights = floatArrayOf(1.00f, 0.80f, 0.52f)
+    var bestIdx = 0
+    var bestScore = -1f
+    for (i in 0..2) {
+        val d = abs(cardWorldU - candidates[i])
+        val score = weights[i] * kotlin.math.exp((-d * d * 26.0).toDouble()).toFloat()
+        if (score > bestScore) {
+            bestScore = score
+            bestIdx = i
+        }
+    }
+    val chosenBeamX = candidates[bestIdx] * viewportWidthPx - skewX
+    val localSweepCenter = ((chosenBeamX - originX) / cardWidthPx).coerceIn(-0.45f, 1.45f)
+    val proximityBoost = (0.28f + 0.78f * bestScore).coerceIn(0.28f, 1.08f)
+    return localSweepCenter to proximityBoost
 }
 
 /**

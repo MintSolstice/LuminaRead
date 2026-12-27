@@ -34,8 +34,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
@@ -244,12 +246,19 @@ fun LuminaSwitch(
                     }
                     .background(palette.accent)
             )
-            // iOS 26 液态晶珠圆钮（按压/拖拽丝滑拉长 + 通透晶光弧面 + 柔羽化影）
+            // iOS 26 液态晶珠圆钮（按压/拖拽丝滑拉长 + 通透晶光弧面 + 柔羽化影；尺寸与位移全在 layout 阶段读取，0 重组）
             Box(
                 modifier = Modifier
                     .padding(innerPad)
                     .offset { IntOffset(thumbOffsetState.value.roundToPx(), 0) }
-                    .size(width = thumbWidthState.value, height = baseThumbSize)
+                    .layout { measurable, _ ->
+                        val wPx = thumbWidthState.value.roundToPx().coerceAtLeast(1)
+                        val hPx = baseThumbSize.roundToPx().coerceAtLeast(1)
+                        val placeable = measurable.measure(Constraints.fixed(wPx, hPx))
+                        layout(wPx, hPx) {
+                            placeable.placeRelative(0, 0)
+                        }
+                    }
                     .graphicsLayer {
                         if (showElevation) {
                             shadowElevation = (if (activeGesture) 3.2.dp else 1.8.dp).toPx()

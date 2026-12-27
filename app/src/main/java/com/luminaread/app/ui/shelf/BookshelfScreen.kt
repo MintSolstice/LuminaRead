@@ -383,22 +383,12 @@ fun BookshelfScreen(
                     tier = GlassTier.CHROME,
                     backdrop = headerBackdrop,
                     scrollAdaptive = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(
-                            if (!headerMotionDisabled) {
-                                Modifier.animateContentSize(
-                                    animationSpec = LuminaMotion.spatialSpring(config, dampingFluid = 0.86f, stiffnessBase = 480f)
-                                )
-                            } else {
-                                Modifier
-                            }
-                        )
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     AnimatedContent(
                         targetState = isOrganizing,
                         transitionSpec = {
-                            if (headerMotionMs <= 0) {
+                            if (headerMotionDisabled) {
                                 EnterTransition.None togetherWith ExitTransition.None
                             } else {
                                 (fadeIn(tween(headerMotionMs, easing = LuminaMotion.StandardEasing)) +
@@ -408,11 +398,15 @@ fun BookshelfScreen(
                                     .togetherWith(
                                         fadeOut(
                                             tween(
-                                                (headerMotionMs * 0.75f).toInt().coerceAtLeast(1),
-                                                easing = LuminaMotion.StandardEasing
+                                                (headerMotionMs * 0.78f).toInt().coerceAtLeast(1),
+                                                easing = LuminaMotion.ExitFadeEasing
                                             )
                                         )
-                                    ).using(SizeTransform(clip = false))
+                                    ).using(
+                                        SizeTransform(clip = false) { _, _ ->
+                                            LuminaMotion.intSizeSpring(config)
+                                        }
+                                    )
                             }
                         },
                         label = "shelf_header_mode_transition"
@@ -1067,13 +1061,13 @@ fun BookshelfScreen(
                             .togetherWith(
                                 fadeOut(
                                     tween(
-                                        (viewSwitchMs * 0.75f).toInt().coerceAtLeast(1),
-                                        easing = LuminaMotion.StandardEasing
+                                        (viewSwitchMs * 0.78f).toInt().coerceAtLeast(1),
+                                        easing = LuminaMotion.ExitFadeEasing
                                     )
                                 ) + scaleOut(
                                     tween(
-                                        (viewSwitchMs * 0.75f).toInt().coerceAtLeast(1),
-                                        easing = LuminaMotion.StandardEasing
+                                        (viewSwitchMs * 0.78f).toInt().coerceAtLeast(1),
+                                        easing = LuminaMotion.ExitEasing
                                     ),
                                     targetScale = 0.99f
                                 )

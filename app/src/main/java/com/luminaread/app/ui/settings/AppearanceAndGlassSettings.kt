@@ -585,7 +585,7 @@ internal fun AppearancePaperAndWallpaperCard(
             } else {
                 Modifier
                     .fillMaxWidth()
-                    .animateContentSize(spring(dampingRatio = 0.92f, stiffness = 480f))
+                    .animateContentSize(com.luminaread.app.ui.glass.LuminaMotion.intSizeSpring(config))
             }
             Column(modifier = paperAnimMod, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (config.paperTexture != PaperTextureType.NONE) {
@@ -921,7 +921,7 @@ internal fun LiquidGlassMaterialAndGlowCard(
             } else {
                 Modifier
                     .fillMaxWidth()
-                    .animateContentSize(spring(dampingRatio = 0.92f, stiffness = 480f))
+                    .animateContentSize(com.luminaread.app.ui.glass.LuminaMotion.intSizeSpring(config))
             }
             Column(modifier = glassParamsMod, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (config.glassMode != GlassMode.PURE_PAPER) {
@@ -1355,7 +1355,7 @@ internal fun MotionFluidSettingsCard(
             val animMod = if (com.luminaread.app.ui.glass.LuminaMotion.isMotionDisabled(config)) {
                 Modifier.fillMaxWidth()
             } else {
-                Modifier.fillMaxWidth().animateContentSize(spring(dampingRatio = 0.92f, stiffness = 480f))
+                Modifier.fillMaxWidth().animateContentSize(com.luminaread.app.ui.glass.LuminaMotion.intSizeSpring(config))
             }
             Column(modifier = animMod, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 GlassSegmentedControl(
@@ -1423,7 +1423,7 @@ internal fun ShelfShowcaseSettingsCard(
             val shelfAnimMod = if (com.luminaread.app.ui.glass.LuminaMotion.isMotionDisabled(config)) {
                 Modifier.fillMaxWidth()
             } else {
-                Modifier.fillMaxWidth().animateContentSize(spring(dampingRatio = 0.92f, stiffness = 480f))
+                Modifier.fillMaxWidth().animateContentSize(com.luminaread.app.ui.glass.LuminaMotion.intSizeSpring(config))
             }
             Column(modifier = shelfAnimMod, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // 1. 书架陈列样式（5 选 1 紧凑横滑胶囊）

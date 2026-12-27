@@ -229,17 +229,7 @@ fun BookSourceScreen(
                         tier = GlassTier.CHROME,
                         backdrop = headerBackdrop,
                         scrollAdaptive = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(
-                                if (!sourceHeaderDisabled) {
-                                    Modifier.animateContentSize(
-                                        animationSpec = LuminaMotion.spatialSpring(config, dampingFluid = 0.86f, stiffnessBase = 480f)
-                                    )
-                                } else {
-                                    Modifier
-                                }
-                            )
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         AnimatedContent(
                             targetState = selectedTab,
@@ -248,15 +238,19 @@ fun BookSourceScreen(
                                     EnterTransition.None togetherWith ExitTransition.None
                                 } else {
                                     val pushForward = targetState > initialState
-                                    val exitMs = (sourceHeaderMs * 0.72f).toInt().coerceAtLeast(1)
+                                    val exitMs = (sourceHeaderMs * 0.76f).toInt().coerceAtLeast(1)
                                     (slideInHorizontally(tween(sourceHeaderMs, easing = LuminaMotion.StandardEasing)) { w ->
                                         if (pushForward) w / 14 else -w / 14
                                     } + fadeIn(tween(sourceHeaderMs, easing = LuminaMotion.StandardEasing)))
                                         .togetherWith(
                                             slideOutHorizontally(tween(exitMs, easing = LuminaMotion.ExitEasing)) { w ->
                                                 if (pushForward) -w / 18 else w / 18
-                                            } + fadeOut(tween(exitMs, easing = LuminaMotion.ExitEasing))
-                                        ).using(SizeTransform(clip = false))
+                                            } + fadeOut(tween(exitMs, easing = LuminaMotion.ExitFadeEasing))
+                                        ).using(
+                                            SizeTransform(clip = false) { _, _ ->
+                                                LuminaMotion.intSizeSpring(config)
+                                            }
+                                        )
                                 }
                             },
                             label = "source_header_mode"

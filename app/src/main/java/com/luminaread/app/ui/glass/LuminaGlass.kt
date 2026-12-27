@@ -170,9 +170,9 @@ enum class GlassOpticalRole(
     val whitePeakScale: Float
 ) {
     CHROME(sweepScale = 1.00f, rimScale = 1.00f, whitePeakScale = 1.00f),
-    HERO(sweepScale = 0.76f, rimScale = 0.88f, whitePeakScale = 0.84f),
-    CARD(sweepScale = 0.52f, rimScale = 0.72f, whitePeakScale = 0.62f),
-    TILE(sweepScale = 0.36f, rimScale = 0.58f, whitePeakScale = 0.46f)
+    HERO(sweepScale = 0.78f, rimScale = 0.88f, whitePeakScale = 0.84f),
+    CARD(sweepScale = 0.56f, rimScale = 0.72f, whitePeakScale = 0.62f),
+    TILE(sweepScale = 0.40f, rimScale = 0.58f, whitePeakScale = 0.48f)
 }
 
 internal fun resolveDefaultOpticalRole(tier: GlassTier): GlassOpticalRole = when (tier) {
@@ -2096,6 +2096,7 @@ fun GlassSurface(
         val breathShiftProvider = LocalGlassBreathShift.current
         val highlightFrozenProvider = LocalGlassHighlightFrozen.current
         val lastHighlightAngleRef = remember { floatArrayOf(GOLDEN_STATIC_LIGHT_ANGLE) }
+        val lastQuantizedExtraBlurRef = remember { floatArrayOf(0f) }
         val lightFieldMultiplier = resolveEffectiveLightFieldMultiplier(config)
         val useTiltSpecular = isActiveTab && !pureFrostOnText && lightFieldMultiplier > 0.01f && !LuminaMotion.isMotionDisabled(config)
         val agslSpatialAnchor = remember { SpatialWindowAnchor() }
@@ -2201,8 +2202,14 @@ fun GlassSurface(
                                     colorControls(brightness = 0.015f, contrast = 0.99f, saturation = 1.14f)
                                 }
                             }
-                            // 滚动期将 extraBlurDp 按 2dp 步进量化（最多 3 个缓存档），彻底终结每滚 1px 重建 Skia Blur RenderTarget 引发的 200MB 显存暴涨与 BLASTBufferQueue 拥堵；extraTintAlpha 保持 100% 连续无级平滑
-                            val quantizedExtraBlur = kotlin.math.round(scrollOptics.extraBlurDp / 2f) * 2f
+                            // 滚动期将 extraBlurDp 按 2dp 步进量化（最多 3 个缓存档），主 Tab 水平滑动期间冻结模糊阶跃，100% 命中 RenderTarget 缓存不重建
+                            val quantizedExtraBlur = if (highlightFrozenProvider()) {
+                                lastQuantizedExtraBlurRef[0]
+                            } else {
+                                (kotlin.math.round(scrollOptics.extraBlurDp / 2f) * 2f).also {
+                                    lastQuantizedExtraBlurRef[0] = it
+                                }
+                            }
                             val dynamicBlurDp = (blurRadius.value + quantizedExtraBlur).coerceIn(4f, 34f)
                             blur(dynamicBlurDp.dp.toPx())
                             if (opticalPlan.enableLens && size.minDimension > 2f) {
@@ -2313,26 +2320,50 @@ fun GlassSurface(
                                         viewportHeightPx = agslSpatialAnchor.viewportHeight,
                                         parallaxStrength = config.glassScrollParallaxStrength
                                     )
-                                    val swipeShift = swipeShiftProvider() + breathShiftProvider()
-                                    val causalSweepCenter = computeCausalSweepCenter(
-                                        angleDeg = localAngle,
-                                        spatialPhaseShift = phaseShift,
-                                        swipeShift = swipeShift
+                                    val swipeShift = swipeShiftProvider()
+                                    val breathShift = breathShiftProvider()
+                                    val localDrift = computeSpatialPhaseShift(
+                                        centerX = agslSpatialAnchor.centerX,
+                                        centerY = agslSpatialAnchor.centerY,
+                                        viewportWidthPx = agslSpatialAnchor.viewportWidth,
+                                        viewportHeightPx = agslSpatialAnchor.viewportHeight,
+                                        parallaxStrength = config.glassScrollParallaxStrength
+                                    ) * 0.28f
+                                    val worldBeams = computeWorldBeamField(
+                                        globalAngleDeg = globalAngle,
+                                        swipeShift = swipeShift,
+                                        breathShift = breathShift,
+                                        localRefractionDrift = localDrift
                                     )
-                                    val tierMult = (if (tier == GlassTier.CHROME) 1.0f else 0.76f) * lightFieldMultiplier
+                                    val (coupledSweepCenter, coupledBoost) = if (agslSpatialAnchor.isValid) {
+                                        computeCardWorldBeamCoupling(
+                                            originX = agslSpatialAnchor.originX,
+                                            centerY = agslSpatialAnchor.centerY,
+                                            cardWidthPx = size.width,
+                                            viewportWidthPx = agslSpatialAnchor.viewportWidth,
+                                            viewportHeightPx = agslSpatialAnchor.viewportHeight,
+                                            field = worldBeams
+                                        )
+                                    } else {
+                                        computeCausalSweepCenter(localAngle, phaseShift, swipeShift + breathShift) to 1.0f
+                                    }
+                                    val tierMult = (if (tier == GlassTier.CHROME) 1.0f else 0.78f) * lightFieldMultiplier
                                     val isTopHalf = agslSpatialAnchor.isValid && agslSpatialAnchor.centerY < agslSpatialAnchor.viewportHeight * 0.5f
                                     drawLiquidTiltSpecularSweep(
                                         angleDeg = localAngle,
                                         isDark = palette.isDark,
-                                        intensity = (0.96f * tierMult).coerceAtMost(1.60f),
+                                        intensity = (0.98f * tierMult).coerceAtMost(1.60f),
                                         includeThinFilmRim = opticalPlan.enableLens,
                                         spatialPhaseShift = phaseShift,
-                                        swipeShift = swipeShift,
+                                        swipeShift = swipeShift + breathShift,
                                         accentColor = palette.accent,
                                         prismDispersion = config.glassPrismDispersion,
                                         accentRimTintStrength = config.glassAccentRimTintStrength,
                                         mirrorSign = if (isTopHalf) -1f else 1f,
                                         showSparkle = true,
+                                        whitePeakScale = effectiveOpticalRole.whitePeakScale,
+                                        worldAnchor = agslSpatialAnchor.takeIf { it.isValid },
+                                        worldBeams = worldBeams,
                                         cache = agslSweepCache
                                     )
                                     val cornerPx = if (tierCornerRadiusDp >= 900.dp) {
@@ -2350,8 +2381,8 @@ fun GlassSurface(
                                         prismDispersion = config.glassPrismDispersion,
                                         innerCausticStrength = config.glassInnerCausticStrength,
                                         accentRimTintStrength = config.glassAccentRimTintStrength,
-                                        sweepCenter = causalSweepCenter,
-                                        sweepBoost = 1.0f,
+                                        sweepCenter = coupledSweepCenter,
+                                        sweepBoost = coupledBoost,
                                         cache = agslGlintCache
                                     )
                                     if (enableAgslTouchSpecular) {
@@ -2574,14 +2605,27 @@ fun GlassSurface(
                         viewportHeightPx = cardSpatialAnchor.viewportHeight,
                         parallaxStrength = config.glassScrollParallaxStrength
                     )
-                    val cardCausalCenter = computeCausalSweepCenter(
-                        angleDeg = localAngle,
-                        spatialPhaseShift = cardStaggerShift,
-                        swipeShift = 0f
+                    // 方案 C：整屏天窗 2~3 道全局空间光束 + 卡缝极轻厚玻璃折射微漂移 + 角色分级柔和衰减
+                    val cardWorldBeams = computeWorldBeamField(
+                        globalAngleDeg = baseAngle,
+                        swipeShift = 0f,
+                        breathShift = 0f,
+                        localRefractionDrift = cardStaggerShift * 0.065f
                     )
+                    val (cardCoupledCenter, cardCoupledBoost) = if (cardSpatialAnchor.isValid) {
+                        computeCardWorldBeamCoupling(
+                            originX = cardSpatialAnchor.originX,
+                            centerY = cardSpatialAnchor.centerY,
+                            cardWidthPx = size.width,
+                            viewportWidthPx = cardSpatialAnchor.viewportWidth,
+                            viewportHeightPx = cardSpatialAnchor.viewportHeight,
+                            field = cardWorldBeams
+                        )
+                    } else {
+                        computeCausalSweepCenter(localAngle, cardStaggerShift, 0f) to 0.85f
+                    }
                     val roleSweepIntensity = (cardGlintIntensity * effectiveOpticalRole.sweepScale).coerceIn(0f, 1.55f)
                     val roleRimIntensity = (cardGlintIntensity * effectiveOpticalRole.rimScale).coerceIn(0f, 1.65f)
-                    // 统一走 GPU AGSL 无级直斜水晶泛光束（0 每帧分配、0 2° 跳格卡顿），按四级光学角色错落分层并温和压柔白脊保文字清晰
                     drawLiquidTiltSpecularSweep(
                         angleDeg = localAngle,
                         isDark = palette.isDark,
@@ -2593,6 +2637,8 @@ fun GlassSurface(
                         prismDispersion = config.glassPrismDispersion,
                         accentRimTintStrength = config.glassAccentRimTintStrength,
                         whitePeakScale = effectiveOpticalRole.whitePeakScale,
+                        worldAnchor = cardSpatialAnchor.takeIf { it.isValid },
+                        worldBeams = cardWorldBeams,
                         cache = null
                     )
                     drawLiquidSpatialCornerGlint(
@@ -2605,8 +2651,8 @@ fun GlassSurface(
                         prismDispersion = config.glassPrismDispersion,
                         innerCausticStrength = config.glassInnerCausticStrength,
                         accentRimTintStrength = config.glassAccentRimTintStrength,
-                        sweepCenter = cardCausalCenter,
-                        sweepBoost = 0.88f * effectiveOpticalRole.rimScale,
+                        sweepCenter = cardCoupledCenter,
+                        sweepBoost = cardCoupledBoost * effectiveOpticalRole.rimScale,
                         cache = cardGlintCache
                     )
                     if (enableCardTouchSpecular) {
@@ -2911,6 +2957,10 @@ uniform float uThinFilm;
 uniform float uMirrorSign;
 uniform float uShowSparkle;
 uniform float uWhiteScale;
+uniform float uWorldMode;
+uniform float2 uCardOrigin;
+uniform float2 uViewportSize;
+uniform float3 uBeamCenters;
 uniform half4 uCoolColor;
 uniform half4 uMidColor;
 uniform half4 uWarmColor;
@@ -2921,55 +2971,51 @@ half4 compositeOver(half4 dst, half3 srcRgb, float srcA) {
     return half4(dst.rgb * invA + srcRgb * a, dst.a * invA + a);
 }
 
-half4 main(float2 fragCoord) {
-    float w = max(uResolution.x, 1.0);
-    float h = max(uResolution.y, 1.0);
-    float d = max(uDensity, 0.75);
-    float v = fragCoord.y / h;
-
-    // 经典直斜水晶天光束（窄锋利不扩宽，通过深青靛暗衬与珠宝级微棱镜颜色加深，一眼立体晶莹）
-    float skew = (v - 0.5) * h * 0.48;
-    float distPx = (fragCoord.x - w * uSweepCenter) + skew;
-    float spanPx = max(w * max(uSweepWidth * 0.68, 0.13), h * 0.40);
-    float x = distPx / spanPx;
-
-    bool isDark = uIsDark > 0.5;
-    half4 outCol = half4(0.0, 0.0, 0.0, 0.0);
+half4 evalSingleBeam(
+    half4 dst,
+    float x,
+    float weight,
+    float verticalEnv,
+    float topBand,
+    bool isDark
+) {
+    float effInt = uIntensity * weight;
+    if (effInt <= 0.005 || abs(x) > 3.2) {
+        return dst;
+    }
+    half4 outCol = dst;
 
     // 1. 加深紧贴直斜光束的青靛冷墨折射暗边（反衬浅色白底上的锐利银白光芯，范围紧凑绝不发灰）
     float tShadeL = (x + 0.66) / 0.48;
     float tShadeR = (x - 0.78) / 0.46;
-    float shadeBand = (exp(-tShadeL * tShadeL) + exp(-tShadeR * tShadeR) * 0.56) * (isDark ? 0.115 : 0.125) * uIntensity;
+    float shadeBand = (exp(-tShadeL * tShadeL) + exp(-tShadeR * tShadeR) * 0.56) * (isDark ? 0.115 : 0.125) * effInt;
     half3 shadeRgb = isDark ? half3(0.0, 0.0, 0.0) : half3(0.038, 0.075, 0.185);
     outCol = compositeOver(outCol, shadeRgb, clamp(shadeBand, 0.0, 0.19));
 
     // 2. 紧贴直斜光束的加深珠宝三段薄膜微棱镜泛彩（深冰晴蓝 → 鸢尾蓝紫 → 琥珀琉璃金，紧凑不糊背景）
     float tCool = (x + 0.30) / 0.36;
-    float coolA = exp(-tCool * tCool * 1.45) * uPrism * (isDark ? 0.24 : 0.28) * uIntensity;
+    float coolA = exp(-tCool * tCool * 1.45) * uPrism * (isDark ? 0.24 : 0.28) * effInt;
     outCol = compositeOver(outCol, uCoolColor.rgb, clamp(coolA, 0.0, 0.38));
 
     float tMid = (x - 0.01) / 0.34;
-    float midA = exp(-tMid * tMid * 1.65) * uPrism * (isDark ? 0.15 : 0.19) * uIntensity;
+    float midA = exp(-tMid * tMid * 1.65) * uPrism * (isDark ? 0.15 : 0.19) * effInt;
     outCol = compositeOver(outCol, uMidColor.rgb, clamp(midA, 0.0, 0.26));
 
     float tWarm = (x - 0.30) / 0.38;
-    float warmA = exp(-tWarm * tWarm * 1.45) * uPrism * (isDark ? 0.20 : 0.24) * uIntensity;
+    float warmA = exp(-tWarm * tWarm * 1.45) * uPrism * (isDark ? 0.20 : 0.24) * effInt;
     outCol = compositeOver(outCol, uWarmColor.rgb, clamp(warmA, 0.0, 0.34));
 
     // 3. 笔直锋利的亮银主泛光束（收紧光芯，清透感 75%+ 不变，按层级温和调节白脊力度护航文字清晰）
     float beamCore = exp(-x * x * 7.4);
     float beamWing = exp(-x * x * 2.15) * 0.38;
-    float verticalEnv = 0.86 + 0.14 * (1.0 - smoothstep(0.0, 0.95, abs(v - 0.5) * 2.0));
-    float specA = clamp((beamCore + beamWing) * verticalEnv * (isDark ? 0.36 : 0.62) * uIntensity * uWhiteScale, 0.0, isDark ? 0.48 : 0.80);
+    float specA = clamp((beamCore + beamWing) * verticalEnv * (isDark ? 0.36 : 0.62) * effInt * uWhiteScale, 0.0, isDark ? 0.48 : 0.80);
     half3 specRgb = isDark ? half3(0.965, 0.985, 1.0) : half3(1.0, 1.0, 1.0);
     outCol = compositeOver(outCol, specRgb, specA);
 
     // 4. 顶缘同频随动三段薄膜晶棱亮丝（加深彩度、锋利收窄）
-    if (uThinFilm > 0.5) {
-        float topDp = fragCoord.y / d;
-        float topBand = (1.0 - smoothstep(1.0, 2.5, topDp));
+    if (uThinFilm > 0.5 && topBand > 0.005) {
         float rimEnv = exp(-x * x * 1.95);
-        float rimPeak = rimEnv * topBand * (isDark ? 0.64 : 0.88) * uIntensity;
+        float rimPeak = rimEnv * topBand * (isDark ? 0.64 : 0.88) * effInt;
         half3 prismRim = mix(uCoolColor.rgb, uMidColor.rgb, half(clamp((x + 0.42) * 1.25, 0.0, 1.0)));
         prismRim = mix(prismRim, uWarmColor.rgb, half(clamp((x + 0.10) * 1.20, 0.0, 1.0) * clamp(uPrism, 0.0, 1.0)));
         half3 rimRgb = mix(prismRim, half3(1.0, 1.0, 1.0), half(exp(-x * x * 6.0) * (isDark ? 0.84 : 0.72)));
@@ -2977,6 +3023,45 @@ half4 main(float2 fragCoord) {
     }
 
     return outCol;
+}
+
+half4 main(float2 fragCoord) {
+    float w = max(uResolution.x, 1.0);
+    float h = max(uResolution.y, 1.0);
+    float d = max(uDensity, 0.75);
+    float v = fragCoord.y / h;
+    bool isDark = uIsDark > 0.5;
+    float verticalEnv = 0.86 + 0.14 * (1.0 - smoothstep(0.0, 0.95, abs(v - 0.5) * 2.0));
+    float topBand = (uThinFilm > 0.5) ? (1.0 - smoothstep(1.0, 2.5, fragCoord.y / d)) : 0.0;
+    half4 outCol = half4(0.0, 0.0, 0.0, 0.0);
+
+    if (uWorldMode > 0.5) {
+        // 方案 C：屏幕级天窗 2~3 道错落全局空间斜光（主光 1.00 + 错落副光 0.78 + 边缘极轻伴光 0.50）
+        float vpW = max(uViewportSize.x, w);
+        float vpH = max(uViewportSize.y, h);
+        float2 wp = uCardOrigin + fragCoord;
+        float worldCoord = wp.x + (wp.y - vpH * 0.5) * 0.44;
+
+        float span1 = max(vpW * 0.105, 92.0 * d);
+        float span2 = max(vpW * 0.084, 74.0 * d);
+        float span3 = max(vpW * 0.072, 64.0 * d);
+
+        float x1 = (worldCoord - vpW * uBeamCenters.x) / span1;
+        float x2 = (worldCoord - vpW * uBeamCenters.y) / span2;
+        float x3 = (worldCoord - vpW * uBeamCenters.z) / span3;
+
+        outCol = evalSingleBeam(outCol, x1, 1.00, verticalEnv, topBand, isDark);
+        outCol = evalSingleBeam(outCol, x2, 0.78, verticalEnv, topBand, isDark);
+        outCol = evalSingleBeam(outCol, x3, 0.50, verticalEnv, topBand, isDark);
+        return outCol;
+    }
+
+    // 局部单束经典模式（保留给分段小滑块/独立胶囊内部自带流光）
+    float skew = (v - 0.5) * h * 0.48;
+    float distPx = (fragCoord.x - w * uSweepCenter) + skew;
+    float spanPx = max(w * max(uSweepWidth * 0.68, 0.13), h * 0.40);
+    float x = distPx / spanPx;
+    return evalSingleBeam(outCol, x, 1.0, verticalEnv, topBand, isDark);
 }
 """
 
@@ -3093,6 +3178,14 @@ private object AgslGlassGlintRenderer {
         mirrorSign: Float,
         showSparkle: Boolean,
         whiteScale: Float,
+        worldMode: Boolean,
+        cardOriginX: Float,
+        cardOriginY: Float,
+        viewportW: Float,
+        viewportH: Float,
+        beam1: Float,
+        beam2: Float,
+        beam3: Float,
         coolColor: Color,
         midColor: Color,
         warmColor: Color
@@ -3113,6 +3206,10 @@ private object AgslGlassGlintRenderer {
             shader.setFloatUniform("uMirrorSign", if (mirrorSign >= 0f) 1f else -1f)
             shader.setFloatUniform("uShowSparkle", if (showSparkle) 1f else 0f)
             shader.setFloatUniform("uWhiteScale", whiteScale.coerceIn(0.2f, 1.2f))
+            shader.setFloatUniform("uWorldMode", if (worldMode) 1f else 0f)
+            shader.setFloatUniform("uCardOrigin", cardOriginX, cardOriginY)
+            shader.setFloatUniform("uViewportSize", viewportW.coerceAtLeast(1f), viewportH.coerceAtLeast(1f))
+            shader.setFloatUniform("uBeamCenters", beam1, beam2, beam3)
             shader.setFloatUniform("uCoolColor", coolColor.red, coolColor.green, coolColor.blue, 1f)
             shader.setFloatUniform("uMidColor", midColor.red, midColor.green, midColor.blue, 1f)
             shader.setFloatUniform("uWarmColor", warmColor.red, warmColor.green, warmColor.blue, 1f)
@@ -3578,6 +3675,8 @@ internal fun DrawScope.drawLiquidTiltSpecularSweep(
     mirrorSign: Float = 1f,
     showSparkle: Boolean = false,
     whitePeakScale: Float = 1f,
+    worldAnchor: SpatialWindowAnchor? = null,
+    worldBeams: WorldBeamField? = null,
     cache: SpatialSweepDrawCache? = null
 ) {
     val w = size.width
@@ -3593,6 +3692,7 @@ internal fun DrawScope.drawLiquidTiltSpecularSweep(
         val midCol = lerp(lut.mid, gem, accentFactor * 0.20f)
         val warmCol = lerp(lut.warm, gem, accentFactor * 0.16f)
         val sweepCenter = computeCausalSweepCenter(angleDeg, spatialPhaseShift, swipeShift)
+        val useWorld = worldAnchor != null && worldAnchor.isValid && worldBeams != null
         val ok = AgslGlassGlintRenderer.drawSweep(
             drawScope = this,
             w = w,
@@ -3607,6 +3707,14 @@ internal fun DrawScope.drawLiquidTiltSpecularSweep(
             mirrorSign = mirrorSign,
             showSparkle = showSparkle,
             whiteScale = whitePeakScale,
+            worldMode = useWorld,
+            cardOriginX = worldAnchor?.originX ?: 0f,
+            cardOriginY = worldAnchor?.originY ?: 0f,
+            viewportW = worldAnchor?.viewportWidth ?: w,
+            viewportH = worldAnchor?.viewportHeight ?: h,
+            beam1 = worldBeams?.beam1 ?: 0.33f,
+            beam2 = worldBeams?.beam2 ?: 0.77f,
+            beam3 = worldBeams?.beam3 ?: -0.11f,
             coolColor = coolCol,
             midColor = midCol,
             warmColor = warmCol
@@ -4863,7 +4971,7 @@ fun LuminaAlertDialog(
 
     LaunchedEffect(Unit) {
         if (animateEnter) {
-            launch { enterScale.animateTo(1f, LuminaMotion.transformSpring(config, dampingFluid = 0.78f, stiffness = 460f)) }
+            launch { enterScale.animateTo(1f, LuminaMotion.fluidSheetSpring(config, stiffnessBase = 440f)) }
             launch { enterAlpha.animateTo(1f, LuminaMotion.alphaSpec(LuminaMotion.QUICK_MS, config)) }
         }
     }
@@ -4941,7 +5049,7 @@ fun LuminaDialogCard(
 
     LaunchedEffect(Unit) {
         if (animateEnter) {
-            launch { enterScale.animateTo(1f, LuminaMotion.transformSpring(config, dampingFluid = 0.78f, stiffness = 460f)) }
+            launch { enterScale.animateTo(1f, LuminaMotion.fluidSheetSpring(config, stiffnessBase = 440f)) }
             launch { enterAlpha.animateTo(1f, LuminaMotion.alphaSpec(LuminaMotion.QUICK_MS, config)) }
         }
     }

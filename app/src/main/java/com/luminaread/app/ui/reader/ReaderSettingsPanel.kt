@@ -431,7 +431,7 @@ private fun ReaderSettingsBody(
     val palette = LocalReaderPalette.current
     var selectedTab by remember { mutableIntStateOf(0) }
     val tabs = listOf("主题纸面", "字体排版", "阅读方式")
-    val expandIconRotation by animateFloatAsState(
+    val expandIconRotationState = animateFloatAsState(
         targetValue = if (isCompactExpanded) 180f else 0f,
         animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.78f, stiffnessBase = 440f),
         label = "reader_sheet_expand_arrow"
@@ -554,7 +554,7 @@ private fun ReaderSettingsBody(
                         tint = palette.textSecondary,
                         modifier = Modifier
                             .size(19.dp)
-                            .graphicsLayer { rotationZ = expandIconRotation }
+                            .graphicsLayer { rotationZ = expandIconRotationState.value }
                     )
                 }
             }
@@ -616,10 +616,10 @@ private fun ReaderSettingsBody(
                 } else {
                     val sign = if (targetState >= initialState) 1 else -1
                     (slideInHorizontally(tween(tabQuickMs, easing = LuminaMotion.StandardEasing)) { sign * 28 } +
-                        fadeIn(tween(tabQuickMs, easing = LuminaMotion.StandardEasing)))
+                        fadeIn(LuminaMotion.alphaSpec(LuminaMotion.QUICK_MS, config)))
                         .togetherWith(
-                            slideOutHorizontally(tween(tabQuickMs, easing = LuminaMotion.StandardEasing)) { -sign * 22 } +
-                                fadeOut(tween(tabQuickMs, easing = LuminaMotion.StandardEasing))
+                            slideOutHorizontally(tween(tabQuickMs, easing = LuminaMotion.ExitEasing)) { -sign * 22 } +
+                                fadeOut(LuminaMotion.exitAlphaSpec(LuminaMotion.QUICK_MS, config))
                         )
                 }
             },
@@ -865,7 +865,7 @@ private fun ThemeTabContent(
     HorizontalDivider(color = palette.divider.copy(alpha = 0.45f))
 
     // 5. 自定义 HSL / Hex 调色器（单层可展开卡片，无套娃边框）
-    val editorChevronRotation by animateFloatAsState(
+    val editorChevronRotationState = animateFloatAsState(
         targetValue = if (showCustomEditor) 180f else 0f,
         animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.78f, stiffnessBase = 440f),
         label = "reader_custom_color_chevron"
@@ -896,7 +896,7 @@ private fun ThemeTabContent(
                     tint = palette.textSecondary,
                     modifier = Modifier
                         .size(18.dp)
-                        .graphicsLayer { rotationZ = editorChevronRotation }
+                        .graphicsLayer { rotationZ = editorChevronRotationState.value }
                 )
             }
 
@@ -1067,7 +1067,7 @@ private fun TypographyTabContent(
     LaunchedEffect(config.fontId, customFonts) {
         FontCatalog.warmUpSelectedFontAsync(context, config.fontId, customFonts)
     }
-    val fontPickerChevron by animateFloatAsState(
+    val fontPickerChevronState = animateFloatAsState(
         targetValue = if (expandFontPicker) 180f else 0f,
         animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.78f, stiffnessBase = 440f),
         label = "reader_font_picker_chevron"
@@ -1161,7 +1161,7 @@ private fun TypographyTabContent(
                     tint = palette.accent,
                     modifier = Modifier
                         .size(18.dp)
-                        .graphicsLayer { rotationZ = fontPickerChevron }
+                        .graphicsLayer { rotationZ = fontPickerChevronState.value }
                 )
             }
 

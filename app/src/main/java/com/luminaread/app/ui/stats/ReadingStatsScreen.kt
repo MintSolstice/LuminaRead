@@ -1060,7 +1060,7 @@ private fun DailyGoalRingCard(
     val config = LocalLuminaConfig.current
     val safeGoal = goalMinutes.coerceAtLeast(5)
     val rawRatio = (todayMinutes.toFloat() / safeGoal.toFloat()).coerceIn(0f, 1f)
-    val animatedRatio by animateFloatAsState(
+    val animatedRatioState = animateFloatAsState(
         targetValue = rawRatio,
         animationSpec = LuminaMotion.tweenSpec(520, config),
         label = "daily_goal_ring_progress"
@@ -1128,6 +1128,7 @@ private fun DailyGoalRingCard(
                         size = arcSize,
                         style = Stroke(width = strokePx, cap = StrokeCap.Round)
                     )
+                    val animatedRatio = animatedRatioState.value
                     if (animatedRatio > 0.001f) {
                         if (config.eInkFastMode) {
                             drawArc(

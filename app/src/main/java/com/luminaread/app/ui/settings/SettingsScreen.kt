@@ -393,8 +393,8 @@ fun SettingsScreen(
                             (slideInVertically(tween(animMs, easing = LuminaMotion.StandardEasing)) { sign * 24 } +
                                 fadeIn(LuminaMotion.alphaSpec(LuminaMotion.QUICK_MS, config)))
                                 .togetherWith(
-                                    slideOutVertically(tween(animMs, easing = LuminaMotion.StandardEasing)) { -sign * 20 } +
-                                        fadeOut(LuminaMotion.alphaSpec(LuminaMotion.QUICK_MS, config))
+                                    slideOutVertically(tween(animMs, easing = LuminaMotion.ExitEasing)) { -sign * 20 } +
+                                        fadeOut(LuminaMotion.exitAlphaSpec(LuminaMotion.QUICK_MS, config))
                                 )
                         }
                     },
@@ -460,17 +460,18 @@ fun SettingsScreen(
                                 } else {
                                     val enteringSub = targetState != null
                                     val fadeSpec = LuminaMotion.alphaSpec(LuminaMotion.SETTINGS_HEADER_MS, config)
-                                    val slideSpec = tween<IntOffset>(headerAnimMs, easing = LuminaMotion.StandardEasing)
+                                    val exitFadeSpec = LuminaMotion.exitAlphaSpec(LuminaMotion.SETTINGS_HEADER_MS, config)
+                                    val slideSpec = LuminaMotion.settingsSubPageSlideSpec(config)
                                     (slideInHorizontally(slideSpec) { fullW ->
                                         if (enteringSub) fullW / 14 else -fullW / 14
                                     } + fadeIn(fadeSpec))
                                         .togetherWith(
                                             slideOutHorizontally(slideSpec) { fullW ->
                                                 if (enteringSub) -fullW / 14 else fullW / 14
-                                            } + fadeOut(fadeSpec)
+                                            } + fadeOut(exitFadeSpec)
                                         ).using(
                                             SizeTransform(clip = true) { _, _ ->
-                                                tween(durationMillis = headerAnimMs, easing = LuminaMotion.StandardEasing)
+                                                LuminaMotion.intSizeSpring(config)
                                             }
                                         )
                                 }
@@ -585,8 +586,8 @@ fun SettingsScreen(
                                 (slideInHorizontally(tween(animMs, easing = LuminaMotion.StandardEasing)) { sign * 32 } +
                                     fadeIn(LuminaMotion.alphaSpec(LuminaMotion.QUICK_MS, config)))
                                     .togetherWith(
-                                        slideOutHorizontally(tween(animMs, easing = LuminaMotion.StandardEasing)) { -sign * 24 } +
-                                            fadeOut(LuminaMotion.alphaSpec(LuminaMotion.QUICK_MS, config))
+                                        slideOutHorizontally(tween(animMs, easing = LuminaMotion.ExitEasing)) { -sign * 24 } +
+                                            fadeOut(LuminaMotion.exitAlphaSpec(LuminaMotion.QUICK_MS, config))
                                     )
                             }
                         },
@@ -834,17 +835,18 @@ private fun SettingsCategoryPane(
             } else {
                 val slideSpec = LuminaMotion.settingsSubPageSlideSpec(config)
                 val fadeSpec = LuminaMotion.alphaSpec(LuminaMotion.SETTINGS_SUBPAGE_MS, config)
+                val exitFadeSpec = LuminaMotion.exitAlphaSpec(LuminaMotion.SETTINGS_SUBPAGE_MS, config)
                 if (targetState != null) {
-                    // iOS 风格同步推入：子页与顶栏同曲线滑入，一级页轻退淡出
+                    // 手感 A 流体同步推入：子页与顶栏同弹簧滑入，一级页轻退柔隐
                     (slideInHorizontally(slideSpec) { it / 3 } + fadeIn(fadeSpec))
                         .togetherWith(
-                            slideOutHorizontally(slideSpec) { -it / 6 } + fadeOut(fadeSpec)
+                            slideOutHorizontally(slideSpec) { -it / 6 } + fadeOut(exitFadeSpec)
                         )
                 } else {
-                    // iOS 风格同步返回：一级页滑回，子页向右退出淡隐
+                    // 手感 A 流体同步返回：一级页滑回，子页向右柔滑退场
                     (slideInHorizontally(slideSpec) { -it / 6 } + fadeIn(fadeSpec))
                         .togetherWith(
-                            slideOutHorizontally(slideSpec) { it / 3 } + fadeOut(fadeSpec)
+                            slideOutHorizontally(slideSpec) { it / 3 } + fadeOut(exitFadeSpec)
                         )
                 }
             }
@@ -1913,7 +1915,10 @@ internal fun CollapsibleSettingsCard(
                             val p = expandProgress.value.coerceIn(0f, 1f)
                             val h = (placeable.height * p).roundToInt().coerceAtLeast(0)
                             layout(placeable.width, h) {
-                                if (h > 0) {
+                                if (p >= 0.999f) {
+                                    // 完全展开稳态释放离屏层，避免所有常开折叠卡片永久占用 RenderLayer
+                                    placeable.placeRelative(0, 0)
+                                } else if (h > 0) {
                                     placeable.placeWithLayer(0, h - placeable.height) {
                                         alpha = ((p - 0.04f) / 0.96f).coerceIn(0f, 1f)
                                     }

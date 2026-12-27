@@ -113,12 +113,8 @@ class V3214FixesAndOpticsContractTest {
     fun v3216_navAuthorityBreathIsolationAndPageTurnContractsHold() {
         val mainSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/MainActivity.kt").readText()
         assertTrue(
-            "MainActivity must guard settledPage feedback with scrolling & pendingProgrammaticTarget",
-            mainSrc.contains("pendingProgrammaticTarget") && mainSrc.contains("if (scrolling || currentPendingTarget != null) return@collect")
-        )
-        assertTrue(
-            "MainActivity must check currentPageOffsetFraction when moving HorizontalPager",
-            mainSrc.contains("currentPageOffsetFraction") && mainSrc.contains("needsMove")
+            "MainActivity must coordinate programmatic tab transitions cleanly without feedback race",
+            mainSrc.contains("pendingProgrammaticTarget") && mainSrc.contains("LuminaDirectSlideTabHost")
         )
         assertTrue(
             "MainActivity must isolate breathShift from mainBackdrop content subtree",
@@ -146,17 +142,13 @@ class V3214FixesAndOpticsContractTest {
             glassSrc.contains("opticalPlan.enableLens && !isFastScrolling")
         )
         assertTrue(
-            "MainActivity must run Plan-A atomic two-stage multi-tab reveal (snap 0f before scrollToPage, no async nonce double-jump, no bottom-bar press head-start)",
-            mainSrc.contains("if (distance > 1.25f)") &&
-                mainSrc.contains("jumpRevealAnim") &&
-                mainSrc.contains("isJumpFadingOut") &&
-                !mainSrc.contains("jumpRevealNonce") &&
+            "MainActivity must run Plan-A zero-intermediate direct 1-slot slide for all tab distances (1/2/3 slots) with 4-slot pre-mounted headers",
+            mainSrc.contains("computeDirectTabTransitionVisual") &&
+                mainSrc.contains("directSlideAnim") &&
+                mainSrc.contains("LuminaMotion.fluidPageSpring") &&
                 !mainSrc.contains("updateValue(hitSlot.toFloat())") &&
-                mainSrc.contains("jumpRevealAnim.snapTo(0f)\n                                                    tabPagerState.scrollToPage(targetPage)") &&
-                mainSrc.contains("withContext(NonCancellable)") &&
                 mainSrc.contains("liveHighlightIdx") &&
                 mainSrc.contains("computeSafePagerScrollTarget") &&
-                mainSrc.contains("pagerKeepAliveCount") &&
                 !mainSrc.contains("rememberCombinedBackdrop(mainBackdrop, tabsBackdrop)") &&
                 !mainSrc.contains("rail_nav_slide_y")
         )
@@ -316,6 +308,103 @@ class V3214FixesAndOpticsContractTest {
         assertTrue(manifest.contains("lxgw_neozhisong"))
         assertTrue(manifest.contains("lxgw_wenkai_bold.ttf"))
         assertTrue(manifest.contains("noto_serif_sc_bold.otf"))
+    }
+
+    @Test
+    fun v3225_worldSkylightBeamsDirectTabSlideAndFluidMotionContractsHold() {
+        // 1. 方案 C：天窗 2~3 道全局空间错落光束（宽距留白 + 倾角同步平移 + 边缘流光物理因果耦合）
+        assertTrue("Sweep shader must support uWorldMode skylight beams", LIQUID_SWEEP_AGSL_SHADER.contains("uWorldMode"))
+        assertTrue("Sweep shader must accept uCardOrigin and uViewportSize", LIQUID_SWEEP_AGSL_SHADER.contains("uCardOrigin") && LIQUID_SWEEP_AGSL_SHADER.contains("uViewportSize"))
+        assertTrue("Sweep shader must pack 3 world beam centers", LIQUID_SWEEP_AGSL_SHADER.contains("uBeamCenters"))
+
+        val staticBeams = computeWorldBeamField(globalAngleDeg = GOLDEN_STATIC_LIGHT_ANGLE)
+        val spacing12 = staticBeams.beam2 - staticBeams.beam1
+        val spacing31 = staticBeams.beam1 - staticBeams.beam3
+        assertTrue("Main skylight beams must leave clean breathing space (~0.44 viewport width): $spacing12", spacing12 in 0.36f..0.52f)
+        assertTrue("Companion beam must stay symmetrically spaced (~0.44 viewport width): $spacing31", spacing31 in 0.36f..0.52f)
+
+        val tiltedRight = computeWorldBeamField(globalAngleDeg = GOLDEN_STATIC_LIGHT_ANGLE + 45f)
+        val tiltedLeft = computeWorldBeamField(globalAngleDeg = GOLDEN_STATIC_LIGHT_ANGLE - 45f)
+        assertTrue("Tilting right must shift all world beams coherently right", tiltedRight.beam1 > staticBeams.beam1 + 0.15f && tiltedRight.beam2 > staticBeams.beam2 + 0.15f)
+        assertTrue("Tilting left must shift all world beams coherently left", tiltedLeft.beam1 < staticBeams.beam1 - 0.15f && tiltedLeft.beam2 < staticBeams.beam2 - 0.15f)
+
+        val (nearCenter, nearBoost) = computeCardWorldBeamCoupling(
+            originX = 120f,
+            centerY = 1200f,
+            cardWidthPx = 840f,
+            viewportWidthPx = 1080f,
+            viewportHeightPx = 2400f,
+            field = staticBeams
+        )
+        assertTrue("Coupled local sweep center $nearCenter must stay bounded", nearCenter in -0.45f..1.45f)
+        assertTrue("Coupled boost $nearBoost must stay bounded", nearBoost in 0.28f..1.08f)
+
+        // 2. 方案 A：跨 1/2/3 格全部直连 1 格同款滑动状态机校验
+        val directJump0To3 = com.luminaread.app.computeDirectTabTransitionVisual(
+            scrubPos = -1f,
+            isFingerDragging = false,
+            fingerBaseIdx = 0,
+            fingerDragFraction = 0f,
+            slideFromIdx = 0,
+            slideToIdx = 3,
+            slideProgress = 0.45f,
+            slideDir = 1,
+            maxPage = 3
+        )
+        assertTrue("0->3 must directly pair page 0 and page 3 without intermediate tabs", directJump0To3.isTransitioning)
+        assertEquals(0, directJump0To3.fromIdx)
+        assertEquals(3, directJump0To3.toIdx)
+        assertEquals(1, directJump0To3.direction)
+
+        val scrubPreview = com.luminaread.app.computeDirectTabTransitionVisual(
+            scrubPos = 1.6f,
+            isFingerDragging = false,
+            fingerBaseIdx = 0,
+            fingerDragFraction = 0f,
+            slideFromIdx = 0,
+            slideToIdx = 0,
+            slideProgress = 1f,
+            slideDir = 1,
+            maxPage = 3
+        )
+        assertEquals(1, scrubPreview.fromIdx)
+        assertEquals(2, scrubPreview.toIdx)
+        assertEquals(0.6f, scrubPreview.progress, 0.001f)
+
+        val edgeBounce = com.luminaread.app.computeDirectTabTransitionVisual(
+            scrubPos = -1f,
+            isFingerDragging = true,
+            fingerBaseIdx = 0,
+            fingerDragFraction = 0.12f,
+            slideFromIdx = 0,
+            slideToIdx = 0,
+            slideProgress = 1f,
+            slideDir = 1,
+            maxPage = 3
+        )
+        assertEquals(0, edgeBounce.fromIdx)
+        assertEquals(0, edgeBounce.toIdx)
+        assertTrue("Edge overscroll must stay active for rubber-band feedback", edgeBounce.isTransitioning && edgeBounce.edgeOverscrollFraction > 0f)
+
+        // 3. 手感 A 全仓动效深度优化与离屏层/双层尺寸动画治理契约
+        val motionSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/glass/LuminaMotion.kt").readText()
+        assertTrue("LuminaMotion must provide fluidPageSpring and fluidSheetSpring", motionSrc.contains("fun fluidPageSpring") && motionSrc.contains("fun <T> fluidSheetSpring"))
+        assertTrue("SelectionPopNode must skip placeWithLayer at idle scale=1", motionSrc.contains("kotlin.math.abs(s - 1f) <= 0.001f"))
+
+        val settingsSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/settings/SettingsScreen.kt").readText()
+        assertTrue("CollapsibleSettingsCard must release RenderLayer when fully expanded", settingsSrc.contains("if (p >= 0.999f)"))
+
+        val shelfSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/shelf/BookshelfScreen.kt").readText()
+        assertFalse("BookshelfScreen header must not double-stack animateContentSize with AnimatedContent", shelfSrc.contains("Modifier.animateContentSize("))
+
+        val sourceSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/source/BookSourceScreen.kt").readText()
+        assertFalse("BookSourceScreen header must not double-stack animateContentSize with AnimatedContent", sourceSrc.contains("Modifier.animateContentSize("))
+
+        val switchSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/components/LuminaSwitch.kt").readText()
+        assertFalse("LuminaSwitch must defer thumbWidthState read from composition .size() to layout phase", switchSrc.contains(".size(width = thumbWidthState.value"))
+
+        val statsSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/stats/ReadingStatsScreen.kt").readText()
+        assertTrue("ReadingStatsScreen ring must defer animatedRatioState read into Canvas draw scope", statsSrc.contains("val animatedRatio = animatedRatioState.value"))
     }
 
     private fun resolveRepoFile(relativePath: String): File {

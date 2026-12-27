@@ -155,7 +155,7 @@ fun SafeSettingsSlider(
     val labelAccentColor = remember(palette.accent, palette.isDark, palette.textPrimary) {
         readableAccentOnGlass(palette.accent, palette.isDark, palette.textPrimary)
     }
-    val labelScale by animateFloatAsState(
+    val labelScaleState = animateFloatAsState(
         targetValue = if (isDragging) 1.07f else 1f,
         animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.76f, stiffnessBase = 520f),
         label = "slider_value_scale"
@@ -184,8 +184,9 @@ fun SafeSettingsSlider(
                 color = labelAccentColor,
                 fontWeight = if (isDragging) FontWeight.Bold else FontWeight.Medium,
                 modifier = Modifier.graphicsLayer {
-                    scaleX = labelScale
-                    scaleY = labelScale
+                    val s = labelScaleState.value
+                    scaleX = s
+                    scaleY = s
                 }
             )
         }
@@ -440,7 +441,7 @@ private fun SliderStepButton(
     val latestOnStep by rememberUpdatedState(onStep)
     val latestHapticsEnabled by rememberUpdatedState(hapticsEnabled)
     var isPressed by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (isPressed) 0.88f else 1f,
         animationSpec = LuminaMotion.detentSpring(LocalLuminaConfig.current, dampingFluid = 0.72f, stiffnessBase = 560f),
         label = "slider_step_btn_scale"
@@ -513,8 +514,9 @@ private fun SliderStepButton(
         modifier = Modifier
             .size(30.dp)
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
             }
             .clip(CircleShape)
             .background(fillBrush, CircleShape)
