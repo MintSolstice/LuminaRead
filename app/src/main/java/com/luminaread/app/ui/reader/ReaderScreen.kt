@@ -399,14 +399,32 @@ fun ReaderScreen(
         onDispose { onVolumeTurnEnabledChanged(false) }
     }
 
-    // 监听音量键翻页事件
+    var externalTurnSeq by remember { mutableStateOf(0L) }
+    var externalTurnRequest by remember { mutableStateOf<Pair<Long, Boolean>?>(null) }
+    val requestAnimatedTurn: (Boolean) -> Unit = { forward ->
+        if (config.readingMode == ReadingMode.PAGINATED &&
+            !config.eInkFastMode &&
+            config.pageTurnEffect != com.luminaread.app.data.prefs.PageTurnEffect.NONE
+        ) {
+            externalTurnSeq += 1L
+            externalTurnRequest = externalTurnSeq to forward
+        } else {
+            if (forward) {
+                viewModel.goToNextPage(isTtsPlaying = ttsManager.state.value.isPlaying)
+            } else {
+                viewModel.goToPrevPage()
+            }
+        }
+    }
+
+    // 监听音量键翻页事件（分页模式接通 PageTurnCanvas 完整翻页动画）
     val currentInterceptState = rememberUpdatedState(shouldInterceptVolume)
     LaunchedEffect(volumeKeyEvents) {
         volumeKeyEvents.collect { dir ->
             if (!currentInterceptState.value) return@collect
             when (dir) {
-                VolumeKeyDirection.NEXT -> viewModel.goToNextPage(isTtsPlaying = ttsManager.state.value.isPlaying)
-                VolumeKeyDirection.PREV -> viewModel.goToPrevPage()
+                VolumeKeyDirection.NEXT -> requestAnimatedTurn(true)
+                VolumeKeyDirection.PREV -> requestAnimatedTurn(false)
             }
         }
     }
@@ -574,7 +592,7 @@ fun ReaderScreen(
         }
         if (isAutoReading) {
             autoReadProgressState.floatValue = 0f
-            viewModel.goToNextPage(isTtsPlaying = ttsManager.state.value.isPlaying)
+            requestAnimatedTurn(true)
         }
     }
 
@@ -985,6 +1003,7 @@ fun ReaderScreen(
                                         ttsPickSentenceMode = false
                                     },
                                     onInteraction = { viewModel.onUserInteraction() },
+                                    externalTurnRequest = externalTurnRequest,
                                     onCurrentPageBitmapChanged = { bmp, ver ->
                                         pageBmpRef.bmp = bmp
                                         pageBmpRef.ver = ver

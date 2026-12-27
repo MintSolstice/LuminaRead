@@ -218,6 +218,7 @@ fun PageTurnCanvas(
     onTapCharOffsetForTts: ((Int) -> Unit)? = null,
     onInteraction: () -> Unit = {},
     onCurrentPageBitmapChanged: ((Bitmap?, Int) -> Unit)? = null,
+    externalTurnRequest: Pair<Long, Boolean>? = null,
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -248,6 +249,7 @@ fun PageTurnCanvas(
     var animJob by remember { mutableStateOf<Job?>(null) }
     var urgentRenderJob by remember { mutableStateOf<Job?>(null) }
     var pendingCommitDirection by remember { mutableStateOf<Boolean?>(null) }
+    var canvasHeightPx by remember { mutableFloatStateOf(1600f) }
 
     var currBmp by remember { mutableStateOf<Bitmap?>(null) }
     var transitionPrevBmp by remember { mutableStateOf<Bitmap?>(null) }
@@ -545,11 +547,11 @@ fun PageTurnCanvas(
             }
         }
 
-        // 2. 错峰预渲染相邻页：前台唤醒立即渲染；正常翻页让出 110ms 避开 120Hz 尾帧与 GPU 上传拥堵，且优先下一页
+        // 2. 预渲染相邻页：当前页上屏让出 1 帧后立即异步准备下一页（消除旧版硬等 110ms 导致连翻丢动画）
         val shouldSkipDelay = skipNextPreloadDelay
         skipNextPreloadDelay = false
         if (!shouldSkipDelay && (prevPage != null || nextPage != null)) {
-            delay(110L)
+            withFrameNanos {}
             ensureActive()
         }
 
@@ -677,13 +679,19 @@ fun PageTurnCanvas(
             currBmp = target
             currKey = targetKey
             if (forward) {
-                if (prevBmp != null && prevBmp !== target && prevBmp !== oldCurr) spareBmp = prevBmp
+                val displaced = prevBmp
+                if (displaced != null && displaced !== target && displaced !== oldCurr && displaced !== transitionPrevBmp) {
+                    recycleOrPool(displaced, target.width, target.height)
+                }
                 prevBmp = oldCurr
                 prevKey = oldCurrKey
                 nextBmp = null
                 nextKey = null
             } else {
-                if (nextBmp != null && nextBmp !== target && nextBmp !== oldCurr) spareBmp = nextBmp
+                val displaced = nextBmp
+                if (displaced != null && displaced !== target && displaced !== oldCurr && displaced !== transitionPrevBmp) {
+                    recycleOrPool(displaced, target.width, target.height)
+                }
                 nextBmp = oldCurr
                 nextKey = oldCurrKey
                 prevBmp = null
@@ -760,7 +768,22 @@ fun PageTurnCanvas(
     }
 
     fun triggerTurn(forward: Boolean, startY: Float) {
-        settleActiveAnimationImmediately()
+        // 快节奏连翻时，若上一页动画仍在播，不直接强杀硬切，仅在目标页已就绪时结算并立即起跳新动画
+        val activeJob = animJob
+        if (activeJob != null && activeJob.isActive && pendingCommitDirection != null) {
+            val prevDir = pendingCommitDirection
+            val prevTargetReady = prevDir != null && (if (prevDir) nextBmp else prevBmp)?.let { !it.isRecycled } == true
+            if (prevTargetReady && prevDir != null) {
+                activeJob.cancel()
+                animJob = null
+                promoteAndCommit(prevDir)
+            } else {
+                // 上一页的目标位图还在后台急补渲染：跳过本次连击强杀，保留正在准备的完整动画
+                return
+            }
+        } else {
+            settleActiveAnimationImmediately()
+        }
         val hasTarget = if (forward) latestNext != null else latestPrev != null
         if (!hasTarget) {
             if (forward) latestOnNext() else latestOnPrev()
@@ -797,7 +820,12 @@ fun PageTurnCanvas(
             animJob?.cancel()
             pendingCommitDirection = forward
             animJob = scope.launch {
-                ensureNeighborBitmapReady(forward)
+                val prepared = ensureNeighborBitmapReady(forward)
+                if (prepared == null || prepared.isRecycled) {
+                    animJob = null
+                    promoteAndCommit(forward)
+                    return@launch
+                }
                 val startNanos = withFrameNanos { it }
                 val durationNanos = tapDurationMs.toLong() * 1_000_000L
                 var done = false
@@ -813,6 +841,11 @@ fun PageTurnCanvas(
         }
     }
 
+    LaunchedEffect(externalTurnRequest?.first) {
+        val req = externalTurnRequest ?: return@LaunchedEffect
+        triggerTurn(forward = req.second, startY = canvasHeightPx * 0.5f)
+    }
+
     val isDarkBg = remember(spec.backgroundColor) { PageCanvasRenderer.isDarkColor(spec.backgroundColor) }
 
     Canvas(
@@ -825,7 +858,7 @@ fun PageTurnCanvas(
                 awaitPointerEventScope {
                     while (true) {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        settleActiveAnimationImmediately()
+                        // 不在刚按下手指时强杀正在播放的翻页动画，交由 triggerTurn / 明确拖拽时平滑衔接
                         latestOnInteraction()
 
                         val pointerId = down.id
@@ -989,6 +1022,7 @@ fun PageTurnCanvas(
                                         continue
                                     }
                                     axis = DragAxis.HORIZONTAL
+                                    settleActiveAnimationImmediately()
                                     dragOriginDx = accumDx
                                     localForward = accumDx < 0f
                                     isForward = localForward
@@ -1090,6 +1124,10 @@ fun PageTurnCanvas(
                                 if (latestEffect == PageTurnEffect.NONE || latestSpec.config.eInkFastMode) {
                                     if (commit) promoteAndCommit(localForward) else visualProgress = 0f
                                 } else if (commit) {
+                                    val curSpec = latestSpec
+                                    val readyTarget = (if (localForward) nextBmp else prevBmp)?.takeIf {
+                                        !it.isRecycled && it.width == curSpec.widthPx && it.height == curSpec.heightPx
+                                    }
                                     val (dur, slope) = resolveReleasePhysics(
                                         from = curProgress,
                                         to = 1f,
@@ -1098,14 +1136,40 @@ fun PageTurnCanvas(
                                         isForward = localForward,
                                         effect = latestEffect
                                     )
-                                    animateTo(
-                                        from = curProgress,
-                                        to = 1f,
-                                        durationMs = dur,
-                                        commitOnEnd = true,
-                                        forward = localForward,
-                                        hermiteSlope = slope
-                                    )
+                                    if (readyTarget != null) {
+                                        animateTo(
+                                            from = curProgress,
+                                            to = 1f,
+                                            durationMs = dur,
+                                            commitOnEnd = true,
+                                            forward = localForward,
+                                            hermiteSlope = slope
+                                        )
+                                    } else {
+                                        // 拖拽松手时目标页尚未渲染完毕：急补就绪后再平滑接续剩余过渡动画，彻底杜绝无特效硬切
+                                        animJob?.cancel()
+                                        pendingCommitDirection = localForward
+                                        isForward = localForward
+                                        animJob = scope.launch {
+                                            val prepared = ensureNeighborBitmapReady(localForward)
+                                            if (prepared == null || prepared.isRecycled) {
+                                                animJob = null
+                                                promoteAndCommit(localForward)
+                                                return@launch
+                                            }
+                                            val startNanos = withFrameNanos { it }
+                                            val durationNanos = dur.toLong() * 1_000_000L
+                                            var done = false
+                                            while (!done) {
+                                                val frameNanos = withFrameNanos { it }
+                                                val rawT = ((frameNanos - startNanos).toFloat() / durationNanos.toFloat()).coerceIn(0f, 1f)
+                                                visualProgress = curProgress + (1f - curProgress) * evalVelocityMatchedHermite(rawT, slope)
+                                                if (rawT >= 1f) done = true
+                                            }
+                                            animJob = null
+                                            promoteAndCommit(localForward)
+                                        }
+                                    }
                                 } else {
                                     val (dur, slope) = resolveReleasePhysics(
                                         from = curProgress,
@@ -1138,6 +1202,7 @@ fun PageTurnCanvas(
             val nativeCanvas = composeCanvas.nativeCanvas
             val canvasW = size.width.toInt()
             val canvasH = size.height.toInt()
+            if (size.height > 1f) canvasHeightPx = size.height
             val cBmp = currBmp
 
             // 尺寸变更过渡期间 1:1 原比例保留旧页（不刷全白、不拉伸文本），彻底消除分屏开合闪白

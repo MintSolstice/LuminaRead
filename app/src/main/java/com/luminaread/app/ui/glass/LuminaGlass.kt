@@ -2067,6 +2067,8 @@ fun GlassSurface(
         val tiltAngleProvider = LocalGlassLightAngle.current
         val swipeShiftProvider = LocalGlassSwipeShift.current
         val breathShiftProvider = LocalGlassBreathShift.current
+        val highlightFrozenProvider = LocalGlassHighlightFrozen.current
+        val lastHighlightAngleRef = remember { floatArrayOf(GOLDEN_STATIC_LIGHT_ANGLE) }
         val lightFieldMultiplier = resolveEffectiveLightFieldMultiplier(config)
         val useTiltSpecular = isActiveTab && !pureFrostOnText && lightFieldMultiplier > 0.01f && !LuminaMotion.isMotionDisabled(config)
         val agslSpatialAnchor = remember { SpatialWindowAnchor() }
@@ -2196,22 +2198,29 @@ fun GlassSurface(
                             if (!opticalPlan.enableHighlight) {
                                 null
                             } else if (useTiltSpecular) {
-                                agslSpatialAnchor.observeDrawTick()
-                                val baseDeg = if (config.glassTiltHighlightEnabled) tiltAngleProvider() else GOLDEN_STATIC_LIGHT_ANGLE
-                                val spatialDeg = computeSpatialGlassLightAngle(
-                                    globalLightAngleDeg = baseDeg,
-                                    centerX = agslSpatialAnchor.centerX,
-                                    centerY = agslSpatialAnchor.centerY,
-                                    viewportWidthPx = agslSpatialAnchor.viewportWidth,
-                                    viewportHeightPx = agslSpatialAnchor.viewportHeight,
-                                    parallaxStrength = config.glassScrollParallaxStrength
-                                )
-                                // 对 highlight 光角做 3° 量化，避免微幅抖动高频触发 RenderEffect 临时 RenderTarget 分配
+                                val quantized = if (highlightFrozenProvider()) {
+                                    lastHighlightAngleRef[0]
+                                } else {
+                                    agslSpatialAnchor.observeDrawTick()
+                                    val baseDeg = if (config.glassTiltHighlightEnabled) tiltAngleProvider() else GOLDEN_STATIC_LIGHT_ANGLE
+                                    val spatialDeg = computeSpatialGlassLightAngle(
+                                        globalLightAngleDeg = baseDeg,
+                                        centerX = agslSpatialAnchor.centerX,
+                                        centerY = agslSpatialAnchor.centerY,
+                                        viewportWidthPx = agslSpatialAnchor.viewportWidth,
+                                        viewportHeightPx = agslSpatialAnchor.viewportHeight,
+                                        parallaxStrength = config.glassScrollParallaxStrength
+                                    )
+                                    // 对 highlight 光角做 3° 量化，滑屏期间冻结于上一稳定角，避免频繁触发 RenderEffect 临时 RenderTarget 分配
+                                    quantizeLightAngleBucket(spatialDeg, stepDeg = 3).toFloat().also {
+                                        lastHighlightAngleRef[0] = it
+                                    }
+                                }
                                 resolveGlassHighlight(
                                     tier = tier,
                                     isDark = palette.isDark,
                                     pureFrostOnText = false,
-                                    lightAngle = quantizeLightAngleBucket(spatialDeg, stepDeg = 3).toFloat()
+                                    lightAngle = quantized
                                 )
                             } else {
                                 staticHighlight
@@ -2618,6 +2627,7 @@ uniform float uSweepCenter;
 uniform float uSweepWidth;
 uniform float uSweepBoost;
 uniform half4 uCoolColor;
+uniform half4 uMidColor;
 uniform half4 uWarmColor;
 uniform half4 uSecondaryColor;
 uniform half4 uCausticOppColor;
@@ -2675,9 +2685,11 @@ half4 main(float2 fragCoord) {
 
     float primary = pow(max(clamp(ndotl, 0.0, 1.0), 1e-4), 2.4);
     float secondary = pow(max(clamp(-ndotl, 0.0, 1.0), 1e-4), 2.3) * 0.62;
-    float prismEnv = (pow(max(clamp(ndotl, 0.0, 1.0), 1e-4), 1.15) + 0.36 * beamHit) * uPrism * prismGain;
-    float coolW = clamp(pow(max(clamp(-tang, 0.0, 1.0), 1e-4), 1.25) * prismEnv, 0.0, 1.0);
-    float warmW = clamp(pow(max(clamp(tang, 0.0, 1.0), 1e-4), 1.25) * prismEnv, 0.0, 1.0);
+    float prismEnv = (pow(max(clamp(ndotl, 0.0, 1.0), 1e-4), 1.12) + 0.42 * beamHit) * uPrism * prismGain;
+    float coolW = clamp(pow(max(clamp(-tang, 0.0, 1.0), 1e-4), 1.18) * prismEnv, 0.0, 1.0);
+    float warmW = clamp(pow(max(clamp(tang, 0.0, 1.0), 1e-4), 1.18) * prismEnv, 0.0, 1.0);
+    float midBand = exp(-tang * tang * 5.2) * prismEnv * 0.88;
+    float midW = clamp(midBand, 0.0, 1.0);
 
     bool isDark = uIsDark > 0.5;
     half4 outCol = half4(0.0, 0.0, 0.0, 0.0);
@@ -2691,41 +2703,47 @@ half4 main(float2 fragCoord) {
         outCol = compositeOver(outCol, half3(0.059, 0.090, 0.165), bevelA);
     }
 
-    // 层 2：宽软菲涅尔折射晕光（消除粗描边硬感，光束扫过时柔和漾开）
-    float haloDecay = exp(-dp / 2.2) * smoothstep(0.0, 0.85, dp);
-    float haloSpec = (0.30 * primary + 0.20 * secondary + 0.26 * (coolW + warmW) + 0.24 * beamHit) * uIntensity;
-    float haloA = clamp(haloDecay * haloSpec * (isDark ? 0.52 : 0.62), 0.0, isDark ? 0.30 : 0.38);
-    half3 haloRgb = isDark ? half3(0.86, 0.93, 1.0) : half3(1.0, 1.0, 1.0);
-    haloRgb = mix(haloRgb, uCoolColor.rgb, half(clamp(coolW * 0.58, 0.0, 0.7)));
-    haloRgb = mix(haloRgb, uWarmColor.rgb, half(clamp(warmW * 0.52, 0.0, 0.65)));
+    // 层 2：宽软菲涅尔折射晕光（冰蓝→薰衣草冰紫→香槟桃金三段微棱镜柔晕，消除粗描边硬感）
+    float haloDecay = exp(-dp / 2.25) * smoothstep(0.0, 0.85, dp);
+    float haloSpec = (0.32 * primary + 0.22 * secondary + 0.34 * (coolW + warmW) + 0.26 * midW + 0.28 * beamHit) * uIntensity;
+    float haloA = clamp(haloDecay * haloSpec * (isDark ? 0.58 : 0.68), 0.0, isDark ? 0.36 : 0.44);
+    half3 haloRgb = isDark ? half3(0.88, 0.94, 1.0) : half3(1.0, 1.0, 1.0);
+    haloRgb = mix(haloRgb, uCoolColor.rgb, half(clamp(coolW * 0.66, 0.0, 0.78)));
+    haloRgb = mix(haloRgb, uMidColor.rgb, half(clamp(midW * 0.56, 0.0, 0.68)));
+    haloRgb = mix(haloRgb, uWarmColor.rgb, half(clamp(warmW * 0.60, 0.0, 0.72)));
     outCol = compositeOver(outCol, haloRgb, haloA);
 
-    // 层 3：0.88dp 刀锋锐白主棱线 + 连续三段微棱镜光谱色散 + 光束命中锋芒增亮
-    float tBlade = (dp - 0.88) / 0.56;
+    // 层 3：0.88dp 刀锋锐白主棱线 + 三段薄膜虹彩色散（冰蓝→冰紫→桃金）+ 光束命中锋芒增亮
+    float tBlade = (dp - 0.88) / 0.58;
     float bladeBand = exp(-tBlade * tBlade);
     half3 baseRgb = isDark ? half3(1.0, 1.0, 1.0) : half3(0.059, 0.090, 0.165);
-    float baseA = (isDark ? 0.08 : 0.085) * uIntensity;
-    half3 peakRgb = isDark ? half3(0.957, 0.976, 1.0) : half3(1.0, 1.0, 1.0);
-    float coolPeak = (isDark ? 0.66 : 0.80) * uIntensity * prismGain;
-    float warmPeak = (isDark ? 0.58 : 0.70) * uIntensity * prismGain;
-    float secPeak = (isDark ? 0.56 : 0.74) * uIntensity;
-    float whitePeak = clamp((isDark ? 0.88 : 0.98) * uIntensity * bladeGain, 0.0, 1.0);
+    float baseA = (isDark ? 0.085 : 0.092) * uIntensity;
+    half3 peakRgb = isDark ? half3(0.965, 0.980, 1.0) : half3(1.0, 1.0, 1.0);
+    float coolPeak = (isDark ? 0.76 : 0.88) * uIntensity * prismGain;
+    float midPeak = (isDark ? 0.58 : 0.66) * uIntensity * prismGain;
+    float warmPeak = (isDark ? 0.68 : 0.80) * uIntensity * prismGain;
+    float secPeak = (isDark ? 0.60 : 0.78) * uIntensity;
+    float whitePeak = clamp((isDark ? 0.92 : 1.0) * uIntensity * bladeGain, 0.0, 1.0);
 
     half3 bladeRgb = baseRgb;
     float bladeA = baseA;
-    float cw = clamp(coolW * 0.92, 0.0, 1.0);
+    float cw = clamp(coolW * 0.94, 0.0, 1.0);
     bladeRgb = mix(bladeRgb, uCoolColor.rgb, half(cw));
-    bladeA = mix(bladeA, clamp(coolW * coolPeak, 0.0, 0.92), cw);
+    bladeA = mix(bladeA, clamp(coolW * coolPeak, 0.0, 0.94), cw);
 
-    float ww = clamp(warmW * 0.88, 0.0, 1.0);
+    float mw = clamp(midW * 0.72, 0.0, 1.0);
+    bladeRgb = mix(bladeRgb, uMidColor.rgb, half(mw));
+    bladeA = mix(bladeA, clamp(midW * midPeak, 0.0, 0.88), mw);
+
+    float ww = clamp(warmW * 0.90, 0.0, 1.0);
     bladeRgb = mix(bladeRgb, uWarmColor.rgb, half(ww));
-    bladeA = mix(bladeA, clamp(warmW * warmPeak, 0.0, 0.86), ww);
+    bladeA = mix(bladeA, clamp(warmW * warmPeak, 0.0, 0.90), ww);
 
-    float sw = clamp(secondary * 0.85, 0.0, 1.0);
+    float sw = clamp(secondary * 0.86, 0.0, 1.0);
     bladeRgb = mix(bladeRgb, uSecondaryColor.rgb, half(sw));
-    bladeA = mix(bladeA, clamp(secondary * secPeak, 0.0, 0.84), sw);
+    bladeA = mix(bladeA, clamp(secondary * secPeak, 0.0, 0.86), sw);
 
-    float pw = clamp(primary + beamHit * 0.58, 0.0, 1.0);
+    float pw = clamp(primary * 0.92 + beamHit * 0.56, 0.0, 1.0);
     bladeRgb = mix(bladeRgb, peakRgb, half(pw));
     bladeA = mix(bladeA, whitePeak, pw);
 
@@ -2749,9 +2767,9 @@ half4 main(float2 fragCoord) {
 """
 
 /**
- * AGSL 曲面菲涅尔双层微棱镜斜光幕着色器（API 33+，全进程共享单份预编译实例）：
+ * AGSL 曲面菲涅尔清透三段薄膜虹彩斜光幕着色器（API 33+，全进程共享单份预编译实例）：
  * - 以微妙穹面弧度偏移打破死直尺斜白带，呈现流动曲面水晶反射感；
- * - 主冷锐高光带 + 错位冰蓝/香槟暖色双层微棱镜余晖 + 顶棱/底棱薄膜干涉亮丝（严格对齐光束中心）。
+ * - 饱满亮银主核心 + 「冰蓝 → 薰衣草冰紫 → 香槟桃金」三段微棱镜干涉带 + 顶棱三段薄膜虹彩丝线（明显但不杂乱）。
  */
 internal const val LIQUID_SWEEP_AGSL_SHADER: String = """
 uniform float2 uResolution;
@@ -2763,6 +2781,7 @@ uniform float uPrism;
 uniform float uIsDark;
 uniform float uThinFilm;
 uniform half4 uCoolColor;
+uniform half4 uMidColor;
 uniform half4 uWarmColor;
 
 half4 compositeOver(half4 dst, half3 srcRgb, float srcA) {
@@ -2775,48 +2794,54 @@ half4 main(float2 fragCoord) {
     float w = max(uResolution.x, 1.0);
     float h = max(uResolution.y, 1.0);
     float v = fragCoord.y / h;
-    float curve = (v - 0.5) * (v - 0.5) * 0.14;
+    float curve = (v - 0.5) * (v - 0.5) * 0.16;
     float skew = (v - 0.5) * h * 0.44;
-    float distPx = (fragCoord.x - w * uSweepCenter) + skew - curve * w * 0.22;
-    float spanPx = max(w * max(uSweepWidth, 0.14), h * 0.48);
+    float distPx = (fragCoord.x - w * uSweepCenter) + skew - curve * w * 0.24;
+    float spanPx = max(w * max(uSweepWidth, 0.14), h * 0.50);
     float x = distPx / spanPx;
 
     bool isDark = uIsDark > 0.5;
     half4 outCol = half4(0.0, 0.0, 0.0, 0.0);
 
-    // 暗槽衬托（浅色轻冷墨折射暗边，让白光带在亮背景依然立得起来）
-    float tShade = (x + 0.55) / 0.55;
-    float shadeBand = exp(-tShade * tShade) * (isDark ? 0.08 : 0.056) * uIntensity;
+    // 暗槽衬托（浅色轻冷墨折射暗边，让亮银与三段虹彩在亮背景依然通透立体）
+    float tShade = (x + 0.62) / 0.58;
+    float shadeBand = exp(-tShade * tShade) * (isDark ? 0.095 : 0.072) * uIntensity;
     half3 shadeRgb = isDark ? half3(0.0, 0.0, 0.0) : half3(0.059, 0.090, 0.165);
     outCol = compositeOver(outCol, shadeRgb, shadeBand);
 
-    // 双层微棱镜色散伴生余晖（冷冰蓝略左移、香槟暖色略右移）
-    float tCool = (x + 0.24) / 0.42;
-    float coolA = exp(-tCool * tCool) * uPrism * (isDark ? 0.14 : 0.13) * uIntensity;
-    outCol = compositeOver(outCol, uCoolColor.rgb, clamp(coolA, 0.0, 0.24));
+    // 三段薄膜干涉微棱镜光谱带（冰蓝略左 → 薰衣草冰紫居中晕开 → 香槟桃金略右）
+    float tCool = (x + 0.34) / 0.42;
+    float coolA = exp(-tCool * tCool) * uPrism * (isDark ? 0.24 : 0.23) * uIntensity;
+    outCol = compositeOver(outCol, uCoolColor.rgb, clamp(coolA, 0.0, 0.34));
 
-    float tWarm = (x - 0.28) / 0.46;
-    float warmA = exp(-tWarm * tWarm) * uPrism * (isDark ? 0.11 : 0.10) * uIntensity;
-    outCol = compositeOver(outCol, uWarmColor.rgb, clamp(warmA, 0.0, 0.20));
+    float tMid = (x - 0.02) / 0.38;
+    float midA = exp(-tMid * tMid) * uPrism * (isDark ? 0.17 : 0.16) * uIntensity;
+    outCol = compositeOver(outCol, uMidColor.rgb, clamp(midA, 0.0, 0.26));
 
-    // 主曲面冷锐高光带（窄核心 + 宽软羽翼，绝无生硬边缘）
-    float core = exp(-x * x * 5.8);
-    float wing = exp(-x * x * 1.45) * 0.38;
-    float verticalEnv = 0.80 + 0.20 * (1.0 - smoothstep(0.0, 0.95, abs(v - 0.5) * 2.0));
-    float specA = clamp((core + wing) * verticalEnv * (isDark ? 0.25 : 0.46) * uIntensity, 0.0, isDark ? 0.38 : 0.68);
-    half3 specRgb = isDark ? half3(0.955, 0.978, 1.0) : half3(1.0, 1.0, 1.0);
+    float tWarm = (x - 0.34) / 0.44;
+    float warmA = exp(-tWarm * tWarm) * uPrism * (isDark ? 0.20 : 0.19) * uIntensity;
+    outCol = compositeOver(outCol, uWarmColor.rgb, clamp(warmA, 0.0, 0.30));
+
+    // 主曲面冷锐亮银高光带（窄核心 + 柔羽翼，清透醒目无生硬边缘）
+    float core = exp(-x * x * 5.6);
+    float wing = exp(-x * x * 1.45) * 0.42;
+    float verticalEnv = 0.82 + 0.18 * (1.0 - smoothstep(0.0, 0.95, abs(v - 0.5) * 2.0));
+    float specA = clamp((core + wing) * verticalEnv * (isDark ? 0.34 : 0.58) * uIntensity, 0.0, isDark ? 0.48 : 0.78);
+    half3 specRgb = isDark ? half3(0.965, 0.982, 1.0) : half3(1.0, 1.0, 1.0);
     outCol = compositeOver(outCol, specRgb, specA);
 
-    // 顶棱 / 底棱薄膜干涉彩光丝线（仅 CHROME / SHEET / 分段滑块开启）
+    // 顶棱连续三段薄膜干涉彩光丝线（冰蓝 → 薰衣草紫/白芯 → 香槟桃金）
     if (uThinFilm > 0.5) {
         float density = max(uDensity, 0.75);
         float topDp = fragCoord.y / density;
-        float topBand = (1.0 - smoothstep(1.2, 3.0, topDp));
-        float rimEnv = exp(-x * x * 1.65);
-        float rimPeak = rimEnv * topBand * (isDark ? 0.46 : 0.68) * uIntensity;
-        half3 rimRgb = mix(uCoolColor.rgb, half3(1.0, 1.0, 1.0), half(exp(-x * x * 4.5)));
-        rimRgb = mix(rimRgb, uWarmColor.rgb, half(clamp((x - 0.1) * 0.85, 0.0, 0.6) * uPrism));
-        outCol = compositeOver(outCol, rimRgb, clamp(rimPeak, 0.0, 0.86));
+        float topBand = (1.0 - smoothstep(1.3, 3.2, topDp));
+        float rimEnv = exp(-x * x * 1.55);
+        float rimPeak = rimEnv * topBand * (isDark ? 0.58 : 0.80) * uIntensity;
+        float warmSide = clamp((x + 0.12) * 1.15, 0.0, 1.0);
+        half3 prismRim = mix(uCoolColor.rgb, uMidColor.rgb, half(clamp((x + 0.45) * 1.2, 0.0, 1.0)));
+        prismRim = mix(prismRim, uWarmColor.rgb, half(warmSide * clamp(uPrism, 0.0, 1.0)));
+        half3 rimRgb = mix(prismRim, half3(1.0, 1.0, 1.0), half(exp(-x * x * 5.0) * 0.86));
+        outCol = compositeOver(outCol, rimRgb, clamp(rimPeak, 0.0, 0.92));
     }
 
     return outCol;
@@ -2878,6 +2903,7 @@ private object AgslGlassGlintRenderer {
         sweepWidth: Float,
         sweepBoost: Float,
         coolColor: Color,
+        midColor: Color,
         warmColor: Color,
         secondaryColor: Color,
         causticOppColor: Color
@@ -2899,6 +2925,7 @@ private object AgslGlassGlintRenderer {
             shader.setFloatUniform("uSweepWidth", sweepWidth)
             shader.setFloatUniform("uSweepBoost", sweepBoost)
             shader.setFloatUniform("uCoolColor", coolColor.red, coolColor.green, coolColor.blue, 1f)
+            shader.setFloatUniform("uMidColor", midColor.red, midColor.green, midColor.blue, 1f)
             shader.setFloatUniform("uWarmColor", warmColor.red, warmColor.green, warmColor.blue, 1f)
             shader.setFloatUniform("uSecondaryColor", secondaryColor.red, secondaryColor.green, secondaryColor.blue, 1f)
             shader.setFloatUniform("uCausticOppColor", causticOppColor.red, causticOppColor.green, causticOppColor.blue, 1f)
@@ -2932,6 +2959,7 @@ private object AgslGlassGlintRenderer {
         isDark: Boolean,
         includeThinFilm: Boolean,
         coolColor: Color,
+        midColor: Color,
         warmColor: Color
     ): Boolean {
         if (disabled) return false
@@ -2948,6 +2976,7 @@ private object AgslGlassGlintRenderer {
             shader.setFloatUniform("uIsDark", if (isDark) 1f else 0f)
             shader.setFloatUniform("uThinFilm", if (includeThinFilm) 1f else 0f)
             shader.setFloatUniform("uCoolColor", coolColor.red, coolColor.green, coolColor.blue, 1f)
+            shader.setFloatUniform("uMidColor", midColor.red, midColor.green, midColor.blue, 1f)
             shader.setFloatUniform("uWarmColor", warmColor.red, warmColor.green, warmColor.blue, 1f)
 
             rectF.set(0f, 0f, w, h)
@@ -3418,8 +3447,9 @@ internal fun DrawScope.drawLiquidTiltSpecularSweep(
         val prism = prismDispersion.coerceIn(0f, 1.5f)
         val accentFactor = if (accentColor.luminance() in 0.06f..0.90f) accentRimTintStrength.coerceIn(0f, 1f) else 0f
         val gem = if (accentFactor > 0.02f) opticallyBrightenGemAccent(accentColor, isDark) else accentColor
-        val coolCol = lerp(if (isDark) Color(0xFFA2D6FF) else Color(0xFFB4DCFF), gem, accentFactor * 0.28f)
-        val warmCol = lerp(if (isDark) Color(0xFFFFDFC2) else Color(0xFFFFDFC0), gem, accentFactor * 0.20f)
+        val coolCol = lerp(if (isDark) Color(0xFF7EC8FF) else Color(0xFF69BEFF), gem, accentFactor * 0.28f)
+        val midCol = lerp(if (isDark) Color(0xFFC8B6FF) else Color(0xFFBBA4FF), gem, accentFactor * 0.24f)
+        val warmCol = lerp(if (isDark) Color(0xFFFFCBA0) else Color(0xFFFFBF92), gem, accentFactor * 0.20f)
         val sweepCenter = computeCausalSweepCenter(angleDeg, spatialPhaseShift, swipeShift)
         val ok = AgslGlassGlintRenderer.drawSweep(
             drawScope = this,
@@ -3427,12 +3457,13 @@ internal fun DrawScope.drawLiquidTiltSpecularSweep(
             h = h,
             density = density,
             sweepCenter = sweepCenter,
-            sweepWidth = 0.26f,
+            sweepWidth = 0.28f,
             intensity = intensity,
             prism = prism,
             isDark = isDark,
             includeThinFilm = includeThinFilmRim,
             coolColor = coolCol,
+            midColor = midCol,
             warmColor = warmCol
         )
         if (ok) return
@@ -3501,14 +3532,19 @@ internal fun DrawScope.drawLiquidSpatialCornerGlint(
         val effectiveAccentRim = if (accentLum < 0.06f || accentLum > 0.90f) accentRim * 0.25f else accentRim
 
         val coolColor = if (!isDark) {
-            lerp(Color(0xFF6EBEFF), gemAccent, effectiveAccentRim * 0.36f)
+            lerp(Color(0xFF5EB8FF), gemAccent, effectiveAccentRim * 0.34f)
         } else {
-            lerp(Color(0xFF7BC4FF), gemAccent, effectiveAccentRim * 0.40f)
+            lerp(Color(0xFF73C4FF), gemAccent, effectiveAccentRim * 0.38f)
+        }
+        val midColor = if (!isDark) {
+            lerp(Color(0xFFB89EFF), gemAccent, effectiveAccentRim * 0.28f)
+        } else {
+            lerp(Color(0xFFC5B2FF), gemAccent, effectiveAccentRim * 0.32f)
         }
         val warmColor = if (!isDark) {
-            lerp(Color(0xFFFFC896), gemAccent, effectiveAccentRim * 0.26f)
+            lerp(Color(0xFFFFBA8A), gemAccent, effectiveAccentRim * 0.24f)
         } else {
-            lerp(Color(0xFFFFCA9B), gemAccent, effectiveAccentRim * 0.30f)
+            lerp(Color(0xFFFFC494), gemAccent, effectiveAccentRim * 0.28f)
         }
         val secondaryTint = if (effectiveAccentRim > 0.04f) {
             lerp(if (isDark) Color(0xFFCDE6FF) else Color(0xFFE6F2FF), lerp(gemAccent, Color.White, 0.46f), effectiveAccentRim * 0.48f)
@@ -3562,6 +3598,7 @@ internal fun DrawScope.drawLiquidSpatialCornerGlint(
             sweepWidth = 0.28f,
             sweepBoost = sweepBoost,
             coolColor = coolColor,
+            midColor = midColor,
             warmColor = warmColor,
             secondaryColor = secondaryTint,
             causticOppColor = causticOppColor

@@ -474,8 +474,11 @@ val LocalTabToken = staticCompositionLocalOf<Any?> { null }
 /** 切 Tab 滑屏偏移/速度注入的轻柔光束平移量（仅 DrawScope 读取，0 重组） */
 val LocalGlassSwipeShift = staticCompositionLocalOf<() -> Float> { { 0f } }
 
-/** 独立低功耗水光潮汐呼吸偏移量 `[-0.10..0.10]`（仅驱动 AGSL 因果光幕与锐棱 uniform，绝不触发 backdrop blur/lens 重建！） */
+/** 独立低功耗水光潮汐呼吸偏移量 `[-0.10..0.10]`（仅驱动浮层 AGSL 因果光幕与锐棱 uniform，隔离于 mainBackdrop 子树之外） */
 val LocalGlassBreathShift = staticCompositionLocalOf<() -> Float> { { 0f } }
+
+/** 滑屏/剧烈转场期间冻结 highlight 角度重建（保持上一次高光角连续无跳变，避免 RenderEffect 临时 RT 抖动） */
+val LocalGlassHighlightFrozen = staticCompositionLocalOf<() -> Boolean> { { false } }
 
 /**
  * 悬浮顶栏下方滚动重叠进度提供者（0f = 顶部静息无重叠，1f = 列表内容已滚入顶栏下方），

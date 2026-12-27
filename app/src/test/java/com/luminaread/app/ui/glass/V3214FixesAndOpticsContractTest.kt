@@ -24,10 +24,12 @@ class V3214FixesAndOpticsContractTest {
             "uSweepWidth",
             "uSweepBoost",
             "uCoolColor",
+            "uMidColor",
             "uWarmColor",
             "uSecondaryColor",
             "uCausticOppColor"
         )
+        assertTrue("Sweep shader must include tri-band uMidColor", LIQUID_SWEEP_AGSL_SHADER.contains("uMidColor"))
         listOf(LIQUID_GLINT_AGSL_SHADER, LIQUID_SWEEP_AGSL_SHADER).forEach { src ->
             assertFalse("AGSL forbids discard", src.contains("discard"))
             assertFalse("AGSL forbids dFdx/dFdy", src.contains("dFdx") || src.contains("dFdy"))
@@ -91,6 +93,38 @@ class V3214FixesAndOpticsContractTest {
         val file = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/reader/QuotePosterDialog.kt")
         val src = file.readText()
         assertFalse("QuotePosterDialog must not synchronously recycle bitmaps on RenderThread", src.contains(".recycle()"))
+    }
+
+    @Test
+    fun v3216_navAuthorityBreathIsolationAndPageTurnContractsHold() {
+        val mainSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/MainActivity.kt").readText()
+        assertTrue(
+            "MainActivity must guard settledPage feedback with pendingProgrammaticTarget",
+            mainSrc.contains("pendingProgrammaticTarget") && mainSrc.contains("if (currentPendingTarget != null) return@collect")
+        )
+        assertTrue(
+            "MainActivity must check currentPageOffsetFraction when moving HorizontalPager",
+            mainSrc.contains("currentPageOffsetFraction") && mainSrc.contains("needsMove")
+        )
+        assertTrue(
+            "MainActivity must isolate breathShift from mainBackdrop content subtree",
+            mainSrc.contains("LocalGlassBreathShift provides staticZeroBreathProvider")
+        )
+        assertTrue(
+            "MainActivity must freeze highlight updates while scrolling tabs",
+            mainSrc.contains("LocalGlassHighlightFrozen provides isPagerScrollingProvider")
+        )
+        assertTrue(
+            "Bottom nav thumb must hold responsive ownership across release settle",
+            mainSrc.contains("navHoldingThumb") && mainSrc.contains("navSettlingTarget")
+        )
+
+        val turnSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/core/reader/PageTurnCanvas.kt").readText()
+        assertFalse("PageTurnCanvas must not keep hardcoded 110ms neighbor preload delay", turnSrc.contains("delay(110L)"))
+        assertTrue("PageTurnCanvas must accept externalTurnRequest for volume/auto-read animations", turnSrc.contains("externalTurnRequest"))
+
+        val readerSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/reader/ReaderScreen.kt").readText()
+        assertTrue("ReaderScreen must route volume and auto-read turns through requestAnimatedTurn", readerSrc.contains("requestAnimatedTurn"))
     }
 
     private fun resolveRepoFile(relativePath: String): File {
