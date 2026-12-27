@@ -94,6 +94,10 @@ class LuminaApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        // 绑定离线预打包资产（768px 无缝纸/木纹 WebP、256x2 物理薄膜干涉 LUT、OpenCC 短语级简繁词典懒加载）
+        com.luminaread.app.core.reader.PaperTextureHelper.initAssets(this)
+        com.luminaread.app.core.reader.ChineseConverter.initAssets(this)
+        com.luminaread.app.ui.glass.ThinFilmLutPalette.loadFromAssets(this)
         container = AppContainer(this)
     }
 

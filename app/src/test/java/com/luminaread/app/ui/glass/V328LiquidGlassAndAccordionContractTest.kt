@@ -247,8 +247,8 @@ class V328LiquidGlassAndAccordionContractTest {
 
     @Test
     fun computeTiltLightAngle_centersAtGoldenAngleAndHandlesFlatTabletAndRotation() {
-        // 正常直立手持：精准锚定 42° 黄金摄影天光角
-        val upright = computeTiltLightAngle(ax = 0f, ay = 6.5f, az = 7.4f)
+        // 正常自然手持（ay=5.6f）：精准锚定 45° 黄金摄影天光角
+        val upright = computeTiltLightAngle(ax = 0f, ay = 5.6f, az = 7.4f)
         assertEquals(GOLDEN_STATIC_LIGHT_ANGLE, upright, 0.001f)
 
         // 平板 / 手机完全平放桌面（ax=0, ay=0, az=9.8）：平滑回正 42° 黄金定格角，不再偏斜到 17°

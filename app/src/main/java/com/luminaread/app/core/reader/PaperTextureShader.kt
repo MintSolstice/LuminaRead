@@ -1,6 +1,8 @@
 package com.luminaread.app.core.reader
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
@@ -19,10 +21,10 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * 高级实体纸感肌理引擎（512×512 周期无缝平铺 BitmapShader）：
- * - 全程采用周期无缝多频 Value fBm 连续纸浆起伏 + 微米级柔弧纤维 + 连续正弦细织纹；
- * - 零硬圆斑、零电视雪花噪点、零平铺接缝；
- * - 一次性生成并缓存至 LruCache，确保 120Hz 翻页与滚动零每帧内存分配。
+ * 高级实体纸感肌理与书架实木纹理引擎（预烘培 768×768 无缝 WebP 优先 + 程序化无缝兜底）：
+ * - 运行期优先毫秒级解码包内预烘培高清无缝 WebP（0 CPU 像素循环计算、真实纤维与织纹细节）；
+ * - 同步为书架实木层板提供 `512×128` 北美白橡/黑胡桃无缝纹理；
+ * - 一次性解码并缓存至 LruCache，退后台 `onTrimMemory` 统一回收，确保 120Hz 翻页与滚动零每帧分配。
  */
 object PaperTextureHelper {
 
@@ -30,8 +32,50 @@ object PaperTextureHelper {
 
     private data class TextureKey(val type: PaperTextureType, val isDark: Boolean)
 
+    @Volatile
+    private var appContext: Context? = null
+
     private val shaderCache = object : LruCache<TextureKey, BitmapShader>(10) {}
     private val bitmapCache = object : LruCache<TextureKey, Bitmap>(10) {}
+    private val woodShaderCache = object : LruCache<Boolean, BitmapShader>(2) {}
+    private val woodBitmapCache = object : LruCache<Boolean, Bitmap>(2) {}
+
+    fun initAssets(context: Context) {
+        appContext = context.applicationContext
+    }
+
+    internal fun assetPathForPaper(type: PaperTextureType, isDark: Boolean): String? {
+        val name = when (type) {
+            PaperTextureType.RICE_PAPER -> "rice_paper"
+            PaperTextureType.COTTON -> "cotton"
+            PaperTextureType.NEWSPRINT -> "newsprint"
+            PaperTextureType.LINEN -> "linen"
+            PaperTextureType.NONE -> return null
+        }
+        val mode = if (isDark) "dark" else "light"
+        return "textures/paper_${name}_${mode}.webp"
+    }
+
+    fun getWoodPlankShader(isDark: Boolean): BitmapShader? {
+        woodShaderCache.get(isDark)?.let { return it }
+        val ctx = appContext ?: return null
+        val path = if (isDark) "textures/wood_plank_dark.webp" else "textures/wood_plank_light.webp"
+        val bmp = decodeAssetBitmap(ctx, path) ?: return null
+        woodBitmapCache.put(isDark, bmp)
+        return BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.CLAMP).also {
+            woodShaderCache.put(isDark, it)
+        }
+    }
+
+    private fun decodeAssetBitmap(context: Context, assetPath: String): Bitmap? = runCatching {
+        context.assets.open(assetPath).use { stream ->
+            val opts = BitmapFactory.Options().apply {
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inScaled = false
+            }
+            BitmapFactory.decodeStream(stream, null, opts)
+        }
+    }.getOrNull()
 
     private val texturePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         isFilterBitmap = true
@@ -67,7 +111,11 @@ object PaperTextureHelper {
         }
         val clamped = strength.coerceIn(0f, 1f)
         val key = TextureKey(textureType, isDark)
-        val shader = shaderCache.get(key) ?: generateTileBitmap(textureType, isDark).let { bmp ->
+        val shader = shaderCache.get(key) ?: run {
+            val baked = appContext?.let { ctx ->
+                assetPathForPaper(textureType, isDark)?.let { decodeAssetBitmap(ctx, it) }
+            }
+            val bmp = baked ?: generateTileBitmap(textureType, isDark)
             bitmapCache.put(key, bmp)
             BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT).also {
                 shaderCache.put(key, it)
@@ -344,5 +392,7 @@ object PaperTextureHelper {
     fun clearCache() {
         shaderCache.evictAll()
         bitmapCache.evictAll()
+        woodShaderCache.evictAll()
+        woodBitmapCache.evictAll()
     }
 }

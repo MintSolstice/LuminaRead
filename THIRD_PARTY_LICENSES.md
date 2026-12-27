@@ -19,6 +19,27 @@ LuminaRead is licensed under the **Apache License 2.0** (see [LICENSE](LICENSE))
 | **ECDICT** | `ecdict.db.gz` | [skywind3000/ECDICT](https://github.com/skywind3000/ECDICT) | MIT |
 | **HanziDict** | `hanzi_dict.db.gz` | Compiled from [pwxcoo/chinese-xinhua](https://github.com/pwxcoo/chinese-xinhua) data | MIT |
 
+## Bundled Ambient Soundscapes (`app/src/main/assets/ambient/`)
+
+Curated seamless field-recording loops sourced from [rafaelmardojai/blanket](https://github.com/rafaelmardojai/blanket) (`SOUNDS_LICENSING.md`), excluding any copyleft/share-alike tracks:
+
+| Track | File | Author / Editor | Source | License |
+| :--- | :--- | :--- | :--- | :--- |
+| **Rain** (深夜细雨) | `rain.ogg` | alex36917 / Porrumentzio | [Freesound #524605](https://freesound.org/people/alex36917/sounds/524605/) | CC BY |
+| **Fireplace** (壁炉柴火) | `fireplace.ogg` | ezwa | [SoundBible #1543](https://soundbible.com/1543-Fireplace.html) | Public Domain |
+| **Wind** (林间清风) | `wind.ogg` | felix.blume / Porrumentzio | [Freesound #217506](https://freesound.org/people/felix.blume/sounds/217506/) | CC0 |
+| **Waves** (静谧海浪) | `waves.ogg` | Luftrum / Porrumentzio | [Freesound #48412](https://freesound.org/people/Luftrum/sounds/48412/) | CC BY |
+
+## Bundled OpenCC Phrase Dictionaries (`app/src/main/assets/opencc/`)
+
+| Asset | Upstream | License |
+| :--- | :--- | :--- |
+| `st_phrases.tsv.gz`, `ts_phrases.tsv.gz` | Compiled from [BYVoid/OpenCC](https://github.com/BYVoid/OpenCC) (`STPhrases`, `STCharacters`, `TSPhrases`, `TSCharacters`, `TWVariants`, `HKVariants`) | Apache-2.0 |
+
+## Bundled Offline Procedural Textures & Optical LUT (`app/src/main/assets/textures/`)
+
+- `paper_*_{light,dark}.webp`, `wood_plank_{light,dark}.webp`, `optical_thin_film_lut.png` — deterministically baked offline via `tools/bake_flagship_assets.py` (Apache-2.0, LuminaRead).
+
 ## Core Libraries
 
 - **AndroidX / Jetpack Compose / Material 3 / Room / DataStore / Adaptive** — Apache-2.0

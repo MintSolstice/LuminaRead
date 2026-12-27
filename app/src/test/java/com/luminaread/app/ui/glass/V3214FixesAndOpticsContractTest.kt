@@ -55,11 +55,17 @@ class V3214FixesAndOpticsContractTest {
         requiredUniforms.forEach { name ->
             assertTrue("Missing uniform $name", shader.contains(name))
         }
-        // 因果联动纯函数边界断言
-        val center = computeCausalSweepCenter(angleDeg = 45f)
-        assertEquals(0.50f, center, 0.001f)
-        assertTrue(computeCausalSweepCenter(angleDeg = -90f, swipeShift = -1f) >= 0.06f)
-        assertTrue(computeCausalSweepCenter(angleDeg = 180f, swipeShift = 1f) <= 0.94f)
+        // 因果联动纯函数边界断言（v3.2.23 校准：45° 静息黄金角对应 0.53f 居中略右平衡位，避开左侧标题/图标区）
+        assertEquals(45f, GOLDEN_STATIC_LIGHT_ANGLE, 0.001f)
+        val center = computeCausalSweepCenter(angleDeg = GOLDEN_STATIC_LIGHT_ANGLE)
+        assertEquals(0.53f, center, 0.001f)
+        val topBarCenter = computeCausalSweepCenter(
+            angleDeg = computeSpatialGlassLightAngle(45f, 540f, 120f, 1080f, 2400f),
+            spatialPhaseShift = computeSpatialPhaseShift(540f, 120f, 1080f, 2400f)
+        )
+        assertTrue("Top bar sweep center $topBarCenter should sit balanced near center [0.47..0.54]", topBarCenter in 0.47f..0.54f)
+        assertTrue(computeCausalSweepCenter(angleDeg = -90f, swipeShift = -1f) >= 0.08f)
+        assertTrue(computeCausalSweepCenter(angleDeg = 180f, swipeShift = 1f) <= 0.92f)
     }
 
     @Test
@@ -140,16 +146,23 @@ class V3214FixesAndOpticsContractTest {
             glassSrc.contains("opticalPlan.enableLens && !isFastScrolling")
         )
         assertTrue(
-            "MainActivity must short-circuit multi-tab jumps with cancel-safe decoupled micro-reveal, keep all tabs warm, and avoid alpha(0f) ghost droplet backdrop",
+            "MainActivity must run Plan-A atomic two-stage multi-tab reveal (snap 0f before scrollToPage, no async nonce double-jump, no bottom-bar press head-start)",
             mainSrc.contains("if (distance > 1.25f)") &&
                 mainSrc.contains("jumpRevealAnim") &&
-                mainSrc.contains("jumpRevealNonce") &&
+                mainSrc.contains("isJumpFadingOut") &&
+                !mainSrc.contains("jumpRevealNonce") &&
+                !mainSrc.contains("updateValue(hitSlot.toFloat())") &&
+                mainSrc.contains("jumpRevealAnim.snapTo(0f)\n                                                    tabPagerState.scrollToPage(targetPage)") &&
                 mainSrc.contains("withContext(NonCancellable)") &&
                 mainSrc.contains("liveHighlightIdx") &&
                 mainSrc.contains("computeSafePagerScrollTarget") &&
                 mainSrc.contains("pagerKeepAliveCount") &&
                 !mainSrc.contains("rememberCombinedBackdrop(mainBackdrop, tabsBackdrop)") &&
                 !mainSrc.contains("rail_nav_slide_y")
+        )
+        assertTrue(
+            "GlassSurface highlight must use 8-degree coarse quantization to cut offscreen RenderTarget churn while keeping AGSL continuous",
+            glassSrc.contains("quantizeLightAngleBucket(spatialDeg, stepDeg = 8)")
         )
         val shelfSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/shelf/BookshelfScreen.kt").readText()
         assertTrue(
@@ -180,6 +193,73 @@ class V3214FixesAndOpticsContractTest {
             assertTrue("frac $frac violates PagerState [-0.5f, 0.5f] for sample=$sample", frac in -0.5f..0.5f)
             sample += 0.05f
         }
+    }
+
+    @Test
+    fun v3223_prebundledTier1AndOpenCcAssets_areValidAndPhraseAccurate() {
+        // 1. Baseline & Startup Profiles
+        val baselineProf = resolveRepoFile("app/src/main/baseline-prof.txt").readText()
+        val startupProf = resolveRepoFile("app/src/main/startup-prof.txt").readText()
+        assertTrue("baseline-prof must cover PageTurnCanvas hot path", baselineProf.contains("PageTurnCanvasKt"))
+        assertTrue("baseline-prof must cover LuminaGlass hot path", baselineProf.contains("ui/glass/**"))
+        assertTrue("startup-prof must cover MainActivity", startupProf.contains("MainActivity"))
+
+        // 2. Baked WebP paper/wood textures + PNG optical thin-film LUT
+        val webpFiles = listOf(
+            "app/src/main/assets/textures/paper_rice_paper_light.webp",
+            "app/src/main/assets/textures/paper_rice_paper_dark.webp",
+            "app/src/main/assets/textures/paper_cotton_light.webp",
+            "app/src/main/assets/textures/paper_cotton_dark.webp",
+            "app/src/main/assets/textures/paper_newsprint_light.webp",
+            "app/src/main/assets/textures/paper_newsprint_dark.webp",
+            "app/src/main/assets/textures/paper_linen_light.webp",
+            "app/src/main/assets/textures/paper_linen_dark.webp",
+            "app/src/main/assets/textures/wood_plank_light.webp",
+            "app/src/main/assets/textures/wood_plank_dark.webp"
+        )
+        webpFiles.forEach { rel ->
+            val bytes = resolveRepoFile(rel).readBytes()
+            assertTrue("$rel must be valid RIFF WEBP", bytes.size > 1024 && String(bytes, 0, 4) == "RIFF" && String(bytes, 8, 4) == "WEBP")
+        }
+        val lutBytes = resolveRepoFile("app/src/main/assets/textures/optical_thin_film_lut.png").readBytes()
+        assertTrue("LUT must be valid PNG", lutBytes.size > 64 && lutBytes[0] == 0x89.toByte() && lutBytes[1] == 0x50.toByte())
+
+        // 3. Field-recorded OGG ambient loops
+        val oggFiles = listOf(
+            "app/src/main/assets/ambient/rain.ogg",
+            "app/src/main/assets/ambient/fireplace.ogg",
+            "app/src/main/assets/ambient/wind.ogg",
+            "app/src/main/assets/ambient/waves.ogg"
+        )
+        oggFiles.forEach { rel ->
+            val bytes = resolveRepoFile(rel).readBytes()
+            assertTrue("$rel must be valid OggS stream", bytes.size > 100_000 && String(bytes, 0, 4) == "OggS")
+        }
+
+        // 4. OpenCC phrase-level S<->T disambiguation accuracy
+        val stFile = resolveRepoFile("app/src/main/assets/opencc/st_phrases.tsv.gz")
+        val tsFile = resolveRepoFile("app/src/main/assets/opencc/ts_phrases.tsv.gz")
+        stFile.inputStream().use { stIn ->
+            tsFile.inputStream().use { tsIn ->
+                com.luminaread.app.core.reader.ChineseConverter.loadDictionariesFromStreams(stIn, tsIn)
+            }
+        }
+        val trad = com.luminaread.app.core.reader.ChineseConverter.convert(
+            "皇后在以后洗头发，为了发展事业干杯后感觉皮肤很干燥，家里走了五里路",
+            com.luminaread.app.data.prefs.ChineseConvertMode.TO_TRADITIONAL
+        )
+        assertTrue("Expected 皇后 preserved, got: $trad", trad.contains("皇后"))
+        assertTrue("Expected 以後 converted, got: $trad", trad.contains("以後"))
+        assertTrue("Expected 頭髮 converted, got: $trad", trad.contains("頭髮"))
+        assertTrue("Expected 發展 converted, got: $trad", trad.contains("發展"))
+        assertTrue("Expected 乾燥 converted, got: $trad", trad.contains("乾燥"))
+        assertTrue("Expected 乾杯 converted, got: $trad", trad.contains("乾杯"))
+
+        val simp = com.luminaread.app.core.reader.ChineseConverter.convert(
+            "臺灣臺北的裡外風景與為人處世",
+            com.luminaread.app.data.prefs.ChineseConvertMode.TO_SIMPLIFIED
+        )
+        assertEquals("台湾台北的里外风景与为人处世", simp)
     }
 
     private fun resolveRepoFile(relativePath: String): File {

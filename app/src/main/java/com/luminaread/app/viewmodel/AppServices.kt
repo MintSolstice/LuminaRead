@@ -81,9 +81,9 @@ class AppServices(
         TtsPlaybackManager(appContext, container.okHttpClient)
     }
 
-    // 严格懒加载：仅在用户开启沉浸白噪音时才初始化（0 音频文件、零后台驻留）
+    // 严格懒加载：仅在用户开启沉浸白噪音时才初始化（预打包真实立体声无缝 OGG 流式混音 + 实时 DSP 兜底）
     val ambientSoundEngine: AmbientSoundEngine by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        AmbientSoundEngine()
+        AmbientSoundEngine(appContext)
     }
 
     private val focusAmbientScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

@@ -223,6 +223,22 @@ object FontCatalog {
     }
 
     /**
+     * 仅预热当前选中的字体（避免一次性将 5+ 套 40MB+ CJK 字体全部解码驻留 FreeType Native Heap）；
+     * 其余候选字体由字体列表按需异步加载。
+     */
+    suspend fun warmUpSelectedFontAsync(
+        context: Context,
+        selectedFontId: String,
+        customFonts: List<CustomFontEntry>
+    ) = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val selected = findFont(appCtx, selectedFontId, customFonts)
+        if (getCachedFontFamily(selected) == null) {
+            resolveFontFamily(appCtx, selected)
+        }
+    }
+
+    /**
      * 后台静默预热全部内置与自定义字体缓存，打开字体选择器瞬间 0ms 命中内存缓存。
      */
     suspend fun warmUpAllFontsAsync(

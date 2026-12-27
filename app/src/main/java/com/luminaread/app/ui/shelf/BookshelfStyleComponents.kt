@@ -914,6 +914,7 @@ internal fun ShelfBoardPlank(
                 val shadowH = 14.dp.toPx().coerceAtMost((size.height - plankH).coerceAtLeast(4f))
                 val highlightStroke = 1.dp.toPx()
 
+                val woodTextureBrush = rememberWoodPlankBrush(isDark = isDark)
                 val woodBodyBrush = Brush.verticalGradient(
                     colors = if (isDark) {
                         listOf(Color(0xFF60493B), Color(0xFF453429), Color(0xFF2B2019))
@@ -1018,17 +1019,28 @@ internal fun ShelfBoardPlank(
                             size = Size(size.width, plankH),
                             cornerRadius = CornerRadius(cr, cr)
                         )
+                        if (woodTextureBrush != null) {
+                            drawRoundRect(
+                                brush = woodTextureBrush,
+                                topLeft = Offset.Zero,
+                                size = Size(size.width, plankH),
+                                cornerRadius = CornerRadius(cr, cr),
+                                alpha = if (isDark) 0.56f else 0.50f
+                            )
+                        }
                         drawRoundRect(
                             brush = woodEndCapBrush,
                             topLeft = Offset.Zero,
                             size = Size(size.width, plankH),
                             cornerRadius = CornerRadius(cr, cr)
                         )
-                        // 三层错落有机实木纤维纹理
-                        drawLine(woodGrainColor, Offset(10.dp.toPx(), plankH * 0.32f), Offset(size.width * 0.48f, plankH * 0.28f), 0.75f)
-                        drawLine(woodGrainHighlight, Offset(size.width * 0.24f, plankH * 0.48f), Offset(size.width - 18.dp.toPx(), plankH * 0.46f), 0.65f)
-                        drawLine(woodGrainColor, Offset(18.dp.toPx(), plankH * 0.68f), Offset(size.width - 12.dp.toPx(), plankH * 0.64f), 0.8f)
-                        drawLine(woodGrainColor, Offset(size.width * 0.56f, plankH * 0.34f), Offset(size.width - 20.dp.toPx(), plankH * 0.38f), 0.6f)
+                        if (woodTextureBrush == null) {
+                            // 回退：无预烘培木纹资产时的三层有机木纹细线
+                            drawLine(woodGrainColor, Offset(10.dp.toPx(), plankH * 0.32f), Offset(size.width * 0.48f, plankH * 0.28f), 0.75f)
+                            drawLine(woodGrainHighlight, Offset(size.width * 0.24f, plankH * 0.48f), Offset(size.width - 18.dp.toPx(), plankH * 0.46f), 0.65f)
+                            drawLine(woodGrainColor, Offset(18.dp.toPx(), plankH * 0.68f), Offset(size.width - 12.dp.toPx(), plankH * 0.64f), 0.8f)
+                            drawLine(woodGrainColor, Offset(size.width * 0.56f, plankH * 0.34f), Offset(size.width - 20.dp.toPx(), plankH * 0.38f), 0.6f)
+                        }
                         // 顶部前倒角受光丝线 + 底部收口暗线
                         drawLine(woodTopHighlight, Offset(cr, highlightStroke * 0.5f), Offset(size.width - cr, highlightStroke * 0.5f), highlightStroke)
                         drawLine(woodBottomEdge, Offset(cr, plankH - 0.5f), Offset(size.width - cr, plankH - 0.5f), 0.85f)
@@ -1083,6 +1095,10 @@ internal fun ShelfBoardPlank(
 /**
  * 「层板书柜」单行：上方书封整齐落座在物理层板顶缘，下方紧贴层板与雅致书名行。
  */
+private fun rememberWoodPlankBrush(isDark: Boolean): androidx.compose.ui.graphics.ShaderBrush? {
+    val shader = com.luminaread.app.core.reader.PaperTextureHelper.getWoodPlankShader(isDark) ?: return null
+    return androidx.compose.ui.graphics.ShaderBrush(shader)
+}
 @Composable
 internal fun ShelfBoardRowItem(
     books: List<BookEntity>,

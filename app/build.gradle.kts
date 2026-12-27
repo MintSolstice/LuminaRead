@@ -26,8 +26,8 @@ android {
         applicationId = "com.luminaread.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 67
-        versionName = "3.2.22"
+        versionCode = 68
+        versionName = "3.2.23"
 
         buildConfigField("String", "BAIDU_APP_KEY", "\"$baiduAppKey\"")
         buildConfigField("String", "UPDATE_GITHUB_REPO", "\"MintSolstice/LuminaRead\"")
@@ -41,8 +41,9 @@ android {
     }
 
     androidResources {
-        // 仅保留中英资源，去除冷门地区语言包瘦身 resources.arsc
+        // 仅保留中英资源，去除冷门地区语言包瘦身 resources.arsc；.ogg 声景不二次压缩，支持 AssetManager.openFd 零拷贝流式硬解
         localeFilters += listOf("zh", "zh-rCN", "zh-rTW", "en")
+        noCompress += listOf("ogg")
     }
 
     buildTypes {

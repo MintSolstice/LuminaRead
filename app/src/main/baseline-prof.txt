@@ -1,0 +1,66 @@
+# LuminaRead Custom Baseline Profile (v3.2.23+)
+# Pre-compiles hot startup, Liquid Glass AGSL rendering, Bookshelf/Tab Pager scrolling,
+# Reader pagination & PageTurnCanvas drawing, and Offline Dictionary / OpenCC paths
+# via ART speed-profile AOT at install time (eliminating runtime 7.8MB JIT spikes).
+
+# 1. Application & MainActivity cold start + navigation shell
+HSPLcom/luminaread/app/LuminaApp;->**(**)**
+Lcom/luminaread/app/LuminaApp;
+HSPLcom/luminaread/app/MainActivity**;->**(**)**
+Lcom/luminaread/app/MainActivity**;
+HSPLcom/luminaread/app/MainActivityKt**;->**(**)**
+Lcom/luminaread/app/MainActivityKt**;
+
+# 2. Liquid Glass AGSL shaders, physics, sensors & motion curves (120Hz hot path)
+HSPLcom/luminaread/app/ui/glass/**;->**(**)**
+Lcom/luminaread/app/ui/glass/**;
+HSPLcom/luminaread/app/ui/theme/**;->**(**)**
+Lcom/luminaread/app/ui/theme/**;
+
+# 3. Core Reader rendering, pagination, page-turn animations & paper texture
+HSPLcom/luminaread/app/core/reader/PageTurnCanvasKt**;->**(**)**
+Lcom/luminaread/app/core/reader/PageTurnCanvasKt**;
+HSPLcom/luminaread/app/core/reader/PageTurnRenderer**;->**(**)**
+Lcom/luminaread/app/core/reader/PageTurnRenderer**;
+HSPLcom/luminaread/app/core/reader/PaperTextureHelper**;->**(**)**
+Lcom/luminaread/app/core/reader/PaperTextureHelper**;
+HSPLcom/luminaread/app/core/reader/ChineseConverter**;->**(**)**
+Lcom/luminaread/app/core/reader/ChineseConverter**;
+HSPLcom/luminaread/app/core/reader/PaginationEngine**;->**(**)**
+Lcom/luminaread/app/core/reader/PaginationEngine**;
+HSPLcom/luminaread/app/ui/reader/ReaderScreen**;->**(**)**
+Lcom/luminaread/app/ui/reader/ReaderScreen**;
+HSPLcom/luminaread/app/ui/reader/ScrolledReaderContent**;->**(**)**
+Lcom/luminaread/app/ui/reader/ScrolledReaderContent**;
+
+# 4. Primary 4-Tab screens (Bookshelf, Stats, Source, Settings)
+HSPLcom/luminaread/app/ui/shelf/**;->**(**)**
+Lcom/luminaread/app/ui/shelf/**;
+HSPLcom/luminaread/app/ui/stats/**;->**(**)**
+Lcom/luminaread/app/ui/stats/**;
+HSPLcom/luminaread/app/ui/settings/**;->**(**)**
+Lcom/luminaread/app/ui/settings/**;
+HSPLcom/luminaread/app/ui/source/**;->**(**)**
+Lcom/luminaread/app/ui/source/**;
+HSPLcom/luminaread/app/ui/components/**;->**(**)**
+Lcom/luminaread/app/ui/components/**;
+
+# 5. ViewModels, DataStore preferences, Room DB & Audio/Dict engines
+HSPLcom/luminaread/app/viewmodel/**;->**(**)**
+Lcom/luminaread/app/viewmodel/**;
+HSPLcom/luminaread/app/data/prefs/**;->**(**)**
+Lcom/luminaread/app/data/prefs/**;
+HSPLcom/luminaread/app/data/db/**;->**(**)**
+Lcom/luminaread/app/data/db/**;
+HSPLcom/luminaread/app/data/dict/**;->**(**)**
+Lcom/luminaread/app/data/dict/**;
+HSPLcom/luminaread/app/core/audio/**;->**(**)**
+Lcom/luminaread/app/core/audio/**;
+HSPLcom/luminaread/app/core/model/**;->**(**)**
+Lcom/luminaread/app/core/model/**;
+
+# 6. Liquid Glass Backdrop & Capsule rendering hot classes
+HSPLcom/kyant/backdrop/**;->**(**)**
+Lcom/kyant/backdrop/**;
+HSPLcom/kyant/capsule/**;->**(**)**
+Lcom/kyant/capsule/**;

@@ -1,8 +1,12 @@
 package com.luminaread.app.core.audio
 
+import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -16,6 +20,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -23,18 +28,19 @@ import kotlin.math.tanh
 import kotlin.random.Random
 
 /**
- * 5 种 0 体积实时 DSP 自然声景，支持自由多轨混音与听书自动压低垫底。
+ * 5 种高保真自然声景（真实实地采样无缝 OGG 优先 + 实时 DSP 兜底），支持自由多轨混音与听书自动压低垫底。
  */
 enum class AmbientScene(
     val label: String,
     val subtitle: String,
-    val emoji: String
+    val emoji: String,
+    val assetPath: String? = null
 ) {
-    RAIN("深夜细雨", "檐下绵密雨声与零星窗滴", "🌧️"),
-    FIREPLACE("壁炉柴火", "温暖火焰低鸣与木柴噼啪", "🔥"),
-    FOREST_WIND("林间清风", "缓慢呼吸感松林微风", "🍃"),
-    OCEAN_WAVES("静谧海浪", "周期潮汐轻拍海岸", "🌊"),
-    STUDY_BROWN("书房棕噪", "纯净深邃低频专注底噪", "☕")
+    RAIN("深夜细雨", "檐下绵密雨声与零星窗滴", "🌧️", "ambient/rain.ogg"),
+    FIREPLACE("壁炉柴火", "温暖火焰低鸣与木柴噼啪", "🔥", "ambient/fireplace.ogg"),
+    FOREST_WIND("林间清风", "缓慢呼吸感松林微风", "🍃", "ambient/wind.ogg"),
+    OCEAN_WAVES("静谧海浪", "周期潮汐轻拍海岸", "🌊", "ambient/waves.ogg"),
+    STUDY_BROWN("书房棕噪", "纯净深邃低频专注底噪", "☕", null)
 }
 
 data class AmbientMixPreset(
@@ -79,11 +85,13 @@ data class AmbientSoundState(
 }
 
 /**
- * 纯 Kotlin 44.1kHz 立体声实时 DSP 氛围声景混音引擎（零外部音频资产、零后台偷电）：
- * - 独立低优先级 IO 协程写入 [AudioTrack]，无活跃音轨或停止时 100% 释放音轨与协程；
+ * 高保真 44.1kHz 立体声自然声景多轨混音引擎（预打包真实实地采样 OGG 流式无缝循环 + 实时 DSP 无缝兜底）：
+ * - 独立低优先级 IO 协程写入 [AudioTrack]，无活跃音轨或停止时 100% 释放所有解码器与音轨，零后台偷电；
+ * - 单轨流式解码内存驻留 < 128 KB，任意源采样率/声道自动重采样为 44.1kHz 立体声并无缝循环；
  * - 内置无爆音平滑增益包络（淡入/淡出/听书自动压低 28% 垫底/定时渐弱停止）。
  */
-class AmbientSoundEngine {
+class AmbientSoundEngine(context: Context? = null) {
+    private val appContext: Context? = context?.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _state = MutableStateFlow(AmbientSoundState())
     val state: StateFlow<AmbientSoundState> = _state.asStateFlow()
@@ -270,7 +278,12 @@ class AmbientSoundEngine {
             }
 
             val dsp = AmbientDspSynthesizer(sampleRate)
+            val oggTracks = arrayOfNulls<AssetOggLoopDecoder>(AmbientScene.entries.size)
+            val oggFailed = BooleanArray(AmbientScene.entries.size)
             val pcmBuf = ShortArray(FRAMES_PER_BUFFER * 2)
+            val mixL = FloatArray(FRAMES_PER_BUFFER)
+            val mixR = FloatArray(FRAMES_PER_BUFFER)
+            val dspVolumes = FloatArray(AmbientScene.entries.size)
             var smoothGain = 0f
 
             try {
@@ -278,18 +291,77 @@ class AmbientSoundEngine {
                 while (isActive && running) {
                     val vols = targetVolumes
                     val desiredGain = (targetMasterVolume * targetDuckFactor * timerFadeFactor).coerceIn(0f, 1f)
-                    dsp.renderStereoBlock(
-                        outPcm = pcmBuf,
-                        frames = FRAMES_PER_BUFFER,
-                        sceneVolumes = vols,
-                        currentGain = smoothGain,
-                        targetGain = desiredGain
-                    ).let { smoothGain = it }
+                    mixL.fill(0f)
+                    mixR.fill(0f)
+                    dspVolumes.fill(0f)
+
+                    var hasOggActive = false
+                    var hasDspActive = false
+                    val ctx = appContext
+
+                    for (scene in AmbientScene.entries) {
+                        val idx = scene.ordinal
+                        val v = vols.getOrElse(idx) { 0f }
+                        if (v <= 0.01f) {
+                            // 静音音轨立即释放解码器，0 后台资源占用
+                            oggTracks[idx]?.release()
+                            oggTracks[idx] = null
+                            continue
+                        }
+                        val assetPath = scene.assetPath
+                        if (ctx != null && assetPath != null && !oggFailed[idx]) {
+                            val decoder = oggTracks[idx] ?: runCatching {
+                                AssetOggLoopDecoder(ctx, assetPath, sampleRate)
+                            }.onFailure {
+                                oggFailed[idx] = true
+                            }.getOrNull()?.also { oggTracks[idx] = it }
+
+                            if (decoder != null && decoder.mixInto(mixL, mixR, FRAMES_PER_BUFFER, v)) {
+                                hasOggActive = true
+                                continue
+                            } else {
+                                decoder?.release()
+                                oggTracks[idx] = null
+                                oggFailed[idx] = true
+                            }
+                        }
+                        dspVolumes[idx] = v
+                        hasDspActive = true
+                    }
+
+                    if (hasDspActive) {
+                        dsp.accumulateStereoBlock(
+                            outL = mixL,
+                            outR = mixR,
+                            frames = FRAMES_PER_BUFFER,
+                            sceneVolumes = dspVolumes
+                        )
+                    }
+
+                    if (!hasOggActive && !hasDspActive) {
+                        pcmBuf.fill(0)
+                        smoothGain = desiredGain
+                    } else {
+                        val gainStep = (desiredGain - smoothGain) / FRAMES_PER_BUFFER.coerceAtLeast(1)
+                        var gain = smoothGain
+                        for (i in 0 until FRAMES_PER_BUFFER) {
+                            gain += gainStep
+                            val finalL = tanh((mixL[i] * gain).toDouble()).toFloat()
+                            val finalR = tanh((mixR[i] * gain).toDouble()).toFloat()
+                            pcmBuf[i * 2] = (finalL * 29000f).toInt().coerceIn(-32767, 32767).toShort()
+                            pcmBuf[i * 2 + 1] = (finalR * 29000f).toInt().coerceIn(-32767, 32767).toShort()
+                        }
+                        smoothGain = desiredGain
+                    }
 
                     val written = track.write(pcmBuf, 0, pcmBuf.size)
                     if (written < 0) break
                 }
             } finally {
+                for (i in oggTracks.indices) {
+                    runCatching { oggTracks[i]?.release() }
+                    oggTracks[i] = null
+                }
                 runCatching { track.pause() }
                 runCatching { track.flush() }
                 runCatching { track.stop() }
@@ -391,6 +463,27 @@ internal class AmbientDspSynthesizer(
         currentGain: Float,
         targetGain: Float
     ): Float {
+        val mixL = FloatArray(frames)
+        val mixR = FloatArray(frames)
+        accumulateStereoBlock(mixL, mixR, frames, sceneVolumes)
+        val gainStep = (targetGain - currentGain) / frames.coerceAtLeast(1)
+        var gain = currentGain
+        for (i in 0 until frames) {
+            gain += gainStep
+            val finalL = tanh((mixL[i] * gain).toDouble()).toFloat()
+            val finalR = tanh((mixR[i] * gain).toDouble()).toFloat()
+            outPcm[i * 2] = (finalL * 29000f).toInt().coerceIn(-32767, 32767).toShort()
+            outPcm[i * 2 + 1] = (finalR * 29000f).toInt().coerceIn(-32767, 32767).toShort()
+        }
+        return targetGain
+    }
+
+    fun accumulateStereoBlock(
+        outL: FloatArray,
+        outR: FloatArray,
+        frames: Int,
+        sceneVolumes: FloatArray
+    ) {
         val vRain = sceneVolumes.getOrElse(AmbientScene.RAIN.ordinal) { 0f }
         val vFire = sceneVolumes.getOrElse(AmbientScene.FIREPLACE.ordinal) { 0f }
         val vWind = sceneVolumes.getOrElse(AmbientScene.FOREST_WIND.ordinal) { 0f }
@@ -398,12 +491,9 @@ internal class AmbientDspSynthesizer(
         val vStudy = sceneVolumes.getOrElse(AmbientScene.STUDY_BROWN.ordinal) { 0f }
 
         val needPink = vRain > 0.01f || vWind > 0.01f || vOcean > 0.01f
-        val gainStep = (targetGain - currentGain) / frames.coerceAtLeast(1)
-        var gain = currentGain
         val twoPiOverSr = (2.0 * PI) / sampleRate.toDouble()
 
         for (i in 0 until frames) {
-            gain += gainStep
             val wL = nextWhite()
             val wR = nextWhite()
             val pL = if (needPink) nextPink(pinkL, wL) else 0f
@@ -500,12 +590,216 @@ internal class AmbientDspSynthesizer(
                 mixR += studyBrownR * 0.82f * vStudy
             }
 
-            // 软限幅防多轨叠加削波失真
-            val finalL = tanh((mixL * gain).toDouble()).toFloat()
-            val finalR = tanh((mixR * gain).toDouble()).toFloat()
-            outPcm[i * 2] = (finalL * 29000f).toInt().coerceIn(-32767, 32767).toShort()
-            outPcm[i * 2 + 1] = (finalR * 29000f).toInt().coerceIn(-32767, 32767).toShort()
+            outL[i] += mixL
+            outR[i] += mixR
         }
-        return targetGain
+    }
+}
+
+/**
+ * 零外部依赖原生 Android OGG/Vorbis/Opus 流式无缝循环解码器（基于 `MediaExtractor` + `MediaCodec`）：
+ * - 通过 `AssetManager.openFd` 直接零拷贝读取非压缩 `.ogg` 资产，单轨内存占用 < 128 KB；
+ * - 支持任意源采样率（如 48kHz / 44.1kHz / 32kHz）线性插值重采样至 44.1kHz，单声道自动扩展立体声；
+ * - EOS 回绕时自动 `seekTo(0)` 并对循环接缝施加 16ms 短淡入防爆音。
+ */
+private class AssetOggLoopDecoder(
+    context: Context,
+    assetPath: String,
+    private val targetSampleRate: Int
+) {
+    private val afd = context.assets.openFd(assetPath)
+    private val extractor = MediaExtractor()
+    private val codec: MediaCodec
+    private val bufferInfo = MediaCodec.BufferInfo()
+    private var srcSampleRate: Int = targetSampleRate
+    private var srcChannels: Int = 2
+    private var inputEos: Boolean = false
+
+    // 解码后临时立体声浮点缓冲（已重采样至 targetSampleRate）
+    private var ringL = FloatArray(16384)
+    private var ringR = FloatArray(16384)
+    private var ringReadPos = 0
+    private var ringWritePos = 0
+    private var ringCount = 0
+    private var loopFadeSamplesLeft = 0
+    private val loopFadeTotal = (targetSampleRate * 0.016f).toInt().coerceAtLeast(64)
+
+    init {
+        extractor.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+        var trackIndex = -1
+        var format: MediaFormat? = null
+        for (i in 0 until extractor.trackCount) {
+            val f = extractor.getTrackFormat(i)
+            val mime = f.getString(MediaFormat.KEY_MIME).orEmpty()
+            if (mime.startsWith("audio/")) {
+                trackIndex = i
+                format = f
+                break
+            }
+        }
+        val audioFormat = requireNotNull(format) { "No audio track in $assetPath" }
+        extractor.selectTrack(trackIndex)
+        srcSampleRate = audioFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+        srcChannels = audioFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+        val mime = requireNotNull(audioFormat.getString(MediaFormat.KEY_MIME))
+        codec = MediaCodec.createDecoderByType(mime).apply {
+            configure(audioFormat, null, null, 0)
+            start()
+        }
+        loopFadeSamplesLeft = loopFadeTotal
+    }
+
+    fun mixInto(outL: FloatArray, outR: FloatArray, frames: Int, volume: Float): Boolean {
+        var written = 0
+        var guardLoops = 0
+        while (written < frames && guardLoops < 48) {
+            guardLoops++
+            if (ringCount == 0) {
+                if (!decodeNextChunk()) return false
+                if (ringCount == 0) continue
+            }
+            val take = minOf(frames - written, ringCount)
+            val cap = ringL.size
+            for (k in 0 until take) {
+                val env = if (loopFadeSamplesLeft > 0) {
+                    val progress = 1f - (loopFadeSamplesLeft.toFloat() / loopFadeTotal.toFloat())
+                    loopFadeSamplesLeft--
+                    progress.coerceIn(0f, 1f)
+                } else {
+                    1f
+                }
+                val g = volume * env * 0.78f
+                outL[written + k] += ringL[ringReadPos] * g
+                outR[written + k] += ringR[ringReadPos] * g
+                ringReadPos = (ringReadPos + 1) % cap
+            }
+            ringCount -= take
+            written += take
+        }
+        return written > 0
+    }
+
+    private fun decodeNextChunk(): Boolean {
+        return runCatching {
+            if (!inputEos) {
+                val inIdx = codec.dequeueInputBuffer(4000L)
+                if (inIdx >= 0) {
+                    val inBuf = codec.getInputBuffer(inIdx)
+                    if (inBuf != null) {
+                        val sampleSize = extractor.readSampleData(inBuf, 0)
+                        if (sampleSize < 0) {
+                            codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputEos = true
+                        } else {
+                            val pts = extractor.sampleTime.coerceAtLeast(0L)
+                            codec.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+            }
+
+            val outIdx = codec.dequeueOutputBuffer(bufferInfo, 6000L)
+            when {
+                outIdx >= 0 -> {
+                    val outBuf = codec.getOutputBuffer(outIdx)
+                    if (outBuf != null && bufferInfo.size > 0) {
+                        outBuf.position(bufferInfo.offset)
+                        outBuf.limit(bufferInfo.offset + bufferInfo.size)
+                        val shortBuf = outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                        val totalShorts = shortBuf.remaining()
+                        val srcFrames = totalShorts / srcChannels
+                        if (srcFrames > 0) {
+                            val raw = ShortArray(totalShorts)
+                            shortBuf.get(raw)
+                            pushResampled(raw, srcFrames)
+                        }
+                    }
+                    codec.releaseOutputBuffer(outIdx, false)
+                    if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                        // 无缝回绕至文件起点继续循环
+                        extractor.seekTo(0L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                        codec.flush()
+                        inputEos = false
+                        loopFadeSamplesLeft = loopFadeTotal
+                    }
+                }
+                outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    val fmt = codec.outputFormat
+                    if (fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                        srcSampleRate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+                    }
+                    if (fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                        srcChannels = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+                    }
+                }
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun pushResampled(raw: ShortArray, srcFrames: Int) {
+        val ratio = srcSampleRate.toDouble() / targetSampleRate.toDouble()
+        val dstFrames = if (srcSampleRate == targetSampleRate) {
+            srcFrames
+        } else {
+            (srcFrames / ratio).toInt().coerceAtLeast(1)
+        }
+        ensureRingCapacity(ringCount + dstFrames)
+        val cap = ringL.size
+        val invShort = 1f / 32768f
+
+        if (srcSampleRate == targetSampleRate) {
+            for (i in 0 until srcFrames) {
+                val base = i * srcChannels
+                val l = raw[base] * invShort
+                val r = if (srcChannels >= 2) raw[base + 1] * invShort else l
+                ringL[ringWritePos] = l
+                ringR[ringWritePos] = r
+                ringWritePos = (ringWritePos + 1) % cap
+            }
+        } else {
+            for (i in 0 until dstFrames) {
+                val srcPos = i * ratio
+                val idx0 = srcPos.toInt().coerceIn(0, srcFrames - 1)
+                val idx1 = (idx0 + 1).coerceAtMost(srcFrames - 1)
+                val frac = (srcPos - idx0).toFloat()
+                val b0 = idx0 * srcChannels
+                val b1 = idx1 * srcChannels
+                val l0 = raw[b0] * invShort
+                val l1 = raw[b1] * invShort
+                val r0 = if (srcChannels >= 2) raw[b0 + 1] * invShort else l0
+                val r1 = if (srcChannels >= 2) raw[b1 + 1] * invShort else l1
+                ringL[ringWritePos] = l0 + (l1 - l0) * frac
+                ringR[ringWritePos] = r0 + (r1 - r0) * frac
+                ringWritePos = (ringWritePos + 1) % cap
+            }
+        }
+        ringCount += dstFrames
+    }
+
+    private fun ensureRingCapacity(needed: Int) {
+        if (needed <= ringL.size) return
+        var nextCap = ringL.size * 2
+        while (nextCap < needed) nextCap *= 2
+        val newL = FloatArray(nextCap)
+        val newR = FloatArray(nextCap)
+        val oldCap = ringL.size
+        for (i in 0 until ringCount) {
+            val idx = (ringReadPos + i) % oldCap
+            newL[i] = ringL[idx]
+            newR[i] = ringR[idx]
+        }
+        ringL = newL
+        ringR = newR
+        ringReadPos = 0
+        ringWritePos = ringCount
+    }
+
+    fun release() {
+        runCatching { codec.stop() }
+        runCatching { codec.release() }
+        runCatching { extractor.release() }
+        runCatching { afd.close() }
     }
 }

@@ -486,8 +486,8 @@ val LocalGlassHighlightFrozen = staticCompositionLocalOf<() -> Boolean> { { fals
  */
 val LocalFloatingHeaderScrollOverlap = staticCompositionLocalOf<() -> Float> { { 0f } }
 
-/** 无重力传感器或平放桌面时的偏中略左上 40° 立体黄金天光角（中心基准 45°，略偏 5° 既居中不贴边又保留光影层次） */
-internal const val GOLDEN_STATIC_LIGHT_ANGLE = 40f
+/** 无重力传感器或平放桌面时的 45° 居中平衡天光角（与 computeCausalSweepCenter 基准完全对齐，告别平放左偏） */
+internal const val GOLDEN_STATIC_LIGHT_ANGLE = 45f
 
 /**
  * 全站共享的液态玻璃镜面高光入射角提供者（默认 42f 黄金角；开启「手持微倾流动高光」后随设备倾斜平滑游走）。
@@ -667,9 +667,9 @@ internal fun computeSpatialGlassLightAngle(
     }
     val nx = ((centerX / viewportWidthPx) - 0.5f).coerceIn(-0.6f, 0.6f)
     val ny = ((centerY / viewportHeightPx) - 0.5f).coerceIn(-0.6f, 0.6f)
-    // v3.2.11 整屏统一偏中光场：仅保留极轻水平/垂直错落（顶栏≈-4.4°，底栏≈+4.4°），告别双重叠加导致顶部光束贴最左
+    // v3.2.23 整屏居中黄金天光视差：轻微柔和的上下错落（顶栏≈-3.6°，底栏≈+3.6°），整屏斜光贯穿协调不贴左
     val p = parallaxStrength.coerceIn(0f, 1.5f)
-    val spatialOffset = ((-nx * 8f) + (ny * 10f)) * p
+    val spatialOffset = ((-nx * 6f) + (ny * 8f)) * p
     return (globalLightAngleDeg + spatialOffset).coerceIn(-65f, 165f)
 }
 
@@ -717,7 +717,8 @@ internal fun computeTiltLightAngle(
     baseAngle: Float = GOLDEN_STATIC_LIGHT_ANGLE
 ): Float {
     val rollShift = (ax * 12.5f).coerceIn(-80f, 80f)
-    val pitchShift = ((ay - 6.5f) * 3.6f).coerceIn(-18f, 18f)
+    // v3.2.23 收敛俯仰角水平偏移（低头/半卧不再把斜向光束整体拽偏到最左，由左右手腕轻倾干净主导）
+    val pitchShift = ((ay - 5.6f) * 1.4f).coerceIn(-10f, 10f)
     val dynamicAngle = (baseAngle + rollShift + pitchShift).coerceIn(-40f, 130f)
 
     // 平放桌面检测：当平面倾斜分量很小且重力主要垂直于屏幕时，平滑融合回归黄金角（平板放桌上也始终处于最佳光位）

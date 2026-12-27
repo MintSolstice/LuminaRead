@@ -19,10 +19,10 @@ class V3211PolishAndOpticsContractTest {
 
     @Test
     fun goldenLightAngleAndSpatialOffset_stayCenteredWhenFlatWithoutEdgeSticking() {
-        // 平放桌面基准角应居中略偏左上（约 40°）
-        assertEquals(40f, GOLDEN_STATIC_LIGHT_ANGLE, 0.001f)
+        // v3.2.23 平放桌面基准角精准对齐 45° 居中天光角
+        assertEquals(45f, GOLDEN_STATIC_LIGHT_ANGLE, 0.001f)
         val flatAngle = computeTiltLightAngle(ax = 0f, ay = 0f, az = 9.8f)
-        assertEquals(40f, flatAngle, 0.001f)
+        assertEquals(45f, flatAngle, 0.001f)
 
         // 顶栏、中卡、底栏只保留极轻错落，不再叠加出 -18.5° 把顶栏斜光拽到最左
         val topAngle = computeSpatialGlassLightAngle(flatAngle, 540f, 180f, 1080f, 2400f)
@@ -36,25 +36,21 @@ class V3211PolishAndOpticsContractTest {
         val botPhase = computeSpatialPhaseShift(540f, 2220f, 1080f, 2400f)
         assertTrue("Phase shift should be strictly bounded within +-0.06", abs(topPhase) <= 0.06f && abs(botPhase) <= 0.06f)
 
-        // 按 SpatialSweepDrawCache 现行公式验算：平放时顶/中/底光束中心均在 0.40w..0.55w 中央视野内
-        fun sweepCenterXFraction(angleDeg: Float, phase: Float): Float {
-            val shift = (((angleDeg - 45f) / 55f) + phase).coerceIn(-1.0f, 1.0f)
-            return 0.50f + shift * 0.38f
-        }
-        val topCx = sweepCenterXFraction(topAngle, topPhase)
-        val midCx = sweepCenterXFraction(midAngle, 0f)
-        val botCx = sweepCenterXFraction(botAngle, botPhase)
-        assertTrue("Top sweep center $topCx should be centered near middle", topCx in 0.40f..0.56f)
-        assertTrue("Mid sweep center $midCx should be centered near middle", midCx in 0.40f..0.56f)
-        assertTrue("Bottom sweep center $botCx should be centered near middle", botCx in 0.40f..0.56f)
+        // 按 computeCausalSweepCenter 现行公式验算：平放时顶/中/底光束中心均在 0.45w..0.60w 黄金居中视野内
+        val topCx = computeCausalSweepCenter(topAngle, topPhase)
+        val midCx = computeCausalSweepCenter(midAngle, 0f)
+        val botCx = computeCausalSweepCenter(botAngle, botPhase)
+        assertTrue("Top sweep center $topCx should be centered near middle", topCx in 0.45f..0.60f)
+        assertTrue("Mid sweep center $midCx should be centered near middle", midCx in 0.45f..0.60f)
+        assertTrue("Bottom sweep center $botCx should be centered near middle", botCx in 0.45f..0.60f)
 
-        // 左右晃动时整体同向横移且被钳制在 [0.12w..0.88w] 安全范围
-        val tiltLeft = computeTiltLightAngle(ax = -4.5f, ay = 6.5f, az = 5.5f)
-        val tiltRight = computeTiltLightAngle(ax = 4.5f, ay = 6.5f, az = 5.5f)
-        val leftCx = sweepCenterXFraction(computeSpatialGlassLightAngle(tiltLeft, 540f, 180f, 1080f, 2400f), topPhase)
-        val rightCx = sweepCenterXFraction(computeSpatialGlassLightAngle(tiltRight, 540f, 180f, 1080f, 2400f), topPhase)
-        assertTrue("Tilting left should sweep left", leftCx < topCx && leftCx >= 0.12f)
-        assertTrue("Tilting right should sweep right", rightCx > topCx && rightCx <= 0.88f)
+        // 左右晃动时整体同向横移且被钳制在 [0.08w..0.92w] 安全范围
+        val tiltLeft = computeTiltLightAngle(ax = -4.5f, ay = 5.6f, az = 5.5f)
+        val tiltRight = computeTiltLightAngle(ax = 4.5f, ay = 5.6f, az = 5.5f)
+        val leftCx = computeCausalSweepCenter(computeSpatialGlassLightAngle(tiltLeft, 540f, 180f, 1080f, 2400f), topPhase)
+        val rightCx = computeCausalSweepCenter(computeSpatialGlassLightAngle(tiltRight, 540f, 180f, 1080f, 2400f), topPhase)
+        assertTrue("Tilting left should sweep left", leftCx < topCx && leftCx >= 0.08f)
+        assertTrue("Tilting right should sweep right", rightCx > topCx && rightCx <= 0.92f)
     }
 
     @Test

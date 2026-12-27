@@ -1063,9 +1063,9 @@ private fun TypographyTabContent(
         fonts.firstOrNull { it.id == config.fontId } ?: fonts.firstOrNull()
     }
     val currentFontFamily = rememberAsyncFontFamily(currentFont)
-    // 进入排版页签时即在 IO 线程静默预热字体缓存，点击「切换字体」瞬间 0ms 零掉帧
-    LaunchedEffect(customFonts) {
-        FontCatalog.warmUpAllFontsAsync(context, customFonts)
+    // 仅预热当前选中字体（其余字体展开选择器后按需异步加载，压降 FreeType Native Heap 驻留）
+    LaunchedEffect(config.fontId, customFonts) {
+        FontCatalog.warmUpSelectedFontAsync(context, config.fontId, customFonts)
     }
     val fontPickerChevron by animateFloatAsState(
         targetValue = if (expandFontPicker) 180f else 0f,

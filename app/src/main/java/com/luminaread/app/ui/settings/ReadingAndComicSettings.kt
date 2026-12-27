@@ -159,8 +159,8 @@ internal fun TypographyFontsCollapsibleCard(
         }
         val fonts = remember(customFonts) { FontCatalog.allFonts(context, customFonts) }
         val activeFontName = fonts.firstOrNull { it.id == config.fontId }?.displayName ?: "系统衬线"
-        LaunchedEffect(customFonts) {
-            FontCatalog.warmUpAllFontsAsync(context, customFonts)
+        LaunchedEffect(config.fontId, customFonts) {
+            FontCatalog.warmUpSelectedFontAsync(context, config.fontId, customFonts)
         }
 
         CollapsibleSettingsCard(

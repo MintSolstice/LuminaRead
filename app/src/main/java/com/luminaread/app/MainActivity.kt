@@ -669,40 +669,17 @@ class MainActivity : ComponentActivity() {
                                     val scrubPosition = remember { androidx.compose.runtime.mutableFloatStateOf(-1f) }
                                     val jumpRevealAnim = remember { Animatable(1f) }
                                     var jumpRevealDir by remember { mutableIntStateOf(1) }
-                                    var jumpRevealNonce by remember { mutableIntStateOf(0) }
+                                    var isJumpFadingOut by remember { mutableStateOf(false) }
                                     val currentPendingTarget by androidx.compose.runtime.rememberUpdatedState(pendingProgrammaticTarget)
                                     val currentActiveTabRef by androidx.compose.runtime.rememberUpdatedState(activeTab)
-
-                                    // 独立驱动跨 ≥2 格轻量微浮显：无论被任何手势/弹窗/配置变动取消，NonCancellable 100% 强制复位 1f（根治页面永久左偏 -16dp / 顶栏 -10dp Bug）
-                                    LaunchedEffect(jumpRevealNonce) {
-                                        if (jumpRevealNonce == 0) return@LaunchedEffect
-                                        val jumpMs = LuminaMotion.durationMs(160, effectiveConfig)
-                                        if (tabMotionDisabled || jumpMs <= 0) {
-                                            jumpRevealAnim.snapTo(1f)
-                                            return@LaunchedEffect
-                                        }
-                                        try {
-                                            jumpRevealAnim.snapTo(0f)
-                                            jumpRevealAnim.animateTo(
-                                                targetValue = 1f,
-                                                animationSpec = tween(
-                                                    durationMillis = jumpMs,
-                                                    easing = LuminaMotion.StandardEasing
-                                                )
-                                            )
-                                        } finally {
-                                            withContext(NonCancellable) {
-                                                jumpRevealAnim.snapTo(1f)
-                                            }
-                                        }
-                                    }
 
                                     // 底栏水滴拖动期间 1:1 安全预览主页面（严格归一化偏移至 [-0.495, 0.495]，彻底根治拖过半格 IllegalArgumentException 闪退）
                                     LaunchedEffect(tabPagerState) {
                                         snapshotFlow { scrubPosition.floatValue }
                                             .collectLatest { pos ->
                                                 if (pos >= 0f) {
-                                                    if (jumpRevealAnim.value < 0.999f) {
+                                                    if (isJumpFadingOut || jumpRevealAnim.value < 0.999f) {
+                                                        isJumpFadingOut = false
                                                         jumpRevealAnim.snapTo(1f)
                                                     }
                                                     val (nearestPage, safeFraction) = computeSafePagerScrollTarget(
@@ -723,7 +700,8 @@ class MainActivity : ComponentActivity() {
                                         }
                                             .distinctUntilChanged()
                                             .collect { (scrolling, settled) ->
-                                                if (scrolling && jumpRevealAnim.value < 0.999f) {
+                                                if (scrolling && (isJumpFadingOut || jumpRevealAnim.value < 0.999f)) {
+                                                    isJumpFadingOut = false
                                                     jumpRevealAnim.snapTo(1f)
                                                 }
                                                 if (scrolling || currentPendingTarget != null) return@collect
@@ -735,7 +713,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                     }
 
-                                    // 点击底栏 / 侧栏 / 返回键 / 外部深链改变 activeTab 时单向平滑横推（用户手滑 Pager 时 pending == null 绝不抢手势）
+                                    // 点击底栏 / 侧栏 / 返回键 / 外部深链改变 activeTab 时单向平滑过渡（方案 A：跨 ≥2 格原子两段式微缩交错显影，绝不先落位 1 帧再倒抽）
                                     LaunchedEffect(activeTab, pendingProgrammaticTarget, tabMotionDisabled) {
                                         val pending = pendingProgrammaticTarget
                                         if (pending == null || pending == -1) return@LaunchedEffect
@@ -743,7 +721,8 @@ class MainActivity : ComponentActivity() {
                                         val needsMove = tabPagerState.currentPage != targetPage ||
                                             kotlin.math.abs(tabPagerState.currentPageOffsetFraction) > 0.002f
                                         if (!needsMove) {
-                                            if (jumpRevealAnim.value < 0.999f) {
+                                            if (isJumpFadingOut || jumpRevealAnim.value < 0.999f) {
+                                                isJumpFadingOut = false
                                                 jumpRevealAnim.snapTo(1f)
                                             }
                                             if (pending == targetPage) {
@@ -753,18 +732,45 @@ class MainActivity : ComponentActivity() {
                                         }
                                         try {
                                             if (tabMotionDisabled) {
+                                                isJumpFadingOut = false
                                                 jumpRevealAnim.snapTo(1f)
                                                 tabPagerState.scrollToPage(targetPage)
                                             } else {
                                                 val fromPos = tabPagerState.currentPage + tabPagerState.currentPageOffsetFraction
                                                 val distance = kotlin.math.abs(targetPage - fromPos)
                                                 if (distance > 1.25f) {
-                                                    // 跨 ≥2 格点击直跳目标页（不拖过重型中间页）并触发解耦的微浮显动画
+                                                    // 方案 A：原位 45ms 柔和淡出微缩 -> 同帧 0ms 锁定新页起点并切页 -> 145ms 顶栏与主体严格同距 6dp 丝滑浮现
                                                     jumpRevealDir = if (targetPage >= fromPos) 1 else -1
+                                                    val fadeOutMs = LuminaMotion.durationMs(45, effectiveConfig)
+                                                    val revealMs = LuminaMotion.durationMs(145, effectiveConfig)
+                                                    if (fadeOutMs > 0) {
+                                                        isJumpFadingOut = true
+                                                        jumpRevealAnim.animateTo(
+                                                            targetValue = 0.28f,
+                                                            animationSpec = tween(
+                                                                durationMillis = fadeOutMs,
+                                                                easing = androidx.compose.animation.core.FastOutLinearInEasing
+                                                            )
+                                                        )
+                                                    }
+                                                    // 关键原子顺序：先置 0f 起点再 scrollToPage，目标页诞生第 0 帧即在起点，100% 消除先闪落位态再倒抽
+                                                    isJumpFadingOut = false
+                                                    jumpRevealAnim.snapTo(0f)
                                                     tabPagerState.scrollToPage(targetPage)
-                                                    jumpRevealNonce += 1
+                                                    if (revealMs > 0) {
+                                                        jumpRevealAnim.animateTo(
+                                                            targetValue = 1f,
+                                                            animationSpec = tween(
+                                                                durationMillis = revealMs,
+                                                                easing = LuminaMotion.StandardEasing
+                                                            )
+                                                        )
+                                                    } else {
+                                                        jumpRevealAnim.snapTo(1f)
+                                                    }
                                                 } else {
-                                                    if (jumpRevealAnim.value < 0.999f) {
+                                                    if (isJumpFadingOut || jumpRevealAnim.value < 0.999f) {
+                                                        isJumpFadingOut = false
                                                         jumpRevealAnim.snapTo(1f)
                                                     }
                                                     val pageAnimSpec = spring<Float>(
@@ -778,6 +784,12 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             }
                                         } finally {
+                                            withContext(NonCancellable) {
+                                                isJumpFadingOut = false
+                                                if (jumpRevealAnim.value < 0.999f) {
+                                                    jumpRevealAnim.snapTo(1f)
+                                                }
+                                            }
                                             if (pendingProgrammaticTarget == targetPage) {
                                                 pendingProgrammaticTarget = null
                                             }
@@ -791,8 +803,9 @@ class MainActivity : ComponentActivity() {
                                         { jumpRevealAnim.value }
                                     }
                                     val jumpRevealDirProvider: () -> Int = { jumpRevealDir }
+                                    val jumpFadingOutProvider: () -> Boolean = { isJumpFadingOut }
                                     val isPagerScrollingProvider: () -> Boolean = remember(tabPagerState, jumpRevealAnim) {
-                                        { tabPagerState.isScrollInProgress || scrubPosition.floatValue >= 0f || jumpRevealAnim.value < 0.999f }
+                                        { tabPagerState.isScrollInProgress || scrubPosition.floatValue >= 0f || isJumpFadingOut || jumpRevealAnim.value < 0.999f }
                                     }
                                     val swipeShiftProvider: () -> Float = remember(tabPagerState, tabMotionDisabled) {
                                         {
@@ -808,6 +821,7 @@ class MainActivity : ComponentActivity() {
                                         pagerProgressProvider = pagerProgressProvider,
                                         jumpRevealProgressProvider = jumpRevealProgressProvider,
                                         jumpRevealDirProvider = jumpRevealDirProvider,
+                                        jumpFadingOutProvider = jumpFadingOutProvider,
                                         isPagerScrollingProvider = isPagerScrollingProvider,
                                         onSelectTab = navigateToTab,
                                         onScrubStart = {
@@ -886,9 +900,20 @@ class MainActivity : ComponentActivity() {
                                                 .fillMaxSize()
                                                 .graphicsLayer {
                                                     val p = jumpRevealAnim.value
-                                                    if (!motionDisabled && p < 0.999f) {
-                                                        translationX = (1f - p) * jumpRevealDir * 16.dp.toPx()
-                                                        alpha = 0.86f + 0.14f * p
+                                                    if (!motionDisabled && (isJumpFadingOut || p < 0.999f)) {
+                                                        if (isJumpFadingOut) {
+                                                            val t = ((p - 0.28f) / 0.72f).coerceIn(0f, 1f)
+                                                            val s = 0.990f + 0.010f * t
+                                                            scaleX = s
+                                                            scaleY = s
+                                                            alpha = p.coerceIn(0.28f, 1f)
+                                                        } else {
+                                                            val s = 0.988f + 0.012f * p
+                                                            translationX = (1f - p) * jumpRevealDir * 6.dp.toPx()
+                                                            scaleX = s
+                                                            scaleY = s
+                                                            alpha = 0.28f + 0.72f * p
+                                                        }
                                                     }
                                                 }
                                         ) { pageIndex ->
@@ -1209,12 +1234,17 @@ class MainActivity : ComponentActivity() {
             appliedEffectiveDarkSurface = effectiveDarkSurface
         }
 
-        // 仅对 statusBars() 做显隐切换并严格去重，彻底消除导航栏扰动与 InsetsAnimationCtrlImpl 异常日志
-        if (appliedShouldHideStatusBar != shouldHide || (forceSyncVisibility && shouldHide)) {
-            if (shouldHide) {
-                controller.hide(WindowInsetsCompat.Type.statusBars())
-            } else {
-                controller.show(WindowInsetsCompat.Type.statusBars())
+        // 仅对 statusBars() 做显隐切换并严格去重（含当前真实 Insets 一致性校验，彻底消除 290ms 刷屏 190 条 InsetsSource 告警）
+        if (appliedShouldHideStatusBar != shouldHide || forceSyncVisibility) {
+            val currentVisible = WindowInsetsCompat.toWindowInsetsCompat(window.decorView.rootWindowInsets ?: return)
+                .isVisible(WindowInsetsCompat.Type.statusBars())
+            val needsChange = (shouldHide && currentVisible) || (!shouldHide && !currentVisible)
+            if (needsChange || appliedShouldHideStatusBar == null) {
+                if (shouldHide) {
+                    controller.hide(WindowInsetsCompat.Type.statusBars())
+                } else {
+                    controller.show(WindowInsetsCompat.Type.statusBars())
+                }
             }
             appliedShouldHideStatusBar = shouldHide
         }
@@ -1321,6 +1351,7 @@ private fun MainAdaptiveGlassShell(
     pagerProgressProvider: () -> Float = { activeTab.ordinal.toFloat() },
     jumpRevealProgressProvider: () -> Float = { 1f },
     jumpRevealDirProvider: () -> Int = { 1 },
+    jumpFadingOutProvider: () -> Boolean = { false },
     isPagerScrollingProvider: () -> Boolean = { false },
     onSelectTab: (LuminaTab) -> Unit,
     onScrubStart: () -> Unit = {},
@@ -1514,12 +1545,24 @@ private fun MainAdaptiveGlassShell(
                                                         val delta = tabIdx.toFloat() - pagerProgressProvider()
                                                         val absD = kotlin.math.abs(delta).coerceIn(0f, 1f)
                                                         val jp = jumpRevealProgressProvider()
+                                                        val fadingOut = jumpFadingOutProvider()
                                                         if (absD > 0.002f) {
                                                             translationX = delta * size.width * 0.42f
                                                             alpha = (1f - absD * 1.18f).coerceIn(0f, 1f)
-                                                        } else if (jp < 0.999f) {
-                                                            translationX = (1f - jp) * jumpRevealDirProvider() * 10.dp.toPx()
-                                                            alpha = 0.88f + 0.12f * jp
+                                                        } else if (fadingOut || jp < 0.999f) {
+                                                            if (fadingOut) {
+                                                                val t = ((jp - 0.28f) / 0.72f).coerceIn(0f, 1f)
+                                                                val s = 0.990f + 0.010f * t
+                                                                scaleX = s
+                                                                scaleY = s
+                                                                alpha = jp.coerceIn(0.28f, 1f)
+                                                            } else {
+                                                                val s = 0.988f + 0.012f * jp
+                                                                translationX = (1f - jp) * jumpRevealDirProvider() * 6.dp.toPx()
+                                                                scaleX = s
+                                                                scaleY = s
+                                                                alpha = 0.28f + 0.72f * jp
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -1604,8 +1647,7 @@ private fun MainAdaptiveGlassShell(
                                     }
                                     navDragState.downSlot = hitSlot
                                     navDragState.liveSlot = hitSlot
-                                    // 按住瞬间即刻把水滴定位到按压目标槽，复刻 iOS 26 / GlassSegmentedControl 跟手质感
-                                    updateValue(hitSlot.toFloat())
+                                    // v3.2.23 修复跨格跳动脱节：手指按下瞬间绝不抢跑拉动水滴，仅在横向拖动超阈值或松手确认点击时再与主页面同频出发
                                 },
                                 onDragStopped = {
                                     navHoldingThumb = false
@@ -1631,12 +1673,21 @@ private fun MainAdaptiveGlassShell(
                                         if (snappedTab != currentActiveTab && config.hapticsEnabled) {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         }
+                                        val fromIdx = LuminaTab.entries.indexOf(currentActiveTab).coerceAtLeast(0)
+                                        val isMultiJump = !wasDrag && kotlin.math.abs(snapped - fromIdx) >= 2
                                         if (wasDrag) {
                                             currentOnScrubEnd(snappedTab)
                                         } else {
                                             currentOnSelectTab(snappedTab)
                                         }
-                                        animateToValue(snapped.toFloat(), animatePressBloom = false)
+                                        animateToValue(
+                                            newValue = snapped.toFloat(),
+                                            animatePressBloom = false,
+                                            customValueSpec = spring(
+                                                dampingRatio = if (isMultiJump) 0.92f else 0.96f,
+                                                stiffness = (if (isMultiJump) 980f else 700f) * config.motionSpeedScale.coerceIn(0.6f, 1.4f)
+                                            )
+                                        )
                                     }
                                 },
                                 onDrag = { _, dragAmount ->
