@@ -184,20 +184,20 @@ internal enum class SettingsSubPage(
     val subtitle: String,
     val icon: ImageVector
 ) {
-    APPEARANCE_THEME("APPEARANCE", "视觉主题与配色", "纸韵主题、现代旗舰强调色、纸张肌理与自定义调色", Icons.Outlined.Palette),
-    APPEARANCE_GLASS("APPEARANCE", "液态玻璃与光场", "实时折射预览、双控件流派、材质参数与空间光场工坊", Icons.Outlined.BlurOn),
+    APPEARANCE_THEME("APPEARANCE", "视觉主题与配色", "纸韵主题、清透强调色、纸张肌理与自定义调色", Icons.Outlined.Palette),
+    APPEARANCE_GLASS("APPEARANCE", "液态玻璃与光场", "实时预览、控件质感、玻璃材质与光场流光", Icons.Outlined.BlurOn),
     APPEARANCE_MOTION_SHELF("APPEARANCE", "动效与书架陈列", "流体弹性动效、触感反馈、书架样式与续读区形态", Icons.Outlined.Animation),
 
     READING_TYPO("READING", "小说排版与字体", "字号行距、仿真翻页、自定义字体与护眼暖光", Icons.AutoMirrored.Outlined.MenuBook),
     READING_PURIFY("READING", "净化、分段与热区", "智能分段预设、防盗净化与 9 宫格自定义手势", Icons.Outlined.AutoFixHigh),
-    READING_CONTROL("READING", "操控与屏幕沉浸", "点击翻页方案、音量键、状态栏与屏幕常亮", Icons.Outlined.TouchApp),
+    READING_CONTROL("READING", "操控与屏幕沉浸", "点击翻页方案、音量键、顶部状态栏与屏幕常亮", Icons.Outlined.TouchApp),
     READING_COMIC("READING", "漫画阅读偏好", "条漫 / 单页 / 日漫方向、平板双页与夜间柔暗", Icons.Outlined.ViewCarousel),
 
     TTS_ENGINE("TTS", "朗读引擎与音色", "微软神经高清、多角色剧场、系统本地与自定义接口", Icons.Outlined.Headphones),
     TTS_PARAMS("TTS", "播报参数与交互", "语速音调调节、点字跳读与听书交互习惯", Icons.Outlined.Tune),
 
-    AI_IDENTITY_MODEL("AI_COMPANION", "伴读形象与模型", "自定义伴读昵称头像与 BYOK 大模型接口", Icons.Outlined.AutoAwesome),
-    AI_PERSONA_TOKEN("AI_COMPANION", "人设口吻与省 Token", "对话人格设定、本地回忆检索与上下文轮数", Icons.Outlined.Tune),
+    AI_IDENTITY_MODEL("AI_COMPANION", "伴读形象与模型", "自定义伴读昵称头像与大模型接口", Icons.Outlined.AutoAwesome),
+    AI_PERSONA_TOKEN("AI_COMPANION", "人设口吻与记忆范围", "对话人格设定、本地回忆检索与上下文轮数", Icons.Outlined.Tune),
 
     SYS_STORAGE_ABOUT("SYSTEM", "存储与版本更新", "书库缓存清理、数据库压缩整理与新版本检测", Icons.Outlined.Storage),
     SYS_CLOUD_SYNC("SYSTEM", "云同步与备份", "百度网盘 / WebDAV 多端同步与本地备份恢复", Icons.Outlined.CloudSync),
@@ -793,13 +793,13 @@ private fun SettingsCategoryPane(
     }
     val statusLabel = when (config.statusBarMode) {
         StatusBarMode.HIDE_IN_READER -> "阅读隐藏"
-        StatusBarMode.ALWAYS_HIDE -> "全屏沉浸"
+        StatusBarMode.ALWAYS_HIDE -> "全程隐藏"
         StatusBarMode.ALWAYS_SHOW -> "始终显示"
     }
-    val comicModeLabel = when (config.comicReadingMode) {
-        "PAGED_LTR" -> "左→右单页"
-        "PAGED_RTL" -> "日漫右→左"
-        else -> "条漫模式"
+    val comicModeLabel = when (com.luminaread.app.core.comic.ComicReadingMode.parse(config.comicReadingMode)) {
+        com.luminaread.app.core.comic.ComicReadingMode.LTR -> "普漫左→右"
+        com.luminaread.app.core.comic.ComicReadingMode.RTL -> "日漫右→左"
+        com.luminaread.app.core.comic.ComicReadingMode.WEBTOON -> "条漫模式"
     }
     val ttsEngineSummary = when (config.ttsEngineType) {
         TtsEngineType.EDGE_NEURAL -> "微软神经 · ${if (config.ttsEdgeHighQuality) "96k 高清" else "48k 省流"}"
@@ -1938,6 +1938,38 @@ internal fun CollapsibleSettingsCard(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun SettingsFieldLabel(
+    title: String,
+    trailingHint: String = "",
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalReaderPalette.current
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+            color = palette.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (trailingHint.isNotBlank()) {
+            Text(
+                text = trailingHint,
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 8.dp)
+            )
         }
     }
 }

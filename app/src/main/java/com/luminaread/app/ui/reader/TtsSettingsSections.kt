@@ -120,6 +120,11 @@ fun TtsEdgeConfigSection(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = "朗读模式",
+            style = MaterialTheme.typography.labelLarge,
+            color = palette.textPrimary
+        )
         GlassSegmentedControl(
             options = listOf(
                 false to "单音色",
@@ -366,8 +371,8 @@ fun TtsEdgeConfigSection(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("96kbps 高清音质", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
-                Text("2 倍码率输出，人声更通透饱满", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                Text("高清音质（96k）", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
+                Text("人声更通透饱满，略微增加流量消耗", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
             }
             com.luminaread.app.ui.components.LuminaSwitch(
                 checked = config.ttsEdgeHighQuality,
@@ -382,8 +387,8 @@ fun TtsEdgeConfigSection(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("整段上下文连贯合成", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
-                Text("合并多句一次合成，语调自然且精准逐句高亮", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                Text("整段连贯朗读", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
+                Text("语调更自然连贯，并保持精准逐句高亮", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
             }
             com.luminaread.app.ui.components.LuminaSwitch(
                 checked = config.ttsEdgeContextBatching,

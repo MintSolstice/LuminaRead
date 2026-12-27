@@ -257,7 +257,7 @@ fun AiProfileEditorDialog(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "统一走 OpenAI 兼容协议，Key 仅保存在本地设备",
+                    text = "支持主流大模型接口，密钥仅保存在本机",
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.textSecondary
                 )
@@ -681,8 +681,15 @@ fun AiCompanionSettingsContent(
                         contentAlignment = Alignment.Center
                     ) {
                         if (avatarFile != null) {
+                            val avatarCtx = androidx.compose.ui.platform.LocalContext.current
+                            val avatarReq = remember(avatarCtx, avatarFile) {
+                                coil3.request.ImageRequest.Builder(avatarCtx)
+                                    .data(avatarFile)
+                                    .size(256, 256)
+                                    .build()
+                            }
                             AsyncImage(
-                                model = avatarFile,
+                                model = avatarReq,
                                 contentDescription = "伴读头像",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxWidth()
@@ -952,16 +959,18 @@ fun AiCompanionSettingsContent(
             ) {
                 Column {
                     Text(
-                        text = "上下文与省 Token 策略",
+                        text = "对话范围与记忆设置",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = palette.textPrimary
                     )
                     Text(
-                        text = "默认严守防剧透",
+                        text = "仅参考已读进度，默认严守防剧透",
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.textSecondary
                     )
                 }
+
+                SettingsFieldLabel(title = "伴读参考范围")
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),

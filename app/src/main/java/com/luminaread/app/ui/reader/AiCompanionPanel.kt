@@ -355,9 +355,11 @@ fun AiCompanionPanel(
         )
     }
 
-    val topSafeInset = maxOf(
-        WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
-        WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
+    val topSafeInset = com.luminaread.app.ui.glass.resolveEffectiveMainTopInsetDp(
+        statusBarMode = config.statusBarMode,
+        extendIntoCutout = config.extendIntoCutout,
+        statusBarTopDp = WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
+        cutoutTopDp = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
     )
     val bottomSafeInset = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
     val activeGlaze = remember(palette.accent, palette.isDark, config.glassMode, config.eInkFastMode) {
@@ -1411,8 +1413,15 @@ internal fun CompanionAvatar(
         contentAlignment = Alignment.Center
     ) {
         if (avatarFile != null) {
+            val avatarCtx = androidx.compose.ui.platform.LocalContext.current
+            val avatarReq = remember(avatarCtx, avatarFile) {
+                coil3.request.ImageRequest.Builder(avatarCtx)
+                    .data(avatarFile)
+                    .size(256, 256)
+                    .build()
+            }
             AsyncImage(
-                model = avatarFile,
+                model = avatarReq,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()

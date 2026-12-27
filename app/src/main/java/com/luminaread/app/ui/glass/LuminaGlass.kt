@@ -1629,11 +1629,13 @@ private fun createBackdropOpticalDotBitmap(isDark: Boolean, tilePx: Int, dotRadi
 
 /**
  * 全应用共享背景氛围底板（纯净 / 天光纸纹 / 光学点阵 / 弥散光雾，全走 drawWithCache 零额外 FBO）。
+ * @param topAccentDampProvider 零重组顶部强调色天光柔融系数（`0f..1f`），当书架开启封面动态氛围时自动让位柔融防叠加过曝。
  */
 @Composable
 fun LuminaBackdrop(
     modifier: Modifier = Modifier,
     config: ReaderConfig = LocalLuminaConfig.current,
+    topAccentDampProvider: () -> Float = { 1f },
     content: @Composable BoxScope.() -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -1872,8 +1874,11 @@ fun LuminaBackdrop(
                             radius = maxDim * 0.64f
                         )
                         onDrawBehind {
-                            drawRect(brush = topSkyWash)
-                            drawRect(brush = bottomEchoWash)
+                            val topDamp = topAccentDampProvider().coerceIn(0f, 1f)
+                            if (topDamp > 0.01f) {
+                                drawRect(brush = topSkyWash, alpha = topDamp)
+                            }
+                            drawRect(brush = bottomEchoWash, alpha = 0.85f + 0.15f * topDamp)
                         }
                     }
             )

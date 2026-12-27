@@ -81,6 +81,10 @@ object LuminaMotion {
     val TAB_RISE_DP: Dp = 8.dp
     const val SETTINGS_HEADER_MS = 180
     const val SETTINGS_SUBPAGE_MS = 200
+    const val MAIN_TAB_SLIDE_STIFFNESS = 640f
+    const val MAIN_TAB_SLIDE_DAMPING = 0.96f
+    const val MAIN_TAB_VISIBILITY_THRESHOLD = 0.002f
+    const val MAIN_TAB_SOFT_FADE_DEPTH = 0.14f
     const val STANDARD_MS = 240
     const val COLLAPSE_MS = 280
     const val EMPHASIZED_MS = 340
@@ -195,13 +199,16 @@ object LuminaMotion {
     /** 手感 A 主页面 / 二级页流体临界阻尼弹簧（丝滑连贯、柔顺收尾、0 多余回弹，120Hz 满帧） */
     fun fluidPageSpring(
         config: ReaderConfig,
-        stiffnessBase: Float = 430f
+        stiffnessBase: Float = 430f,
+        dampingRatio: Float = 0.95f,
+        visibilityThreshold: Float? = null
     ): FiniteAnimationSpec<Float> {
         if (isMotionDisabled(config)) return snap()
         val scale = config.motionSpeedScale.coerceIn(0.6f, 1.4f)
         return spring(
-            dampingRatio = 0.95f,
-            stiffness = stiffnessBase * scale
+            dampingRatio = dampingRatio,
+            stiffness = stiffnessBase * scale,
+            visibilityThreshold = visibilityThreshold
         )
     }
 

@@ -202,20 +202,23 @@ private fun CloudProviderConfigCard(
                 )
             }
 
-            GlassSegmentedControl(
-                options = listOf(
-                    SyncProviderType.NONE to "关闭",
-                    SyncProviderType.BAIDU_NETDISK to "百度网盘",
-                    SyncProviderType.WEBDAV to "WebDAV"
-                ),
-                selected = currentProvider,
-                onSelect = { next ->
-                    if (canInteract()) {
-                        testResultMsg = null
-                        onUpdateGlobal { it.copy(syncProvider = next.name) }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SettingsFieldLabel(title = "同步方式")
+                GlassSegmentedControl(
+                    options = listOf(
+                        SyncProviderType.NONE to "关闭",
+                        SyncProviderType.BAIDU_NETDISK to "百度网盘",
+                        SyncProviderType.WEBDAV to "WebDAV"
+                    ),
+                    selected = currentProvider,
+                    onSelect = { next ->
+                        if (canInteract()) {
+                            testResultMsg = null
+                            onUpdateGlobal { it.copy(syncProvider = next.name) }
+                        }
                     }
-                }
-            )
+                )
+            }
 
             // 百度网盘一键授权区域
             LuminaAnimatedExpand(visible = currentProvider == SyncProviderType.BAIDU_NETDISK) {
@@ -340,20 +343,23 @@ private fun CloudProviderConfigCard(
             LuminaAnimatedExpand(visible = currentProvider == SyncProviderType.WEBDAV) {
                 val activePreset = remember(config.webDavPreset) { WebDavPreset.parse(config.webDavPreset) }
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    GlassSegmentedControl(
-                        options = WebDavPreset.entries.map { it to it.label },
-                        selected = activePreset,
-                        onSelect = { preset ->
-                            if (canInteract()) {
-                                onUpdateGlobal {
-                                    it.copy(
-                                        webDavPreset = preset.name,
-                                        webDavUrl = if (preset.defaultUrl.isNotBlank()) preset.defaultUrl else it.webDavUrl
-                                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SettingsFieldLabel(title = "网盘服务")
+                        GlassSegmentedControl(
+                            options = WebDavPreset.entries.map { it to it.label },
+                            selected = activePreset,
+                            onSelect = { preset ->
+                                if (canInteract()) {
+                                    onUpdateGlobal {
+                                        it.copy(
+                                            webDavPreset = preset.name,
+                                            webDavUrl = if (preset.defaultUrl.isNotBlank()) preset.defaultUrl else it.webDavUrl
+                                        )
+                                    }
                                 }
                             }
-                        }
-                    )
+                        )
+                    }
 
                     // 3 步填表提示
                     Column(
@@ -430,7 +436,7 @@ private fun CloudProviderConfigCard(
                 HorizontalDivider(color = palette.divider.copy(alpha = 0.5f))
                 SyncSwitchRow(
                     label = "自动无感同步",
-                    subtitle = "进书架拉取、退阅读页防抖推送（翻页不发请求）",
+                    subtitle = "回到书架自动拉取，退出阅读自动保存进度",
                     checked = config.syncAutoEnabled,
                     onCheckedChange = { v -> if (canInteract()) onUpdateGlobal { it.copy(syncAutoEnabled = v) } }
                 )
@@ -542,25 +548,25 @@ private fun SyncItemsToggleCard(
                 color = palette.textSecondary
             )
 
-            SyncSwitchRow("阅读进度", "章节与字偏移，跨设备按书名/文件指纹对齐", config.syncProgressEnabled) { v ->
+            SyncSwitchRow("阅读进度", "跨设备自动同步章节与阅读位置", config.syncProgressEnabled) { v ->
                 if (canInteract()) onUpdateGlobal { it.copy(syncProgressEnabled = v) }
             }
-            SyncSwitchRow("书签与划线笔记", "双向并集 + 删除墓碑防复活", config.syncAnnotationsEnabled) { v ->
+            SyncSwitchRow("书签与划线笔记", "多端自动合并，已删除的不会重新出现", config.syncAnnotationsEnabled) { v ->
                 if (canInteract()) onUpdateGlobal { it.copy(syncAnnotationsEnabled = v) }
             }
-            SyncSwitchRow("阅读时长统计", "多端会话无损合并", config.syncStatsEnabled) { v ->
+            SyncSwitchRow("阅读时长统计", "多端自动汇总每日阅读时长", config.syncStatsEnabled) { v ->
                 if (canInteract()) onUpdateGlobal { it.copy(syncStatsEnabled = v) }
             }
-            SyncSwitchRow("书源列表", "Legado 兼容书源规则与启用状态", config.syncSourcesEnabled) { v ->
+            SyncSwitchRow("书源列表", "同步已导入的书源与启用状态", config.syncSourcesEnabled) { v ->
                 if (canInteract()) onUpdateGlobal { it.copy(syncSourcesEnabled = v) }
             }
-            SyncSwitchRow("外观与排版设置", "主题、字体、玻璃与动效偏好（不含私钥）", config.syncAppearanceEnabled) { v ->
+            SyncSwitchRow("外观与排版设置", "同步主题、字体、玻璃光场与排版偏好（不含密钥）", config.syncAppearanceEnabled) { v ->
                 if (canInteract()) onUpdateGlobal { it.copy(syncAppearanceEnabled = v) }
             }
             HorizontalDivider(color = palette.divider.copy(alpha = 0.4f))
             SyncSwitchRow(
                 label = "书籍文件本体（默认关）",
-                subtitle = "开启后上传 EPUB/TXT；其他设备显示云端角标按需下载",
+                subtitle = "开启后上传电子书文件，其他设备可按需下载",
                 checked = config.syncBookFilesEnabled
             ) { v ->
                 if (canInteract()) onUpdateGlobal { it.copy(syncBookFilesEnabled = v) }
@@ -642,7 +648,7 @@ private fun LocalBackupCard(
                 color = palette.textPrimary
             )
             Text(
-                text = "无需网盘账号，一键导出/无损还原全量 .zip（含液态玻璃光场配置、书架进度、书签笔记、书源与净化规则，不含密钥）",
+                text = "无需网盘账号，一键打包导出或还原书架进度、笔记、书源、净化规则与外观设置（不含个人密钥）",
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.textSecondary
             )

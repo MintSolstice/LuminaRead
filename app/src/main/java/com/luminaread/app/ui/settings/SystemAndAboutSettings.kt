@@ -246,7 +246,7 @@ internal fun SystemOfflineDictCard(
         }
         CollapsibleSettingsCard(
             title = "离线双词典",
-            summary = if (dictReady) "已就绪 · 点击展开测试查词" else "按需解压 · 点击展开测试",
+            summary = if (dictReady) "已就绪" else "首次查词时自动加载",
             defaultExpanded = true,
             canInteract = canInteract
         ) {

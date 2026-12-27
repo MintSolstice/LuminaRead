@@ -748,7 +748,12 @@ class MainActivity : ComponentActivity() {
                                                 directSlideAnim.animateTo(
                                                     targetValue = 1f,
                                                     initialVelocity = initialVelocity,
-                                                    animationSpec = LuminaMotion.fluidPageSpring(currentConfigRef)
+                                                    animationSpec = LuminaMotion.fluidPageSpring(
+                                                        config = currentConfigRef,
+                                                        stiffnessBase = LuminaMotion.MAIN_TAB_SLIDE_STIFFNESS,
+                                                        dampingRatio = LuminaMotion.MAIN_TAB_SLIDE_DAMPING,
+                                                        visibilityThreshold = LuminaMotion.MAIN_TAB_VISIBILITY_THRESHOLD
+                                                    )
                                                 )
                                                 slideFromIdx = to
                                                 slideToIdx = to
@@ -1406,10 +1411,10 @@ class MainActivity : ComponentActivity() {
             run {
                 window.statusBarColor = android.graphics.Color.TRANSPARENT
                 window.navigationBarColor = android.graphics.Color.TRANSPARENT
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                window.isStatusBarContrastEnforced = false
-                window.isNavigationBarContrastEnforced = false
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    window.isStatusBarContrastEnforced = false
+                    window.isNavigationBarContrastEnforced = false
+                }
             }
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             // navigationBars 仅首帧初始化一次，避免后续菜单开合反复打断 InsetsAnimationCtrlImpl
@@ -1533,15 +1538,22 @@ private fun MainToastOverlayHost(
     isCompact: Boolean,
     modifier: Modifier = Modifier
 ) {
-    // 使用稳定的 IgnoringVisibility + displayCutout，彻底隔离状态栏动画不触发根作用域重组雪崩
-    val stableInsets = WindowInsets.statusBarsIgnoringVisibility
-        .union(WindowInsets.navigationBarsIgnoringVisibility)
-        .union(WindowInsets.displayCutout)
-        .asPaddingValues()
+    val config = LocalLuminaConfig.current
+    // 使用稳定的 IgnoringVisibility + displayCutout，彻底隔离状态栏动画不触发根作用域重组雪崩，
+    // 并在 ALWAYS_HIDE 模式下同步收拢顶部留白
+    val statusTop = WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding()
+    val cutoutTop = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
+    val effectiveTop = com.luminaread.app.ui.glass.resolveEffectiveMainTopInsetDp(
+        statusBarMode = config.statusBarMode,
+        extendIntoCutout = config.extendIntoCutout,
+        statusBarTopDp = statusTop,
+        cutoutTopDp = cutoutTop
+    )
+    val navBottom = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
     val paddingMod = if (isInReader) {
-        modifier.padding(top = stableInsets.calculateTopPadding() + 58.dp)
+        modifier.padding(top = effectiveTop + if (effectiveTop <= 1.dp) 22.dp else 58.dp)
     } else {
-        modifier.padding(bottom = stableInsets.calculateBottomPadding() + if (isCompact) 92.dp else 36.dp)
+        modifier.padding(bottom = navBottom + if (isCompact) 92.dp else 36.dp)
     }
     LuminaToastOverlay(
         toastState = toastState,
@@ -1661,7 +1673,10 @@ private fun LuminaDirectSlideTabHost(
     modifier: Modifier = Modifier,
     pageContent: @Composable (LuminaTab) -> Unit
 ) {
-    val mountedTabs = LuminaTab.entries.filter { it == activeTab || it in visitedTabs }
+    // 仅依赖 visitedTabs 决定挂载列表（launchDirectSlideSync 与预热均保证目标页已在 visitedTabs 内），
+    // 避免点击底栏切 Tab 第 0 帧因 activeTab 变化导致 4 页容器整树重组卡顿
+    val mountedTabs = LuminaTab.entries.filter { it in visitedTabs || it == LuminaTab.SHELF }
+    val activeTabRef = androidx.compose.runtime.rememberUpdatedState(activeTab)
     Layout(
         content = {
             mountedTabs.forEach { tab ->
@@ -1679,21 +1694,24 @@ private fun LuminaDirectSlideTabHost(
         layout(width, height) {
             val visual = transitionVisualProvider()
             val wf = width.toFloat()
+            val fallbackTab = activeTabRef.value
             if (!visual.isTransitioning) {
-                val targetTab = LuminaTab.entries.getOrNull(visual.toIdx) ?: activeTab
+                val targetTab = LuminaTab.entries.getOrNull(visual.toIdx) ?: fallbackTab
                 val idxInMounted = mountedTabs.indexOf(targetTab)
                 if (idxInMounted >= 0) {
                     // 保持稳定轻量硬件平移层（CompositingStrategy.Auto 零额外 FBO），杜绝起手第 1 帧从 placeRelative 切层重录 DisplayList 顿挫
                     placeables[idxInMounted].placeWithLayer(0, 0) {
                         translationX = 0f
+                        alpha = 1f
                     }
                 }
             } else if (visual.fromIdx == visual.toIdx) {
-                val targetTab = LuminaTab.entries.getOrNull(visual.toIdx) ?: activeTab
+                val targetTab = LuminaTab.entries.getOrNull(visual.toIdx) ?: fallbackTab
                 val idxInMounted = mountedTabs.indexOf(targetTab)
                 if (idxInMounted >= 0) {
                     placeables[idxInMounted].placeWithLayer(0, 0) {
                         translationX = visual.edgeOverscrollFraction * wf
+                        alpha = 1f
                     }
                 }
             } else {
@@ -1703,14 +1721,17 @@ private fun LuminaDirectSlideTabHost(
                 val toMountedIdx = if (toTab != null) mountedTabs.indexOf(toTab) else -1
                 val p = visual.progress.coerceIn(0f, 1f)
                 val dir = visual.direction
+                val fadeDepth = LuminaMotion.MAIN_TAB_SOFT_FADE_DEPTH
                 if (fromMountedIdx >= 0) {
                     placeables[fromMountedIdx].placeWithLayer(0, 0) {
                         translationX = -dir * p * wf
+                        alpha = (1f - p * fadeDepth).coerceIn(0.82f, 1f)
                     }
                 }
                 if (toMountedIdx >= 0 && toMountedIdx != fromMountedIdx) {
                     placeables[toMountedIdx].placeWithLayer(0, 0) {
                         translationX = dir * (1f - p) * wf
+                        alpha = (1f - fadeDepth + fadeDepth * p).coerceIn(0.82f, 1f)
                     }
                 }
             }
@@ -1751,23 +1772,50 @@ private fun MainAdaptiveGlassShell(
     val hazeState = rememberHazeState()
     val mainBackdrop = rememberLayerBackdrop()
     val topChromeHost = remember { MainTopChromeHost() }
-    val safePadding = WindowInsets.statusBarsIgnoringVisibility
-        .union(WindowInsets.navigationBarsIgnoringVisibility)
+    val statusBarTopDp = WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding()
+    val cutoutTopDp = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
+    val effectiveTopInset = com.luminaread.app.ui.glass.resolveEffectiveMainTopInsetDp(
+        statusBarMode = config.statusBarMode,
+        extendIntoCutout = config.extendIntoCutout,
+        statusBarTopDp = statusBarTopDp,
+        cutoutTopDp = cutoutTopDp
+    )
+    val safePadding = WindowInsets.navigationBarsIgnoringVisibility
         .union(WindowInsets.displayCutout)
         .asPaddingValues()
     val adaptiveInsets = remember(
         layout,
         safePadding.calculateLeftPadding(LayoutDirection.Ltr),
         safePadding.calculateRightPadding(LayoutDirection.Ltr),
-        safePadding.calculateTopPadding(),
+        effectiveTopInset,
         safePadding.calculateBottomPadding()
     ) {
         layout.computeAdaptiveInsets(
             leftInsetDp = safePadding.calculateLeftPadding(LayoutDirection.Ltr),
             rightInsetDp = safePadding.calculateRightPadding(LayoutDirection.Ltr),
-            topInsetDp = safePadding.calculateTopPadding(),
+            topInsetDp = effectiveTopInset,
             bottomInsetDp = safePadding.calculateBottomPadding()
         )
+    }
+
+    // 书架开启「封面动态氛围」时，顶部强调色天光柔和让位至 0.38x 与封面双色柔融防过曝，滑向其余 3 页随进度无缝回满 1.0x（0 重组）
+    val shelfAmbientEnabled = config.ambientShelfCanvas && !config.eInkFastMode
+    val topAccentDampProvider: () -> Float = remember(shelfAmbientEnabled, transitionVisualProvider) {
+        {
+            if (!shelfAmbientEnabled) {
+                1f
+            } else {
+                val v = transitionVisualProvider()
+                val fromShelf = if (v.fromIdx == LuminaTab.SHELF.ordinal) 1f else 0f
+                val toShelf = if (v.toIdx == LuminaTab.SHELF.ordinal) 1f else 0f
+                val shelfWeight = if (v.isTransitioning) {
+                    fromShelf + (toShelf - fromShelf) * v.progress.coerceIn(0f, 1f)
+                } else {
+                    toShelf
+                }
+                (1f - shelfWeight * 0.62f).coerceIn(0.38f, 1f)
+            }
+        }
     }
 
     Scaffold(
@@ -1787,6 +1835,7 @@ private fun MainAdaptiveGlassShell(
             ) {
                 LuminaBackdrop(
                     config = config,
+                    topAccentDampProvider = topAccentDampProvider,
                     modifier = Modifier.fillMaxSize()
                 )
 
@@ -1843,8 +1892,7 @@ private fun MainAdaptiveGlassShell(
                     },
                     label = "nav_chrome_modal_avoidance"
                 )
-                val activeTopSlot = topChromeHost.slotsByTab[activeTab] ?: topChromeHost.activeSlot
-                val topScrimInset = activeTopSlot?.statusBarTopInset ?: safePadding.calculateTopPadding()
+                val topScrimInset = effectiveTopInset
                 if (!config.eInkFastMode && topScrimInset > 0.dp && navVisibleProgress > 0.01f) {
                     val scrimBg = palette.background
                     val scrimHeight = topScrimInset + 22.dp
@@ -1874,12 +1922,13 @@ private fun MainAdaptiveGlassShell(
                             }
                     )
                 }
-                // 各 Tab 顶栏 4 槽预挂保活 + 与正文 1:1 同向同速整块推拉（0 闪白、0 重测，保持原有流畅动效）
+                // 各 Tab 顶栏 4 槽预挂保活 + 与正文 1:1 同向同速整块推拉（0 闪白、0 重测，方案 2 轻柔淡入淡出缓冲）
                 if (navVisibleProgress > 0.01f) {
                     val registeredEntries = LuminaTab.entries.mapNotNull { tab ->
-                        val slot = topChromeHost.slotsByTab[tab] ?: if (tab == activeTab) topChromeHost.activeSlot else null
+                        val slot = topChromeHost.slotsByTab[tab]
                         if (slot != null) tab to slot else null
                     }
+                    val activeTabRefForChrome = androidx.compose.runtime.rememberUpdatedState(activeTab)
                     if (registeredEntries.isNotEmpty()) {
                         Layout(
                                 content = {
@@ -1923,10 +1972,11 @@ private fun MainAdaptiveGlassShell(
                                 // 容器高度仅依赖静态测量结果，绝不在 Measure 阶段读 transitionVisualProvider()！
                                 val layoutH = placeables.maxOfOrNull { it.height } ?: 0
                                 val wf = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                                val fallbackTab = activeTabRefForChrome.value
                                 layout(constraints.maxWidth, layoutH) {
                                     val visual = transitionVisualProvider()
-                                    val fromTab = LuminaTab.entries.getOrNull(visual.fromIdx) ?: activeTab
-                                    val toTab = LuminaTab.entries.getOrNull(visual.toIdx) ?: activeTab
+                                    val fromTab = LuminaTab.entries.getOrNull(visual.fromIdx) ?: fallbackTab
+                                    val toTab = LuminaTab.entries.getOrNull(visual.toIdx) ?: fallbackTab
                                     val fromIdx = registeredEntries.indexOfFirst { it.first == fromTab }
                                     val toIdx = registeredEntries.indexOfFirst { it.first == toTab }
                                     if (motionDisabled || !visual.isTransitioning) {
@@ -1934,6 +1984,7 @@ private fun MainAdaptiveGlassShell(
                                         if (showIdx >= 0) {
                                             placeables[showIdx].placeWithLayer(0, 0) {
                                                 translationX = 0f
+                                                alpha = 1f
                                             }
                                         }
                                     } else if (visual.fromIdx == visual.toIdx) {
@@ -1941,19 +1992,23 @@ private fun MainAdaptiveGlassShell(
                                         if (showIdx >= 0) {
                                             placeables[showIdx].placeWithLayer(0, 0) {
                                                 translationX = visual.edgeOverscrollFraction * wf
+                                                alpha = 1f
                                             }
                                         }
                                     } else {
                                         val p = visual.progress.coerceIn(0f, 1f)
                                         val dir = visual.direction
+                                        val fadeDepth = LuminaMotion.MAIN_TAB_SOFT_FADE_DEPTH
                                         if (fromIdx >= 0) {
                                             placeables[fromIdx].placeWithLayer(0, 0) {
                                                 translationX = -dir * p * wf
+                                                alpha = (1f - p * fadeDepth).coerceIn(0.82f, 1f)
                                             }
                                         }
                                         if (toIdx >= 0 && toIdx != fromIdx) {
                                             placeables[toIdx].placeWithLayer(0, 0) {
                                                 translationX = dir * (1f - p) * wf
+                                                alpha = (1f - fadeDepth + fadeDepth * p).coerceIn(0.82f, 1f)
                                             }
                                         }
                                     }
@@ -2057,7 +2112,12 @@ private fun MainAdaptiveGlassShell(
                                         animateToValue(
                                             newValue = snapped.toFloat(),
                                             animatePressBloom = false,
-                                            customValueSpec = LuminaMotion.fluidPageSpring(config)
+                                            customValueSpec = LuminaMotion.fluidPageSpring(
+                                                config = config,
+                                                stiffnessBase = LuminaMotion.MAIN_TAB_SLIDE_STIFFNESS,
+                                                dampingRatio = LuminaMotion.MAIN_TAB_SLIDE_DAMPING,
+                                                visibilityThreshold = LuminaMotion.MAIN_TAB_VISIBILITY_THRESHOLD
+                                            )
                                         )
                                     }
                                 },
@@ -2400,7 +2460,7 @@ private fun MainAdaptiveGlassShell(
                             .align(Alignment.CenterStart)
                             .padding(
                                 start = safePadding.calculateLeftPadding(LayoutDirection.Ltr) + 12.dp,
-                                top = safePadding.calculateTopPadding() + 14.dp,
+                                top = effectiveTopInset + 14.dp,
                                 bottom = safePadding.calculateBottomPadding() + 14.dp
                             )
                             .width(66.dp)

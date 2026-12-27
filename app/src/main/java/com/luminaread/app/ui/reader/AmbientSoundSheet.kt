@@ -144,9 +144,11 @@ fun AmbientAndEyeCareDialog(
     val dismissThresholdPx = with(density) { 88.dp.toPx() }
 
     val topBarInset = if (layout.isExpanded) {
-        maxOf(
-            WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
-            WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
+        com.luminaread.app.ui.glass.resolveEffectiveMainTopInsetDp(
+            statusBarMode = config.statusBarMode,
+            extendIntoCutout = config.extendIntoCutout,
+            statusBarTopDp = WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
+            cutoutTopDp = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
         )
     } else 0.dp
     val bottomInset = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()

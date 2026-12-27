@@ -173,9 +173,12 @@ fun ReaderSettingsPanel(
     val dismissThresholdPx = with(density) { 88.dp.toPx() }
     val expandSwipeThresholdPx = with(density) { 56.dp.toPx() }
 
-    val rawTopInset = maxOf(
-        WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
-        WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
+    val panelConfig = com.luminaread.app.ui.glass.LocalLuminaConfig.current
+    val rawTopInset = com.luminaread.app.ui.glass.resolveEffectiveMainTopInsetDp(
+        statusBarMode = panelConfig.statusBarMode,
+        extendIntoCutout = panelConfig.extendIntoCutout,
+        statusBarTopDp = WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
+        cutoutTopDp = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
     )
     val topBarInset = if (layout.isExpanded) rawTopInset else 0.dp
     val safeEndInset = maxOf(

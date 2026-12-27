@@ -9,8 +9,11 @@ enum class ComicReadingMode(val label: String) {
     LTR("普漫");
 
     companion object {
-        fun parse(raw: String): ComicReadingMode =
-            entries.firstOrNull { it.name == raw } ?: WEBTOON
+        fun parse(raw: String): ComicReadingMode = when (raw.trim().uppercase()) {
+            "RTL", "PAGED_RTL" -> RTL
+            "LTR", "PAGED_LTR" -> LTR
+            else -> entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: WEBTOON
+        }
     }
 }
 

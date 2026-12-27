@@ -699,7 +699,7 @@ internal fun AppearanceHslColorPickerCard(
             else -> "支持独立定制强调色或整套纸面"
         }
         CollapsibleSettingsCard(
-            title = "精细调色器 (HSL / Hex)",
+            title = "自定义精细调色",
             summary = summary,
             defaultExpanded = false,
             canInteract = canInteract
@@ -920,24 +920,21 @@ internal fun LiquidGlassMaterialAndGlowCard(
                     GlassPresetProfiles.PRESET_PAPER to "纯纸面"
                 )
             }
-            GlassSegmentedControl(
-                options = glassStyleOptions,
-                selected = activeGlassStyle,
-                onSelect = { style ->
-                    if (!canInteract()) return@GlassSegmentedControl
-                    val updater: (ReaderConfig) -> ReaderConfig = {
-                        GlassPresetProfiles.switchPreset(it, style)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SettingsFieldLabel(title = "材质质感", trailingHint = styleDesc)
+                GlassSegmentedControl(
+                    options = glassStyleOptions,
+                    selected = activeGlassStyle,
+                    onSelect = { style ->
+                        if (!canInteract()) return@GlassSegmentedControl
+                        val updater: (ReaderConfig) -> ReaderConfig = {
+                            GlassPresetProfiles.switchPreset(it, style)
+                        }
+                        onPreviewChange(updater)
+                        onUpdateGlobal(updater)
                     }
-                    onPreviewChange(updater)
-                    onUpdateGlobal(updater)
-                }
-            )
-
-            Text(
-                text = styleDesc,
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.textSecondary
-            )
+                )
+            }
 
             // 拍平 3 层嵌套 LuminaAnimatedExpand：统一由单层阻尼弹簧 animateContentSize 驱动，切预设 120Hz 零互搏掉帧
             val glassParamsMod = if (com.luminaread.app.ui.glass.LuminaMotion.isMotionDisabled(config)) {
@@ -981,7 +978,7 @@ internal fun LiquidGlassMaterialAndGlowCard(
                         )
                         if (config.glassBlurDp > 16f) {
                             Text(
-                                text = "超过 16 dp 会增加 GPU 负载，建议 4~14 dp 保 120Hz",
+                                text = "高于 16 dp 较耗电，推荐 6~14 dp 兼顾通透与顺滑",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.textSecondary,
                                 maxLines = 1,
@@ -1020,40 +1017,36 @@ internal fun LiquidGlassMaterialAndGlowCard(
                         CornerRadiusStyle.SHARP to "利落微圆角"
                     )
                 }
-                GlassSegmentedControl(
-                    options = cornerStyleOptions,
-                    selected = config.cornerRadiusStyle,
-                    onSelect = { s ->
-                        if (canInteract()) {
-                            onPreviewChange { it.copy(cornerRadiusStyle = s) }
-                            onUpdateGlobal { it.copy(cornerRadiusStyle = s) }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SettingsFieldLabel(title = "界面圆角")
+                    GlassSegmentedControl(
+                        options = cornerStyleOptions,
+                        selected = config.cornerRadiusStyle,
+                        onSelect = { s ->
+                            if (canInteract()) {
+                                onPreviewChange { it.copy(cornerRadiusStyle = s) }
+                                onUpdateGlobal { it.copy(cornerRadiusStyle = s) }
+                            }
                         }
-                    }
-                )
-                HorizontalDivider(color = palette.divider.copy(alpha = 0.40f))
-                Text(
-                    text = "应用背景质感",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = palette.textPrimary
-                )
-                val backdropTextureOptions = remember {
-                    BackdropTextureStyle.entries.map { it to it.label }
+                    )
                 }
-                GlassSegmentedControl(
-                    options = backdropTextureOptions,
-                    selected = config.backdropTextureStyle,
-                    onSelect = { style ->
-                        if (canInteract()) {
-                            onPreviewChange { it.copy(backdropTextureStyle = style) }
-                            onUpdateGlobal { it.copy(backdropTextureStyle = style) }
-                        }
+                HorizontalDivider(color = palette.divider.copy(alpha = 0.40f))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SettingsFieldLabel(title = "背景质感", trailingHint = config.backdropTextureStyle.desc)
+                    val backdropTextureOptions = remember {
+                        BackdropTextureStyle.entries.map { it to it.label }
                     }
-                )
-                Text(
-                    text = config.backdropTextureStyle.desc,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.textSecondary
-                )
+                    GlassSegmentedControl(
+                        options = backdropTextureOptions,
+                        selected = config.backdropTextureStyle,
+                        onSelect = { style ->
+                            if (canInteract()) {
+                                onPreviewChange { it.copy(backdropTextureStyle = style) }
+                                onUpdateGlobal { it.copy(backdropTextureStyle = style) }
+                            }
+                        }
+                    )
+                }
                 if (config.backdropTextureStyle != BackdropTextureStyle.PURE) {
                     SafeSettingsSlider(
                         label = "质感强度",
@@ -1155,13 +1148,13 @@ internal fun LiquidGlassLightFieldCard(
         com.luminaread.app.ui.glass.luminaTierShape(GlassTier.PILL, config.cornerRadiusStyle)
     }
     val summaryText = if (disabled) {
-        "纯纸面 / 墨水屏模式下自动静默零耗电"
+        "纯纸面或墨水屏模式下自动关闭"
     } else {
-        "${config.glassLightFieldTier.label} · 强度 ${(config.glassLightIntensity * 100f).roundToInt()}% · 色散 ${(config.glassPrismDispersion * 100f).roundToInt()}%"
+        "${config.glassLightFieldTier.label} · 强度 ${(config.glassLightIntensity * 100f).roundToInt()}% · 棱彩 ${(config.glassPrismDispersion * 100f).roundToInt()}%"
     }
 
     SettingsSectionCard(
-        title = "物理空间光场工坊",
+        title = "玻璃光场与流光",
         summary = summaryText,
         trailing = {
             Row(
@@ -1197,7 +1190,7 @@ internal fun LiquidGlassLightFieldCard(
                         }
                         onPreviewChange(updater)
                         onUpdateGlobal(updater)
-                        onShowMessage("已恢复物理空间光场默认参数")
+                        onShowMessage("已恢复玻璃光场默认参数")
                     }
                     .padding(horizontal = 9.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1229,17 +1222,20 @@ internal fun LiquidGlassLightFieldCard(
             val tierOptions = remember {
                 GlassLightFieldTier.entries.map { it to it.label }
             }
-            GlassSegmentedControl(
-                options = tierOptions,
-                selected = config.glassLightFieldTier,
-                onSelect = { tier ->
-                    if (!canInteract()) return@GlassSegmentedControl
-                    val updater: (ReaderConfig) -> ReaderConfig = { it.copy(glassLightFieldTier = tier) }
-                    onPreviewChange(updater)
-                    onUpdateGlobal(updater)
-                },
-                height = 38.dp
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SettingsFieldLabel(title = "光场档位")
+                GlassSegmentedControl(
+                    options = tierOptions,
+                    selected = config.glassLightFieldTier,
+                    onSelect = { tier ->
+                        if (!canInteract()) return@GlassSegmentedControl
+                        val updater: (ReaderConfig) -> ReaderConfig = { it.copy(glassLightFieldTier = tier) }
+                        onPreviewChange(updater)
+                        onUpdateGlobal(updater)
+                    },
+                    height = 38.dp
+                )
+            }
 
             SafeSettingsSlider(
                 label = "光场总强度",
@@ -1253,7 +1249,7 @@ internal fun LiquidGlassLightFieldCard(
             )
 
             SafeSettingsSlider(
-                label = "微棱镜光谱色散",
+                label = "边缘棱彩光泽",
                 value = config.glassPrismDispersion.coerceIn(0f, 1.50f),
                 range = 0f..1.50f,
                 step = 0.05f,
@@ -1264,7 +1260,7 @@ internal fun LiquidGlassLightFieldCard(
             )
 
             SafeSettingsSlider(
-                label = "内侧焦散回光",
+                label = "玻璃内侧回光",
                 value = config.glassInnerCausticStrength.coerceIn(0f, 1.50f),
                 range = 0f..1.50f,
                 step = 0.05f,
@@ -1275,7 +1271,7 @@ internal fun LiquidGlassLightFieldCard(
             )
 
             SafeSettingsSlider(
-                label = "滚动视差流光",
+                label = "滚动随动流光",
                 value = config.glassScrollParallaxStrength.coerceIn(0f, 1.50f),
                 range = 0f..1.50f,
                 step = 0.05f,
@@ -1286,7 +1282,7 @@ internal fun LiquidGlassLightFieldCard(
             )
 
             SafeSettingsSlider(
-                label = "受光边强调色微光",
+                label = "边框强调色流光",
                 value = config.glassAccentRimTintStrength.coerceIn(0f, 1.0f),
                 range = 0f..1.0f,
                 step = 0.05f,
@@ -1324,7 +1320,7 @@ internal fun LiquidGlassEInkModeCard(
         val palette = LocalReaderPalette.current
         SettingsSectionCard(
             title = "极速无动画 / 墨水屏模式",
-            summary = if (config.eInkFastMode) "已开启 · 零模糊零动画高对比" else "常规 120Hz 液态玻璃动效"
+            summary = if (config.eInkFastMode) "已开启 · 高对比零动画" else "常规液态玻璃与动效"
         ) {
             MiniSwitch(
                 title = "一键开启极速 / 墨水屏模式",
@@ -1399,11 +1395,14 @@ internal fun MotionFluidSettingsCard(
                 Modifier.fillMaxWidth().animateContentSize(com.luminaread.app.ui.glass.LuminaMotion.intSizeSpring(config))
             }
             Column(modifier = animMod, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                GlassSegmentedControl(
-                    options = motionStyleOptions,
-                    selected = config.motionStyle,
-                    onSelect = { s -> if (canInteract()) onUpdateGlobal { it.copy(motionStyle = s) } }
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SettingsFieldLabel(title = "动效风格")
+                    GlassSegmentedControl(
+                        options = motionStyleOptions,
+                        selected = config.motionStyle,
+                        onSelect = { s -> if (canInteract()) onUpdateGlobal { it.copy(motionStyle = s) } }
+                    )
+                }
                 if (config.motionStyle != MotionStyle.OFF) {
                     SafeSettingsSlider(
                         label = "速度倍率",
@@ -1567,12 +1566,15 @@ internal fun ShelfShowcaseSettingsCard(
             }
             if (config.showHeroBanner) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    GlassSegmentedControl(
-                        options = heroStyleOptions,
-                        selected = config.shelfHeroStyle,
-                        onSelect = { hero -> if (canInteract()) onUpdateGlobal { it.copy(shelfHeroStyle = hero) } },
-                        height = 36.dp
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SettingsFieldLabel(title = "续读卡片样式")
+                        GlassSegmentedControl(
+                            options = heroStyleOptions,
+                            selected = config.shelfHeroStyle,
+                            onSelect = { hero -> if (canInteract()) onUpdateGlobal { it.copy(shelfHeroStyle = hero) } },
+                            height = 36.dp
+                        )
+                    }
                     MiniSwitch("续读岛封面流光", config.shelfStudyHeroEnabled, canInteract) { v ->
                         onUpdateGlobal { it.copy(shelfStudyHeroEnabled = v) }
                     }

@@ -123,21 +123,30 @@ internal fun TypographyLayoutAndTurnCard(
                     ReadingMode.SCROLLED to "上下滚动"
                 )
             }
-            GlassSegmentedControl(
-                options = pageTurnOptions,
-                selected = config.pageTurnEffect,
-                onSelect = { e -> if (canInteract()) onUpdateGlobal { it.copy(pageTurnEffect = e) } }
-            )
-            GlassSegmentedControl(
-                options = columnModeOptions,
-                selected = config.columnMode,
-                onSelect = { m -> if (canInteract()) onUpdateGlobal { it.copy(columnMode = m) } }
-            )
-            GlassSegmentedControl(
-                options = readingModeOptions,
-                selected = config.readingMode,
-                onSelect = { m -> if (canInteract()) onUpdateGlobal { it.copy(readingMode = m) } }
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SettingsFieldLabel(title = "翻页动画")
+                GlassSegmentedControl(
+                    options = pageTurnOptions,
+                    selected = config.pageTurnEffect,
+                    onSelect = { e -> if (canInteract()) onUpdateGlobal { it.copy(pageTurnEffect = e) } }
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SettingsFieldLabel(title = "页面分栏")
+                GlassSegmentedControl(
+                    options = columnModeOptions,
+                    selected = config.columnMode,
+                    onSelect = { m -> if (canInteract()) onUpdateGlobal { it.copy(columnMode = m) } }
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SettingsFieldLabel(title = "翻页方式")
+                GlassSegmentedControl(
+                    options = readingModeOptions,
+                    selected = config.readingMode,
+                    onSelect = { m -> if (canInteract()) onUpdateGlobal { it.copy(readingMode = m) } }
+                )
+            }
         }
     }
 }
@@ -249,11 +258,14 @@ internal fun TypographyTextAndScreenCard(
                     ChineseConvertMode.TO_TRADITIONAL to "繁体"
                 )
             }
-            GlassSegmentedControl(
-                options = chineseConvertOptions,
-                selected = config.chineseConvertMode,
-                onSelect = { m -> if (canInteract()) onUpdateGlobal { it.copy(chineseConvertMode = m) } }
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SettingsFieldLabel(title = "简繁转换")
+                GlassSegmentedControl(
+                    options = chineseConvertOptions,
+                    selected = config.chineseConvertMode,
+                    onSelect = { m -> if (canInteract()) onUpdateGlobal { it.copy(chineseConvertMode = m) } }
+                )
+            }
             SafeSettingsSlider(
                 label = "自动阅读",
                 value = config.autoReadSpeedWpm.toFloat(),
@@ -294,11 +306,7 @@ internal fun PurifyAndGestureSectionContent(
             MiniSwitch("防盗乱码自动换源", config.antiTheftAutoHealEnabled, canInteract) { v ->
                 onUpdateGlobal { it.copy(antiTheftAutoHealEnabled = v) }
             }
-            Text(
-                text = "默认文体排版",
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.textSecondary
-            )
+            SettingsFieldLabel(title = "默认文体排版")
             val textLayoutOptions = remember {
                 TextLayoutPreset.entries.map { it to it.label }
             }
@@ -381,11 +389,19 @@ internal fun ReadingInteractionSectionContent(
                     TapZoneScheme.ALL_NEXT to "全屏下页"
                 )
             }
-            GlassSegmentedControl(
-                options = tapZoneOptions,
-                selected = config.tapZoneScheme,
-                onSelect = { t -> if (canInteract()) onUpdateGlobal { it.copy(tapZoneScheme = t) } }
-            )
+            val statusDesc = when (config.statusBarMode) {
+                StatusBarMode.HIDE_IN_READER -> "看书时自动隐藏，回到书架恢复显示"
+                StatusBarMode.ALWAYS_HIDE -> "全局隐藏状态栏，界面自动上移腾出空间"
+                StatusBarMode.ALWAYS_SHOW -> "书架与阅读器始终显示时间与电量"
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SettingsFieldLabel(title = "点击翻页区域")
+                GlassSegmentedControl(
+                    options = tapZoneOptions,
+                    selected = config.tapZoneScheme,
+                    onSelect = { t -> if (canInteract()) onUpdateGlobal { it.copy(tapZoneScheme = t) } }
+                )
+            }
             MiniSwitch("专注聚光带", config.focusGuideEnabled, canInteract) { v ->
                 onUpdateGlobal { it.copy(focusGuideEnabled = v) }
             }
@@ -406,11 +422,19 @@ internal fun ReadingInteractionSectionContent(
                     StatusBarMode.ALWAYS_SHOW to "始终显示"
                 )
             }
-            GlassSegmentedControl(
-                options = statusBarOptions,
-                selected = config.statusBarMode,
-                onSelect = { m -> if (canInteract()) onUpdateGlobal { it.copy(statusBarMode = m) } }
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SettingsFieldLabel(title = "顶部状态栏")
+                GlassSegmentedControl(
+                    options = statusBarOptions,
+                    selected = config.statusBarMode,
+                    onSelect = { m -> if (canInteract()) onUpdateGlobal { it.copy(statusBarMode = m) } }
+                )
+                Text(
+                    text = statusDesc,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary
+                )
+            }
             MiniSwitch("铺满挖孔区域", config.extendIntoCutout, canInteract) { v ->
                 onUpdateGlobal { it.copy(extendIntoCutout = v) }
             }
@@ -427,11 +451,12 @@ internal fun ComicSettingsSectionContent(
     onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit
 ) {
     run {
-        val mode = config.comicReadingMode
-        val modeLabel = when (mode) {
-            "RTL" -> "日漫右→左"
-            "LTR" -> "普漫左→右"
-            else -> "条漫"
+        val parsedMode = com.luminaread.app.core.comic.ComicReadingMode.parse(config.comicReadingMode)
+        val mode = parsedMode.name
+        val modeLabel = when (parsedMode) {
+            com.luminaread.app.core.comic.ComicReadingMode.RTL -> "日漫右→左"
+            com.luminaread.app.core.comic.ComicReadingMode.LTR -> "普漫左→右"
+            com.luminaread.app.core.comic.ComicReadingMode.WEBTOON -> "条漫"
         }
         SettingsSectionCard(
             title = "漫画阅读默认",
@@ -444,11 +469,14 @@ internal fun ComicSettingsSectionContent(
                     "LTR" to "普漫左→右"
                 )
             }
-            GlassSegmentedControl(
-                options = comicModeOptions,
-                selected = mode,
-                onSelect = { m -> if (canInteract()) onUpdateGlobal { it.copy(comicReadingMode = m) } }
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SettingsFieldLabel(title = "默认阅读方向")
+                GlassSegmentedControl(
+                    options = comicModeOptions,
+                    selected = mode,
+                    onSelect = { m -> if (canInteract()) onUpdateGlobal { it.copy(comicReadingMode = m) } }
+                )
+            }
             MiniSwitch("平板横屏智能双页", config.comicDoublePageOnTablet, canInteract) { v ->
                 onUpdateGlobal { it.copy(comicDoublePageOnTablet = v) }
             }

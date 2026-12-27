@@ -378,8 +378,14 @@ internal fun ScrolledReaderContent(
                             ?: onResolveImage(block.src)
                     }
                     if (imgFile != null) {
+                        val imgReq = remember(context, imgFile) {
+                            coil3.request.ImageRequest.Builder(context)
+                                .data(imgFile)
+                                .size(1440, 2160)
+                                .build()
+                        }
                         AsyncImage(
-                            model = imgFile,
+                            model = imgReq,
                             contentDescription = block.alt,
                             contentScale = ContentScale.Fit,
                             colorFilter = imgColorFilter,

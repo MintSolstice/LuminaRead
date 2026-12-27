@@ -139,9 +139,11 @@ internal fun ReaderDrawerPanel(
     val tabOptions = remember { listOf("目录", "书签", "批注", "搜索").mapIndexed { idx, label -> idx to label } }
 
     val topBarInset = if (layout.isExpanded) {
-        maxOf(
-            WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
-            WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
+        com.luminaread.app.ui.glass.resolveEffectiveMainTopInsetDp(
+            statusBarMode = drawerConfig.statusBarMode,
+            extendIntoCutout = drawerConfig.extendIntoCutout,
+            statusBarTopDp = WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
+            cutoutTopDp = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
         )
     } else 0.dp
 

@@ -483,8 +483,30 @@ val LocalGlassBreathShift = staticCompositionLocalOf<() -> Float> { { 0f } }
 /** 滑屏/剧烈转场期间冻结 highlight 角度重建（保持上一次高光角连续无跳变，避免 RenderEffect 临时 RT 抖动） */
 val LocalGlassHighlightFrozen = staticCompositionLocalOf<() -> Boolean> { { false } }
 
-/** 方案 3B：主 Tab 250ms 滑屏期顶栏轻量化模糊信号（仅悬浮顶栏消费、仅 Draw/Effects 阶段读取 0 重组，底栏保持实时全血折射） */
-val LocalTopChromeFastSlide = staticCompositionLocalOf<() -> Boolean> { { false } }
+/**
+ * 统一计算全站主界面与顶栏/浮层的有效顶部安全留白（纯函数，支持单元测试）：
+ * - [com.luminaread.app.data.prefs.StatusBarMode.ALWAYS_HIDE]（全程隐藏状态栏）时彻底消除约 38dp 的顶部无用留白，
+ *   让书架/统计/书源/设置及顶栏整体自然上移；开启 `extendIntoCutout` 时贴顶紧凑排布（`0.dp`），
+ *   关闭 `extendIntoCutout` 时仅精准避让物理摄像头挖孔（`cutoutTopDp`），绝不叠加已隐藏的状态栏高度；
+ * - [com.luminaread.app.data.prefs.StatusBarMode.HIDE_IN_READER] / [com.luminaread.app.data.prefs.StatusBarMode.ALWAYS_SHOW]
+ *   保留 `maxOf(statusBarTopDp, cutoutTopDp)`，确保主界面状态栏展示与进出阅读器零跳动。
+ */
+internal fun resolveEffectiveMainTopInsetDp(
+    statusBarMode: com.luminaread.app.data.prefs.StatusBarMode,
+    extendIntoCutout: Boolean,
+    statusBarTopDp: Dp,
+    cutoutTopDp: Dp
+): Dp {
+    val safeStatus = statusBarTopDp.coerceAtLeast(0.dp)
+    val safeCutout = cutoutTopDp.coerceAtLeast(0.dp)
+    return when (statusBarMode) {
+        com.luminaread.app.data.prefs.StatusBarMode.ALWAYS_HIDE -> {
+            if (extendIntoCutout) 0.dp else safeCutout
+        }
+        com.luminaread.app.data.prefs.StatusBarMode.HIDE_IN_READER,
+        com.luminaread.app.data.prefs.StatusBarMode.ALWAYS_SHOW -> maxOf(safeStatus, safeCutout)
+    }
+}
 
 /**
  * 悬浮顶栏下方滚动重叠进度提供者（0f = 顶部静息无重叠，1f = 列表内容已滚入顶栏下方），
@@ -780,7 +802,7 @@ internal fun computeCardWorldBeamCoupling(
     var bestScore = -1f
     for (i in 0..2) {
         val d = abs(cardWorldU - candidates[i])
-        val score = weights[i] * kotlin.math.exp((-d * d * 26.0).toDouble()).toFloat()
+        val score = weights[i] * kotlin.math.exp(-d * d * 26.0).toFloat()
         if (score > bestScore) {
             bestScore = score
             bestIdx = i
