@@ -711,21 +711,19 @@ class MainActivity : ComponentActivity() {
                                                 val distance = kotlin.math.abs(
                                                     targetPage - (tabPagerState.currentPage + tabPagerState.currentPageOffsetFraction)
                                                 )
-                                                val pageAnimSpec = if (distance <= 1.25f) {
-                                                    spring<Float>(
-                                                        dampingRatio = Spring.DampingRatioNoBouncy,
-                                                        stiffness = 500f * effectiveConfig.motionSpeedScale.coerceIn(0.6f, 1.4f)
-                                                    )
+                                                if (distance > 1.25f) {
+                                                    // 跨 ≥2 格点击直切目标页，绝不硬拖过重型中间页（如 2562 条书源页），零冷挂载卡顿
+                                                    tabPagerState.scrollToPage(targetPage)
                                                 } else {
-                                                    tween(
-                                                        durationMillis = LuminaMotion.durationMs(245, effectiveConfig).coerceAtLeast(1),
-                                                        easing = LuminaMotion.StandardEasing
+                                                    val pageAnimSpec = spring<Float>(
+                                                        dampingRatio = 0.96f,
+                                                        stiffness = 680f * effectiveConfig.motionSpeedScale.coerceIn(0.6f, 1.4f)
+                                                    )
+                                                    tabPagerState.animateScrollToPage(
+                                                        page = targetPage,
+                                                        animationSpec = pageAnimSpec
                                                     )
                                                 }
-                                                tabPagerState.animateScrollToPage(
-                                                    page = targetPage,
-                                                    animationSpec = pageAnimSpec
-                                                )
                                             }
                                         } finally {
                                             if (pendingProgrammaticTarget == targetPage) {
@@ -1390,8 +1388,8 @@ private fun MainAdaptiveGlassShell(
                             val leftIdx = p.toInt().coerceIn(0, LuminaTab.entries.lastIndex)
                             val frac = (p - leftIdx).coerceIn(0f, 1f)
                             when {
-                                frac < 0.08f -> leftIdx to leftIdx
-                                frac > 0.92f -> {
+                                frac < 0.005f -> leftIdx to leftIdx
+                                frac > 0.995f -> {
                                     val nextIdx = (leftIdx + 1).coerceIn(0, LuminaTab.entries.lastIndex)
                                     nextIdx to nextIdx
                                 }
@@ -1428,7 +1426,7 @@ private fun MainAdaptiveGlassShell(
                                                         val absD = kotlin.math.abs(delta).coerceIn(0f, 1f)
                                                         if (absD > 0.002f) {
                                                             translationX = delta * size.width * 0.42f
-                                                            alpha = (1f - absD * 1.38f).coerceIn(0f, 1f)
+                                                            alpha = (1f - absD * 1.18f).coerceIn(0f, 1f)
                                                         }
                                                     }
                                                 }
@@ -1575,10 +1573,10 @@ private fun MainAdaptiveGlassShell(
                                 }
                             )
                         }
-                        // 松手后等 HorizontalPager 抵达目标槽位再平稳交还坐标控制权（含 360ms 超时兜底，永不卡死永不回弹）
+                        // 松手后等 HorizontalPager 抵达目标槽位再平稳交还坐标控制权（含 260ms 超时兜底，永不卡死永不回弹）
                         LaunchedEffect(navSettlingTarget) {
                             val target = navSettlingTarget ?: return@LaunchedEffect
-                            kotlinx.coroutines.withTimeoutOrNull(360L) {
+                            kotlinx.coroutines.withTimeoutOrNull(260L) {
                                 snapshotFlow {
                                     kotlin.math.abs(pagerProgressProvider() - target.toFloat())
                                 }.collect { diff ->
@@ -1600,8 +1598,20 @@ private fun MainAdaptiveGlassShell(
                                 dragAnim.animateToValue(
                                     newValue = activeIdx.toFloat(),
                                     animatePressBloom = false,
-                                    customValueSpec = LuminaMotion.tabIndicatorSpec(config)
+                                    customValueSpec = spring(
+                                        dampingRatio = 0.96f,
+                                        stiffness = 680f * config.motionSpeedScale.coerceIn(0.6f, 1.4f)
+                                    )
                                 )
+                            }
+                        }
+                        // 仅底栏图标/文字读实时高亮索引：手指滑动过中线即 0ms 变色跟手，且绝不引爆主页面整树重组
+                        val liveHighlightIdx by remember(pagerProgressProvider, navHoldingThumb, navSettlingTarget, activeIdx) {
+                            derivedStateOf {
+                                when {
+                                    navHoldingThumb || navSettlingTarget != null -> kotlin.math.round(dragAnim.value).toInt().coerceIn(0, tabCount - 1)
+                                    else -> kotlin.math.round(pagerProgressProvider()).toInt().coerceIn(0, tabCount - 1)
+                                }
                             }
                         }
                         val tabsBackdrop = rememberLayerBackdrop()
@@ -1764,8 +1774,8 @@ private fun MainAdaptiveGlassShell(
                                     horizontalArrangement = Arrangement.SpaceEvenly,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    LuminaTab.entries.forEach { tab ->
-                                        val selected = tab == activeTab
+                                    LuminaTab.entries.forEachIndexed { tabIdx, tab ->
+                                        val selected = tabIdx == liveHighlightIdx
                                         val navTint by animateColorAsState(
                                             targetValue = if (selected) navGlaze.contentColor else idleTabContentColor,
                                             animationSpec = navColorSpec,

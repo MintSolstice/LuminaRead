@@ -31,13 +31,13 @@ class V3214FixesAndOpticsContractTest {
         )
         assertTrue("Sweep shader must include tri-band uMidColor", LIQUID_SWEEP_AGSL_SHADER.contains("uMidColor"))
         assertTrue(
-            "Sweep shader must use minimalist single arc, line, sparkle point with mirror balance and center text calm",
+            "Sweep shader must balance sculpted sheen plane, specular line, single arc, and primary/secondary points with mirror balance",
             LIQUID_SWEEP_AGSL_SHADER.contains("uMirrorSign") &&
                 LIQUID_SWEEP_AGSL_SHADER.contains("uShowSparkle") &&
-                LIQUID_SWEEP_AGSL_SHADER.contains("centerCalm") &&
+                LIQUID_SWEEP_AGSL_SHADER.contains("sheenPlane") &&
                 LIQUID_SWEEP_AGSL_SHADER.contains("arc1") &&
                 LIQUID_SWEEP_AGSL_SHADER.contains("star1") &&
-                !LIQUID_SWEEP_AGSL_SHADER.contains("blade2") &&
+                LIQUID_SWEEP_AGSL_SHADER.contains("dot2") &&
                 !LIQUID_SWEEP_AGSL_SHADER.contains("dot3")
         )
         listOf(LIQUID_GLINT_AGSL_SHADER, LIQUID_SWEEP_AGSL_SHADER).forEach { src ->
@@ -137,10 +137,13 @@ class V3214FixesAndOpticsContractTest {
         assertTrue("ReaderScreen must route volume and auto-read turns through requestAnimatedTurn", readerSrc.contains("requestAnimatedTurn"))
 
         val glassSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/glass/LuminaGlass.kt").readText()
+        assertFalse(
+            "GlassSurface effects must keep constant RenderEffect topology during tab scrolls",
+            glassSrc.contains("opticalPlan.enableLens && !isFastScrolling")
+        )
         assertTrue(
-            "GlassSurface must bypass vibrancy and lens during fast tab scroll",
-            glassSrc.contains("val isFastScrolling = highlightFrozenProvider()") &&
-                glassSrc.contains("opticalPlan.enableLens && !isFastScrolling")
+            "MainActivity must short-circuit multi-tab jumps to avoid dragging heavy middle pages",
+            mainSrc.contains("if (distance > 1.25f)") && mainSrc.contains("liveHighlightIdx")
         )
         assertFalse(
             "Card fallback must disable solid radial ambient dot spot",
