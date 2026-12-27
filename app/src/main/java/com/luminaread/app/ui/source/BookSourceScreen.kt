@@ -139,6 +139,11 @@ fun BookSourceScreen(
     val palette = LocalReaderPalette.current
     val config = LocalLuminaConfig.current
     val isActiveTab = LocalIsActiveTab.current
+    LaunchedEffect(isActiveTab) {
+        if (isActiveTab) {
+            viewModel.ensureInitialNetworkLoaded()
+        }
+    }
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current

@@ -2464,8 +2464,7 @@ fun GlassSurface(
     }
 
     val fallbackTiltAngleProvider = LocalGlassLightAngle.current
-    val fallbackSwipeShiftProvider = LocalGlassSwipeShift.current
-    val fallbackBreathShiftProvider = LocalGlassBreathShift.current
+    val fallbackHighlightFrozenProvider = LocalGlassHighlightFrozen.current
     val cardGlintIntensity = remember(
         config.eInkFastMode,
         config.glassMode,
@@ -2492,7 +2491,8 @@ fun GlassSurface(
     Box(
         modifier = modifier
             .onGloballyPositioned { coords ->
-                if (useCardSpatialGlint) {
+                // 滑屏横移期间冻结卡片坐标通知，避免每滑 6px 触发全屏 12 张卡重绘并脏染 mainBackdrop
+                if (useCardSpatialGlint && !fallbackHighlightFrozenProvider()) {
                     cardSpatialAnchor.update(
                         coords,
                         cardHostView.width.toFloat(),
@@ -2547,24 +2547,34 @@ fun GlassSurface(
                             viewportHeightPx = cardSpatialAnchor.viewportHeight,
                             parallaxStrength = config.glassScrollParallaxStrength
                         ),
-                        swipeShift = fallbackSwipeShiftProvider() + fallbackBreathShiftProvider()
+                        swipeShift = 0f
                     )
-                    // 轻量通透斜向曲面柔光面（赋予统计/续读等玻璃卡片温润体块层次，零实心点斑不糊字）
-                    val cardSheenShift = (cardCausalCenter - 0.50f).coerceIn(-0.42f, 0.42f)
-                    val cardSheenCenter = size.width * (0.50f + cardSheenShift * 0.55f)
-                    val cardSheenHalfW = (size.width * 0.34f).coerceAtLeast(size.height * 0.45f)
-                    val cardSheenPeak = (if (palette.isDark) 0.085f else 0.145f) * cardGlintIntensity
-                    drawRect(
-                        brush = Brush.linearGradient(
+                    // 零每帧分配缓存曲面薄膜柔光面（仅尺寸/角度变化时重建，滑屏期间 100% 静态纹理零重绘）
+                    cardGlintCache.updateAmbientOnly(
+                        w = size.width,
+                        h = size.height,
+                        angleDeg = localAngle,
+                        isDark = palette.isDark,
+                        intensity = cardGlintIntensity,
+                        accentColor = palette.accent,
+                        accentRimTintStrength = config.glassPrismDispersion
+                    ) {
+                        val sheenShift = (cardCausalCenter - 0.50f).coerceIn(-0.42f, 0.42f)
+                        val sheenCenter = size.width * (0.50f + sheenShift * 0.52f)
+                        val sheenHalfW = (size.width * 0.36f).coerceAtLeast(size.height * 0.48f)
+                        val sheenPeak = (if (palette.isDark) 0.075f else 0.135f) * cardGlintIntensity
+                        val prismAmp = config.glassPrismDispersion.coerceIn(0f, 1.3f)
+                        Brush.linearGradient(
                             0.00f to Color.Transparent,
-                            0.30f to lerp(Color(0xFF8CCBFF), palette.accent, 0.18f).copy(alpha = cardSheenPeak * 0.34f * config.glassPrismDispersion.coerceIn(0f, 1.3f)),
-                            0.50f to Color.White.copy(alpha = cardSheenPeak.coerceAtMost(0.22f)),
-                            0.72f to Color(0xFFFFCBA0).copy(alpha = cardSheenPeak * 0.28f * config.glassPrismDispersion.coerceIn(0f, 1.3f)),
+                            0.28f to lerp(Color(0xFF7EC8FF), palette.accent, 0.16f).copy(alpha = sheenPeak * 0.32f * prismAmp),
+                            0.50f to Color.White.copy(alpha = sheenPeak.coerceAtMost(0.20f)),
+                            0.74f to Color(0xFFFFCBA0).copy(alpha = sheenPeak * 0.26f * prismAmp),
                             1.00f to Color.Transparent,
-                            start = Offset(cardSheenCenter - cardSheenHalfW, 0f),
-                            end = Offset(cardSheenCenter + cardSheenHalfW, size.height)
+                            start = Offset(sheenCenter - sheenHalfW, 0f),
+                            end = Offset(sheenCenter + sheenHalfW, size.height)
                         )
-                    )
+                    }
+                    cardGlintCache.ambientBrush?.let { drawRect(brush = it) }
                     drawLiquidSpatialCornerGlint(
                         cornerRadiusPx = cardCornerPx,
                         angleDeg = localAngle,
@@ -2783,25 +2793,18 @@ half4 main(float2 fragCoord) {
         outCol = compositeOver(outCol, cRgb, cBand * cA);
     }
 
-    // 克制刃口角芒（1 颗清晰温润的微星点，给卡片留一点精致灵光而不显碎）
-    float epX = uResolution.x * clamp(0.76 - beamShift * 0.42, 0.14, 0.86);
-    float2 edgePt = float2(epX, 1.0 * density);
-    float ed = length(fragCoord - edgePt) / density;
-    float eStar = exp(-(ed / 2.1) * (ed / 2.1)) * clamp(uSweepBoost, 0.0, 1.3);
-    if (eStar > 0.03) {
-        outCol = compositeOver(outCol, half3(1.0, 1.0, 1.0), clamp(eStar * (isDark ? 0.38 : 0.48) * uIntensity, 0.0, 0.64));
-    }
-
+    // 纯物理 360° 液态水银连续倒角流光（去除人工硬角点，依靠解析 SDF 法线与内焦散自然流转）
     return outCol * half(edgeAA);
 }
 """
 
 /**
- * AGSL 黄金甜点「点 · 线 · 面 · 弧」有机琉璃光学着色器（API 33+，全进程共享单份预编译实例）：
- * - 面：宽舒斜向曲面折射光面 + 同侧轻盈弧内柔光晕面（立起通透玻璃体块感，绝非死圆点光晕）；
- * - 线：顺光面受光前缘收束出的清晰亮银主高光丝 + 全宽三段虹彩晶棱细丝（面与线同源一体，不生硬贴杠）；
- * - 圆：1 道舒展清楚的大半径切边空心月牙弧（`uMirrorSign` 顶栏右下 / 底栏左下 S 形对角呼应）；
- * - 点：1 颗主切点十字晶芒 + 1 颗对侧弧尾柔圆微光点，灵动丰富且秩序干净。
+ * Apple iOS 26 / visionOS 级 3D 枕形液态玻璃曲面菲涅尔流光着色器（API 33+，全进程共享单份预编译实例）：
+ * - 彻底摒弃人工几何贴纸，通过解析圆角矩形 3D 拱边法线 `N(nx, ny, nz)` 计算真实物理光学：
+ *   1. 双峰丝绸曲面镜面掠光（主宽柔天光流 + 轻盈错位次折射波，绝无圆胖点光晕或生硬线条）；
+ *   2. 3D 枕形拱边内菲涅尔折射光泽（0~11dp 边缘拱起自然亮起，背光侧浅底冷墨暗缘托出透明水晶厚重感）；
+ *   3. 镜头镀膜级连续薄膜干涉光谱（天青冰蓝 → 珍珠亮白 → 淡薰衣草紫 → 暖香槟金随视角丝滑流彩）；
+ *   4. 顶缘玻璃切工晶棱高光丝，与 360° 倒角流光无缝呼应。
  */
 internal const val LIQUID_SWEEP_AGSL_SHADER: String = """
 uniform float2 uResolution;
@@ -2828,101 +2831,105 @@ half4 main(float2 fragCoord) {
     float w = max(uResolution.x, 1.0);
     float h = max(uResolution.y, 1.0);
     float d = max(uDensity, 0.75);
-    float minDim = min(w, h);
-    float m = uMirrorSign >= 0.0 ? 1.0 : -1.0;
-    float fx = m > 0.0 ? fragCoord.x : (w - fragCoord.x);
-    float fy = m > 0.0 ? fragCoord.y : (h - fragCoord.y);
-    float v = fy / h;
-    float shift = (uSweepCenter - 0.50) * m;
+    float2 halfSize = float2(w * 0.5, h * 0.5);
+    float r = min(min(halfSize.x, halfSize.y), max(22.0 * d, min(w, h) * 0.34));
+    float2 p = fragCoord - halfSize;
+    float2 q = abs(p) - halfSize + float2(r, r);
+    float dist = length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - r;
+    float dIn = max(-dist, 0.0) / d;
 
-    // 温和中部通透带衰减（0.72 -> 1.0）：保护文字清晰同时保持光线完整饱满贯穿玻璃
-    float centerCalm = 0.72 + 0.28 * smoothstep(0.0, 0.36, abs((fragCoord.y / h) - 0.50));
+    // 2D 边缘外法线 + 3D 枕形液态玻璃拱边法线 N(nx, ny, nz)
+    float2 sgn = float2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
+    float2 edgeN;
+    if (q.x > 0.0 && q.y > 0.0) {
+        edgeN = (q / max(length(q), 1e-4)) * sgn;
+    } else if (q.x > q.y) {
+        edgeN = float2(sgn.x, 0.0);
+    } else {
+        edgeN = float2(0.0, sgn.y);
+    }
+    float domeEnv = exp(-(dIn / 7.8) * (dIn / 7.8));
+    float2 domeTilt = edgeN * (domeEnv * 0.82) + (p / max(halfSize, float2(1.0, 1.0))) * 0.14;
+    float tiltSq = min(dot(domeTilt, domeTilt), 0.86);
+    float nz = sqrt(max(1.0 - tiltSq, 0.14));
+    float3 N = float3(domeTilt.x, domeTilt.y, nz);
+    float fresnel = (1.0 - nz) * (1.0 - nz);
+
+    // 随手持微倾 + 潮汐呼吸 + 滑屏平滑流转的环境天光 L1 与对角柔回光 L2
+    float shift = (uSweepCenter - 0.50);
+    float3 rawL1 = float3(shift * 1.55 - 0.32 * uMirrorSign, -0.60, 0.74);
+    float3 L1 = rawL1 / max(length(rawL1), 1e-4);
+    float3 rawL2 = float3(-shift * 0.90 + 0.42 * uMirrorSign, 0.54, 0.70);
+    float3 L2 = rawL2 / max(length(rawL2), 1e-4);
+
+    float ndl1 = max(dot(N, L1), 0.0);
+    float ndl2 = max(dot(N, L2), 0.0);
+    float backRim = max(-dot(edgeN, L1.xy), 0.0) * domeEnv;
 
     bool isDark = uIsDark > 0.5;
     half4 outCol = half4(0.0, 0.0, 0.0, 0.0);
 
-    // ===== 1. 面（宽舒斜向曲面玻璃反光面 + 三段微棱镜薄膜渐变面，立起立体材质感） =====
-    float skew = (v - 0.5) * h * 0.54;
-    float curve = (v - 0.5) * (v - 0.5) * 0.14 * h;
-    float planeX = w * clamp(0.32 + shift * 0.62, 0.16, 0.78);
-    float xPlane = ((fx - planeX) + skew - curve) / max(w * 0.24, h * 0.56);
-    float sheenPlane = exp(-xPlane * xPlane * 1.65) * centerCalm;
-
-    // 轻冷墨暗槽微托（让浅底上的曲面光面与亮丝更有立体厚度）
-    float tShade = (xPlane + 0.82) / 0.64;
-    float shadeBand = exp(-tShade * tShade) * (isDark ? 0.085 : 0.062) * centerCalm * uIntensity;
-    half3 shadeRgb = isDark ? half3(0.0, 0.0, 0.0) : half3(0.059, 0.090, 0.165);
-    outCol = compositeOver(outCol, shadeRgb, shadeBand);
-
-    // 曲面柔光面底色 + 三段低饱和微棱镜薄膜色散（冰蓝 → 薰衣草冰紫 → 香槟桃金）
-    float tCool = (xPlane + 0.44) / 0.56;
-    float coolA = exp(-tCool * tCool) * uPrism * (isDark ? 0.22 : 0.21) * centerCalm * uIntensity;
-    outCol = compositeOver(outCol, uCoolColor.rgb, clamp(coolA, 0.0, 0.30));
-
-    float tMid = (xPlane - 0.02) / 0.58;
-    float midA = exp(-tMid * tMid) * uPrism * (isDark ? 0.14 : 0.13) * centerCalm * uIntensity;
-    outCol = compositeOver(outCol, uMidColor.rgb, clamp(midA, 0.0, 0.22));
-
-    float tWarm = (xPlane - 0.50) / 0.62;
-    float warmA = exp(-tWarm * tWarm) * uPrism * (isDark ? 0.19 : 0.18) * centerCalm * uIntensity;
-    outCol = compositeOver(outCol, uWarmColor.rgb, clamp(warmA, 0.0, 0.26));
-
-    float planeWhiteA = sheenPlane * (isDark ? 0.14 : 0.24) * uIntensity;
-    outCol = compositeOver(outCol, isDark ? half3(0.95, 0.98, 1.0) : half3(1.0, 1.0, 1.0), clamp(planeWhiteA, 0.0, 0.34));
-
-    // ===== 2. 线（顺光面受光前缘收束的亮银主高光丝，与光面浑然一体） =====
-    float xLine = ((fx - planeX) + skew - curve) / max(w * 0.072, h * 0.26);
-    float specCore = exp(-xLine * xLine * 6.8) + exp(-xLine * xLine * 2.0) * 0.22;
-    float specA = clamp(specCore * centerCalm * (isDark ? 0.34 : 0.52) * uIntensity, 0.0, isDark ? 0.46 : 0.68);
-    half3 specRgb = isDark ? half3(0.965, 0.982, 1.0) : half3(1.0, 1.0, 1.0);
-    outCol = compositeOver(outCol, specRgb, specA);
-
-    // ===== 3. 圆（清晰舒展的大半径切边月牙弧 + 极轻弧内天光柔面） =====
-    float2 arcOrigin = float2(w * clamp(0.14 - shift * 0.16, 0.04, 0.32), h * 0.04);
-    float arcR = max(minDim * 0.96, 36.0);
-    float distArc = length(float2(fx, fy) - arcOrigin);
-    float dArc = abs(distArc - arcR) / d;
-    float arcInnerGlow = (1.0 - smoothstep(arcR * 0.52, arcR, distArc)) * (isDark ? 0.075 : 0.115) * uIntensity;
-    half3 innerTint = mix(uCoolColor.rgb, half3(1.0, 1.0, 1.0), half(0.55));
-    outCol = compositeOver(outCol, innerTint, clamp(arcInnerGlow, 0.0, 0.18));
-
-    float arc1 = exp(-(dArc / 0.92) * (dArc / 0.92)) + exp(-(dArc / 2.2) * (dArc / 2.2)) * 0.22;
-    float arcFade = smoothstep(0.0, 0.24, fx / w) * (1.0 - smoothstep(0.42, 0.80, fx / w));
-    half3 arcCol = mix(uCoolColor.rgb, uMidColor.rgb, half(clamp(v * 1.05, 0.0, 1.0)));
-    arcCol = mix(arcCol, half3(1.0, 1.0, 1.0), half(0.44));
-    float arcA = arc1 * (0.40 + 0.60 * arcFade) * (isDark ? 0.28 : 0.36) * uIntensity;
-    outCol = compositeOver(outCol, arcCol, clamp(arcA, 0.0, 0.50));
-
-    // ===== 4. 点（1 颗主切点十字晶芒 + 1 颗对侧弧尾柔圆微光点，一主一辅绝不孤单也不碎） =====
-    if (uShowSparkle > 0.5) {
-        float2 pt1 = float2(w * clamp(0.28 + shift * 0.48, 0.12, 0.48), h * 0.24);
-        float2 q1 = abs(float2(fx, fy) - pt1) / d;
-        float core1 = exp(-dot(q1, q1) / (1.45 * 1.45));
-        float rayH = exp(-(q1.y / 0.50) * (q1.y / 0.50)) * exp(-(q1.x / 4.8) * (q1.x / 4.8));
-        float rayV = exp(-(q1.x / 0.50) * (q1.x / 0.50)) * exp(-(q1.y / 4.2) * (q1.y / 4.2));
-        float star1 = clamp(core1 + (rayH + rayV) * 0.64, 0.0, 1.0);
-        half3 starCol = mix(uCoolColor.rgb, half3(1.0, 1.0, 1.0), half(clamp(core1 * 0.88 + 0.20, 0.0, 1.0)));
-        outCol = compositeOver(outCol, starCol, clamp(star1 * (isDark ? 0.52 : 0.66) * uIntensity, 0.0, 0.82));
-
-        float2 pt2 = float2(w * clamp(0.74 - shift * 0.24, 0.58, 0.90), h * 0.72);
-        float dPt2 = length(float2(fx, fy) - pt2) / d;
-        float dot2 = exp(-(dPt2 / 1.35) * (dPt2 / 1.35));
-        float thinHalo2 = exp(-((dPt2 - 3.2) / 0.58) * ((dPt2 - 3.2) / 0.58)) * 0.48;
-        half3 dot2Col = mix(uWarmColor.rgb, half3(1.0, 1.0, 1.0), half(clamp(dot2 * 0.80 + 0.16, 0.0, 1.0)));
-        outCol = compositeOver(outCol, dot2Col, clamp((dot2 + thinHalo2) * (isDark ? 0.34 : 0.44) * uIntensity, 0.0, 0.62));
+    // ===== 1. 浅底背光拱边微冷折射暗缘（Apple 水晶玻璃在亮底上立出真实厚度的关键） =====
+    if (!isDark) {
+        float bevelDark = backRim * (0.45 + 0.55 * fresnel) * 0.115 * uIntensity;
+        outCol = compositeOver(outCol, half3(0.059, 0.090, 0.165), clamp(bevelDark, 0.0, 0.16));
     }
 
-    // ===== 顶棱全宽三段虹彩晶棱细丝 =====
+    // ===== 2. 丝绸曲面宽幅双峰镜面掠光（无生硬边缘、无圆胖光斑，随倾角如水银丝绸滑过） =====
+    float v = fragCoord.y / h;
+    float skew = (v - 0.5) * h * 0.48;
+    float arch = (v - 0.5) * (v - 0.5) * 0.16 * h;
+    float mainCx = w * clamp(0.46 + shift * 0.76, 0.12, 0.88);
+    float subCx = w * clamp(0.76 + shift * 0.54 - 0.24 * uMirrorSign, 0.12, 0.90);
+    float xMain = ((fragCoord.x - mainCx) + skew - arch) / max(w * 0.24, h * 0.56);
+    float xSub = ((fragCoord.x - subCx) + skew * 0.88) / max(w * 0.15, h * 0.36);
+
+    float silkMain = exp(-xMain * xMain * 2.1);
+    float silkSub = exp(-xSub * xSub * 2.6) * 0.42;
+    float silkEnv = 0.78 + 0.22 * (1.0 - smoothstep(0.0, 0.96, abs(v - 0.5) * 2.0));
+
+    // 镜头镀膜级连续薄膜干涉微棱镜光谱（天青冰蓝 → 珍珠亮白 → 淡薰衣草紫 → 暖香槟金）
+    float tCool = (xMain + 0.46) / 0.56;
+    float coolRibbon = exp(-tCool * tCool) * uPrism * (isDark ? 0.20 : 0.19) * uIntensity;
+    outCol = compositeOver(outCol, uCoolColor.rgb, clamp(coolRibbon, 0.0, 0.28));
+
+    float tMid = (xMain - 0.06) / 0.62;
+    float midRibbon = exp(-tMid * tMid) * uPrism * (isDark ? 0.12 : 0.11) * uIntensity;
+    outCol = compositeOver(outCol, uMidColor.rgb, clamp(midRibbon, 0.0, 0.19));
+
+    float tWarm = (xSub - 0.28) / 0.58;
+    float warmRibbon = exp(-tWarm * tWarm) * uPrism * (isDark ? 0.17 : 0.16) * uIntensity;
+    outCol = compositeOver(outCol, uWarmColor.rgb, clamp(warmRibbon, 0.0, 0.24));
+
+    // 柔和丝绸主镜面亮银光泽
+    float silkWhite = (silkMain * 0.86 + silkSub) * silkEnv * (isDark ? 0.22 : 0.38) * uIntensity;
+    half3 silkRgb = isDark ? half3(0.955, 0.980, 1.0) : half3(1.0, 1.0, 1.0);
+    outCol = compositeOver(outCol, silkRgb, clamp(silkWhite, 0.0, isDark ? 0.34 : 0.54));
+
+    // ===== 3. Apple Liquid Glass 灵魂：3D 拱边内菲涅尔连续折射亮带与薄膜虹彩 =====
+    float rimSpec1 = pow(max(ndl1, 1e-4), 2.6) * domeEnv;
+    float rimSpec2 = pow(max(ndl2, 1e-4), 2.4) * domeEnv * 0.58;
+    float rimPhase = clamp((edgeN.x * 0.5 + 0.5) + shift * 0.6, 0.0, 1.0);
+    half3 filmIridescence = mix(uCoolColor.rgb, uMidColor.rgb, half(clamp(rimPhase * 1.5, 0.0, 1.0)));
+    filmIridescence = mix(filmIridescence, uWarmColor.rgb, half(clamp((rimPhase - 0.35) * 1.6, 0.0, 1.0) * clamp(uPrism, 0.0, 1.0)));
+
+    float fresnelColorA = (fresnel * 0.55 + rimSpec1 * 0.35 + rimSpec2 * 0.28) * uPrism * (isDark ? 0.34 : 0.38) * uIntensity;
+    outCol = compositeOver(outCol, filmIridescence, clamp(fresnelColorA, 0.0, 0.48));
+
+    float fresnelWhiteA = (rimSpec1 * 0.88 + rimSpec2 * 0.45) * (0.45 + 0.55 * fresnel) * (isDark ? 0.34 : 0.56) * uIntensity;
+    outCol = compositeOver(outCol, silkRgb, clamp(fresnelWhiteA, 0.0, isDark ? 0.46 : 0.72));
+
+    // ===== 4. 顶缘切工玻璃晶棱亮丝（随天光平滑聚焦于受光上沿） =====
     if (uThinFilm > 0.5) {
         float topDp = fragCoord.y / d;
-        float topBand = (1.0 - smoothstep(1.1, 2.6, topDp));
-        float rimEnv = 0.20 + 0.80 * exp(-xLine * xLine * 2.2);
-        float rimPeak = rimEnv * topBand * (isDark ? 0.52 : 0.74) * uIntensity;
-        float uNorm = clamp(fx / w, 0.0, 1.0);
-        half3 prismRim = mix(uCoolColor.rgb, uMidColor.rgb, half(clamp(uNorm * 1.45, 0.0, 1.0)));
-        prismRim = mix(prismRim, uWarmColor.rgb, half(clamp((uNorm - 0.35) * 1.55, 0.0, 1.0) * clamp(uPrism, 0.0, 1.0)));
-        half3 rimRgb = mix(prismRim, half3(1.0, 1.0, 1.0), half(clamp(specCore, 0.0, 1.0) * 0.74));
-        outCol = compositeOver(outCol, rimRgb, clamp(rimPeak, 0.0, 0.88));
+        float topBand = (1.0 - smoothstep(0.9, 2.5, topDp));
+        float rimEnv = 0.22 + 0.78 * clamp(silkMain + silkSub * 0.85, 0.0, 1.0);
+        float rimPeak = rimEnv * topBand * (isDark ? 0.56 : 0.78) * uIntensity;
+        float uNorm = clamp(fragCoord.x / w, 0.0, 1.0);
+        half3 topFilm = mix(uCoolColor.rgb, uMidColor.rgb, half(clamp(uNorm * 1.45, 0.0, 1.0)));
+        topFilm = mix(topFilm, uWarmColor.rgb, half(clamp((uNorm - 0.35) * 1.55, 0.0, 1.0) * clamp(uPrism, 0.0, 1.0)));
+        half3 topRgb = mix(topFilm, half3(1.0, 1.0, 1.0), half(clamp(silkMain * 0.82 + 0.14, 0.0, 1.0)));
+        outCol = compositeOver(outCol, topRgb, clamp(rimPeak, 0.0, 0.90));
     }
 
     return outCol;

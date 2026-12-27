@@ -31,14 +31,12 @@ class V3214FixesAndOpticsContractTest {
         )
         assertTrue("Sweep shader must include tri-band uMidColor", LIQUID_SWEEP_AGSL_SHADER.contains("uMidColor"))
         assertTrue(
-            "Sweep shader must balance sculpted sheen plane, specular line, single arc, and primary/secondary points with mirror balance",
-            LIQUID_SWEEP_AGSL_SHADER.contains("uMirrorSign") &&
-                LIQUID_SWEEP_AGSL_SHADER.contains("uShowSparkle") &&
-                LIQUID_SWEEP_AGSL_SHADER.contains("sheenPlane") &&
-                LIQUID_SWEEP_AGSL_SHADER.contains("arc1") &&
-                LIQUID_SWEEP_AGSL_SHADER.contains("star1") &&
-                LIQUID_SWEEP_AGSL_SHADER.contains("dot2") &&
-                !LIQUID_SWEEP_AGSL_SHADER.contains("dot3")
+            "Sweep shader must implement Apple iOS 26 style 3D pillow-dome Fresnel, silk ribbon, and thin-film iridescence",
+            LIQUID_SWEEP_AGSL_SHADER.contains("domeEnv") &&
+                LIQUID_SWEEP_AGSL_SHADER.contains("fresnel") &&
+                LIQUID_SWEEP_AGSL_SHADER.contains("silkMain") &&
+                LIQUID_SWEEP_AGSL_SHADER.contains("filmIridescence") &&
+                LIQUID_SWEEP_AGSL_SHADER.contains("bevelDark")
         )
         listOf(LIQUID_GLINT_AGSL_SHADER, LIQUID_SWEEP_AGSL_SHADER).forEach { src ->
             assertFalse("AGSL forbids discard", src.contains("discard"))
@@ -142,13 +140,31 @@ class V3214FixesAndOpticsContractTest {
             glassSrc.contains("opticalPlan.enableLens && !isFastScrolling")
         )
         assertTrue(
-            "MainActivity must short-circuit multi-tab jumps to avoid dragging heavy middle pages",
-            mainSrc.contains("if (distance > 1.25f)") && mainSrc.contains("liveHighlightIdx")
+            "MainActivity must short-circuit multi-tab jumps, keep all tabs warm, and avoid alpha(0f) ghost droplet backdrop",
+            mainSrc.contains("if (distance > 1.25f)") &&
+                mainSrc.contains("liveHighlightIdx") &&
+                mainSrc.contains("computeSafePagerScrollTarget") &&
+                mainSrc.contains("pagerKeepAliveCount") &&
+                !mainSrc.contains("rememberCombinedBackdrop(mainBackdrop, tabsBackdrop)")
         )
         assertFalse(
             "Card fallback must disable solid radial ambient dot spot",
             glassSrc.contains("includeAmbientCurvatureSheen = true")
         )
+        assertTrue(
+            "Card fallback must freeze spatial parallax updates during tab scroll and cache sheen brush",
+            glassSrc.contains("useCardSpatialGlint && !fallbackHighlightFrozenProvider()") &&
+                glassSrc.contains("cardGlintCache.updateAmbientOnly(")
+        )
+
+        // 穷举验证底栏水滴拖拽进度映射严格满足 Compose PagerState.scrollToPage 的 [-0.5f, 0.5f] 契约（根治拖过半格闪退）
+        var sample = -0.2f
+        while (sample <= 3.3f) {
+            val (page, frac) = com.luminaread.app.computeSafePagerScrollTarget(sample, maxPage = 3)
+            assertTrue("page $page out of bounds for sample=$sample", page in 0..3)
+            assertTrue("frac $frac violates PagerState [-0.5f, 0.5f] for sample=$sample", frac in -0.5f..0.5f)
+            sample += 0.05f
+        }
     }
 
     private fun resolveRepoFile(relativePath: String): File {

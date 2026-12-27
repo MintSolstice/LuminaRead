@@ -58,8 +58,11 @@ class SourceViewModel(
     private var downloadJob: Job? = null
     private var diagnosticJob: Job? = null
     private var didAutoLoadExplore = false
+    private var hasTabActivatedOnce = false
 
-    init {
+    fun ensureInitialNetworkLoaded() {
+        if (hasTabActivatedOnce) return
+        hasTabActivatedOnce = true
         val initStore = services.mainstreamBookstoreService.defaultPlatform(0)
         val initTab = initStore.allTabs.first()
         loadBookstoreFirstPage(
@@ -71,6 +74,13 @@ class SourceViewModel(
             sortId = initStore.sorts.firstOrNull()?.id.orEmpty(),
             forceRefresh = false
         )
+        if (!didAutoLoadExplore && _uiState.value.sources.any { it.enabled }) {
+            didAutoLoadExplore = true
+            loadExploreFeed(forceRefresh = false)
+        }
+    }
+
+    init {
         viewModelScope.launch {
             var isFirstEmission = true
             bookSourceDao.observeAllSummaries()
@@ -81,7 +91,7 @@ class SourceViewModel(
                     _uiState.update { state ->
                         state.copy(sources = summaries)
                     }
-                    if (!didAutoLoadExplore && summaries.any { it.enabled }) {
+                    if (hasTabActivatedOnce && !didAutoLoadExplore && summaries.any { it.enabled }) {
                         didAutoLoadExplore = true
                         loadExploreFeed(forceRefresh = false)
                     }

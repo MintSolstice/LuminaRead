@@ -166,6 +166,7 @@ import com.luminaread.app.ui.glass.LocalTabToken
 import com.luminaread.app.ui.glass.rememberLiquidGlassBreathShiftProvider
 import com.luminaread.app.ui.glass.warmupSharedGlassShaders
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -657,20 +658,29 @@ class MainActivity : ComponentActivity() {
                                         initialPage = activeTab.ordinal,
                                         pageCount = { LuminaTab.entries.size }
                                     )
+                                    // 两段式预热：首帧保持 beyondViewportPageCount = 1 确保冷启动秒开，稳定 520ms 后全常驻 4 页彻底消灭切页冷组合卡顿
+                                    var pagerKeepAliveCount by remember { mutableIntStateOf(1) }
+                                    LaunchedEffect(Unit) {
+                                        delay(520L)
+                                        withFrameNanos {}
+                                        pagerKeepAliveCount = LuminaTab.entries.lastIndex
+                                    }
                                     val scrubPosition = remember { androidx.compose.runtime.mutableFloatStateOf(-1f) }
                                     val currentPendingTarget by androidx.compose.runtime.rememberUpdatedState(pendingProgrammaticTarget)
                                     val currentActiveTabRef by androidx.compose.runtime.rememberUpdatedState(activeTab)
 
-                                    // 底栏水滴拖动期间 1:1 预览主页面（collectLatest 天然合并高频手势帧，零协程风暴）
+                                    // 底栏水滴拖动期间 1:1 安全预览主页面（严格归一化偏移至 [-0.495, 0.495]，彻底根治拖过半格 IllegalArgumentException 闪退）
                                     LaunchedEffect(tabPagerState) {
                                         snapshotFlow { scrubPosition.floatValue }
                                             .collectLatest { pos ->
                                                 if (pos >= 0f) {
-                                                    val maxIdx = (LuminaTab.entries.size - 1).toFloat()
-                                                    val clamped = pos.coerceIn(0f, maxIdx)
-                                                    val basePage = clamped.toInt().coerceIn(0, LuminaTab.entries.lastIndex)
-                                                    val frac = (clamped - basePage).coerceIn(0f, 1f)
-                                                    tabPagerState.scrollToPage(basePage, frac)
+                                                    val (nearestPage, safeFraction) = computeSafePagerScrollTarget(
+                                                        pos = pos,
+                                                        maxPage = LuminaTab.entries.lastIndex
+                                                    )
+                                                    runCatching {
+                                                        tabPagerState.scrollToPage(nearestPage, safeFraction)
+                                                    }
                                                 }
                                             }
                                     }
@@ -810,9 +820,18 @@ class MainActivity : ComponentActivity() {
                                         // 2. 静息态 zero overdraw / zero FBO，滑动途中施加克制 1.5% 景深缩放；
                                         // 3. beyondViewportPageCount = 1 保活邻页，同时联动顶栏与底栏水滴胶囊 1:1 跟手过渡。
                                         val motionDisabled = LuminaMotion.isMotionDisabled(effectiveConfig)
+                                        val pagerFling = PagerDefaults.flingBehavior(
+                                            state = tabPagerState,
+                                            snapPositionalThreshold = 0.32f,
+                                            snapAnimationSpec = spring(
+                                                dampingRatio = 0.96f,
+                                                stiffness = 520f * effectiveConfig.motionSpeedScale.coerceIn(0.6f, 1.4f)
+                                            )
+                                        )
                                         HorizontalPager(
                                             state = tabPagerState,
-                                            beyondViewportPageCount = 1,
+                                            beyondViewportPageCount = pagerKeepAliveCount,
+                                            flingBehavior = pagerFling,
                                             userScrollEnabled = !hideBottomBar && openingBookId == null,
                                             key = { LuminaTab.entries[it].name },
                                             modifier = Modifier.fillMaxSize()
@@ -1225,6 +1244,18 @@ internal fun resolveIsComicBookSync(bookId: String, knownOriginType: String?): B
         knownOriginType == BookOriginType.ONLINE_COMIC.name
 }
 
+/**
+ * 将底栏水滴连续拖拽进度 `[0..maxPage]` 安全映射为 Compose `PagerState.scrollToPage(page, pageOffsetFraction)`
+ * 严格要求的 `pageOffsetFraction ∈ [-0.5f, 0.5f]` 区间，彻底杜绝拖过半格触发 `IllegalArgumentException` 闪退。
+ */
+internal fun computeSafePagerScrollTarget(pos: Float, maxPage: Int): Pair<Int, Float> {
+    val safeMax = maxPage.coerceAtLeast(0)
+    val clamped = pos.coerceIn(0f, safeMax.toFloat())
+    val nearestPage = kotlin.math.round(clamped).toInt().coerceIn(0, safeMax)
+    val safeFraction = (clamped - nearestPage).coerceIn(-0.495f, 0.495f)
+    return nearestPage to safeFraction
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MainAdaptiveGlassShell(
@@ -1573,10 +1604,10 @@ private fun MainAdaptiveGlassShell(
                                 }
                             )
                         }
-                        // 松手后等 HorizontalPager 抵达目标槽位再平稳交还坐标控制权（含 260ms 超时兜底，永不卡死永不回弹）
+                        // 松手后等 HorizontalPager 抵达目标槽位再平稳交还坐标控制权（含 220ms 超时兜底，永不卡死永不回弹）
                         LaunchedEffect(navSettlingTarget) {
                             val target = navSettlingTarget ?: return@LaunchedEffect
-                            kotlinx.coroutines.withTimeoutOrNull(260L) {
+                            kotlinx.coroutines.withTimeoutOrNull(220L) {
                                 snapshotFlow {
                                     kotlin.math.abs(pagerProgressProvider() - target.toFloat())
                                 }.collect { diff ->
@@ -1614,8 +1645,8 @@ private fun MainAdaptiveGlassShell(
                                 }
                             }
                         }
+                        // 局部自包含 tabsBackdrop（完全对齐 GlassSegmentedControl：直接录制可见滑块与图标行，绝不用 alpha(0f) 幽灵层或嵌套 mainBackdrop，彻底根治黑框水滴与首帧卡顿）
                         val tabsBackdrop = rememberLayerBackdrop()
-                        val dropletBackdrop = rememberCombinedBackdrop(mainBackdrop, tabsBackdrop)
                         val navGlaze = remember(
                             palette.accent,
                             palette.textPrimary,
@@ -1688,143 +1719,112 @@ private fun MainAdaptiveGlassShell(
                                         }
                                     }
                             ) {
-                                // Layer 1（静息态清透晶面 / 沁彩琉璃滑块；拖拽及松手吸附期由 dragAnim 权威掌控，零瞬移回弹）
-                                if (tabWidthDp > 0.dp) {
-                                    Box(
-                                        modifier = Modifier
-                                            .graphicsLayer {
-                                                val livePos = if (navHoldingThumb || navSettlingTarget != null || dragAnim.isUserDragging) {
-                                                    dragAnim.value
-                                                } else {
-                                                    pagerProgressProvider()
+                                // Layer 1+3 容器：按压拖拽期间直接以可见层作为局部 tabsBackdrop 折射源（静息 0 FBO，绝无 alpha(0f) 幽灵黑块）
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(if (isDropletLensActive) Modifier.layerBackdrop(tabsBackdrop) else Modifier)
+                                ) {
+                                    // Layer 1（静息态清透晶面 / 沁彩琉璃滑块；拖拽及松手吸附期由 dragAnim 权威掌控，零瞬移回弹）
+                                    if (tabWidthDp > 0.dp) {
+                                        Box(
+                                            modifier = Modifier
+                                                .graphicsLayer {
+                                                    val livePos = if (navHoldingThumb || navSettlingTarget != null || dragAnim.isUserDragging) {
+                                                        dragAnim.value
+                                                    } else {
+                                                        pagerProgressProvider()
+                                                    }
+                                                    translationX = livePos * tabWidthPx
+                                                    if (!motionDisabled) {
+                                                        alpha = if (enableDropletLens) (1f - dragAnim.pressProgress).coerceIn(0f, 1f) else 1f
+                                                        scaleX = dragAnim.scaleX
+                                                        scaleY = dragAnim.scaleY
+                                                        val v = (dragAnim.velocity / 10f).coerceIn(-0.18f, 0.18f)
+                                                        scaleX /= 1f - (v * 0.65f).coerceIn(-0.14f, 0.14f)
+                                                        scaleY *= 1f - (v * 0.22f).coerceIn(-0.08f, 0.08f)
+                                                    }
                                                 }
-                                                translationX = livePos * tabWidthPx
-                                                if (!motionDisabled) {
-                                                    alpha = if (enableDropletLens) (1f - dragAnim.pressProgress).coerceIn(0f, 1f) else 1f
-                                                    scaleX = dragAnim.scaleX
-                                                    scaleY = dragAnim.scaleY
-                                                    val v = (dragAnim.velocity / 10f).coerceIn(-0.18f, 0.18f)
-                                                    scaleX /= 1f - (v * 0.65f).coerceIn(-0.14f, 0.14f)
-                                                    scaleY *= 1f - (v * 0.22f).coerceIn(-0.08f, 0.08f)
-                                                }
-                                            }
-                                            .width(tabWidthDp)
-                                            .height(50.dp)
-                                            .then(
-                                                if (navGlaze.shadowElevation > 0.dp) {
-                                                    Modifier.shadow(
-                                                        elevation = navGlaze.shadowElevation,
-                                                        shape = bottomSliderShape,
-                                                        clip = false,
-                                                        ambientColor = navGlaze.ambientShadowColor,
-                                                        spotColor = navGlaze.spotShadowColor
-                                                    )
-                                                } else {
-                                                    Modifier
-                                                }
-                                            )
-                                            .clip(bottomSliderShape)
-                                            .background(navGlaze.fillBrush, bottomSliderShape)
-                                            .background(navGlaze.specularBrush, bottomSliderShape)
-                                            .border(0.75.dp, navGlaze.borderBrush, bottomSliderShape)
-                                    )
-                                }
+                                                .width(tabWidthDp)
+                                                .height(50.dp)
+                                                .then(
+                                                    if (navGlaze.shadowElevation > 0.dp) {
+                                                        Modifier.shadow(
+                                                            elevation = navGlaze.shadowElevation,
+                                                            shape = bottomSliderShape,
+                                                            clip = false,
+                                                            ambientColor = navGlaze.ambientShadowColor,
+                                                            spotColor = navGlaze.spotShadowColor
+                                                        )
+                                                    } else {
+                                                        Modifier
+                                                    }
+                                                )
+                                                .clip(bottomSliderShape)
+                                                .background(navGlaze.fillBrush, bottomSliderShape)
+                                                .background(navGlaze.specularBrush, bottomSliderShape)
+                                                .border(0.75.dp, navGlaze.borderBrush, bottomSliderShape)
+                                        )
+                                    }
 
-                                // Layer 2（按需激活双层折射源）：仅按压拖拽水滴期间录制强调色图标供色散透镜放大采样，静息态完全卸载 0 GPU 耗时
-                                if (isDropletLensActive) {
+                                    // Layer 3（主交互 Tab 行：图标与文字锐利清晰浮于静息滑块之上；按压态直接被 Layer 4 局部折射水滴透镜放大）
                                     Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clearAndSetSemantics {}
-                                            .alpha(0f)
-                                            .layerBackdrop(tabsBackdrop)
-                                            .graphicsLayer(colorFilter = ColorFilter.tint(navGlaze.contentColor)),
+                                        modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceEvenly,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        LuminaTab.entries.forEach { tab ->
+                                        LuminaTab.entries.forEachIndexed { tabIdx, tab ->
+                                            val selected = tabIdx == liveHighlightIdx
+                                            val navTint by animateColorAsState(
+                                                targetValue = if (selected) navGlaze.contentColor else idleTabContentColor,
+                                                animationSpec = navColorSpec,
+                                                label = "bottom_nav_tint"
+                                            )
                                             Column(
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                                 verticalArrangement = Arrangement.Center,
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .height(50.dp)
+                                                    .clip(bottomSliderShape)
                                             ) {
-                                                Icon(
-                                                    imageVector = tab.selectedIcon,
-                                                    contentDescription = null,
-                                                    tint = navGlaze.contentColor,
-                                                    modifier = Modifier.size(22.dp)
-                                                )
+                                                Box {
+                                                    Icon(
+                                                        imageVector = if (selected) tab.selectedIcon else tab.icon,
+                                                        contentDescription = tab.label,
+                                                        tint = navTint,
+                                                        modifier = Modifier
+                                                            .size(22.dp)
+                                                            .luminaSelectionPop(selected)
+                                                    )
+                                                    if (hasAppUpdate && tab == LuminaTab.SETTINGS) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .align(Alignment.TopEnd)
+                                                                .offset(x = 3.dp, y = (-2).dp)
+                                                                .size(7.dp)
+                                                                .clip(CircleShape)
+                                                                .background(Color(0xFFD9534F))
+                                                        )
+                                                    }
+                                                }
                                                 Spacer(modifier = Modifier.height(2.dp))
                                                 Text(
                                                     text = tab.label,
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = navGlaze.contentColor
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = navTint
                                                 )
                                             }
                                         }
                                     }
                                 }
 
-                                // Layer 3（主交互 Tab 行：图标与文字锐利清晰浮于静息滑块之上；按压态视觉完全交由 Layer 4 色散水滴透镜，杜绝全栏亮白矩形色块）
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceEvenly,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    LuminaTab.entries.forEachIndexed { tabIdx, tab ->
-                                        val selected = tabIdx == liveHighlightIdx
-                                        val navTint by animateColorAsState(
-                                            targetValue = if (selected) navGlaze.contentColor else idleTabContentColor,
-                                            animationSpec = navColorSpec,
-                                            label = "bottom_nav_tint"
-                                        )
-                                        Column(
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.Center,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(50.dp)
-                                                .clip(bottomSliderShape)
-                                        ) {
-                                            Box {
-                                                Icon(
-                                                    imageVector = if (selected) tab.selectedIcon else tab.icon,
-                                                    contentDescription = tab.label,
-                                                    tint = navTint,
-                                                    modifier = Modifier
-                                                        .size(22.dp)
-                                                        .luminaSelectionPop(selected)
-                                                )
-                                                if (hasAppUpdate && tab == LuminaTab.SETTINGS) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .align(Alignment.TopEnd)
-                                                            .offset(x = 3.dp, y = (-2).dp)
-                                                            .size(7.dp)
-                                                            .clip(CircleShape)
-                                                            .background(Color(0xFFD9534F))
-                                                    )
-                                                }
-                                            }
-                                            Spacer(modifier = Modifier.height(2.dp))
-                                            Text(
-                                                text = tab.label,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                                color = navTint
-                                            )
-                                        }
-                                    }
-                                }
-
-                                // Layer 4（iOS 26 按压/拖拽按需水滴透镜：静息态零 drawBackdrop 零 FBO，仅手势触达即刻唤醒色散放大水滴）
+                                // Layer 4（iOS 26 按压/拖拽按需局部自包含水滴透镜：只采 tabsBackdrop 零嵌套 FBO、零黑块）
                                 if (tabWidthDp > 0.dp && !motionDisabled) {
                                     val lensOverlayMod = if (isDropletLensActive) {
                                         Modifier.drawBackdrop(
-                                            backdrop = dropletBackdrop,
+                                            backdrop = tabsBackdrop,
                                             shape = { bottomSliderShape },
                                             effects = {
                                                 val p = dragAnim.pressProgress
@@ -1920,9 +1920,7 @@ private fun MainAdaptiveGlassShell(
                                                     }
                                                     val targetTab = LuminaTab.entries[targetSlot]
                                                     navSettlingTarget = targetSlot
-                                                    if (wasDrag) {
-                                                        currentOnScrubEnd(targetTab)
-                                                    }
+                                                    currentOnScrubEnd(targetTab)
                                                     dragAnim.animateToValue(targetSlot.toFloat(), animatePressBloom = false)
                                                 }
                                             )
