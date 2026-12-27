@@ -1489,7 +1489,7 @@ fun agslLiquidGlassAvailable(backdrop: Backdrop?, config: ReaderConfig): Boolean
  * 确定性单色光学纸噪 tile（128×128，零运行随机数分配，全屏仅 1 次 BitmapShader 绘制）。
  */
 private fun createBackdropPaperGrainBitmap(isDark: Boolean): Bitmap {
-    val size = 128
+    val size = 192
     val pixels = IntArray(size * size)
     var seed = 0x5F3759DF
     for (i in pixels.indices) {
@@ -1498,17 +1498,45 @@ private fun createBackdropPaperGrainBitmap(isDark: Boolean): Bitmap {
         seed = seed xor (seed shl 5)
         val rnd = (seed ushr 24) and 0xFF
         val alpha = if (isDark) {
-            if (rnd > 165) ((rnd - 165) * 0.22f).toInt().coerceIn(0, 18) else 0
+            if (rnd > 128) (12 + ((rnd - 128) * 0.24f).toInt()).coerceIn(0, 44) else 0
         } else {
-            if (rnd > 152) ((rnd - 152) * 0.16f).toInt().coerceIn(0, 15) else 0
+            if (rnd > 122) (14 + ((rnd - 122) * 0.26f).toInt()).coerceIn(0, 48) else 0
         }
         pixels[i] = if (isDark) {
             (alpha shl 24) or 0x00F4F8FF
         } else {
-            (alpha shl 24) or 0x000F172A
+            (alpha shl 24) or 0x002B241D
         }
     }
-    return Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+    val bmp = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+    // 叠加细腻随机短纸纤维（单次缓存位图生成，运行时 0 额外 CPU/FBO 开销）
+    val canvas = android.graphics.Canvas(bmp)
+    val fiberPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.STROKE
+        strokeCap = android.graphics.Paint.Cap.ROUND
+        strokeWidth = 0.85f
+    }
+    for (f in 0 until 72) {
+        seed = seed xor (seed shl 13)
+        seed = seed xor (seed ushr 17)
+        seed = seed xor (seed shl 5)
+        val x = ((seed ushr 16) and 0xFFFF) % size
+        seed = seed xor (seed shl 13)
+        seed = seed xor (seed ushr 17)
+        seed = seed xor (seed shl 5)
+        val y = ((seed ushr 16) and 0xFFFF) % size
+        val len = 6f + ((seed and 0x0F).toFloat() * 0.9f)
+        val ang = ((seed ushr 4) and 0xFF) / 255f * (Math.PI.toFloat() * 2f)
+        val dx = kotlin.math.cos(ang) * len
+        val dy = kotlin.math.sin(ang) * len
+        fiberPaint.color = if (isDark) {
+            android.graphics.Color.argb(26, 232, 240, 252)
+        } else {
+            android.graphics.Color.argb(28, 72, 58, 44)
+        }
+        canvas.drawLine(x.toFloat(), y.toFloat(), x + dx, y + dy, fiberPaint)
+    }
+    return bmp
 }
 
 /**
@@ -1520,9 +1548,9 @@ private fun createBackdropOpticalDotBitmap(isDark: Boolean, tilePx: Int, dotRadi
     val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
         style = android.graphics.Paint.Style.FILL
         color = if (isDark) {
-            android.graphics.Color.argb(38, 230, 240, 255)
+            android.graphics.Color.argb(76, 224, 238, 255)
         } else {
-            android.graphics.Color.argb(34, 15, 23, 42)
+            android.graphics.Color.argb(72, 25, 42, 68)
         }
     }
     val c = tilePx * 0.5f
@@ -1565,29 +1593,28 @@ fun LuminaBackdrop(
             when (texStyle) {
                 BackdropTextureStyle.DIFFUSED_MIST -> {
                     val isDark = palette.isDark
-                    val bg = palette.background
                     val accent = palette.accent
-                    // 严控低饱和度温凉双球柔雾：拒绝脏蓝/脏黄大色块，同时给液态玻璃饱满景深折射
+                    // 一眼可辨但洁净通透的温凉双色柔雾极光 + 淡紫过渡光带，拉开与「纯净」的明显层次
                     val warmBall = if (isDark) {
-                        lerp(accent, Color(0xFF4F78B8), 0.56f)
+                        lerp(accent, Color(0xFF4B7AD0), 0.54f)
                     } else {
-                        lerp(lerp(bg, Color(0xFFFFEFE0), 0.68f), accent, 0.14f)
+                        lerp(Color(0xFFFFD8B8), accent, 0.22f)
                     }
                     val coolBall = if (isDark) {
-                        lerp(accent, Color(0xFF6B5A96), 0.52f)
+                        lerp(accent, Color(0xFF7458B2), 0.52f)
                     } else {
-                        lerp(lerp(bg, Color(0xFFDCEAFF), 0.68f), accent, 0.16f)
+                        lerp(Color(0xFFBDDFFF), accent, 0.24f)
                     }
                     val midSheen = if (isDark) {
-                        lerp(accent, Color(0xFFDCEBFF), 0.60f)
+                        lerp(accent, Color(0xFFB7D6FF), 0.52f)
                     } else {
-                        Color.White
+                        lerp(Color(0xFFE2D7FA), accent, 0.18f)
                     }
-                    val warmAlpha = (if (isDark) 0.22f else 0.42f) * texStrength
-                    val coolAlpha = (if (isDark) 0.18f else 0.44f) * texStrength
-                    val sheenAlpha = (if (isDark) 0.075f else 0.34f) * texStrength
+                    val warmAlpha = (if (isDark) 0.36f else 0.58f) * texStrength
+                    val coolAlpha = (if (isDark) 0.34f else 0.60f) * texStrength
+                    val sheenAlpha = (if (isDark) 0.20f else 0.36f) * texStrength
                     val topWash = if (isDark) Color(0xFFE6F0FA) else Color.White
-                    val topWashAlpha = (if (isDark) 0.06f else 0.22f) * texStrength
+                    val topWashAlpha = (if (isDark) 0.08f else 0.18f) * texStrength
                     Spacer(
                         modifier = Modifier
                             .fillMaxSize()
@@ -1597,28 +1624,28 @@ fun LuminaBackdrop(
                                 val maxDim = size.maxDimension.coerceAtLeast(1f)
                                 val warmBrush = Brush.radialGradient(
                                     0.00f to warmBall.copy(alpha = warmAlpha),
-                                    0.46f to warmBall.copy(alpha = warmAlpha * 0.48f),
+                                    0.46f to warmBall.copy(alpha = warmAlpha * 0.52f),
                                     1.00f to Color.Transparent,
-                                    center = Offset(w * 0.16f, h * 0.14f),
+                                    center = Offset(w * 0.14f, h * 0.16f),
                                     radius = maxDim * 0.72f
                                 )
                                 val coolBrush = Brush.radialGradient(
                                     0.00f to coolBall.copy(alpha = coolAlpha),
-                                    0.48f to coolBall.copy(alpha = coolAlpha * 0.44f),
+                                    0.48f to coolBall.copy(alpha = coolAlpha * 0.48f),
                                     1.00f to Color.Transparent,
-                                    center = Offset(w * 0.86f, h * 0.74f),
+                                    center = Offset(w * 0.88f, h * 0.74f),
                                     radius = maxDim * 0.74f
                                 )
                                 val midBrush = Brush.radialGradient(
                                     0.00f to midSheen.copy(alpha = sheenAlpha),
-                                    0.55f to midSheen.copy(alpha = sheenAlpha * 0.32f),
+                                    0.54f to midSheen.copy(alpha = sheenAlpha * 0.36f),
                                     1.00f to Color.Transparent,
-                                    center = Offset(w * 0.80f, h * 0.26f),
-                                    radius = maxDim * 0.50f
+                                    center = Offset(w * 0.82f, h * 0.24f),
+                                    radius = maxDim * 0.52f
                                 )
                                 val topBrush = Brush.verticalGradient(
                                     0.00f to topWash.copy(alpha = topWashAlpha),
-                                    0.32f to Color.Transparent,
+                                    0.30f to Color.Transparent,
                                     1.00f to Color.Transparent
                                 )
                                 onDrawBehind {
@@ -1634,20 +1661,21 @@ fun LuminaBackdrop(
                 BackdropTextureStyle.SKY_GRAIN -> {
                     val isDark = palette.isDark
                     val grainBitmap = remember(isDark) { createBackdropPaperGrainBitmap(isDark) }
-                    val topTint = if (isDark) Color(0xFFEAF2FA) else Color.White
-                    val bottomTint = if (isDark) Color.Black else Color(0xFF0F172A)
-                    val topAlpha = (if (isDark) 0.11f else 0.28f) * texStrength
-                    val bottomAlpha = (if (isDark) 0.12f else 0.045f) * texStrength
-                    val grainAlpha = ((if (isDark) 0.42f else 0.48f) * texStrength).coerceIn(0f, 1f)
+                    val topTint = if (isDark) Color(0xFFDCE8F8) else Color(0xFFFFF0D8)
+                    val bottomTint = if (isDark) Color.Black else Color(0xFF8C7E6D)
+                    val topAlpha = (if (isDark) 0.22f else 0.32f) * texStrength
+                    val bottomAlpha = (if (isDark) 0.26f else 0.16f) * texStrength
+                    val grainAlpha = ((if (isDark) 0.82f else 0.86f) * texStrength).coerceIn(0f, 1f)
                     Spacer(
                         modifier = Modifier
                             .fillMaxSize()
                             .drawWithCache {
-                                val skyBrush = Brush.verticalGradient(
+                                val skyBrush = Brush.linearGradient(
                                     0.00f to topTint.copy(alpha = topAlpha),
-                                    0.38f to Color.Transparent,
-                                    0.72f to Color.Transparent,
-                                    1.00f to bottomTint.copy(alpha = bottomAlpha)
+                                    0.46f to Color.Transparent,
+                                    1.00f to bottomTint.copy(alpha = bottomAlpha),
+                                    start = Offset.Zero,
+                                    end = Offset(size.width, size.height)
                                 )
                                 val grainPaint = android.graphics.Paint().apply {
                                     isFilterBitmap = false
@@ -1667,21 +1695,21 @@ fun LuminaBackdrop(
                 BackdropTextureStyle.OPTICAL_DOTS -> {
                     val isDark = palette.isDark
                     val density = LocalDensity.current
-                    val tilePx = remember(density.density) { with(density) { 20.dp.toPx() }.toInt().coerceIn(28, 96) }
-                    val dotRadiusPx = remember(density.density) { with(density) { 1.05.dp.toPx() }.coerceAtLeast(1.2f) }
+                    val tilePx = remember(density.density) { with(density) { 18.dp.toPx() }.toInt().coerceIn(26, 88) }
+                    val dotRadiusPx = remember(density.density) { with(density) { 1.25.dp.toPx() }.coerceAtLeast(1.4f) }
                     val dotBitmap = remember(isDark, tilePx, dotRadiusPx) {
                         createBackdropOpticalDotBitmap(isDark, tilePx, dotRadiusPx)
                     }
-                    val topTint = if (isDark) Color(0xFFEAF2FA) else Color.White
-                    val topAlpha = (if (isDark) 0.09f else 0.24f) * texStrength
-                    val dotsAlpha = ((if (isDark) 0.56f else 0.62f) * texStrength).coerceIn(0f, 1f)
+                    val topTint = if (isDark) Color(0xFFEAF2FA) else Color(0xFFE5EFFA)
+                    val topAlpha = (if (isDark) 0.14f else 0.28f) * texStrength
+                    val dotsAlpha = ((if (isDark) 0.78f else 0.82f) * texStrength).coerceIn(0f, 1f)
                     Spacer(
                         modifier = Modifier
                             .fillMaxSize()
                             .drawWithCache {
                                 val skyBrush = Brush.verticalGradient(
                                     0.00f to topTint.copy(alpha = topAlpha),
-                                    0.42f to Color.Transparent,
+                                    0.44f to Color.Transparent,
                                     1.00f to Color.Transparent
                                 )
                                 val dotPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
@@ -2403,8 +2431,7 @@ fun GlassSurface(
     ) {
         resolveCardOpticalGlintIntensity(config)
     }
-    val useCardSpatialGlint = isActiveTab &&
-        cardGlintIntensity > 0.01f &&
+    val useCardSpatialGlint = cardGlintIntensity > 0.01f &&
         tintOverride == null &&
         !pureFrostOnText &&
         tier == GlassTier.CARD &&
@@ -2530,8 +2557,8 @@ internal class SpatialGlintDrawCache {
     private var lastAccentArgb: Int = 0
     private var lastAmbient: Boolean = false
 
-    val primaryStops: Array<Pair<Float, Color>> = Array(25) { 0f to Color.Transparent }
-    val causticStops: Array<Pair<Float, Color>> = Array(25) { 0f to Color.Transparent }
+    val primaryStops: Array<Pair<Float, Color>> = Array(37) { 0f to Color.Transparent }
+    val causticStops: Array<Pair<Float, Color>> = Array(37) { 0f to Color.Transparent }
 
     var ambientBrush: Brush? = null
     var bevelBrush: Brush? = null
@@ -2594,19 +2621,19 @@ internal class SpatialGlintDrawCache {
         val accentLum = accentColor.luminance()
         val effectiveAccentRim = if (accentLum < 0.06f || accentLum > 0.90f) accentRim * 0.25f else accentRim
 
-        // 层 1：受光角极轻曲面天光（仅卡片）
+        // 层 1：受光角柔和曲面天光（浅色叠轻棱彩微tint，避免纯白叠白隐形）
         ambientBrush = if (includeAmbientCurvatureSheen) {
             val glowCenter = Offset(x = cx + litCos * w * 0.44f, y = cy + litSin * h * 0.44f)
-            val glowRadius = (minOf(w, h) * 0.85f).coerceIn(56f, 260f)
-            val glowPeak = (if (isDark) 0.095f else 0.22f) * intensity
+            val glowRadius = (minOf(w, h) * 0.90f).coerceIn(64f, 280f)
+            val glowPeak = (if (isDark) 0.14f else 0.28f) * intensity
             val prismTint = if (effectiveAccentRim > 0.05f) {
-                lerp(if (isDark) Color(0xFFCDE6FF) else Color(0xFFEAF5FF), gemAccent, effectiveAccentRim * 0.28f)
+                lerp(if (isDark) Color(0xFFC2E0FF) else Color(0xFFDCEEFF), gemAccent, effectiveAccentRim * 0.30f)
             } else {
-                if (isDark) Color(0xFFCDE6FF) else Color(0xFFEAF5FF)
+                if (isDark) Color(0xFFC2E0FF) else Color(0xFFDCEEFF)
             }
             Brush.radialGradient(
-                0.00f to Color.White.copy(alpha = glowPeak.coerceAtMost(0.30f)),
-                0.38f to prismTint.copy(alpha = (glowPeak * 0.44f).coerceAtMost(0.15f)),
+                0.00f to Color.White.copy(alpha = glowPeak.coerceAtMost(0.36f)),
+                0.40f to prismTint.copy(alpha = (glowPeak * 0.50f).coerceAtMost(0.18f)),
                 1.00f to Color.Transparent,
                 center = glowCenter,
                 radius = glowRadius
@@ -2615,15 +2642,15 @@ internal class SpatialGlintDrawCache {
             null
         }
 
-        // 层 2：浅色外冷折射倒角厚度边
+        // 层 2：浅色外冷折射倒角厚度边（托起棱彩晶边，白卡也一眼通透立体）
         bevelBrush = if (!isDark) {
             val reachX = w * 0.55f
             val reachY = h * 0.55f
             Brush.linearGradient(
-                0.00f to Color(0xFF0F172A).copy(alpha = (0.024f * intensity).coerceIn(0f, 0.045f)),
-                0.42f to Color(0xFF0F172A).copy(alpha = (0.068f * intensity).coerceIn(0f, 0.10f)),
-                0.80f to Color(0xFF0F172A).copy(alpha = (0.145f * intensity).coerceIn(0f, 0.20f)),
-                1.00f to Color(0xFF0F172A).copy(alpha = (0.195f * intensity).coerceIn(0f, 0.25f)),
+                0.00f to Color(0xFF0F172A).copy(alpha = (0.032f * intensity).coerceIn(0f, 0.06f)),
+                0.42f to Color(0xFF0F172A).copy(alpha = (0.092f * intensity).coerceIn(0f, 0.14f)),
+                0.80f to Color(0xFF0F172A).copy(alpha = (0.190f * intensity).coerceIn(0f, 0.25f)),
+                1.00f to Color(0xFF0F172A).copy(alpha = (0.245f * intensity).coerceIn(0f, 0.31f)),
                 start = Offset(cx + litCos * reachX, cy + litSin * reachY),
                 end = Offset(cx - litCos * reachX, cy - litSin * reachY)
             )
@@ -2631,24 +2658,30 @@ internal class SpatialGlintDrawCache {
             null
         }
 
-        // 层 3：360° 无缝双极转角聚光 + 冰蓝/强调色微光/暖珠三段微棱镜光谱色散
+        // 层 3：360° 零硬阈值连续融合双极转角聚光 + 冰蓝/强调色/暖珠柔和棱彩光谱
         val coolColor = if (!isDark) {
-            lerp(Color(0xFF9ED4FF), gemAccent, effectiveAccentRim * 0.34f)
+            lerp(Color(0xFF6EBEFF), gemAccent, effectiveAccentRim * 0.36f)
         } else {
-            lerp(Color(0xFF90CEFF), gemAccent, effectiveAccentRim * 0.38f)
+            lerp(Color(0xFF7BC4FF), gemAccent, effectiveAccentRim * 0.40f)
         }
         val warmColor = if (!isDark) {
-            lerp(Color(0xFFFFD8B0), gemAccent, effectiveAccentRim * 0.26f)
+            lerp(Color(0xFFFFC896), gemAccent, effectiveAccentRim * 0.26f)
         } else {
-            lerp(Color(0xFFFFD4A8), gemAccent, effectiveAccentRim * 0.30f)
+            lerp(Color(0xFFFFCA9B), gemAccent, effectiveAccentRim * 0.30f)
         }
         val secondaryTint = if (effectiveAccentRim > 0.04f) {
-            lerp(if (isDark) Color(0xFFDCEEFF) else Color(0xFFF5FAFF), lerp(gemAccent, Color.White, 0.52f), effectiveAccentRim * 0.45f)
+            lerp(if (isDark) Color(0xFFCDE6FF) else Color(0xFFE6F2FF), lerp(gemAccent, Color.White, 0.46f), effectiveAccentRim * 0.48f)
         } else {
-            if (isDark) Color(0xFFDCEEFF) else Color(0xFFF5FAFF)
+            if (isDark) Color(0xFFCDE6FF) else Color(0xFFE6F2FF)
         }
+        val baseRimColor = if (!isDark) {
+            Color(0xFF0F172A).copy(alpha = (0.095f * intensity).coerceIn(0f, 0.14f))
+        } else {
+            Color.White.copy(alpha = (0.09f * intensity).coerceIn(0f, 0.15f))
+        }
+        val peakWhiteBase = if (!isDark) Color.White else Color(0xFFF4F9FF)
 
-        val steps = 24
+        val steps = 36
         for (idx in 0..steps) {
             val t = idx.toFloat() / steps.toFloat()
             val thetaRad = t * (2.0 * Math.PI)
@@ -2656,45 +2689,37 @@ internal class SpatialGlintDrawCache {
             val cosDelta = cos(delta).toFloat()
             val sinDelta = sin(delta).toFloat()
 
-            val primary = cosDelta.coerceAtLeast(0f).pow(3.6f)
-            val secondary = (-cosDelta).coerceAtLeast(0f).pow(3.2f) * 0.48f
-            val prismMask = cosDelta.coerceAtLeast(0f).pow(1.8f) * (1f - primary * 0.62f) * prism
-            val coolSide = (-sinDelta).coerceAtLeast(0f) * prismMask
-            val warmSide = sinDelta.coerceAtLeast(0f) * prismMask
+            val primary = cosDelta.coerceAtLeast(0f).pow(2.8f)
+            val secondary = (-cosDelta).coerceAtLeast(0f).pow(2.6f) * 0.62f
+            val prismEnv = cosDelta.coerceAtLeast(0f).pow(1.25f) * prism
+            val coolW = ((-sinDelta).coerceAtLeast(0f).pow(1.35f) * prismEnv).coerceIn(0f, 1f)
+            val warmW = (sinDelta.coerceAtLeast(0f).pow(1.35f) * prismEnv).coerceIn(0f, 1f)
 
-            val c = if (!isDark) {
-                val whitePeak = ((primary * 0.98f + secondary * 0.82f) * intensity).coerceIn(0f, 1f)
-                when {
-                    primary >= 0.44f -> Color.White.copy(alpha = whitePeak)
-                    coolSide > 0.09f -> coolColor.copy(alpha = ((coolSide * 0.74f + primary * 0.52f) * intensity).coerceIn(0f, 0.84f))
-                    warmSide > 0.09f -> warmColor.copy(alpha = ((warmSide * 0.62f + primary * 0.46f) * intensity).coerceIn(0f, 0.74f))
-                    secondary > 0.07f -> secondaryTint.copy(alpha = (secondary * 0.88f * intensity).coerceIn(0f, 0.68f))
-                    else -> Color.White.copy(alpha = (0.04f * intensity).coerceIn(0f, 0.09f))
-                }
-            } else {
-                val whitePeak = ((primary * 0.66f + secondary * 0.44f) * intensity).coerceIn(0f, 0.82f)
-                when {
-                    primary >= 0.42f -> Color(0xFFF4F9FF).copy(alpha = whitePeak)
-                    coolSide > 0.08f -> coolColor.copy(alpha = ((coolSide * 0.48f + primary * 0.36f) * intensity).coerceIn(0f, 0.58f))
-                    warmSide > 0.08f -> warmColor.copy(alpha = ((warmSide * 0.40f + primary * 0.30f) * intensity).coerceIn(0f, 0.50f))
-                    secondary > 0.06f -> secondaryTint.copy(alpha = (secondary * 0.54f * intensity).coerceIn(0f, 0.44f))
-                    else -> Color.White.copy(alpha = (0.045f * intensity).coerceIn(0f, 0.09f))
-                }
-            }
-            primaryStops[idx] = t to c
+            val coolPeak = ((if (!isDark) 0.78f else 0.64f) * intensity).coerceIn(0f, 0.90f)
+            val warmPeak = ((if (!isDark) 0.68f else 0.56f) * intensity).coerceIn(0f, 0.84f)
+            val secPeak = ((if (!isDark) 0.72f else 0.52f) * intensity).coerceIn(0f, 0.82f)
+            val whitePeak = ((if (!isDark) 0.98f else 0.86f) * intensity).coerceIn(0f, 1f)
 
-            // 层 4：内侧焦散回光（主受光侧柔和反光 + 180° 对角更清晰的内壁全反射焦散弧）
+            var blended = baseRimColor
+            blended = lerp(blended, coolColor.copy(alpha = (coolW * coolPeak).coerceIn(0f, 0.92f)), (coolW * 0.92f).coerceIn(0f, 1f))
+            blended = lerp(blended, warmColor.copy(alpha = (warmW * warmPeak).coerceIn(0f, 0.86f)), (warmW * 0.88f).coerceIn(0f, 1f))
+            blended = lerp(blended, secondaryTint.copy(alpha = (secondary * secPeak).coerceIn(0f, 0.80f)), (secondary * 0.85f).coerceIn(0f, 1f))
+            blended = lerp(blended, peakWhiteBase.copy(alpha = whitePeak), primary.coerceIn(0f, 1f))
+            primaryStops[idx] = t to blended
+
+            // 层 4：内侧焦散回光（无硬截断，全周连续柔和衰减）
             if (caustic > 0.02f) {
-                val innerPrimary = cosDelta.coerceAtLeast(0f).pow(4.2f) * 0.42f
-                val innerOpposite = (-cosDelta).coerceAtLeast(0f).pow(2.8f) * 0.78f
-                val causticAlpha = ((innerPrimary + innerOpposite) * caustic * intensity * (if (isDark) 0.40f else 0.58f))
-                    .coerceIn(0f, if (isDark) 0.52f else 0.72f)
-                val causticTint = if (innerOpposite > innerPrimary) {
-                    lerp(if (isDark) Color(0xFFC8E6FF) else Color.White, gemAccent, effectiveAccentRim * 0.36f)
-                } else {
-                    if (isDark) Color(0xFFEAF4FF) else Color.White
-                }
-                causticStops[idx] = t to if (causticAlpha > 0.015f) causticTint.copy(alpha = causticAlpha) else Color.Transparent
+                val innerPrimary = cosDelta.coerceAtLeast(0f).pow(3.6f) * 0.48f
+                val innerOpposite = (-cosDelta).coerceAtLeast(0f).pow(2.4f) * 0.84f
+                val causticAlpha = ((innerPrimary + innerOpposite) * caustic * intensity * (if (isDark) 0.46f else 0.64f))
+                    .coerceIn(0f, if (isDark) 0.58f else 0.78f)
+                val oppBlend = (innerOpposite / (innerPrimary + innerOpposite + 0.0001f)).coerceIn(0f, 1f)
+                val primaryCausticColor = if (isDark) Color(0xFFEAF4FF) else Color.White
+                val oppCausticColor = lerp(if (isDark) Color(0xFFC4E4FF) else Color(0xFFEAF5FF), gemAccent, effectiveAccentRim * 0.42f)
+                val causticTint = lerp(primaryCausticColor, oppCausticColor, oppBlend)
+                causticStops[idx] = t to causticTint.copy(alpha = causticAlpha)
+            } else {
+                causticStops[idx] = t to Color.Transparent
             }
         }
 
@@ -2915,8 +2940,8 @@ internal fun DrawScope.drawLiquidSpatialCornerGlint(
     // 层 1：仅用于内容卡片的受光角极轻环境曲率微光
     activeCache.ambientBrush?.let { drawRect(brush = it) }
 
-    val outerStrokePx = 1.15.dp.toPx()
-    val innerStrokePx = 1.40.dp.toPx()
+    val outerStrokePx = 1.35.dp.toPx()
+    val innerStrokePx = 1.75.dp.toPx()
 
     // 层 2：浅色双层切边外冷折射厚度边
     activeCache.bevelBrush?.let { bevel ->
@@ -2956,7 +2981,7 @@ internal fun DrawScope.drawLiquidSpatialCornerGlint(
 
     // 层 4：内侧焦散回光（玻璃内壁二次全反射细光边）
     activeCache.causticBrush?.let { caustic ->
-        val causticStrokePx = 0.85.dp.toPx()
+        val causticStrokePx = 1.0.dp.toPx()
         val causticInset = inset + 2.1.dp.toPx()
         if (w > causticInset * 2f + 4f && h > causticInset * 2f + 4f) {
             drawRoundRect(

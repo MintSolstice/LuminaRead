@@ -85,10 +85,10 @@ enum class GlassLightFieldTier(val label: String, val multiplier: Float) {
 
 @Serializable
 enum class BackdropTextureStyle(val label: String, val desc: String) {
-    PURE("纯净", "100% 主题本色零底纹"),
-    SKY_GRAIN("天光纸纹", "同色系极轻天光与细微纸噪"),
-    OPTICAL_DOTS("光学点阵", "精工微点阵衬底，折射更立体"),
-    DIFFUSED_MIST("弥散光雾", "低饱和温凉双球柔雾，景深最强")
+    PURE("纯净", "零底纹主题本色"),
+    SKY_GRAIN("天光纸纹", "天光斜洗与细腻纸纹"),
+    OPTICAL_DOTS("光学点阵", "清透匀净微点阵"),
+    DIFFUSED_MIST("弥散光雾", "温凉双色柔雾极光")
 }
 
 @Serializable

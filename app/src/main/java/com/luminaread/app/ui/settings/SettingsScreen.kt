@@ -1648,7 +1648,7 @@ private fun SettingsHubEntryCard(
             }
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
                     text = page.title,
@@ -1657,13 +1657,6 @@ private fun SettingsHubEntryCard(
                         letterSpacing = 0.15.sp
                     ),
                     color = palette.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = page.subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

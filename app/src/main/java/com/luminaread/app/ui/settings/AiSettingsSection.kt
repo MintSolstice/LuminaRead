@@ -957,7 +957,7 @@ fun AiCompanionSettingsContent(
                         color = palette.textPrimary
                     )
                     Text(
-                        text = "默认「全书检索」允许 AI 自主查目录、搜已读正文并沉淀本书档案，严守防剧透",
+                        text = "默认严守防剧透",
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.textSecondary
                     )
@@ -1009,12 +1009,12 @@ fun AiCompanionSettingsContent(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "本地零成本前文回忆",
+                            text = "本地前文回忆",
                             style = MaterialTheme.typography.bodyMedium,
                             color = palette.textPrimary
                         )
                         Text(
-                            text = "提问涉及人物/设定时，自动从已读章节检索 ≤3 条短摘录",
+                            text = "自动检索已读短摘录",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.textSecondary
                         )
@@ -1042,7 +1042,7 @@ fun AiCompanionSettingsContent(
                 )
 
                 Text(
-                    text = "隐私提示：API Key 仅保存在本机 DataStore（已排除系统云备份），请求只会直接发送到你填写的 Base URL。",
+                    text = "API Key 仅存本机，不进云备份。",
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.textSecondary
                 )

@@ -44,20 +44,23 @@ class V3212SliderAndTransitionContractTest {
     }
 
     @Test
-    fun transitionConstants_keepTabParallaxAndSettingsHeaderSnappyAndCoherent() {
-        assertEquals(0.35f, LuminaMotion.TAB_PARALLAX_FRACTION, 0.001f)
-        assertEquals(220, LuminaMotion.TAB_SLIDE_MS)
+    fun transitionConstants_keepTabFadeAndSettingsHeaderSnappyAndCoherent() {
+        assertEquals(150, LuminaMotion.TAB_FADE_MS)
+        assertEquals(190, LuminaMotion.TAB_INDICATOR_MS)
+        assertEquals(8f, LuminaMotion.TAB_RISE_DP.value, 0.001f)
         assertEquals(180, LuminaMotion.SETTINGS_HEADER_MS)
         assertEquals(200, LuminaMotion.SETTINGS_SUBPAGE_MS)
+        assertTrue(LuminaMotion.TAB_FADE_MS <= LuminaMotion.TAB_INDICATOR_MS)
         assertTrue(LuminaMotion.SETTINGS_HEADER_MS < LuminaMotion.SETTINGS_SUBPAGE_MS)
-        assertTrue(LuminaMotion.SETTINGS_SUBPAGE_MS <= LuminaMotion.TAB_SLIDE_MS)
 
         val defaultConfig = ReaderConfig()
-        assertEquals(220, LuminaMotion.durationMs(LuminaMotion.TAB_SLIDE_MS, defaultConfig))
+        assertEquals(150, LuminaMotion.durationMs(LuminaMotion.TAB_FADE_MS, defaultConfig))
+        assertEquals(190, LuminaMotion.durationMs(LuminaMotion.TAB_INDICATOR_MS, defaultConfig))
         assertEquals(180, LuminaMotion.durationMs(LuminaMotion.SETTINGS_HEADER_MS, defaultConfig))
 
         val disabledConfig = defaultConfig.copy(motionStyle = MotionStyle.OFF)
-        assertEquals(0, LuminaMotion.durationMs(LuminaMotion.TAB_SLIDE_MS, disabledConfig))
+        assertEquals(0, LuminaMotion.durationMs(LuminaMotion.TAB_FADE_MS, disabledConfig))
+        assertEquals(0, LuminaMotion.durationMs(LuminaMotion.TAB_INDICATOR_MS, disabledConfig))
         assertEquals(0, LuminaMotion.durationMs(LuminaMotion.SETTINGS_HEADER_MS, disabledConfig))
         assertEquals(0, LuminaMotion.durationMs(LuminaMotion.SETTINGS_SUBPAGE_MS, disabledConfig))
     }

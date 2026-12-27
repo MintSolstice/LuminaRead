@@ -770,8 +770,8 @@ internal fun LiquidGlassControlStyleCard(
             )
         }
         val styleSummary = when (config.controlSurfaceStyle) {
-            ControlSurfaceStyle.FLOATING_WHITE -> "清透水滴 · 无色高透水晶凝珠与强调色点亮"
-            ControlSurfaceStyle.TINTED_GLAZE -> "沁彩宝石 · 光学提亮通透宝石与内部彩光辉晕"
+            ControlSurfaceStyle.FLOATING_WHITE -> "无色高透水晶凝珠"
+            ControlSurfaceStyle.TINTED_GLAZE -> "通透宝石彩光辉晕"
         }
         SettingsSectionCard(
             title = "控件表面风格",
@@ -819,10 +819,10 @@ internal fun LiquidGlassMaterialAndGlowCard(
         }
         val styleLabel = GlassPresetProfiles.labelFor(activeGlassStyle)
         val styleDesc = when (activeGlassStyle) {
-            GlassPresetProfiles.PRESET_CRYSTAL -> "原生 Apple 水滴水晶：清透折射底栏 + 全站透光晶莹卡片，满血 120Hz"
-            GlassPresetProfiles.PRESET_BALANCED -> "温润磨砂玻璃：12dp 柔雾实时模糊 + 柔润磨砂卡片，通透与易读兼得"
-            GlassPresetProfiles.PRESET_LITE -> "轻量半透明磨砂：零实时模糊开销，极速丝滑更省电"
-            else -> "100% 不透明实体纸面卡片，彻底零透字"
+            GlassPresetProfiles.PRESET_CRYSTAL -> "高透折射水晶"
+            GlassPresetProfiles.PRESET_BALANCED -> "温润实时磨砂"
+            GlassPresetProfiles.PRESET_LITE -> "无模糊轻磨砂"
+            else -> "不透明纯纸面"
         }
         val glowLabel = if (config.ambientGlowEnabled) "光晕 ${(config.ambientGlowStrength * 100).roundToInt()}%" else "无光晕"
         val summaryText = if (config.glassMode == GlassMode.PURE_PAPER) {
@@ -1180,7 +1180,7 @@ internal fun LiquidGlassLightFieldCard(
     ) {
         if (disabled) {
             Text(
-                text = "当前为纯纸面或墨水屏模式，切至「清透水晶 / 均衡磨砂 / 轻磨砂」即可实时精调全套物理空间光场参数。",
+                text = "切换至非纯纸面模式后可调光场参数",
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.textSecondary
             )
@@ -1319,7 +1319,7 @@ internal fun LiquidGlassEInkModeCard(
                 onUpdateGlobal(updater)
             }
             Text(
-                text = "开启后瞬间关闭所有实时模糊、过渡动效与阴影，适合墨水屏设备或追求极致省电与瞬时响应。",
+                text = "关闭模糊、动画与阴影以极致省电",
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.textSecondary
             )

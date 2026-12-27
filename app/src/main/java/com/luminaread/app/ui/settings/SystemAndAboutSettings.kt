@@ -211,7 +211,7 @@ internal fun TtsPlaybackParamsSectionContent(
             summary = "语速 ${String.format(Locale.US, "%.2fx", config.ttsSpeechRate)} · 音调 ${String.format(Locale.US, "%.2fx", config.ttsPitch)}"
         ) {
             Text(
-                text = "听书播放时，音量键自动归还系统调节音量；停止后恢复翻页。",
+                text = "听书时音量键自动切回系统音量",
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.textSecondary
             )

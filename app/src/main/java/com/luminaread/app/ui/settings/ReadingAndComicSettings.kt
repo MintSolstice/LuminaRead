@@ -285,17 +285,17 @@ internal fun PurifyAndGestureSectionContent(
             title = "内容净化、智能分段与 9 宫格手势",
             summary = "${config.textLayoutPreset.label} · ${if (config.textPurifyEnabled) "净化已开" else "净化已关"}"
         ) {
-            MiniSwitch("启用内容净化规则（去广告/水印/乱码）", config.textPurifyEnabled, canInteract) { v ->
+            MiniSwitch("内容净化规则", config.textPurifyEnabled, canInteract) { v ->
                 onUpdateGlobal { it.copy(textPurifyEnabled = v) }
             }
-            MiniSwitch("智能分段与对话拆行（治好乱分段）", config.smartTypesettingEnabled, canInteract) { v ->
+            MiniSwitch("智能分段与拆行", config.smartTypesettingEnabled, canInteract) { v ->
                 onUpdateGlobal { it.copy(smartTypesettingEnabled = v) }
             }
-            MiniSwitch("防盗章 / 乱码章自动换备用源修复", config.antiTheftAutoHealEnabled, canInteract) { v ->
+            MiniSwitch("防盗乱码自动换源", config.antiTheftAutoHealEnabled, canInteract) { v ->
                 onUpdateGlobal { it.copy(antiTheftAutoHealEnabled = v) }
             }
             Text(
-                text = "默认文体分类排版（阅读内可按单书独立覆盖）",
+                text = "默认文体排版",
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.textSecondary
             )
@@ -309,11 +309,6 @@ internal fun PurifyAndGestureSectionContent(
                     if (canInteract()) onUpdateGlobal { it.copy(textLayoutPreset = preset) }
                 },
                 modifier = Modifier.fillMaxWidth()
-            )
-            Text(
-                text = config.textLayoutPreset.desc,
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.textSecondary
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
