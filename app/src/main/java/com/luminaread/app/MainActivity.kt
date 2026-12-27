@@ -675,20 +675,15 @@ class MainActivity : ComponentActivity() {
                                             }
                                     }
 
-                                    // 单一权威状态同步：仅在非程序驱动、非底栏拖动时才将用户手滑 Pager 同步回 activeTab，彻底消灭旧页 settledPage 反杀新点击的竞态
+                                    // 单一权威状态同步：仅在非程序驱动、非底栏拖动且滑屏静止落定后同步回 activeTab（彻底消除过中线引爆整树大重组掉帧 & 旧页反杀竞态）
                                     LaunchedEffect(tabPagerState) {
                                         snapshotFlow {
-                                            Triple(
-                                                tabPagerState.isScrollInProgress,
-                                                tabPagerState.currentPage,
-                                                tabPagerState.settledPage
-                                            )
+                                            tabPagerState.isScrollInProgress to tabPagerState.settledPage
                                         }
                                             .distinctUntilChanged()
-                                            .collect { (scrolling, current, settled) ->
-                                                if (currentPendingTarget != null) return@collect
-                                                val targetIdx = if (scrolling) current else settled
-                                                val targetTab = LuminaTab.entries.getOrNull(targetIdx) ?: return@collect
+                                            .collect { (scrolling, settled) ->
+                                                if (scrolling || currentPendingTarget != null) return@collect
+                                                val targetTab = LuminaTab.entries.getOrNull(settled) ?: return@collect
                                                 if (targetTab != currentActiveTabRef) {
                                                     if (targetTab !in visitedTabs) visitedTabs.add(targetTab)
                                                     activeTab = targetTab
@@ -826,21 +821,7 @@ class MainActivity : ComponentActivity() {
                                         ) { pageIndex ->
                                             val tab = LuminaTab.entries[pageIndex]
                                             val isSelected = tab == activeTab
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .graphicsLayer {
-                                                        if (!motionDisabled) {
-                                                            val offset = (pageIndex - tabPagerState.currentPage) - tabPagerState.currentPageOffsetFraction
-                                                            val absOff = kotlin.math.abs(offset).coerceIn(0f, 1f)
-                                                            if (absOff > 0.002f) {
-                                                                val s = 1f - 0.022f * absOff
-                                                                scaleX = s
-                                                                scaleY = s
-                                                            }
-                                                        }
-                                                    }
-                                            ) {
+                                            Box(modifier = Modifier.fillMaxSize()) {
                                                 CompositionLocalProvider(
                                                     LocalIsActiveTab provides isSelected,
                                                     LocalTabToken provides tab
@@ -1409,8 +1390,8 @@ private fun MainAdaptiveGlassShell(
                             val leftIdx = p.toInt().coerceIn(0, LuminaTab.entries.lastIndex)
                             val frac = (p - leftIdx).coerceIn(0f, 1f)
                             when {
-                                frac < 0.05f -> leftIdx to leftIdx
-                                frac > 0.95f -> {
+                                frac < 0.08f -> leftIdx to leftIdx
+                                frac > 0.92f -> {
                                     val nextIdx = (leftIdx + 1).coerceIn(0, LuminaTab.entries.lastIndex)
                                     nextIdx to nextIdx
                                 }
@@ -1447,7 +1428,7 @@ private fun MainAdaptiveGlassShell(
                                                         val absD = kotlin.math.abs(delta).coerceIn(0f, 1f)
                                                         if (absD > 0.002f) {
                                                             translationX = delta * size.width * 0.42f
-                                                            alpha = (1f - absD * 1.25f).coerceIn(0f, 1f)
+                                                            alpha = (1f - absD * 1.38f).coerceIn(0f, 1f)
                                                         }
                                                     }
                                                 }

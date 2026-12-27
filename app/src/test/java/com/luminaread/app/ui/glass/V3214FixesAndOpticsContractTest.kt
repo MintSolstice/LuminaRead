@@ -30,6 +30,13 @@ class V3214FixesAndOpticsContractTest {
             "uCausticOppColor"
         )
         assertTrue("Sweep shader must include tri-band uMidColor", LIQUID_SWEEP_AGSL_SHADER.contains("uMidColor"))
+        assertTrue(
+            "Sweep shader must compose dual lines, hollow rings, and crisp sparkle points",
+            LIQUID_SWEEP_AGSL_SHADER.contains("blade2") &&
+                LIQUID_SWEEP_AGSL_SHADER.contains("ring1") &&
+                LIQUID_SWEEP_AGSL_SHADER.contains("ring2a") &&
+                LIQUID_SWEEP_AGSL_SHADER.contains("star1")
+        )
         listOf(LIQUID_GLINT_AGSL_SHADER, LIQUID_SWEEP_AGSL_SHADER).forEach { src ->
             assertFalse("AGSL forbids discard", src.contains("discard"))
             assertFalse("AGSL forbids dFdx/dFdy", src.contains("dFdx") || src.contains("dFdy"))
@@ -99,8 +106,8 @@ class V3214FixesAndOpticsContractTest {
     fun v3216_navAuthorityBreathIsolationAndPageTurnContractsHold() {
         val mainSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/MainActivity.kt").readText()
         assertTrue(
-            "MainActivity must guard settledPage feedback with pendingProgrammaticTarget",
-            mainSrc.contains("pendingProgrammaticTarget") && mainSrc.contains("if (currentPendingTarget != null) return@collect")
+            "MainActivity must guard settledPage feedback with scrolling & pendingProgrammaticTarget",
+            mainSrc.contains("pendingProgrammaticTarget") && mainSrc.contains("if (scrolling || currentPendingTarget != null) return@collect")
         )
         assertTrue(
             "MainActivity must check currentPageOffsetFraction when moving HorizontalPager",
@@ -125,6 +132,17 @@ class V3214FixesAndOpticsContractTest {
 
         val readerSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/reader/ReaderScreen.kt").readText()
         assertTrue("ReaderScreen must route volume and auto-read turns through requestAnimatedTurn", readerSrc.contains("requestAnimatedTurn"))
+
+        val glassSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/glass/LuminaGlass.kt").readText()
+        assertTrue(
+            "GlassSurface must bypass vibrancy and lens during fast tab scroll",
+            glassSrc.contains("val isFastScrolling = highlightFrozenProvider()") &&
+                glassSrc.contains("opticalPlan.enableLens && !isFastScrolling")
+        )
+        assertFalse(
+            "Card fallback must disable solid radial ambient dot spot",
+            glassSrc.contains("includeAmbientCurvatureSheen = true")
+        )
     }
 
     private fun resolveRepoFile(relativePath: String): File {

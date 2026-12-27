@@ -773,7 +773,7 @@ fun PageTurnCanvas(
         if (activeJob != null && activeJob.isActive && pendingCommitDirection != null) {
             val prevDir = pendingCommitDirection
             val prevTargetReady = prevDir != null && (if (prevDir) nextBmp else prevBmp)?.let { !it.isRecycled } == true
-            if (prevTargetReady && prevDir != null) {
+            if (prevTargetReady) {
                 activeJob.cancel()
                 animJob = null
                 promoteAndCommit(prevDir)
