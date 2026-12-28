@@ -924,9 +924,10 @@ class PageLayoutEngine {
                         val x2 = if (line == endLine) mLayout.getPrimaryHorizontal(lineE) else mLayout.getLineRight(line)
                         val left = drawLeft + min(x1, x2)
                         val right = drawLeft + max(x1, x2).coerceAtLeast(min(x1, x2) + 4f)
-                        val top = drawTop + mLayout.getLineTop(line)
-                        val bottom = drawTop + mLayout.getLineBottom(line)
-                        rects.add(RectF(left, top + 1f * spec.density, right, bottom - 1f * spec.density))
+                        val lineTop = drawTop + mLayout.getLineTop(line)
+                        val lineBottom = drawTop + mLayout.getLineBottom(line)
+                        val (tightTop, tightBottom) = EditorialOverlayGeometry.computeWatercolorBounds(lineTop, lineBottom, spec.density)
+                        rects.add(RectF(left, tightTop, right, tightBottom))
                     }
                 } else {
                     val layout = buildRunLayout(run, col.widthPx, spec)
@@ -939,19 +940,26 @@ class PageLayoutEngine {
                         val x2 = if (line == endLine) layout.getPrimaryHorizontal(lineE) else layout.getLineRight(line)
                         val left = drawLeft + min(x1, x2)
                         val right = drawLeft + max(x1, x2).coerceAtLeast(min(x1, x2) + 4f)
-                        val top = drawTop + layout.getLineTop(line).toFloat()
-                        val bottom = drawTop + layout.getLineBottom(line).toFloat()
-                        rects.add(RectF(left, top + 1f * spec.density, right, bottom - 1f * spec.density))
+                        val lineTop = drawTop + layout.getLineTop(line).toFloat()
+                        val lineBottom = drawTop + layout.getLineBottom(line).toFloat()
+                        val (tightTop, tightBottom) = EditorialOverlayGeometry.computeWatercolorBounds(lineTop, lineBottom, spec.density)
+                        rects.add(RectF(left, tightTop, right, tightBottom))
                     }
                 }
             }
         }
         val first = rects.firstOrNull()
         val last = rects.lastOrNull()
+        val boundsBox = SelectionAndStylusPolicy.aggregateSelectionBounds(
+            rects = rects,
+            singleColumnWidthThresholdPx = if (page.isDualColumn) colWidth else 0f
+        )
         return SelectionGeometry(
             rects = rects,
             startHandle = first?.let { PointF(it.left, it.bottom) },
-            endHandle = last?.let { PointF(it.right, it.bottom) }
+            endHandle = last?.let { PointF(it.right, it.bottom) },
+            startTopHandle = first?.let { PointF(it.left, it.top) },
+            boundsBox = boundsBox
         )
     }
 
@@ -1017,7 +1025,9 @@ class PageLayoutEngine {
     data class SelectionGeometry(
         val rects: List<RectF>,
         val startHandle: PointF?,
-        val endHandle: PointF?
+        val endHandle: PointF?,
+        val startTopHandle: PointF? = null,
+        val boundsBox: SelectionBoundsBox? = null
     )
 
     private fun expandWordBoundary(text: String, index: Int): Pair<Int, Int> {

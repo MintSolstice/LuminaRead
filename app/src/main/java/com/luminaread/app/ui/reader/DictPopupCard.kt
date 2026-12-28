@@ -1,10 +1,14 @@
 package com.luminaread.app.ui.reader
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -15,13 +19,17 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -33,6 +41,7 @@ import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.Style
@@ -63,6 +72,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.luminaread.app.core.model.DictLookupResult
+import com.luminaread.app.core.reader.SelectionAndStylusPolicy
+import com.luminaread.app.core.reader.SelectionBoundsBox
 import com.luminaread.app.ui.glass.AccentGlazeTokens
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
@@ -78,7 +89,10 @@ import com.luminaread.app.ui.theme.rememberSemanticColors
 import kotlin.math.roundToInt
 
 /**
- * 划词后的浮动操作条（复制 / 6 色语义高亮 + 荧光·直线·波浪三态切换 / 写批注 / 查词），自动避让分屏四边。
+ * 划词与已有高亮直编浮动操作条（v3.5.0 智能避让升级）：
+ * - 基于真实选区外接框 [SelectionBoundsBox] 执行「首行正上方优先 -> 末行正下方次选 -> 余量更大安全边兜底」定位，
+ *   完整避开选中文字、错位上下水滴手柄、顶部状态栏与底部导航区，扩选整句/整段时弹簧丝滑挪位；
+ * - 完整接通 6 色语义高亮 + 荧光/直线/波浪三态即时切换 + 已有高亮实时改色/换样式/一键撤销删除。
  */
 @Composable
 fun TextSelectionActionBar(
@@ -98,13 +112,21 @@ fun TextSelectionActionBar(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     initialHighlightStyle: String = "HIGHLIGHT",
-    onHighlightWithStyle: ((colorHex: String, style: String) -> Unit)? = null
+    onHighlightWithStyle: ((colorHex: String, style: String) -> Unit)? = null,
+    selectionBoundsBox: SelectionBoundsBox? = null,
+    editingHighlightId: Long? = null,
+    activeColorHex: String? = null,
+    onStyleChanged: ((style: String) -> Unit)? = null,
+    onDeleteHighlight: (() -> Unit)? = null
 ) {
     val palette = LocalReaderPalette.current
     val config = LocalLuminaConfig.current
     val density = LocalDensity.current
-    var selectedStyle by remember(initialHighlightStyle) { mutableStateOf(initialHighlightStyle) }
+    var selectedStyle by remember(editingHighlightId, initialHighlightStyle) { mutableStateOf(initialHighlightStyle) }
     val capsuleShape = remember { luminaCapsuleShape() }
+    val isEditingExisting = editingHighlightId != null
+    val statusTopPx = with(density) { WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx() }
+    val navBottomPx = with(density) { WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().toPx() }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         // 不放置全屏点击遮罩，确保底层 PageTurnCanvas 的首尾水滴手柄与跨行划选可自由拖动；
@@ -116,21 +138,38 @@ fun TextSelectionActionBar(
         val isCompactBar = targetWidthDp < 416.dp
         val barWPx = with(density) { targetWidthDp.toPx() }
         val barHPx = with(density) { (if (isCompactBar) 162.dp else 146.dp).toPx() }
-        val marginPx = with(density) { 10.dp.toPx() }
 
-        val targetX = (anchorXPx - barWPx / 2f)
-            .coerceIn(marginPx, (maxWPx - barWPx - marginPx).coerceAtLeast(marginPx))
-        val placeAbove = anchorYPx > barHPx + with(density) { 64.dp.toPx() }
-        val targetY = if (placeAbove) {
-            (anchorYPx - barHPx - with(density) { 26.dp.toPx() }).coerceAtLeast(marginPx)
-        } else {
-            (anchorYPx + with(density) { 36.dp.toPx() }).coerceAtMost((maxHPx - barHPx - marginPx).coerceAtLeast(marginPx))
+        val placement = SelectionAndStylusPolicy.computeActionBarPlacement(
+            bounds = selectionBoundsBox,
+            fallbackAnchorX = anchorXPx,
+            fallbackAnchorY = anchorYPx,
+            barWidthPx = barWPx,
+            barHeightPx = barHPx,
+            containerWidthPx = maxWPx,
+            containerHeightPx = maxHPx,
+            topSafeInsetPx = statusTopPx,
+            bottomSafeInsetPx = navBottomPx,
+            density = density.density
+        )
+        val targetIntOffset = IntOffset(placement.xPx.roundToInt(), placement.yPx.roundToInt())
+        val offsetAnim = remember { Animatable(targetIntOffset, IntOffset.VectorConverter) }
+        var hasSnappedInitial by remember { mutableStateOf(false) }
+        LaunchedEffect(targetIntOffset) {
+            if (!hasSnappedInitial) {
+                offsetAnim.snapTo(targetIntOffset)
+                hasSnappedInitial = true
+            } else {
+                offsetAnim.animateTo(
+                    targetValue = targetIntOffset,
+                    animationSpec = spring(dampingRatio = 0.86f, stiffness = 560f)
+                )
+            }
         }
 
         GlassSurface(
             tier = GlassTier.SHEET,
             modifier = Modifier
-                .offset { IntOffset(targetX.roundToInt(), targetY.roundToInt()) }
+                .offset { offsetAnim.value }
                 .width(targetWidthDp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -139,13 +178,13 @@ fun TextSelectionActionBar(
                 )
         ) {
             Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                // 第一行：选文摘要 + 6 枚语义色点 + 关闭
+                // 第一行：选文摘要 + 6 枚语义色点 +（高亮编辑态显示撤销/删除）+ 关闭
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = selectedText.replace('\n', ' ').take(12),
+                        text = selectedText.replace('\n', ' ').take(if (isEditingExisting) 10 else 12),
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.textSecondary,
                         maxLines = 1,
@@ -153,11 +192,14 @@ fun TextSelectionActionBar(
                         modifier = Modifier.weight(1f)
                     )
                     ReaderThemes.HighlightColors.forEach { (name, hex) ->
+                        val isCurrentSwatch = isEditingExisting && activeColorHex != null &&
+                            activeColorHex.equals(hex, ignoreCase = true)
                         HighlightSwatchDot(
                             colorHex = hex,
                             style = selectedStyle,
                             isDark = palette.isDark,
-                            dividerColor = palette.divider,
+                            dividerColor = if (isCurrentSwatch) palette.textPrimary else palette.divider,
+                            isSelected = isCurrentSwatch,
                             contentDescription = name,
                             onClick = {
                                 if (onHighlightWithStyle != null) {
@@ -166,6 +208,17 @@ fun TextSelectionActionBar(
                                     onHighlight(hex)
                                 }
                             }
+                        )
+                    }
+                    if (isEditingExisting && onDeleteHighlight != null) {
+                        val dangerColor = rememberSemanticColors(palette).danger
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = "删除高亮",
+                            tint = dangerColor,
+                            modifier = Modifier
+                                .size(19.dp)
+                                .luminaPressable(pressedScale = 0.90f, onClick = onDeleteHighlight)
                         )
                     }
                     Icon(
@@ -216,7 +269,10 @@ fun TextSelectionActionBar(
                                                 .border(0.6.dp, glaze.borderBrush, capsuleShape)
                                         } else Modifier
                                     )
-                                    .luminaPressable(pressedScale = 0.94f) { selectedStyle = styleCode }
+                                    .luminaPressable(pressedScale = 0.94f) {
+                                        selectedStyle = styleCode
+                                        onStyleChanged?.invoke(styleCode)
+                                    }
                                     .padding(horizontal = 7.dp, vertical = 2.dp)
                             ) {
                                 Text(
@@ -246,7 +302,7 @@ fun TextSelectionActionBar(
                         ActionPill(Icons.Outlined.Headphones, "听书", palette.accent, isCompactBar, onStartTtsFromHere)
                     }
                     ActionPill(Icons.Outlined.Style, "书摘", palette.accent, isCompactBar, onCreateQuoteCard)
-                    ActionPill(Icons.Outlined.EditNote, "笔记", palette.textPrimary, isCompactBar, onWriteNote)
+                    ActionPill(Icons.Outlined.EditNote, if (isEditingExisting) "批注" else "笔记", palette.textPrimary, isCompactBar, onWriteNote)
                     if (onPurifySelected != null) {
                         ActionPill(Icons.Outlined.AutoFixHigh, "净化", palette.accent, isCompactBar, onPurifySelected)
                     }
@@ -269,6 +325,7 @@ private fun HighlightSwatchDot(
     style: String,
     isDark: Boolean,
     dividerColor: Color,
+    isSelected: Boolean = false,
     contentDescription: String,
     onClick: () -> Unit
 ) {
@@ -285,7 +342,11 @@ private fun HighlightSwatchDot(
             .semantics { this.contentDescription = contentDescription }
             .clip(CircleShape)
             .background(if (isLineStyle) swatchFill.copy(alpha = if (isDark) 0.18f else 0.24f) else swatchFill)
-            .border(1.dp, if (isLineStyle) strokeColor.copy(alpha = 0.75f) else dividerColor, CircleShape)
+            .border(
+                width = if (isSelected) 2.dp else 1.dp,
+                color = if (isSelected) dividerColor else if (isLineStyle) strokeColor.copy(alpha = 0.75f) else dividerColor,
+                shape = CircleShape
+            )
             .luminaPressable(pressedScale = 0.90f, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {

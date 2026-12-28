@@ -967,18 +967,22 @@ internal fun ReaderNoteEditorDialog(
     onSave: (colorHex: String, noteText: String) -> Unit,
     onDismiss: () -> Unit,
     initialStyle: String = "HIGHLIGHT",
+    initialColorHex: String = ReaderThemes.HighlightColors.first().second,
+    initialNote: String = "",
     onSaveWithStyle: ((colorHex: String, noteText: String, style: String) -> Unit)? = null
 ) {
     val palette = LocalReaderPalette.current
     val config = LocalLuminaConfig.current
-    var noteText by remember { mutableStateOf("") }
-    var selectedColor by remember { mutableStateOf(ReaderThemes.HighlightColors.first().second) }
-    var selectedStyle by remember(initialStyle) { mutableStateOf(initialStyle) }
+    var noteText by remember(selection, initialNote) { mutableStateOf(initialNote) }
+    var selectedColor by remember(selection, initialColorHex) {
+        mutableStateOf(initialColorHex.ifBlank { ReaderThemes.HighlightColors.first().second })
+    }
+    var selectedStyle by remember(selection, initialStyle) { mutableStateOf(initialStyle.ifBlank { "HIGHLIGHT" }) }
     val capsuleShape = remember { luminaCapsuleShape() }
 
     LuminaAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("添加高亮与批注", color = palette.textPrimary) },
+        title = { Text(if (initialNote.isNotBlank()) "编辑高亮与批注" else "添加高亮与批注", color = palette.textPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 val activeFill = remember(selectedColor, palette.isDark) {

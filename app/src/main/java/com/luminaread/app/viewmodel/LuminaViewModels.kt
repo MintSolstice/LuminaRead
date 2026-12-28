@@ -150,10 +150,12 @@ data class ReaderUiState(
     val searchHits: List<InBookSearchHit> = emptyList(),
     val isSearchingInBook: Boolean = false,
 
-    // 划词 & 离线词典
+    // 划词 & 离线词典 & 已有高亮直编（v3.5.0）
     val selectionRange: TextSelectionRange? = null,
     val selectionAnchorX: Float = 0f,
     val selectionAnchorY: Float = 0f,
+    val selectionBoundsBox: com.luminaread.app.core.reader.SelectionBoundsBox? = null,
+    val editingHighlightId: Long? = null,
     val dictResult: DictLookupResult? = null,
     val isLookingUpDict: Boolean = false,
     val dictError: String? = null,

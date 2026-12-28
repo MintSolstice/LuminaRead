@@ -16,10 +16,11 @@ import com.luminaread.app.R
 import com.luminaread.app.viewmodel.AppServices
 
 /**
- * 应用版本更新后台保活下载服务：
- * - 切后台、锁屏、继续看书期间持续下载 APK 不断流；
- * - 通知栏静默刷新实时进度与 MB 体积，附带快捷「取消」按钮；
- * - 也可直接响应「发现新版本」推送通知上的「后台下载」动作按钮。
+ * 应用版本更新后台保活下载服务（v3.5.0 架构加固）：
+ * - 仅在开始下载时调用 1 次 `startForegroundService` 晋升前台保活，后续进度刷新全部直连
+ *   `NotificationManager.notify`，彻底消除 Android 12+ / HyperOS 高频重复 `startForegroundService`
+ *   导致的后台异常杀进程或进度停滞；
+ * - 切后台、锁屏、继续看书期间持续下载与断点续传，通知栏静默显示实时网速、MB 体积与快捷「取消」按钮。
  */
 class AppUpdateDownloadService : Service() {
 
@@ -39,6 +40,7 @@ class AppUpdateDownloadService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_STOP -> {
+                isServiceForegroundRunning = false
                 stopForegroundCompat()
                 stopSelf()
                 return START_NOT_STICKY
@@ -49,6 +51,7 @@ class AppUpdateDownloadService : Service() {
                 val apkUrl = intent.getStringExtra(EXTRA_APK_URL).orEmpty()
                 val apkName = intent.getStringExtra(EXTRA_APK_NAME).orEmpty()
                 val apkSize = intent.getLongExtra(EXTRA_APK_SIZE, 0L)
+                val apkSha256 = intent.getStringExtra(EXTRA_APK_SHA256).orEmpty()
                 val htmlUrl = intent.getStringExtra(EXTRA_HTML_URL).orEmpty()
                 val notes = intent.getStringExtra(EXTRA_NOTES).orEmpty()
                 val publishedAt = intent.getStringExtra(EXTRA_PUBLISHED_AT).orEmpty()
@@ -62,15 +65,18 @@ class AppUpdateDownloadService : Service() {
                         apkDownloadUrl = apkUrl,
                         apkFileName = apkName,
                         apkSizeBytes = apkSize,
-                        publishedAt = publishedAt
+                        publishedAt = publishedAt,
+                        apkSha256 = apkSha256
                     )
-                    promoteForeground(buildProgressNotification("正在下载 LuminaRead v$version", "准备连接镜像…", 0))
+                    promoteForeground(buildProgressNotification(this, "正在下载 LuminaRead v$version", "正在优选国内加速线路…", 0))
+                    isServiceForegroundRunning = true
                     AppServices.get(applicationContext).appUpdateManager.startBackgroundDownload(
                         release = release,
                         useMirrorFallback = useMirror,
                         alreadyInService = true
                     )
                 } else {
+                    isServiceForegroundRunning = false
                     stopForegroundCompat()
                     stopSelf()
                 }
@@ -80,10 +86,16 @@ class AppUpdateDownloadService : Service() {
                 val title = intent?.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "正在下载更新" }
                 val content = intent?.getStringExtra(EXTRA_CONTENT).orEmpty().ifBlank { "后台下载中…" }
                 val percent = (intent?.getIntExtra(EXTRA_PERCENT, 0) ?: 0).coerceIn(0, 100)
-                promoteForeground(buildProgressNotification(title, content, percent))
+                promoteForeground(buildProgressNotification(this, title, content, percent))
+                isServiceForegroundRunning = true
             }
         }
         return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        isServiceForegroundRunning = false
+        super.onDestroy()
     }
 
     private fun promoteForeground(notification: Notification) {
@@ -111,49 +123,11 @@ class AppUpdateDownloadService : Service() {
         }
     }
 
-    private fun buildProgressNotification(
-        title: String,
-        content: String,
-        percent: Int
-    ): Notification {
-        val openIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra(AppUpdateManager.EXTRA_OPEN_UPDATE_DIALOG, true)
-        }
-        val contentPending = PendingIntent.getActivity(
-            this,
-            2101,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val cancelIntent = Intent(this, AppUpdateDownloadService::class.java).apply {
-            action = ACTION_CANCEL
-        }
-        val cancelPending = PendingIntent.getService(
-            this,
-            2102,
-            cancelIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        return NotificationCompat.Builder(this, CHANNEL_ID_PROGRESS)
-            .setSmallIcon(R.drawable.ic_notification_lumina)
-            .setContentTitle(title)
-            .setContentText(content)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setSilent(true)
-            .setProgress(100, percent, percent <= 0)
-            .setContentIntent(contentPending)
-            .addAction(0, "取消下载", cancelPending)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
-    }
-
     companion object {
         const val CHANNEL_ID_PROGRESS = "lumina_app_update_progress"
         const val NOTIFICATION_ID_PROGRESS = 4201
 
+        const val ACTION_START = "com.luminaread.app.action.START_APK_DOWNLOAD"
         const val ACTION_UPDATE = "com.luminaread.app.action.UPDATE_APK_PROGRESS"
         const val ACTION_START_FROM_NOTIFICATION = "com.luminaread.app.action.START_APK_FROM_NOTIF"
         const val ACTION_CANCEL = "com.luminaread.app.action.CANCEL_APK_DOWNLOAD"
@@ -167,10 +141,14 @@ class AppUpdateDownloadService : Service() {
         const val EXTRA_APK_URL = "extra_apk_url"
         const val EXTRA_APK_NAME = "extra_apk_name"
         const val EXTRA_APK_SIZE = "extra_apk_size"
+        const val EXTRA_APK_SHA256 = "extra_apk_sha256"
         const val EXTRA_HTML_URL = "extra_html_url"
         const val EXTRA_NOTES = "extra_notes"
         const val EXTRA_PUBLISHED_AT = "extra_published_at"
         const val EXTRA_USE_MIRROR = "extra_use_mirror"
+
+        @Volatile
+        private var isServiceForegroundRunning: Boolean = false
 
         fun ensureProgressChannel(context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -189,9 +167,53 @@ class AppUpdateDownloadService : Service() {
             }
         }
 
-        fun updateProgress(context: Context, title: String, content: String, percent: Int) {
+        private fun buildProgressNotification(
+            context: Context,
+            title: String,
+            content: String,
+            percent: Int
+        ): Notification {
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(AppUpdateManager.EXTRA_OPEN_UPDATE_DIALOG, true)
+            }
+            val contentPending = PendingIntent.getActivity(
+                context,
+                2101,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val cancelIntent = Intent(context, AppUpdateDownloadService::class.java).apply {
+                action = ACTION_CANCEL
+            }
+            val cancelPending = PendingIntent.getService(
+                context,
+                2102,
+                cancelIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            return NotificationCompat.Builder(context, CHANNEL_ID_PROGRESS)
+                .setSmallIcon(R.drawable.ic_notification_lumina)
+                .setContentTitle(title)
+                .setContentText(content)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setSilent(true)
+                .setProgress(100, percent.coerceIn(0, 100), percent <= 0)
+                .setContentIntent(contentPending)
+                .addAction(0, "取消下载", cancelPending)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .build()
+        }
+
+        /**
+         * 仅在开启后台下载时调用 1 次：晋升前台保活服务。
+         */
+        fun startForegroundTracker(context: Context, title: String, content: String, percent: Int) {
+            ensureProgressChannel(context)
             val intent = Intent(context, AppUpdateDownloadService::class.java).apply {
-                action = ACTION_UPDATE
+                action = ACTION_START
                 putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_CONTENT, content)
                 putExtra(EXTRA_PERCENT, percent)
@@ -205,7 +227,30 @@ class AppUpdateDownloadService : Service() {
             }
         }
 
+        /**
+         * 高频进度刷新：直接通过 NotificationManager 静默更新通知，避免重复触发 startForegroundService 限制。
+         */
+        fun updateProgress(context: Context, title: String, content: String, percent: Int) {
+            ensureProgressChannel(context)
+            if (!isServiceForegroundRunning) {
+                startForegroundTracker(context, title, content, percent)
+                return
+            }
+            runCatching {
+                val nm = context.getSystemService(NotificationManager::class.java) ?: return
+                nm.notify(
+                    NOTIFICATION_ID_PROGRESS,
+                    buildProgressNotification(context, title, content, percent)
+                )
+            }
+        }
+
         fun stop(context: Context) {
+            isServiceForegroundRunning = false
+            runCatching {
+                val nm = context.getSystemService(NotificationManager::class.java)
+                nm?.cancel(NOTIFICATION_ID_PROGRESS)
+            }
             runCatching {
                 val intent = Intent(context, AppUpdateDownloadService::class.java).apply {
                     action = ACTION_STOP
@@ -225,6 +270,7 @@ class AppUpdateDownloadService : Service() {
             putExtra(EXTRA_APK_URL, release.apkDownloadUrl)
             putExtra(EXTRA_APK_NAME, release.apkFileName)
             putExtra(EXTRA_APK_SIZE, release.apkSizeBytes)
+            putExtra(EXTRA_APK_SHA256, release.apkSha256)
             putExtra(EXTRA_HTML_URL, release.htmlUrl)
             putExtra(EXTRA_NOTES, release.releaseNotes)
             putExtra(EXTRA_PUBLISHED_AT, release.publishedAt)

@@ -327,6 +327,15 @@ interface HighlightDao {
         updatedAt: Long = System.currentTimeMillis()
     )
 
+    @Query("UPDATE highlights SET startOffset = :startOffset, endOffset = :endOffset, selectedText = :selectedText, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateRange(
+        id: Long,
+        startOffset: Int,
+        endOffset: Int,
+        selectedText: String,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
     @Delete
     suspend fun delete(highlight: HighlightEntity)
 

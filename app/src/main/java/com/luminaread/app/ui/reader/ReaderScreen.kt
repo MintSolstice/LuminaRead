@@ -158,6 +158,7 @@ fun ReaderScreen(
     onBack: () -> Unit,
     onShowMessage: (String) -> Unit,
     onVolumeTurnEnabledChanged: (Boolean) -> Unit,
+    onStylusKeyTurnEnabledChanged: (Boolean) -> Unit = {},
     onOverlayVisibilityChanged: (Boolean) -> Unit = {},
     onSwitchBook: (String) -> Unit = {}
 ) {
@@ -412,8 +413,24 @@ fun ReaderScreen(
     LaunchedEffect(shouldInterceptVolume) {
         onVolumeTurnEnabledChanged(shouldInterceptVolume)
     }
+    val shouldInterceptStylusKeys = config.stylusSideKeyTurnPage &&
+        !showNoteDialog &&
+        !showControls &&
+        !showSettingsPanel &&
+        !showDrawer &&
+        !showSwitchSourceDialog &&
+        quickPurifySeedText == null &&
+        !state.showDictPopup &&
+        !isFocusEyeBreakVisible &&
+        aiPanelMode != AiPanelMode.EXPANDED_CHAT
+    LaunchedEffect(shouldInterceptStylusKeys) {
+        onStylusKeyTurnEnabledChanged(shouldInterceptStylusKeys)
+    }
     DisposableEffect(Unit) {
-        onDispose { onVolumeTurnEnabledChanged(false) }
+        onDispose {
+            onVolumeTurnEnabledChanged(false)
+            onStylusKeyTurnEnabledChanged(false)
+        }
     }
 
     var externalTurnSeq by remember { mutableStateOf(0L) }
@@ -434,8 +451,8 @@ fun ReaderScreen(
         }
     }
 
-    // 监听音量键翻页事件（分页模式接通 PageTurnCanvas 完整翻页动画）
-    val currentInterceptState = rememberUpdatedState(shouldInterceptVolume)
+    // 监听音量键与触控笔侧键/键盘翻页事件（分页模式接通 PageTurnCanvas 完整翻页动画）
+    val currentInterceptState = rememberUpdatedState(shouldInterceptVolume || shouldInterceptStylusKeys)
     LaunchedEffect(volumeKeyEvents) {
         volumeKeyEvents.collect { dir ->
             if (!currentInterceptState.value) return@collect
@@ -937,9 +954,19 @@ fun ReaderScreen(
                                     if (state.selectionRange != null) viewModel.clearSelection()
                                     else showControls = !showControls
                                 },
-                                onLongPressText = { range, x, y ->
-                                    viewModel.selectTextManually(range, x, y)
+                                onLongPressText = { range, x, y, bounds ->
+                                    viewModel.selectTextManually(range, x, y, bounds)
                                 },
+                                onStylusCommitText = { range, x, y, bounds ->
+                                    viewModel.commitStylusDirectHighlight(range, x, y, bounds)
+                                },
+                                onTapExistingHighlight = { hl, x, y, bounds ->
+                                    viewModel.selectExistingHighlight(hl, x, y, bounds)
+                                },
+                                onStylusEraseHighlightAtOffset = { chIdx, offset ->
+                                    viewModel.eraseHighlightAtOffset(chIdx, offset)
+                                },
+                                onSelectionDraggingChanged = { dragging -> isDraggingSelection = dragging },
                                 onReachEnd = { viewModel.appendNextScrollChapter() },
                                 onScrollChapterChanged = { chIdx, offset ->
                                     viewModel.onScrollPositionChanged(
@@ -1038,10 +1065,56 @@ fun ReaderScreen(
                                     },
                                     layoutEngine = layoutEngine,
                                     onSelectionRangeChanged = { s, e, ax, ay ->
-                                        viewModel.updateSelectionOffsets(s, e, ax, ay)
+                                        viewModel.updateSelectionOffsets(s, e, ax, ay, preserveEditingHighlight = false)
+                                    },
+                                    onSelectionHandleAdjusted = { s, e, ax, ay ->
+                                        viewModel.updateSelectionOffsets(s, e, ax, ay, preserveEditingHighlight = true)
                                     },
                                     onSelectionDraggingChanged = { dragging -> isDraggingSelection = dragging },
                                     onClearSelection = { viewModel.clearSelection() },
+                                    onStylusCommitHighlight = { s, e, ax, ay ->
+                                        val ch = state.currentChapterContent
+                                        if (ch != null) {
+                                            val range = com.luminaread.app.core.reader.PageLayoutEngine.buildSelectionRange(
+                                                ch.chapterIndex, ch.plainText, s, e
+                                            )
+                                            if (range != null) {
+                                                viewModel.commitStylusDirectHighlight(range, ax, ay)
+                                            }
+                                        }
+                                    },
+                                    onStylusEraseAtOffset = { chIdx, charOff ->
+                                        viewModel.eraseHighlightAtOffset(chIdx, charOff)
+                                    },
+                                    onTapExistingHighlightAtOffset = { chIdx, charOff, x, y ->
+                                        val hit = com.luminaread.app.core.reader.SelectionAndStylusPolicy.findHighlightAtOffset(
+                                            highlights = state.highlights.filter { it.chapterIndex == chIdx },
+                                            charOffset = charOff,
+                                            startOf = { it.startOffset },
+                                            endOf = { it.endOffset }
+                                        )
+                                        if (hit != null) {
+                                            viewModel.selectExistingHighlight(hit, x, y)
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    },
+                                    stylusPreviewColorInt = remember(
+                                        config.lastHighlightColorHex,
+                                        config.lastHighlightStyle,
+                                        palette.isDark
+                                    ) {
+                                        val isLine = config.lastHighlightStyle.equals("UNDERLINE", ignoreCase = true) ||
+                                            config.lastHighlightStyle.equals("WAVY", ignoreCase = true)
+                                        val c = if (isLine) {
+                                            ReaderThemes.highlightStrokeFor(config.lastHighlightColorHex, palette.isDark)
+                                        } else {
+                                            ReaderThemes.highlightFillFor(config.lastHighlightColorHex, palette.isDark)
+                                        }
+                                        c.toArgb()
+                                    },
+                                    stylusPreviewStyle = config.lastHighlightStyle,
                                     ttsTapToJumpEnabled = tapTextForTtsActive,
                                     onTapCharOffsetForTts = { charOffset ->
                                         startTtsFrom(charOffset, null)
@@ -1093,10 +1166,13 @@ fun ReaderScreen(
                     }
                 }
 
-                // 划词浮动操作条（拖动手柄期间自动隐藏，松手即现，保留末帧缓存 cachedSelectionForExit）
+                // 划词 & 已有高亮直编浮动操作条（按选区真实外接框智能避让，拖动手柄期间自动隐藏，松手即现）
                 val selection = state.selectionRange
                 var cachedSelectionForExit by remember { mutableStateOf(selection) }
                 if (selection != null) cachedSelectionForExit = selection
+                val editingHighlight = remember(state.editingHighlightId, state.highlights) {
+                    state.editingHighlightId?.let { id -> state.highlights.firstOrNull { it.id == id } }
+                }
                 AnimatedVisibility(
                     visible = selection != null && !state.showDictPopup && !isDraggingSelection,
                     enter = LuminaMotion.pillEnter(config),
@@ -1104,18 +1180,52 @@ fun ReaderScreen(
                 ) {
                     val activeSelection = selection ?: cachedSelectionForExit
                     if (activeSelection != null) {
+                        val effectiveBarStyle = editingHighlight?.style?.ifBlank { "HIGHLIGHT" }
+                            ?: config.lastHighlightStyle.ifBlank { "HIGHLIGHT" }
+                        val effectiveBarColor = editingHighlight?.colorHex
+                            ?: config.lastHighlightColorHex
                         TextSelectionActionBar(
                             anchorXPx = state.selectionAnchorX,
                             anchorYPx = state.selectionAnchorY,
                             selectedText = activeSelection.selectedText,
+                            selectionBoundsBox = state.selectionBoundsBox,
+                            editingHighlightId = editingHighlight?.id,
+                            activeColorHex = effectiveBarColor,
+                            initialHighlightStyle = effectiveBarStyle,
                             onCopy = {
                                 copyPlainText(context, "LuminaRead", activeSelection.selectedText)
                                 onShowMessage("已复制选中文本")
                                 viewModel.clearSelection()
                             },
                             onHighlight = { hex ->
-                                viewModel.addHighlight(activeSelection, hex)
-                                viewModel.clearSelection()
+                                if (editingHighlight != null) {
+                                    viewModel.updateEditingHighlight(editingHighlight.id, hex, effectiveBarStyle)
+                                } else {
+                                    viewModel.addHighlight(activeSelection, hex, style = effectiveBarStyle)
+                                    viewModel.clearSelection()
+                                }
+                            },
+                            onHighlightWithStyle = { hex, style ->
+                                if (editingHighlight != null) {
+                                    viewModel.updateEditingHighlight(editingHighlight.id, hex, style)
+                                } else {
+                                    viewModel.addHighlight(activeSelection, hex, style = style)
+                                    viewModel.clearSelection()
+                                }
+                            },
+                            onStyleChanged = { newStyle ->
+                                if (editingHighlight != null) {
+                                    viewModel.updateEditingHighlight(editingHighlight.id, editingHighlight.colorHex, newStyle)
+                                } else {
+                                    viewModel.updateGlobalConfig { it.copy(lastHighlightStyle = newStyle) }
+                                }
+                            },
+                            onDeleteHighlight = editingHighlight?.let { hl ->
+                                {
+                                    viewModel.deleteHighlight(hl.id)
+                                    viewModel.clearSelection()
+                                    onShowMessage("已删除高亮")
+                                }
                             },
                             onWriteNote = { showNoteDialog = true },
                             onLookupDict = { viewModel.lookupSelectionInDict() },
@@ -1858,13 +1968,32 @@ fun ReaderScreen(
         )
     }
 
-    // 写批注对话框
+    // 写批注 / 编辑已有高亮批注对话框
     val noteSelection = state.selectionRange
+    val editingNoteHighlight = remember(state.editingHighlightId, state.highlights) {
+        state.editingHighlightId?.let { id -> state.highlights.firstOrNull { it.id == id } }
+    }
     if (showNoteDialog && noteSelection != null) {
         ReaderNoteEditorDialog(
             selection = noteSelection,
+            initialStyle = editingNoteHighlight?.style ?: config.lastHighlightStyle,
+            initialColorHex = editingNoteHighlight?.colorHex ?: config.lastHighlightColorHex,
+            initialNote = editingNoteHighlight?.note.orEmpty(),
             onSave = { colorHex, noteText ->
-                viewModel.addHighlight(noteSelection, colorHex, noteText)
+                if (editingNoteHighlight != null) {
+                    viewModel.updateEditingHighlight(editingNoteHighlight.id, colorHex, editingNoteHighlight.style, noteText)
+                } else {
+                    viewModel.addHighlight(noteSelection, colorHex, noteText, config.lastHighlightStyle)
+                }
+                showNoteDialog = false
+                viewModel.clearSelection()
+            },
+            onSaveWithStyle = { colorHex, noteText, style ->
+                if (editingNoteHighlight != null) {
+                    viewModel.updateEditingHighlight(editingNoteHighlight.id, colorHex, style, noteText)
+                } else {
+                    viewModel.addHighlight(noteSelection, colorHex, noteText, style)
+                }
                 showNoteDialog = false
                 viewModel.clearSelection()
             },

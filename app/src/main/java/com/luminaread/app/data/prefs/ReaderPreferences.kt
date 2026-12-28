@@ -646,7 +646,15 @@ data class ReaderConfig(
     val backdropTextureStyle: BackdropTextureStyle = BackdropTextureStyle.DIFFUSED_MIST,
     val backdropTextureStrength: Float = 0.72f,
     // v3.3.1 全背景质感联动强调色天光微染强度（0% 纯净原色 ~ 100% 浓郁氛围，默认 45% 清透舒心）
-    val accentBackdropTintStrength: Float = 0.45f
+    val accentBackdropTintStrength: Float = 0.45f,
+
+    // v3.5.0 每次打开自动检测新版、平板触控笔双通道适配与上次高亮样式记忆（纯 DataStore 持久化，0 Room 迁移）
+    val updateAutoCheckOnLaunch: Boolean = true,
+    val stylusDirectHighlightEnabled: Boolean = true,
+    val stylusHoverPreviewEnabled: Boolean = true,
+    val stylusSideKeyTurnPage: Boolean = true,
+    val lastHighlightColorHex: String = "#F6D365",
+    val lastHighlightStyle: String = "HIGHLIGHT"
 )
 
 /**

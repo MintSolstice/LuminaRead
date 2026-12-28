@@ -232,6 +232,8 @@ class MainActivity : ComponentActivity() {
 
     @Volatile
     private var interceptVolumeKeys: Boolean = false
+    @Volatile
+    private var interceptStylusPageKeys: Boolean = false
 
     private val pendingOpenUri = mutableStateOf<Uri?>(null)
     private val pendingOAuthDone = mutableStateOf(false)
@@ -533,25 +535,28 @@ class MainActivity : ComponentActivity() {
                                     services.syncEngine.syncNow(activeBookId = null, silent = true)
                                 }
                             }
-                            val res = services.appUpdateManager.checkLatestRelease(
-                                lastCheckedAt = cfg.updateLastCheckedAt,
-                                ignoredVersion = cfg.updateIgnoredVersion,
-                                useMirrorFallback = cfg.updateUseMirrorFallback,
-                                force = false
-                            )
-                            if (res !is UpdateCheckResult.Skipped) {
-                                app.container.readerPreferences.updateGlobalConfig {
-                                    it.copy(updateLastCheckedAt = System.currentTimeMillis())
+                            if (cfg.updateAutoCheckOnLaunch) {
+                                val res = services.appUpdateManager.checkLatestRelease(
+                                    lastCheckedAt = cfg.updateLastCheckedAt,
+                                    ignoredVersion = cfg.updateIgnoredVersion,
+                                    useMirrorFallback = cfg.updateUseMirrorFallback,
+                                    force = false,
+                                    respectCooldown = false
+                                )
+                                if (res !is UpdateCheckResult.Skipped) {
+                                    app.container.readerPreferences.updateGlobalConfig {
+                                        it.copy(updateLastCheckedAt = System.currentTimeMillis())
+                                    }
                                 }
-                            }
-                            if (res is UpdateCheckResult.UpdateAvailable) {
-                                availableRelease = res.release
-                                showUpdateDialog = true
-                                if (cfg.updatePushNotificationEnabled) {
-                                    services.appUpdateManager.notifyUpdateAvailable(
-                                        release = res.release,
-                                        useMirrorFallback = cfg.updateUseMirrorFallback
-                                    )
+                                if (res is UpdateCheckResult.UpdateAvailable) {
+                                    availableRelease = res.release
+                                    showUpdateDialog = true
+                                    if (cfg.updatePushNotificationEnabled) {
+                                        services.appUpdateManager.notifyUpdateAvailable(
+                                            release = res.release,
+                                            useMirrorFallback = cfg.updateUseMirrorFallback
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -620,6 +625,7 @@ class MainActivity : ComponentActivity() {
                                     // 堵死进书异步查库空窗期按返回直接退回桌面的漏洞
                                     BackHandler(enabled = openingBookId != null && isComicBook == null) {
                                         interceptVolumeKeys = false
+                                        interceptStylusPageKeys = false
                                         readerOverlayVisible = false
                                         openingBookId = null
                                     }
@@ -635,12 +641,14 @@ class MainActivity : ComponentActivity() {
                                             },
                                             onBack = {
                                                 interceptVolumeKeys = false
+                                                interceptStylusPageKeys = false
                                                 readerOverlayVisible = false
                                                 openingBookId = null
                                             },
                                             onShowMessage = showMessage,
                                             onVolumeTurnEnabledChanged = { enabled ->
                                                 interceptVolumeKeys = enabled
+                                                interceptStylusPageKeys = effectiveConfig.stylusSideKeyTurnPage && openingBookId != null
                                             },
                                             onOverlayVisibilityChanged = { visible ->
                                                 readerOverlayVisible = visible
@@ -672,12 +680,16 @@ class MainActivity : ComponentActivity() {
                                             volumeKeyEvents = volumeKeyEvents,
                                             onBack = {
                                                 interceptVolumeKeys = false
+                                                interceptStylusPageKeys = false
                                                 readerOverlayVisible = false
                                                 openingBookId = null
                                             },
                                             onShowMessage = showMessage,
                                             onVolumeTurnEnabledChanged = { enabled ->
                                                 interceptVolumeKeys = enabled
+                                            },
+                                            onStylusKeyTurnEnabledChanged = { enabled ->
+                                                interceptStylusPageKeys = enabled
                                             },
                                             onOverlayVisibilityChanged = { visible ->
                                                 readerOverlayVisible = visible
@@ -1226,11 +1238,21 @@ class MainActivity : ComponentActivity() {
                                 val readyApkFromState = (dlState as? UpdateDownloadState.Ready)
                                     ?.takeIf { it.release.tagName == releaseToPrompt.tagName }
                                     ?.apkFile
-                                val failedMsg = (dlState as? UpdateDownloadState.Failed)
+                                val failedState = (dlState as? UpdateDownloadState.Failed)
                                     ?.takeIf { it.release.tagName == releaseToPrompt.tagName }
-                                    ?.message
+                                val failedMsg = failedState?.message
+                                val partialBytes = remember(releaseToPrompt, dlState) {
+                                    failedState?.partialBytes?.takeIf { it > 0L }
+                                        ?: services.appUpdateManager.findPartialBytes(releaseToPrompt)
+                                }
                                 val cachedApk = remember(releaseToPrompt, dlState) {
                                     readyApkFromState ?: services.appUpdateManager.findCachedApk(releaseToPrompt)
+                                }
+                                val fallbackDownloadUrl = remember(releaseToPrompt, effectiveConfig.updateUseMirrorFallback) {
+                                    AppUpdateManager.buildPreferredBrowserDownloadUrl(
+                                        release = releaseToPrompt,
+                                        useMirrorFallback = effectiveConfig.updateUseMirrorFallback
+                                    )
                                 }
                                 LuminaAlertDialog(
                                     onDismissRequest = { showUpdateDialog = false },
@@ -1260,17 +1282,81 @@ class MainActivity : ComponentActivity() {
                                                         .height(4.dp)
                                                 )
                                                 Text(
-                                                    text = "${AppUpdateManager.formatDownloadProgress(dlState.downloadedBytes, dlState.totalBytes, dlState.percent)} · 可切后台继续阅读",
+                                                    text = "${
+                                                        AppUpdateManager.formatDetailedDownloadProgress(
+                                                            downloadedBytes = dlState.downloadedBytes,
+                                                            totalBytes = dlState.totalBytes,
+                                                            percent = dlState.percent,
+                                                            speedBytesPerSec = dlState.speedBytesPerSec,
+                                                            resumedFromBytes = dlState.resumedFromBytes,
+                                                            routeLabel = dlState.activeRouteLabel
+                                                        )
+                                                    } · 可切后台继续阅读",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = palette.accent
+                                                )
+                                            } else if (cachedApk != null) {
+                                                Text(
+                                                    text = "安装包已下载并校验完整，点击即可直接安装",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = palette.accent
                                                 )
                                             } else if (failedMsg != null) {
                                                 val semanticDanger = com.luminaread.app.ui.theme.rememberSemanticColors(palette).danger
+                                                val partialHint = if (partialBytes >= 1024L * 1024L) {
+                                                    String.format(
+                                                        java.util.Locale.US,
+                                                        "（已保留 %.1f MB 断点，点下方按钮直接续传）",
+                                                        partialBytes / (1024f * 1024f)
+                                                    )
+                                                } else ""
                                                 Text(
-                                                    text = "下载失败：$failedMsg",
+                                                    text = "下载暂停：$failedMsg$partialHint",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = semanticDanger
                                                 )
+                                            } else if (partialBytes >= 1024L * 1024L) {
+                                                Text(
+                                                    text = String.format(
+                                                        java.util.Locale.US,
+                                                        "检测到上次已下载 %.1f MB，将自动断点续传",
+                                                        partialBytes / (1024f * 1024f)
+                                                    ),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = palette.accent
+                                                )
+                                            }
+                                            if (cachedApk == null && fallbackDownloadUrl.isNotBlank()) {
+                                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                                    TextButton(
+                                                        onClick = {
+                                                            val cm = getSystemService(android.content.ClipboardManager::class.java)
+                                                            cm?.setPrimaryClip(
+                                                                android.content.ClipData.newPlainText(
+                                                                    "LuminaRead APK",
+                                                                    fallbackDownloadUrl
+                                                                )
+                                                            )
+                                                            showMessage("已复制国内加速下载链接")
+                                                        }
+                                                    ) {
+                                                        Text("复制加速链接", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                                                    }
+                                                    TextButton(
+                                                        onClick = {
+                                                            runCatching {
+                                                                startActivity(
+                                                                    Intent(Intent.ACTION_VIEW, Uri.parse(fallbackDownloadUrl))
+                                                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                                )
+                                                            }.onFailure {
+                                                                showMessage("无法打开浏览器，请点击复制加速链接")
+                                                            }
+                                                        }
+                                                    ) {
+                                                        Text("浏览器下载", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                                                    }
+                                                }
                                             }
                                         }
                                     },
@@ -1299,13 +1385,17 @@ class MainActivity : ComponentActivity() {
                                                     release = releaseToPrompt,
                                                     useMirrorFallback = effectiveConfig.updateUseMirrorFallback
                                                 )
-                                                showMessage("已转入后台下载，通知栏可查看进度")
+                                                showMessage(
+                                                    if (partialBytes >= 1024L * 1024L) "已从断点继续后台下载，通知栏可查看进度"
+                                                    else "已转入后台下载，通知栏可查看进度"
+                                                )
                                             }
                                         ) {
                                             Text(
                                                 when {
                                                     isDownloadingThis -> "后台继续"
                                                     cachedApk != null -> "已下载 · 立即安装"
+                                                    partialBytes >= 1024L * 1024L -> "继续断点续传"
                                                     else -> "后台下载更新"
                                                 }
                                             )
@@ -1532,6 +1622,24 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (interceptStylusPageKeys) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_PAGE_DOWN,
+                KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_DPAD_RIGHT,
+                KeyEvent.KEYCODE_STYLUS_BUTTON_PRIMARY -> {
+                    _volumeKeyEvents.tryEmit(VolumeKeyDirection.NEXT)
+                    return true
+                }
+                KeyEvent.KEYCODE_PAGE_UP,
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_STYLUS_BUTTON_SECONDARY -> {
+                    _volumeKeyEvents.tryEmit(VolumeKeyDirection.PREV)
+                    return true
+                }
+            }
+        }
         if (interceptVolumeKeys &&
             (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP)
         ) {

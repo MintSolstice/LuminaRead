@@ -1,6 +1,7 @@
 package com.luminaread.app.ui.reader
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,6 +21,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -27,14 +29,22 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.asComposeColorFilter
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
@@ -52,6 +62,9 @@ import com.luminaread.app.core.model.SpanType
 import com.luminaread.app.core.model.TextSelectionRange
 import com.luminaread.app.core.reader.PageLayoutEngine
 import com.luminaread.app.core.reader.PaperTextureHelper
+import com.luminaread.app.core.reader.SelectionAndStylusPolicy
+import com.luminaread.app.core.reader.SelectionBoundsBox
+import com.luminaread.app.core.reader.StylusPointerIntent
 import com.luminaread.app.data.db.HighlightEntity
 import com.luminaread.app.data.prefs.CustomFontEntry
 import com.luminaread.app.data.prefs.ReaderConfig
@@ -59,8 +72,13 @@ import com.luminaread.app.ui.theme.FontCatalog
 import com.luminaread.app.ui.theme.LocalReaderPalette
 import com.luminaread.app.ui.theme.rememberAsyncFontFamily
 import com.luminaread.app.ui.theme.ReaderThemes
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 private data class ScrollBlockItem(
@@ -93,13 +111,20 @@ internal fun ScrolledReaderContent(
     marginHorizontalDp: Float,
     onResolveImage: (String) -> File?,
     onCenterTap: () -> Unit,
-    onLongPressText: (TextSelectionRange, Float, Float) -> Unit,
+    onLongPressText: (TextSelectionRange, Float, Float, SelectionBoundsBox?) -> Unit,
+    onStylusCommitText: ((TextSelectionRange, Float, Float, SelectionBoundsBox?) -> Unit)? = null,
+    onTapExistingHighlight: ((HighlightEntity, Float, Float, SelectionBoundsBox?) -> Unit)? = null,
+    onStylusEraseHighlightAtOffset: ((Int, Int) -> Boolean)? = null,
+    onSelectionDraggingChanged: ((Boolean) -> Unit)? = null,
     onReachEnd: () -> Unit,
     onScrollChapterChanged: (chapterIndex: Int, charOffset: Int) -> Unit
 ) {
     val context = LocalContext.current
     val palette = LocalReaderPalette.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val viewportOriginHolder = remember { object { var origin: Offset = Offset.Zero } }
     val fontOption = remember(config.fontId, customFonts) {
         FontCatalog.findFont(context, config.fontId, customFonts)
     }
@@ -210,6 +235,9 @@ internal fun ScrolledReaderContent(
         verticalArrangement = Arrangement.spacedBy((config.fontSizeSp * config.paragraphSpacingEm).dp),
         modifier = Modifier
             .fillMaxSize()
+            .onGloballyPositioned { coords ->
+                if (coords.isAttached) viewportOriginHolder.origin = coords.positionInWindow()
+            }
             .background(palette.background)
             .drawBehind {
                 PaperTextureHelper.drawPaperTexture(
@@ -278,8 +306,20 @@ internal fun ScrolledReaderContent(
                                 val hs = (hl.startOffset - item.charOffset + base).coerceIn(0, length)
                                 val he = (hl.endOffset - item.charOffset + base).coerceIn(hs, length)
                                 if (hs < he) {
-                                    val c = ReaderThemes.highlightFillFor(hl.colorHex, palette.isDark)
-                                    addStyle(SpanStyle(background = c), hs, he)
+                                    if (hl.style.equals("UNDERLINE", ignoreCase = true) || hl.style.equals("WAVY", ignoreCase = true)) {
+                                        val stroke = ReaderThemes.highlightStrokeFor(hl.colorHex, palette.isDark)
+                                        addStyle(
+                                            SpanStyle(
+                                                textDecoration = TextDecoration.Underline,
+                                                background = stroke.copy(alpha = if (palette.isDark) 0.14f else 0.10f)
+                                            ),
+                                            hs,
+                                            he
+                                        )
+                                    } else {
+                                        val c = ReaderThemes.highlightFillFor(hl.colorHex, palette.isDark)
+                                        addStyle(SpanStyle(background = c), hs, he)
+                                    }
                                 }
                             }
                             if (selection != null && selection.chapterIndex == item.chapterIndex) {
@@ -306,6 +346,36 @@ internal fun ScrolledReaderContent(
                         }
                     }
                     var textLayoutResult by remember(item.key) { mutableStateOf<TextLayoutResult?>(null) }
+                    val itemOriginHolder = remember(item.key) { object { var origin: Offset = Offset.Zero } }
+                    val latestChapterHls by rememberUpdatedState(chapterHls)
+                    val latestConfig by rememberUpdatedState(config)
+                    val latestSelection by rememberUpdatedState(selection)
+                    fun buildBoundsForLocalRange(tl: TextLayoutResult, localStart: Int, localEnd: Int): SelectionBoundsBox? {
+                        val s = (localStart + indent.length).coerceIn(0, fullText.length)
+                        val e = (localEnd + indent.length).coerceIn(s, fullText.length)
+                        if (e <= s) return null
+                        val relOffset = itemOriginHolder.origin - viewportOriginHolder.origin
+                        val startLine = tl.getLineForOffset(s)
+                        val endLine = tl.getLineForOffset((e - 1).coerceAtLeast(s))
+                        val rects = mutableListOf<android.graphics.RectF>()
+                        for (ln in startLine..endLine) {
+                            val ls = if (ln == startLine) s else tl.getLineStart(ln)
+                            val le = if (ln == endLine) e else tl.getLineEnd(ln, visibleEnd = true)
+                            val bStart = tl.getHorizontalPosition(ls, usePrimaryDirection = true)
+                            val bEnd = if (ln == endLine && le < fullText.length) {
+                                tl.getHorizontalPosition(le, usePrimaryDirection = true)
+                            } else {
+                                tl.getLineRight(ln)
+                            }
+                            val left = relOffset.x + min(bStart, bEnd)
+                            val right = relOffset.x + max(bStart, bEnd).coerceAtLeast(min(bStart, bEnd) + 4f)
+                            val top = relOffset.y + tl.getLineTop(ln)
+                            val bottom = relOffset.y + tl.getLineBottom(ln)
+                            rects.add(android.graphics.RectF(left, top, right, bottom))
+                        }
+                        return SelectionAndStylusPolicy.aggregateSelectionBounds(rects)
+                    }
+
                     Text(
                         text = annotated,
                         fontFamily = fontFamily,
@@ -317,40 +387,192 @@ internal fun ScrolledReaderContent(
                         onTextLayout = { textLayoutResult = it },
                         modifier = Modifier
                             .fillMaxWidth()
+                            .onGloballyPositioned { coords ->
+                                if (coords.isAttached) itemOriginHolder.origin = coords.positionInWindow()
+                            }
                             .pointerInput(item.key, block.text, ttsTapToJumpEnabled) {
-                                detectTapGestures(
-                                    onTap = { tapOffset ->
+                                val touchSlop = viewConfiguration.touchSlop
+                                val longPressMs = viewConfiguration.longPressTimeoutMillis
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
                                         val tl = textLayoutResult
-                                        if (ttsTapToJumpEnabled && onTapCharOffsetForTts != null && tl != null && block.text.isNotEmpty()) {
-                                            val rawIdx = (tl.getOffsetForPosition(tapOffset) - indent.length)
-                                                .coerceIn(0, block.text.lastIndex)
-                                            onTapCharOffsetForTts(item.charOffset + rawIdx)
-                                        } else {
-                                            onCenterTap()
+                                        if (tl == null || block.text.isEmpty()) continue
+                                        val isStylus = down.type == PointerType.Stylus
+                                        val isEraser = down.type == PointerType.Eraser
+                                        val buttons = currentEvent.buttons
+                                        val penBtnHeld = buttons.isSecondaryPressed || buttons.isTertiaryPressed
+                                        val stylusIntent = SelectionAndStylusPolicy.resolveStylusIntent(
+                                            isStylus = isStylus,
+                                            isEraser = isEraser,
+                                            isStylusButtonPressed = penBtnHeld,
+                                            stylusDirectHighlightEnabled = latestConfig.stylusDirectHighlightEnabled
+                                        )
+
+                                        val downIdx = (tl.getOffsetForPosition(down.position) - indent.length)
+                                            .coerceIn(0, block.text.lastIndex)
+                                        var draggingSelect = false
+                                        var stylusSelecting = false
+                                        var stylusErasing = stylusIntent == StylusPointerIntent.ERASE_HIGHLIGHT
+                                        var moved = false
+                                        var anchorLocal = downIdx
+                                        var lastLocal = downIdx
+                                        var lastPos = down.position
+
+                                        if (stylusErasing) {
+                                            down.consume()
+                                            if (onStylusEraseHighlightAtOffset?.invoke(item.chapterIndex, item.charOffset + downIdx) == true &&
+                                                latestConfig.hapticsEnabled
+                                            ) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
                                         }
-                                    },
-                                    onLongPress = { offset ->
-                                        val tl = textLayoutResult
-                                        if (tl != null && block.text.isNotEmpty()) {
-                                            val rawIdx = (tl.getOffsetForPosition(offset) - indent.length)
-                                                .coerceIn(0, block.text.lastIndex)
-                                            val (ws, we) = PageLayoutEngine.expandWordBoundaryPure(block.text, rawIdx)
-                                            val picked = block.text.substring(ws, we).trim()
-                                            if (picked.isNotEmpty()) {
-                                                onLongPressText(
+
+                                        val lpJob = if (!isStylus && !isEraser) {
+                                            scope.launch {
+                                                delay(longPressMs)
+                                                if (!moved) {
+                                                    draggingSelect = true
+                                                    onSelectionDraggingChanged?.invoke(true)
+                                                    if (latestConfig.hapticsEnabled) {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    }
+                                                    val (ws, we) = PageLayoutEngine.expandWordBoundaryPure(block.text, downIdx)
+                                                    anchorLocal = ws
+                                                    lastLocal = we
+                                                    val picked = block.text.substring(ws, we).trim()
+                                                    if (picked.isNotEmpty()) {
+                                                        val rel = itemOriginHolder.origin - viewportOriginHolder.origin
+                                                        val bounds = buildBoundsForLocalRange(tl, ws, we)
+                                                        onLongPressText(
+                                                            TextSelectionRange(
+                                                                chapterIndex = item.chapterIndex,
+                                                                startOffset = item.charOffset + ws,
+                                                                endOffset = item.charOffset + we,
+                                                                selectedText = picked
+                                                            ),
+                                                            rel.x + down.position.x,
+                                                            rel.y + down.position.y,
+                                                            bounds
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        } else null
+
+                                        var done = false
+                                        while (!done) {
+                                            val ev = awaitPointerEvent()
+                                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                            if (!ch.pressed) {
+                                                done = true
+                                                if (draggingSelect || stylusSelecting || stylusErasing) ch.consume()
+                                                break
+                                            }
+                                            val dist = hypot(ch.position.x - down.position.x, ch.position.y - down.position.y)
+                                            if (stylusErasing) {
+                                                ch.consume()
+                                                val idx = (tl.getOffsetForPosition(ch.position) - indent.length)
+                                                    .coerceIn(0, block.text.lastIndex)
+                                                if (onStylusEraseHighlightAtOffset?.invoke(item.chapterIndex, item.charOffset + idx) == true &&
+                                                    latestConfig.hapticsEnabled
+                                                ) {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                                continue
+                                            }
+                                            if (stylusIntent == StylusPointerIntent.DIRECT_HIGHLIGHT && !stylusSelecting && dist >= touchSlop * 0.45f) {
+                                                stylusSelecting = true
+                                                onSelectionDraggingChanged?.invoke(true)
+                                            }
+                                            if (stylusSelecting || draggingSelect) {
+                                                ch.consume()
+                                                val curIdx = (tl.getOffsetForPosition(ch.position) - indent.length)
+                                                    .coerceIn(0, block.text.length)
+                                                if (curIdx != lastLocal && curIdx != anchorLocal) {
+                                                    lastLocal = curIdx
+                                                    lastPos = ch.position
+                                                    val s = min(anchorLocal, curIdx).coerceIn(0, block.text.length)
+                                                    val e = max(anchorLocal, curIdx).coerceIn(s, block.text.length)
+                                                    val picked = block.text.substring(s, e).trim()
+                                                    if (picked.isNotEmpty()) {
+                                                        if (draggingSelect && latestConfig.hapticsEnabled) {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        }
+                                                        val rel = itemOriginHolder.origin - viewportOriginHolder.origin
+                                                        val bounds = buildBoundsForLocalRange(tl, s, e)
+                                                        onLongPressText(
+                                                            TextSelectionRange(
+                                                                chapterIndex = item.chapterIndex,
+                                                                startOffset = item.charOffset + s,
+                                                                endOffset = item.charOffset + e,
+                                                                selectedText = picked
+                                                            ),
+                                                            rel.x + ch.position.x,
+                                                            rel.y + ch.position.y,
+                                                            bounds
+                                                        )
+                                                    }
+                                                }
+                                            } else if (dist > touchSlop * 0.65f) {
+                                                moved = true
+                                                lpJob?.cancel()
+                                            }
+                                        }
+                                        lpJob?.cancel()
+
+                                        if (stylusErasing) continue
+                                        if (stylusSelecting) {
+                                            onSelectionDraggingChanged?.invoke(false)
+                                            val s = min(anchorLocal, lastLocal).coerceIn(0, block.text.length)
+                                            val e = max(anchorLocal, lastLocal).coerceIn(s, block.text.length)
+                                            val picked = block.text.substring(s, e).trim()
+                                            if (picked.isNotEmpty() && onStylusCommitText != null) {
+                                                val rel = itemOriginHolder.origin - viewportOriginHolder.origin
+                                                val bounds = buildBoundsForLocalRange(tl, s, e)
+                                                onStylusCommitText.invoke(
                                                     TextSelectionRange(
                                                         chapterIndex = item.chapterIndex,
-                                                        startOffset = item.charOffset + ws,
-                                                        endOffset = item.charOffset + we,
+                                                        startOffset = item.charOffset + s,
+                                                        endOffset = item.charOffset + e,
                                                         selectedText = picked
                                                     ),
-                                                    offset.x,
-                                                    offset.y + 220f
+                                                    rel.x + lastPos.x,
+                                                    rel.y + lastPos.y,
+                                                    bounds
                                                 )
+                                            }
+                                            continue
+                                        }
+                                        if (draggingSelect) {
+                                            onSelectionDraggingChanged?.invoke(false)
+                                            continue
+                                        }
+                                        if (!moved) {
+                                            if (ttsTapToJumpEnabled && onTapCharOffsetForTts != null) {
+                                                onTapCharOffsetForTts(item.charOffset + downIdx)
+                                            } else if (latestSelection == null && onTapExistingHighlight != null) {
+                                                val hitHl = SelectionAndStylusPolicy.findHighlightAtOffset(
+                                                    highlights = latestChapterHls,
+                                                    charOffset = item.charOffset + downIdx,
+                                                    startOf = { it.startOffset },
+                                                    endOf = { it.endOffset }
+                                                )
+                                                if (hitHl != null) {
+                                                    val rel = itemOriginHolder.origin - viewportOriginHolder.origin
+                                                    val hs = (hitHl.startOffset - item.charOffset).coerceIn(0, block.text.length)
+                                                    val he = (hitHl.endOffset - item.charOffset).coerceIn(hs, block.text.length)
+                                                    val bounds = buildBoundsForLocalRange(tl, hs, he)
+                                                    onTapExistingHighlight(hitHl, rel.x + down.position.x, rel.y + down.position.y, bounds)
+                                                } else {
+                                                    onCenterTap()
+                                                }
+                                            } else {
+                                                onCenterTap()
                                             }
                                         }
                                     }
-                                )
+                                }
                             }
                     )
                 }

@@ -415,6 +415,22 @@ internal fun ReadingInteractionSectionContent(
                 onUpdateGlobal { it.copy(autoAddOnlineBookToShelf = v) }
             }
             HorizontalDivider(color = palette.divider.copy(alpha = 0.55f))
+            SettingsFieldLabel(title = "平板触控笔适配")
+            MiniSwitch("笔尖直划即高亮（含手掌防误触）", config.stylusDirectHighlightEnabled, canInteract) { v ->
+                onUpdateGlobal { it.copy(stylusDirectHighlightEnabled = v) }
+            }
+            MiniSwitch("笔尖悬停准星预瞄", config.stylusHoverPreviewEnabled, canInteract) { v ->
+                onUpdateGlobal { it.copy(stylusHoverPreviewEnabled = v) }
+            }
+            MiniSwitch("笔身侧键 / 键盘方向键翻页", config.stylusSideKeyTurnPage, canInteract) { v ->
+                onUpdateGlobal { it.copy(stylusSideKeyTurnPage = v) }
+            }
+            Text(
+                text = "开启后笔尖划过正文松手即按上次颜色/样式高亮，笔尾或按住侧键划过可擦除高亮，手指照常翻页",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary
+            )
+            HorizontalDivider(color = palette.divider.copy(alpha = 0.55f))
             val statusBarOptions = remember {
                 listOf(
                     StatusBarMode.HIDE_IN_READER to "阅读隐藏",

@@ -1,0 +1,12 @@
+{
+  "versionName": "3.5.0",
+  "versionCode": 75,
+  "tagName": "v3.5.0",
+  "publishedAt": "2026-12-28",
+  "apkFileName": "LuminaRead-v3.5.0.apk",
+  "apkSizeBytes": 119564367,
+  "apkSha256": "B3C57CC88A5D2FB8F9D95130B954E3260A14BC34963E3A7C34265DB50A7459BE",
+  "apkDownloadUrl": "https://github.com/MintSolstice/LuminaRead/releases/download/v3.5.0/LuminaRead-v3.5.0.apk",
+  "htmlUrl": "https://github.com/MintSolstice/LuminaRead/releases/tag/v3.5.0",
+  "releaseNotes": "1. 纯0成本国内免VPN自动更新：静态CDN并发查版 + 5家多家族镜像跨线路断点续传 + SHA-256验包，根治下完失败重下，支持每次打开自动检测弹卡片与后台续传；\n2. 平板触控笔全套适配：笔尖0延迟直划即高亮、手掌防误触、悬停柔光准星、橡皮擦/侧键擦除高亮、侧键与方向键翻页；\n3. 阅读选字体验重构：浮条按选区外接框智能避让不挡字、左上/右下错位水滴手柄、1.6x液态玻璃手指放大镜、轻点已有高亮直接改色/切直线波浪/微调范围/删除，同步升级滚动模式选字。"
+}

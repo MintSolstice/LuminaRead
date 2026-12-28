@@ -1599,9 +1599,11 @@ class ReaderViewModel(
     fun addHighlight(
         range: TextSelectionRange,
         colorHex: String,
-        note: String = ""
+        note: String = "",
+        style: String? = null
     ) {
         val state = _uiState.value
+        val resolvedStyle = style?.takeIf { it.isNotBlank() } ?: state.effectiveConfig.lastHighlightStyle.ifBlank { "HIGHLIGHT" }
         val chTitle = state.currentChapterContent?.title ?: "第 ${range.chapterIndex + 1} 章"
         viewModelScope.launch {
             highlightDao.insert(
@@ -1613,11 +1615,145 @@ class ReaderViewModel(
                     endOffset = range.endOffset,
                     selectedText = range.selectedText,
                     note = note.trim(),
-                    colorHex = colorHex
+                    colorHex = colorHex,
+                    style = resolvedStyle
                 )
             )
+            readerPrefs.updateGlobalConfig {
+                it.copy(lastHighlightColorHex = colorHex, lastHighlightStyle = resolvedStyle)
+            }
             _uiState.update { it.copy(toastMessage = if (note.isNotBlank()) "已保存批注" else "已添加高亮") }
         }
+    }
+
+    /**
+     * 触控笔直划松手即落笔高亮：按用户上次记忆的颜色与样式自动落库，
+     * 同时保持选区并进入「高亮直编浮条」模式，方便随手改色、切换直线/波浪、写笔记或撤销删除。
+     */
+    fun commitStylusDirectHighlight(
+        range: TextSelectionRange,
+        anchorX: Float,
+        anchorY: Float,
+        boundsBox: com.luminaread.app.core.reader.SelectionBoundsBox? = null
+    ) {
+        onUserInteraction()
+        val state = _uiState.value
+        val colorHex = state.effectiveConfig.lastHighlightColorHex.ifBlank { ReaderThemes.HighlightColors.first().second }
+        val style = state.effectiveConfig.lastHighlightStyle.ifBlank { "HIGHLIGHT" }
+        val chTitle = state.currentChapterContent?.title ?: "第 ${range.chapterIndex + 1} 章"
+        val resolvedBounds = boundsBox ?: computeCurrentSelectionBounds(range)
+        _uiState.update {
+            it.copy(
+                selectionRange = range,
+                selectionAnchorX = anchorX,
+                selectionAnchorY = anchorY,
+                selectionBoundsBox = resolvedBounds,
+                editingHighlightId = null,
+                showDictPopup = false,
+                dictResult = null,
+                dictError = null
+            )
+        }
+        viewModelScope.launch {
+            val insertedId = highlightDao.insert(
+                HighlightEntity(
+                    bookId = state.bookId,
+                    chapterIndex = range.chapterIndex,
+                    chapterTitle = chTitle,
+                    startOffset = range.startOffset,
+                    endOffset = range.endOffset,
+                    selectedText = range.selectedText,
+                    note = "",
+                    colorHex = colorHex,
+                    style = style
+                )
+            )
+            _uiState.update { cur ->
+                if (cur.selectionRange == range) cur.copy(editingHighlightId = insertedId) else cur
+            }
+        }
+    }
+
+    /**
+     * 轻点正文中的已有高亮：立即选中该条高亮并弹出编辑浮条（支持一键改色、切样式、编辑批注、删除）。
+     */
+    fun selectExistingHighlight(
+        highlight: HighlightEntity,
+        anchorX: Float,
+        anchorY: Float,
+        boundsBox: com.luminaread.app.core.reader.SelectionBoundsBox? = null
+    ) {
+        onUserInteraction()
+        val range = TextSelectionRange(
+            chapterIndex = highlight.chapterIndex,
+            startOffset = highlight.startOffset,
+            endOffset = highlight.endOffset,
+            selectedText = highlight.selectedText
+        )
+        val resolvedBounds = boundsBox ?: computeCurrentSelectionBounds(range)
+        _uiState.update {
+            it.copy(
+                selectionRange = range,
+                selectionAnchorX = anchorX,
+                selectionAnchorY = anchorY,
+                selectionBoundsBox = resolvedBounds,
+                editingHighlightId = highlight.id,
+                showDictPopup = false,
+                dictResult = null,
+                dictError = null
+            )
+        }
+    }
+
+    /**
+     * 就地更新正在编辑的高亮颜色、样式（荧光/直线/波浪）与可选批注，并刷新用户上次偏好记忆。
+     */
+    fun updateEditingHighlight(
+        highlightId: Long,
+        colorHex: String,
+        style: String,
+        noteOverride: String? = null
+    ) {
+        viewModelScope.launch {
+            val existing = withContext(Dispatchers.IO) { highlightDao.getById(highlightId) } ?: return@launch
+            val finalNote = noteOverride?.trim() ?: existing.note
+            highlightDao.updateAnnotation(
+                id = highlightId,
+                note = finalNote,
+                colorHex = colorHex,
+                style = style
+            )
+            readerPrefs.updateGlobalConfig {
+                it.copy(lastHighlightColorHex = colorHex, lastHighlightStyle = style)
+            }
+            if (noteOverride != null) {
+                _uiState.update { it.copy(toastMessage = "已更新批注") }
+            }
+        }
+    }
+
+    /**
+     * 触控笔橡皮擦 / 按住笔侧键划过正文时，命中已有高亮立即擦除。
+     */
+    fun eraseHighlightAtOffset(chapterIndex: Int, charOffset: Int): Boolean {
+        val hit = com.luminaread.app.core.reader.SelectionAndStylusPolicy.findHighlightAtOffset(
+            highlights = _uiState.value.highlights.filter { it.chapterIndex == chapterIndex },
+            charOffset = charOffset,
+            startOf = { it.startOffset },
+            endOf = { it.endOffset }
+        ) ?: return false
+        deleteHighlight(hit.id)
+        if (_uiState.value.editingHighlightId == hit.id) {
+            clearSelection()
+        }
+        return true
+    }
+
+    private fun computeCurrentSelectionBounds(range: TextSelectionRange): com.luminaread.app.core.reader.SelectionBoundsBox? {
+        val page = currentPage ?: return null
+        val spec = _uiState.value.activeLayoutSpec ?: return null
+        if (page.chapterIndex != range.chapterIndex) return null
+        return services.pageLayoutEngine.computeSelectionGeometry(page, range, spec).boundsBox
     }
 
     fun deleteHighlight(id: Long) {
@@ -1684,13 +1820,16 @@ class ReaderViewModel(
 
     fun onLongPressWordOnPage(x: Float, y: Float, page: PageModel) {
         onUserInteraction()
-        val spec = buildLayoutSpec()
+        val spec = _uiState.value.activeLayoutSpec ?: buildLayoutSpec()
         val hit = services.pageLayoutEngine.hitTestWord(page, x, y, spec) ?: return
+        val bounds = services.pageLayoutEngine.computeSelectionGeometry(page, hit, spec).boundsBox
         _uiState.update {
             it.copy(
                 selectionRange = hit,
                 selectionAnchorX = x,
                 selectionAnchorY = y,
+                selectionBoundsBox = bounds,
+                editingHighlightId = null,
                 showDictPopup = false,
                 dictResult = null,
                 dictError = null
@@ -1698,13 +1837,21 @@ class ReaderViewModel(
         }
     }
 
-    fun selectTextManually(range: TextSelectionRange, anchorX: Float, anchorY: Float) {
+    fun selectTextManually(
+        range: TextSelectionRange,
+        anchorX: Float,
+        anchorY: Float,
+        boundsBox: com.luminaread.app.core.reader.SelectionBoundsBox? = null
+    ) {
         onUserInteraction()
+        val resolvedBounds = boundsBox ?: computeCurrentSelectionBounds(range)
         _uiState.update {
             it.copy(
                 selectionRange = range,
                 selectionAnchorX = anchorX,
                 selectionAnchorY = anchorY,
+                selectionBoundsBox = resolvedBounds,
+                editingHighlightId = null,
                 showDictPopup = false,
                 dictResult = null,
                 dictError = null
@@ -1712,19 +1859,41 @@ class ReaderViewModel(
         }
     }
 
-    fun updateSelectionOffsets(startOffset: Int, endOffset: Int, anchorX: Float, anchorY: Float) {
+    fun updateSelectionOffsets(
+        startOffset: Int,
+        endOffset: Int,
+        anchorX: Float,
+        anchorY: Float,
+        boundsBox: com.luminaread.app.core.reader.SelectionBoundsBox? = null,
+        preserveEditingHighlight: Boolean = false
+    ) {
         onUserInteraction()
         val ch = _uiState.value.currentChapterContent ?: return
         val range = PageLayoutEngine.buildSelectionRange(ch.chapterIndex, ch.plainText, startOffset, endOffset) ?: return
+        val resolvedBounds = boundsBox ?: computeCurrentSelectionBounds(range)
+        val activeEditId = if (preserveEditingHighlight) _uiState.value.editingHighlightId else null
         _uiState.update {
             it.copy(
                 selectionRange = range,
                 selectionAnchorX = anchorX,
                 selectionAnchorY = anchorY,
+                selectionBoundsBox = resolvedBounds,
+                editingHighlightId = activeEditId,
                 showDictPopup = false,
                 dictResult = null,
                 dictError = null
             )
+        }
+        // 若正在拖动已有高亮（或刚用触控笔落笔高亮）的水滴手柄微调区间，实时同步落库不留残影
+        if (activeEditId != null) {
+            viewModelScope.launch {
+                highlightDao.updateRange(
+                    id = activeEditId,
+                    startOffset = range.startOffset,
+                    endOffset = range.endOffset,
+                    selectedText = range.selectedText
+                )
+            }
         }
     }
 
@@ -1733,7 +1902,15 @@ class ReaderViewModel(
         val sel = _uiState.value.selectionRange ?: return
         val (s, e) = PageLayoutEngine.expandToSentenceRange(ch.plainText, sel.startOffset, sel.endOffset)
         val range = PageLayoutEngine.buildSelectionRange(ch.chapterIndex, ch.plainText, s, e) ?: return
-        _uiState.update { it.copy(selectionRange = range, showDictPopup = false) }
+        val resolvedBounds = computeCurrentSelectionBounds(range)
+        _uiState.update {
+            it.copy(
+                selectionRange = range,
+                selectionBoundsBox = resolvedBounds ?: it.selectionBoundsBox,
+                editingHighlightId = null,
+                showDictPopup = false
+            )
+        }
     }
 
     fun expandSelectionToParagraph() {
@@ -1741,7 +1918,15 @@ class ReaderViewModel(
         val sel = _uiState.value.selectionRange ?: return
         val (s, e) = PageLayoutEngine.expandToParagraphRange(ch.plainText, sel.startOffset, sel.endOffset)
         val range = PageLayoutEngine.buildSelectionRange(ch.chapterIndex, ch.plainText, s, e) ?: return
-        _uiState.update { it.copy(selectionRange = range, showDictPopup = false) }
+        val resolvedBounds = computeCurrentSelectionBounds(range)
+        _uiState.update {
+            it.copy(
+                selectionRange = range,
+                selectionBoundsBox = resolvedBounds ?: it.selectionBoundsBox,
+                editingHighlightId = null,
+                showDictPopup = false
+            )
+        }
     }
 
     fun lookupSelectionInDict() {
@@ -1789,6 +1974,8 @@ class ReaderViewModel(
         _uiState.update {
             it.copy(
                 selectionRange = null,
+                selectionBoundsBox = null,
+                editingHighlightId = null,
                 showDictPopup = false,
                 dictResult = null,
                 dictError = null,

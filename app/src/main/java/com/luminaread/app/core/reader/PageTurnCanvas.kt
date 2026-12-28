@@ -22,11 +22,18 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -143,7 +150,9 @@ private enum class DragAxis {
     PINCH,
     SELECT_DRAG,
     HANDLE_START,
-    HANDLE_END
+    HANDLE_END,
+    STYLUS_HIGHLIGHT,
+    STYLUS_ERASE
 }
 
 private enum class TapAction {
@@ -218,8 +227,14 @@ fun PageTurnCanvas(
     onLongPressWord: (x: Float, y: Float, page: PageModel) -> Unit = { _, _, _ -> },
     layoutEngine: PageLayoutEngine? = null,
     onSelectionRangeChanged: ((startOffset: Int, endOffset: Int, anchorX: Float, anchorY: Float) -> Unit)? = null,
+    onSelectionHandleAdjusted: ((startOffset: Int, endOffset: Int, anchorX: Float, anchorY: Float) -> Unit)? = null,
     onSelectionDraggingChanged: ((Boolean) -> Unit)? = null,
     onClearSelection: (() -> Unit)? = null,
+    onStylusCommitHighlight: ((startOffset: Int, endOffset: Int, anchorX: Float, anchorY: Float) -> Unit)? = null,
+    onStylusEraseAtOffset: ((chapterIndex: Int, charOffset: Int) -> Boolean)? = null,
+    onTapExistingHighlightAtOffset: ((chapterIndex: Int, charOffset: Int, x: Float, y: Float) -> Boolean)? = null,
+    stylusPreviewColorInt: Int? = null,
+    stylusPreviewStyle: String = "HIGHLIGHT",
     ttsTapToJumpEnabled: Boolean = false,
     onTapCharOffsetForTts: ((Int) -> Unit)? = null,
     onInteraction: () -> Unit = {},
@@ -228,6 +243,7 @@ fun PageTurnCanvas(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
     val turnRenderer = remember { PageTurnRenderer() }
     val selOverlayPaint = remember {
         android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
@@ -239,12 +255,48 @@ fun PageTurnCanvas(
             style = android.graphics.Paint.Style.FILL
         }
     }
+    val selHandleShadowPaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.FILL
+            color = android.graphics.Color.argb(48, 0, 0, 0)
+        }
+    }
+    val loupeClipPath = remember { android.graphics.Path() }
+    val loupeSrcRect = remember { android.graphics.Rect() }
+    val loupeDstRect = remember { android.graphics.RectF() }
+    val loupeBorderPaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+        }
+    }
+    val loupeShadowPaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.FILL
+        }
+    }
+    val hoverRingPaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+        }
+    }
+    val stylusWavyPath = remember { android.graphics.Path() }
 
     // 同步状态机，保证 120Hz 拖拽零协程争抢
     var visualProgress by remember { mutableFloatStateOf(0f) }
     var isForward by remember { mutableStateOf(true) }
     var touchY by remember { mutableFloatStateOf(-1f) }
     var guideCenterY by remember { mutableFloatStateOf(0.46f) }
+    // 手指拖选放大镜焦点 & 触控笔悬停准星（仅在 DrawScope 读取，0 组合重组）
+    var loupeFocusPos by remember { mutableStateOf<Offset?>(null) }
+    var stylusHoverPos by remember { mutableStateOf<Offset?>(null) }
+    var isStylusLiveHighlight by remember { mutableStateOf(false) }
+    val stylusStateHolder = remember {
+        object {
+            @Volatile var isHovering: Boolean = false
+            @Volatile var isDown: Boolean = false
+            @Volatile var lastUptimeMs: Long = 0L
+        }
+    }
     // 拆分画布失效版本号（仅 DrawScope 内读）与 currBmp 通知版本号（纯原生计数器，不进组合期 key）
     var canvasInvalidateVersion by remember { mutableIntStateOf(0) }
     val currBmpVersion = remember { intArrayOf(0) }
@@ -285,8 +337,14 @@ fun PageTurnCanvas(
     }
 
     val latestOnSelectionRangeChanged by rememberUpdatedState(onSelectionRangeChanged)
+    val latestOnSelectionHandleAdjusted by rememberUpdatedState(onSelectionHandleAdjusted)
     val latestOnSelectionDraggingChanged by rememberUpdatedState(onSelectionDraggingChanged)
     val latestOnClearSelection by rememberUpdatedState(onClearSelection)
+    val latestOnStylusCommitHighlight by rememberUpdatedState(onStylusCommitHighlight)
+    val latestOnStylusEraseAtOffset by rememberUpdatedState(onStylusEraseAtOffset)
+    val latestOnTapExistingHighlight by rememberUpdatedState(onTapExistingHighlightAtOffset)
+    val latestStylusPreviewColorInt by rememberUpdatedState(stylusPreviewColorInt)
+    val latestStylusPreviewStyle by rememberUpdatedState(stylusPreviewStyle)
     val latestTtsTapToJump by rememberUpdatedState(ttsTapToJumpEnabled)
     val latestOnTapCharOffsetForTts by rememberUpdatedState(onTapCharOffsetForTts)
     val latestOnPinchFontScale by rememberUpdatedState(onPinchFontScale)
@@ -870,6 +928,36 @@ fun PageTurnCanvas(
     Canvas(
         modifier = modifier
             .fillMaxSize()
+            // 独立轻量触控笔悬停（Hover）与手掌防误触时间戳监听：0 组合重组，仅在 DrawScope 绘制柔和准星
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val hoverEvent = awaitPointerEvent()
+                        val ch = hoverEvent.changes.firstOrNull() ?: continue
+                        val isPen = ch.type == PointerType.Stylus || ch.type == PointerType.Eraser
+                        if (!isPen) continue
+                        when (hoverEvent.type) {
+                            PointerEventType.Enter, PointerEventType.Move -> {
+                                stylusStateHolder.lastUptimeMs = ch.uptimeMillis
+                                if (!ch.pressed) {
+                                    stylusStateHolder.isHovering = true
+                                    val pos = ch.position
+                                    val inContent = pos.y in latestSpec.contentTopPx..(latestSpec.contentTopPx + latestSpec.contentHeightPx)
+                                    stylusHoverPos = if (latestSpec.config.stylusHoverPreviewEnabled && inContent) pos else null
+                                } else {
+                                    stylusHoverPos = null
+                                }
+                            }
+                            PointerEventType.Exit -> {
+                                stylusStateHolder.isHovering = false
+                                stylusStateHolder.lastUptimeMs = ch.uptimeMillis
+                                stylusHoverPos = null
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+            }
             .pointerInput(Unit) {
                 val touchSlop = viewConfiguration.touchSlop
                 val longPressMs = viewConfiguration.longPressTimeoutMillis
@@ -877,6 +965,42 @@ fun PageTurnCanvas(
                 awaitPointerEventScope {
                     while (true) {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        val isStylusDown = down.type == PointerType.Stylus
+                        val isEraserDown = down.type == PointerType.Eraser
+                        val isTouchDown = down.type == PointerType.Touch
+
+                        // 手掌防误触（Palm Rejection）：笔尖悬停/接触/刚离屏 420ms 内静默屏蔽手掌误触
+                        if (SelectionAndStylusPolicy.shouldRejectTouchForPalm(
+                                isTouchPointer = isTouchDown,
+                                stylusDirectHighlightEnabled = latestSpec.config.stylusDirectHighlightEnabled,
+                                isStylusHovering = stylusStateHolder.isHovering,
+                                isStylusActivelyDown = stylusStateHolder.isDown,
+                                lastStylusEventUptimeMs = stylusStateHolder.lastUptimeMs,
+                                nowUptimeMs = down.uptimeMillis
+                            )
+                        ) {
+                            down.consume()
+                            // 等待该误触手掌抬起再恢复，防止残留 Move 漏入翻页
+                            var palmDone = false
+                            while (!palmDone) {
+                                val ev = awaitPointerEvent()
+                                val pc = ev.changes.firstOrNull { it.id == down.id }
+                                if (pc == null || !pc.pressed) {
+                                    palmDone = true
+                                } else {
+                                    pc.consume()
+                                }
+                            }
+                            continue
+                        }
+
+                        if (isStylusDown || isEraserDown) {
+                            stylusStateHolder.isDown = true
+                            stylusStateHolder.isHovering = false
+                            stylusStateHolder.lastUptimeMs = down.uptimeMillis
+                            stylusHoverPos = null
+                        }
+
                         // 不在刚按下手指时强杀正在播放的翻页动画，交由 triggerTurn / 明确拖拽时平滑衔接
                         latestOnInteraction()
 
@@ -887,9 +1011,20 @@ fun PageTurnCanvas(
                         val velocityTracker = VelocityTracker()
                         velocityTracker.addPosition(down.uptimeMillis, downPos)
 
+                        val initialButtons = currentEvent.buttons
+                        val stylusButtonHeld = initialButtons.isSecondaryPressed || initialButtons.isTertiaryPressed
+                        val stylusIntent = SelectionAndStylusPolicy.resolveStylusIntent(
+                            isStylus = isStylusDown,
+                            isEraser = isEraserDown,
+                            isStylusButtonPressed = stylusButtonHeld,
+                            stylusDirectHighlightEnabled = latestSpec.config.stylusDirectHighlightEnabled
+                        )
+
                         var axis = DragAxis.NONE
                         var longPressTriggered = false
                         var selectAnchorOffset = -1
+                        var lastSelectionHitOffset = -1
+                        var lastSelectionPos = downPos
                         var accumDx = 0f
                         var accumDy = 0f
                         var dragOriginDx = 0f
@@ -902,39 +1037,71 @@ fun PageTurnCanvas(
                         var ignoredSystemSwipe = false
                         touchY = downPos.y
 
-                        // 优先检测是否按住了选区首尾水滴手柄（扩大触控热区至 42dp，拖动期间通知隐藏悬浮条）
+                        // 优先检测是否按住了选区「左起上圆点 + 右止下圆点」错位水滴手柄（扩大热区至 42dp）
                         val handleRadiusPx = 42f * latestSpec.density
+                        val dotOffsetPx = 10f * latestSpec.density
                         val activeSel = latestSelection
                         val activeGeom = latestSelectionGeometry
-                        if (activeSel != null && activeGeom != null) {
-                            val sh = activeGeom.startHandle
+                        if (activeSel != null && activeGeom != null && stylusIntent != StylusPointerIntent.ERASE_HIGHLIGHT) {
+                            val shTop = activeGeom.startTopHandle ?: activeGeom.startHandle
                             val eh = activeGeom.endHandle
+                            val distStart = shTop?.let { hypot(downPos.x - it.x, downPos.y - (it.y - dotOffsetPx)) } ?: Float.MAX_VALUE
+                            val distEnd = eh?.let { hypot(downPos.x - it.x, downPos.y - (it.y + dotOffsetPx)) } ?: Float.MAX_VALUE
                             when {
-                                sh != null && hypot(downPos.x - sh.x, downPos.y - (sh.y + 11f * latestSpec.density)) <= handleRadiusPx -> {
+                                distStart <= handleRadiusPx && distStart <= distEnd -> {
                                     axis = DragAxis.HANDLE_START
                                     selectAnchorOffset = activeSel.endOffset
+                                    lastSelectionHitOffset = activeSel.startOffset
                                     latestOnSelectionDraggingChanged?.invoke(true)
+                                    if (isTouchDown) loupeFocusPos = Offset(downPos.x, downPos.y + 16f * latestSpec.density)
                                 }
-                                eh != null && hypot(downPos.x - eh.x, downPos.y - (eh.y + 11f * latestSpec.density)) <= handleRadiusPx -> {
+                                distEnd <= handleRadiusPx -> {
                                     axis = DragAxis.HANDLE_END
                                     selectAnchorOffset = activeSel.startOffset
+                                    lastSelectionHitOffset = activeSel.endOffset
                                     latestOnSelectionDraggingChanged?.invoke(true)
+                                    if (isTouchDown) loupeFocusPos = Offset(downPos.x, downPos.y - 16f * latestSpec.density)
                                 }
                             }
                         }
 
-                        val longPressJob = if (axis == DragAxis.NONE && activeSel == null) {
+                        // 触控笔橡皮擦 / 按住侧键：落笔即尝试擦除命中高亮并进入连续擦除模式
+                        if (axis == DragAxis.NONE && stylusIntent == StylusPointerIntent.ERASE_HIGHLIGHT) {
+                            axis = DragAxis.STYLUS_ERASE
+                            val eng = latestLayoutEngine
+                            val hitOff = eng?.hitTestCharOffset(latestCurrent, downPos.x, downPos.y, latestSpec)
+                            if (hitOff != null && latestOnStylusEraseAtOffset?.invoke(latestCurrent.chapterIndex, hitOff) == true) {
+                                if (latestSpec.config.hapticsEnabled) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            }
+                        }
+
+                        // 触控笔直划准备：记录落笔起始字符，不走长按等待
+                        val stylusStartOffset = if (axis == DragAxis.NONE && stylusIntent == StylusPointerIntent.DIRECT_HIGHLIGHT) {
+                            val inContent = downPos.y in latestSpec.contentTopPx..(latestSpec.contentTopPx + latestSpec.contentHeightPx)
+                            if (inContent) {
+                                latestLayoutEngine?.hitTestCharOffset(latestCurrent, downPos.x, downPos.y, latestSpec) ?: -1
+                            } else -1
+                        } else -1
+
+                        val longPressJob = if (axis == DragAxis.NONE && activeSel == null && isTouchDown) {
                             scope.launch {
                                 delay(longPressMs)
                                 if (axis == DragAxis.NONE) {
                                     longPressTriggered = true
                                     axis = DragAxis.SELECT_DRAG
                                     latestOnSelectionDraggingChanged?.invoke(true)
+                                    loupeFocusPos = downPos
+                                    if (latestSpec.config.hapticsEnabled) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    }
                                     val eng = latestLayoutEngine
                                     if (eng != null) {
                                         val hit = eng.hitTestWord(latestCurrent, downPos.x, downPos.y, latestSpec)
                                         if (hit != null) {
                                             selectAnchorOffset = hit.startOffset
+                                            lastSelectionHitOffset = hit.endOffset
                                         } else {
                                             selectAnchorOffset = eng.hitTestCharOffset(latestCurrent, downPos.x, downPos.y, latestSpec) ?: -1
                                         }
@@ -950,7 +1117,54 @@ fun PageTurnCanvas(
                             val event = awaitPointerEvent()
                             val pressedChanges = event.changes.filter { it.pressed }
 
-                            // 拖动首尾水滴手柄 / 长按后直接跨行划选
+                            if (isStylusDown || isEraserDown) {
+                                val penCh = event.changes.firstOrNull { it.id == pointerId }
+                                if (penCh != null) stylusStateHolder.lastUptimeMs = penCh.uptimeMillis
+                            }
+
+                            // 触控笔橡皮擦连续划擦高亮
+                            if (axis == DragAxis.STYLUS_ERASE) {
+                                val ch = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                if (!ch.pressed) {
+                                    pointerUp = true
+                                    ch.consume()
+                                    break
+                                }
+                                ch.consume()
+                                val hitOff = latestLayoutEngine?.hitTestCharOffset(latestCurrent, ch.position.x, ch.position.y, latestSpec)
+                                if (hitOff != null && latestOnStylusEraseAtOffset?.invoke(latestCurrent.chapterIndex, hitOff) == true) {
+                                    if (latestSpec.config.hapticsEnabled) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                }
+                                continue
+                            }
+
+                            // 触控笔 0 延迟直划高亮预览
+                            if (axis == DragAxis.STYLUS_HIGHLIGHT) {
+                                val ch = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                if (!ch.pressed) {
+                                    pointerUp = true
+                                    ch.consume()
+                                    break
+                                }
+                                ch.consume()
+                                val eng = latestLayoutEngine
+                                val cb = latestOnSelectionRangeChanged
+                                if (eng != null && cb != null && selectAnchorOffset >= 0) {
+                                    val hitOff = eng.hitTestCharOffset(latestCurrent, ch.position.x, ch.position.y, latestSpec)
+                                    if (hitOff != null && hitOff != selectAnchorOffset) {
+                                        if (hitOff != lastSelectionHitOffset) {
+                                            lastSelectionHitOffset = hitOff
+                                            lastSelectionPos = ch.position
+                                            cb(selectAnchorOffset, hitOff, ch.position.x, ch.position.y)
+                                        }
+                                    }
+                                }
+                                continue
+                            }
+
+                            // 拖动首尾错位水滴手柄 / 手指长按后直接跨行划选（含无缝反向越界、放大镜与跨字微震）
                             if (axis == DragAxis.HANDLE_START || axis == DragAxis.HANDLE_END || axis == DragAxis.SELECT_DRAG) {
                                 val ch = event.changes.firstOrNull { it.id == pointerId } ?: break
                                 if (!ch.pressed) {
@@ -962,21 +1176,34 @@ fun PageTurnCanvas(
                                 val eng = latestLayoutEngine
                                 val cb = latestOnSelectionRangeChanged
                                 if (eng != null && cb != null && selectAnchorOffset >= 0) {
-                                    val adjY = if (axis == DragAxis.HANDLE_START || axis == DragAxis.HANDLE_END) {
-                                        ch.position.y - 18f * latestSpec.density
-                                    } else {
-                                        ch.position.y
+                                    // 左起上水滴向下补偿 16dp、右止下水滴向上补偿 16dp，贴近真实字符中线
+                                    val adjY = when (axis) {
+                                        DragAxis.HANDLE_START -> ch.position.y + 16f * latestSpec.density
+                                        DragAxis.HANDLE_END -> ch.position.y - 16f * latestSpec.density
+                                        else -> ch.position.y
+                                    }
+                                    if (isTouchDown) {
+                                        loupeFocusPos = Offset(ch.position.x, adjY)
                                     }
                                     val hitOff = eng.hitTestCharOffset(latestCurrent, ch.position.x, adjY, latestSpec)
-                                    if (hitOff != null && hitOff != selectAnchorOffset) {
-                                        cb(selectAnchorOffset, hitOff, ch.position.x, adjY)
+                                    if (hitOff != null && hitOff != selectAnchorOffset && hitOff != lastSelectionHitOffset) {
+                                        lastSelectionHitOffset = hitOff
+                                        lastSelectionPos = Offset(ch.position.x, adjY)
+                                        if (latestSpec.config.hapticsEnabled) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                        if ((axis == DragAxis.HANDLE_START || axis == DragAxis.HANDLE_END) && latestOnSelectionHandleAdjusted != null) {
+                                            latestOnSelectionHandleAdjusted?.invoke(selectAnchorOffset, hitOff, ch.position.x, adjY)
+                                        } else {
+                                            cb(selectAnchorOffset, hitOff, ch.position.x, adjY)
+                                        }
                                     }
                                 }
                                 continue
                             }
 
-                            // 双指及以上捏合实时调字号（与单指翻页彻底互斥不冲突）
-                            if (pressedChanges.size >= 2) {
+                            // 双指及以上捏合实时调字号（仅手指生效，与单指翻页彻底互斥不冲突）
+                            if (isTouchDown && pressedChanges.size >= 2) {
                                 longPressJob?.cancel()
                                 if (axis != DragAxis.PINCH) {
                                     axis = DragAxis.PINCH
@@ -1028,6 +1255,28 @@ fun PageTurnCanvas(
                             if (axis == DragAxis.NONE) {
                                 val absX = abs(accumDx)
                                 val absY = abs(accumDy)
+
+                                // 触控笔直划检测：极小位移即可 0 延迟切入划线，不走翻页也不等长按！
+                                if (stylusIntent == StylusPointerIntent.DIRECT_HIGHLIGHT && stylusStartOffset >= 0) {
+                                    val penSlop = touchSlop * 0.45f
+                                    if (hypot(absX, absY) >= penSlop) {
+                                        axis = DragAxis.STYLUS_HIGHLIGHT
+                                        isStylusLiveHighlight = true
+                                        selectAnchorOffset = stylusStartOffset
+                                        latestOnSelectionDraggingChanged?.invoke(true)
+                                        val eng = latestLayoutEngine
+                                        val hitOff = eng?.hitTestCharOffset(latestCurrent, change.position.x, change.position.y, latestSpec)
+                                        if (hitOff != null && hitOff != stylusStartOffset) {
+                                            lastSelectionHitOffset = hitOff
+                                            lastSelectionPos = change.position
+                                            latestOnSelectionRangeChanged?.invoke(stylusStartOffset, hitOff, change.position.x, change.position.y)
+                                        }
+                                        change.consume()
+                                        continue
+                                    }
+                                    continue
+                                }
+
                                 // 手指刚微动即取消长按划词，彻底杜绝想轻滑翻页却误触发划词
                                 if (absX > touchSlop * 0.65f || absY > touchSlop * 0.65f) {
                                     longPressJob?.cancel()
@@ -1101,6 +1350,31 @@ fun PageTurnCanvas(
                         }
 
                         longPressJob?.cancel()
+                        loupeFocusPos = null
+                        if (isStylusDown || isEraserDown) {
+                            stylusStateHolder.isDown = false
+                            stylusStateHolder.lastUptimeMs = android.os.SystemClock.uptimeMillis()
+                        }
+
+                        if (axis == DragAxis.STYLUS_ERASE) {
+                            continue
+                        }
+
+                        if (axis == DragAxis.STYLUS_HIGHLIGHT) {
+                            isStylusLiveHighlight = false
+                            latestOnSelectionDraggingChanged?.invoke(false)
+                            if (selectAnchorOffset >= 0 && lastSelectionHitOffset >= 0 && lastSelectionHitOffset != selectAnchorOffset) {
+                                latestOnStylusCommitHighlight?.invoke(
+                                    selectAnchorOffset,
+                                    lastSelectionHitOffset,
+                                    lastSelectionPos.x,
+                                    lastSelectionPos.y
+                                )
+                            } else {
+                                latestOnClearSelection?.invoke()
+                            }
+                            continue
+                        }
 
                         if (longPressTriggered || axis == DragAxis.HANDLE_START || axis == DragAxis.HANDLE_END || axis == DragAxis.SELECT_DRAG) {
                             latestOnSelectionDraggingChanged?.invoke(false)
@@ -1129,20 +1403,29 @@ fun PageTurnCanvas(
                                         latestOnCenter()
                                     }
                                 } else {
-                                    val relX = (downPos.x / widthPx).coerceIn(0f, 1f)
-                                    val relY = (downPos.y / heightPx).coerceIn(0f, 1f)
-                                    val action = com.luminaread.app.ui.reader.TapZoneGridCodec.resolveAction(relX, relY, latestSpec.config)
-                                    when (action) {
-                                        com.luminaread.app.data.prefs.TapZoneAction.PREV_PAGE -> triggerTurn(forward = false, startY = downPos.y)
-                                        com.luminaread.app.data.prefs.TapZoneAction.NEXT_PAGE -> triggerTurn(forward = true, startY = downPos.y)
-                                        com.luminaread.app.data.prefs.TapZoneAction.TOGGLE_MENU -> latestOnCenter()
-                                        com.luminaread.app.data.prefs.TapZoneAction.NONE -> Unit
-                                        else -> latestOnTapZoneAction?.invoke(action) ?: latestOnCenter()
+                                    // 优先检测是否轻点了正文中的已有高亮（手指/笔尖均可直接弹出改色·切样式·写笔记·删高亮浮条）
+                                    val inContent = downPos.y in latestSpec.contentTopPx..(latestSpec.contentTopPx + latestSpec.contentHeightPx)
+                                    val tapCharOff = if (inContent && latestOnTapExistingHighlight != null) {
+                                        latestLayoutEngine?.hitTestCharOffset(latestCurrent, downPos.x, downPos.y, latestSpec)
+                                    } else null
+                                    val consumedByHighlight = tapCharOff != null &&
+                                        latestOnTapExistingHighlight?.invoke(latestCurrent.chapterIndex, tapCharOff, downPos.x, downPos.y) == true
+                                    if (!consumedByHighlight) {
+                                        val relX = (downPos.x / widthPx).coerceIn(0f, 1f)
+                                        val relY = (downPos.y / heightPx).coerceIn(0f, 1f)
+                                        val action = com.luminaread.app.ui.reader.TapZoneGridCodec.resolveAction(relX, relY, latestSpec.config)
+                                        when (action) {
+                                            com.luminaread.app.data.prefs.TapZoneAction.PREV_PAGE -> triggerTurn(forward = false, startY = downPos.y)
+                                            com.luminaread.app.data.prefs.TapZoneAction.NEXT_PAGE -> triggerTurn(forward = true, startY = downPos.y)
+                                            com.luminaread.app.data.prefs.TapZoneAction.TOGGLE_MENU -> latestOnCenter()
+                                            com.luminaread.app.data.prefs.TapZoneAction.NONE -> Unit
+                                            else -> latestOnTapZoneAction?.invoke(action) ?: latestOnCenter()
+                                        }
                                     }
                                 }
                             }
 
-                            DragAxis.VERTICAL_GUIDE, DragAxis.PINCH, DragAxis.SELECT_DRAG, DragAxis.HANDLE_START, DragAxis.HANDLE_END -> Unit
+                            DragAxis.VERTICAL_GUIDE, DragAxis.PINCH, DragAxis.SELECT_DRAG, DragAxis.HANDLE_START, DragAxis.HANDLE_END, DragAxis.STYLUS_HIGHLIGHT, DragAxis.STYLUS_ERASE -> Unit
 
                             DragAxis.HORIZONTAL -> {
                                 val velocityX = velocityTracker.calculateVelocity().x
@@ -1301,36 +1584,187 @@ fun PageTurnCanvas(
                 )
             }
 
-            // 120Hz 独立轻量选区叠层 + 首尾可拖动水滴手柄（拖动零位图重绘、零 Paint 分配）
+            // 120Hz 独立轻量选区叠层 + 左起上圆点/右止下圆点错位水滴手柄 + 触控笔实时所见即所得划线预览
             val geom = selectionGeometry
             if (geom != null && visualProgress < 0.005f && geom.rects.isNotEmpty()) {
-                selOverlayPaint.color = (spec.accentColor and 0x00FFFFFF) or (88 shl 24)
-                val rPx = 3f * spec.density
-                for (rect in geom.rects) {
-                    nativeCanvas.drawRoundRect(rect, rPx, rPx, selOverlayPaint)
+                val rPx = 4.2f * spec.density
+                if (isStylusLiveHighlight && latestStylusPreviewColorInt != null) {
+                    val penColor = latestStylusPreviewColorInt!!
+                    val style = latestStylusPreviewStyle
+                    when {
+                        style.equals("WAVY", ignoreCase = true) -> {
+                            selOverlayPaint.style = android.graphics.Paint.Style.STROKE
+                            selOverlayPaint.strokeCap = android.graphics.Paint.Cap.ROUND
+                            selOverlayPaint.strokeJoin = android.graphics.Paint.Join.ROUND
+                            selOverlayPaint.strokeWidth = (1.7f * spec.density).coerceAtLeast(1.5f)
+                            selOverlayPaint.color = penColor
+                            for (rect in geom.rects) {
+                                val baseY = rect.bottom + 1.5f * spec.density
+                                val segs = EditorialOverlayGeometry.buildWavyQuadSegments(rect.left, rect.right, baseY, spec.density)
+                                if (segs.isNotEmpty()) {
+                                    stylusWavyPath.reset()
+                                    stylusWavyPath.moveTo(rect.left, baseY)
+                                    for (seg in segs) stylusWavyPath.quadTo(seg.ctrlX, seg.ctrlY, seg.endX, seg.endY)
+                                    nativeCanvas.drawPath(stylusWavyPath, selOverlayPaint)
+                                }
+                            }
+                            selOverlayPaint.style = android.graphics.Paint.Style.FILL
+                        }
+                        style.equals("UNDERLINE", ignoreCase = true) -> {
+                            selOverlayPaint.style = android.graphics.Paint.Style.STROKE
+                            selOverlayPaint.strokeCap = android.graphics.Paint.Cap.ROUND
+                            selOverlayPaint.strokeWidth = (1.9f * spec.density).coerceAtLeast(1.6f)
+                            selOverlayPaint.color = penColor
+                            for (rect in geom.rects) {
+                                val lineY = rect.bottom + 1.4f * spec.density
+                                nativeCanvas.drawLine(rect.left, lineY, rect.right, lineY, selOverlayPaint)
+                            }
+                            selOverlayPaint.style = android.graphics.Paint.Style.FILL
+                        }
+                        else -> {
+                            selOverlayPaint.style = android.graphics.Paint.Style.FILL
+                            selOverlayPaint.color = penColor
+                            for (rect in geom.rects) {
+                                nativeCanvas.drawRoundRect(rect, rPx, rPx, selOverlayPaint)
+                            }
+                        }
+                    }
+                } else {
+                    selOverlayPaint.style = android.graphics.Paint.Style.FILL
+                    val alpha = if (isDarkBg) 96 else 72
+                    selOverlayPaint.color = (spec.accentColor and 0x00FFFFFF) or (alpha shl 24)
+                    for (rect in geom.rects) {
+                        nativeCanvas.drawRoundRect(rect, rPx, rPx, selOverlayPaint)
+                    }
                 }
-                selHandlePaint.color = spec.accentColor
-                val stemW = 2.6f * spec.density
-                val dotR = 9.5f * spec.density
-                val innerR = 3.8f * spec.density
-                geom.startHandle?.let { pt ->
-                    val topY = geom.rects.first().top
-                    nativeCanvas.drawRect(pt.x - stemW / 2f, topY, pt.x + stemW / 2f, pt.y + dotR, selHandlePaint)
+
+                // 触控笔正在直划过程中不显示水滴手柄保持纯净笔触；松手或手指选字时绘制「左起上圆点 + 右止下圆点」错位竖标
+                if (!isStylusLiveHighlight) {
+                    val stemW = 2.4f * spec.density
+                    val dotR = 8.6f * spec.density
+                    val innerR = 3.2f * spec.density
+                    val shadowOffset = 1.4f * spec.density
+                    val firstRect = geom.rects.first()
+                    val lastRect = geom.rects.last()
+                    // 左起上圆点：圆头在首行左上方，竖标贯穿首行字身
+                    val startX = geom.startTopHandle?.x ?: firstRect.left
+                    val startCy = firstRect.top - dotR * 0.85f
+                    nativeCanvas.drawCircle(startX, startCy + shadowOffset, dotR + 0.8f * spec.density, selHandleShadowPaint)
                     selHandlePaint.color = spec.accentColor
-                    nativeCanvas.drawCircle(pt.x, pt.y + dotR, dotR, selHandlePaint)
+                    nativeCanvas.drawRoundRect(
+                        startX - stemW / 2f,
+                        startCy,
+                        startX + stemW / 2f,
+                        firstRect.bottom + 1.2f * spec.density,
+                        stemW * 0.5f,
+                        stemW * 0.5f,
+                        selHandlePaint
+                    )
+                    nativeCanvas.drawCircle(startX, startCy, dotR, selHandlePaint)
                     selHandlePaint.color = android.graphics.Color.WHITE
-                    nativeCanvas.drawCircle(pt.x, pt.y + dotR, innerR, selHandlePaint)
+                    nativeCanvas.drawCircle(startX, startCy, innerR, selHandlePaint)
+
+                    // 右止下圆点：圆头在末行右下方，与左上圆点上下错开绝不打架
+                    val endX = geom.endHandle?.x ?: lastRect.right
+                    val endCy = lastRect.bottom + dotR * 0.85f
+                    nativeCanvas.drawCircle(endX, endCy + shadowOffset, dotR + 0.8f * spec.density, selHandleShadowPaint)
                     selHandlePaint.color = spec.accentColor
-                }
-                geom.endHandle?.let { pt ->
-                    val topY = geom.rects.last().top
-                    nativeCanvas.drawRect(pt.x - stemW / 2f, topY, pt.x + stemW / 2f, pt.y + dotR, selHandlePaint)
-                    selHandlePaint.color = spec.accentColor
-                    nativeCanvas.drawCircle(pt.x, pt.y + dotR, dotR, selHandlePaint)
+                    nativeCanvas.drawRoundRect(
+                        endX - stemW / 2f,
+                        lastRect.top - 1.2f * spec.density,
+                        endX + stemW / 2f,
+                        endCy,
+                        stemW * 0.5f,
+                        stemW * 0.5f,
+                        selHandlePaint
+                    )
+                    nativeCanvas.drawCircle(endX, endCy, dotR, selHandlePaint)
                     selHandlePaint.color = android.graphics.Color.WHITE
-                    nativeCanvas.drawCircle(pt.x, pt.y + dotR, innerR, selHandlePaint)
-                    selHandlePaint.color = spec.accentColor
+                    nativeCanvas.drawCircle(endX, endCy, innerR, selHandlePaint)
                 }
+            }
+
+            // 触控笔悬停极克制柔光准星（仅笔尖悬停在正文区上方时出现，零打扰）
+            val hoverPos = stylusHoverPos
+            if (hoverPos != null && visualProgress < 0.005f && spec.config.stylusHoverPreviewEnabled) {
+                val outerR = 7.5f * spec.density
+                val coreR = 2.4f * spec.density
+                hoverRingPaint.color = (spec.accentColor and 0x00FFFFFF) or ((if (isDarkBg) 138 else 112) shl 24)
+                hoverRingPaint.strokeWidth = 1.4f * spec.density
+                nativeCanvas.drawCircle(hoverPos.x, hoverPos.y, outerR, hoverRingPaint)
+                selHandlePaint.color = (spec.accentColor and 0x00FFFFFF) or ((if (isDarkBg) 215 else 190) shl 24)
+                nativeCanvas.drawCircle(hoverPos.x, hoverPos.y, coreR, selHandlePaint)
+            }
+
+            // 手指拖选 / 拖动水滴时的 1.6x 液态玻璃局部放大镜（直接零开销裁剪 currBmp，彻底防手指挡字）
+            val focus = loupeFocusPos
+            if (focus != null && visualProgress < 0.005f && !cBmp.isRecycled) {
+                val zoom = 1.6f
+                val loupeW = 132f * spec.density
+                val loupeH = 52f * spec.density
+                val loupeR = loupeH * 0.5f
+                val margin = 10f * spec.density
+                val lx = (focus.x - loupeW * 0.5f).coerceIn(margin, (size.width - loupeW - margin).coerceAtLeast(margin))
+                val aboveY = focus.y - loupeH - 48f * spec.density
+                val ly = if (aboveY >= margin) {
+                    aboveY
+                } else {
+                    (focus.y + 42f * spec.density).coerceAtMost((size.height - loupeH - margin).coerceAtLeast(margin))
+                }
+                loupeDstRect.set(lx, ly, lx + loupeW, ly + loupeH)
+
+                val sampleHalfW = (loupeW / (2f * zoom)).roundToInt().coerceAtLeast(8)
+                val sampleHalfH = (loupeH / (2f * zoom)).roundToInt().coerceAtLeast(8)
+                val cx = focus.x.roundToInt().coerceIn(sampleHalfW, (cBmp.width - sampleHalfW).coerceAtLeast(sampleHalfW))
+                val cy = focus.y.roundToInt().coerceIn(sampleHalfH, (cBmp.height - sampleHalfH).coerceAtLeast(sampleHalfH))
+                loupeSrcRect.set(
+                    (cx - sampleHalfW).coerceAtLeast(0),
+                    (cy - sampleHalfH).coerceAtLeast(0),
+                    (cx + sampleHalfW).coerceAtMost(cBmp.width),
+                    (cy + sampleHalfH).coerceAtMost(cBmp.height)
+                )
+
+                // 外柔影层
+                loupeShadowPaint.color = android.graphics.Color.argb(if (isDarkBg) 96 else 44, 0, 0, 0)
+                nativeCanvas.drawRoundRect(
+                    loupeDstRect.left - 1f * spec.density,
+                    loupeDstRect.top + 3.5f * spec.density,
+                    loupeDstRect.right + 1f * spec.density,
+                    loupeDstRect.bottom + 5.5f * spec.density,
+                    loupeR,
+                    loupeR,
+                    loupeShadowPaint
+                )
+
+                // 裁剪并 1.6x 渲染局部书页 + 中心精准定位竖线
+                nativeCanvas.save()
+                loupeClipPath.reset()
+                loupeClipPath.addRoundRect(loupeDstRect, loupeR, loupeR, android.graphics.Path.Direction.CW)
+                nativeCanvas.clipPath(loupeClipPath)
+                nativeCanvas.drawColor(spec.backgroundColor)
+                nativeCanvas.drawBitmap(cBmp, loupeSrcRect, loupeDstRect, null)
+                val reticleX = loupeDstRect.centerX()
+                selHandlePaint.color = (spec.accentColor and 0x00FFFFFF) or (196 shl 24)
+                nativeCanvas.drawRect(
+                    reticleX - 0.9f * spec.density,
+                    loupeDstRect.top + 8f * spec.density,
+                    reticleX + 0.9f * spec.density,
+                    loupeDstRect.bottom - 8f * spec.density,
+                    selHandlePaint
+                )
+                nativeCanvas.restore()
+
+                // 液态玻璃亮边描框
+                loupeBorderPaint.strokeWidth = 1.6f * spec.density
+                loupeBorderPaint.color = if (isDarkBg) {
+                    android.graphics.Color.argb(150, 255, 255, 255)
+                } else {
+                    android.graphics.Color.argb(215, 255, 255, 255)
+                }
+                nativeCanvas.drawRoundRect(loupeDstRect, loupeR, loupeR, loupeBorderPaint)
+                loupeBorderPaint.strokeWidth = 0.8f * spec.density
+                loupeBorderPaint.color = (spec.accentColor and 0x00FFFFFF) or (115 shl 24)
+                nativeCanvas.drawRoundRect(loupeDstRect, loupeR, loupeR, loupeBorderPaint)
             }
         }
     }

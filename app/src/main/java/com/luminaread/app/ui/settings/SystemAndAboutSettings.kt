@@ -1,6 +1,8 @@
 package com.luminaread.app.ui.settings
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -563,6 +565,28 @@ internal fun SystemStorageAndAboutSectionContent(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("每次打开自动检测新版本", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
+                        Text(
+                            text = "启动时静默检查新版并弹出更新卡片，支持后台断点续传",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSecondary
+                        )
+                    }
+                    com.luminaread.app.ui.components.LuminaSwitch(
+                        checked = config.updateAutoCheckOnLaunch,
+                        onCheckedChange = { v ->
+                            if (!canInteract()) return@LuminaSwitch
+                            onUpdateGlobal { it.copy(updateAutoCheckOnLaunch = v) }
+                        }
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("新版本通知栏推送", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
                         Text(
                             text = "发现新版本或后台下完时提醒，支持通知栏一键安装",
@@ -590,7 +614,7 @@ internal fun SystemStorageAndAboutSectionContent(
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("国内免梯加速镜像", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
                         Text(
-                            text = "直连 GitHub 较慢时自动切换高速镜像线路下载安装包",
+                            text = "多家族镜像竞速查版与跨线路断点续传，免 VPN 稳定下载",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.textSecondary
                         )
@@ -614,11 +638,17 @@ internal fun SystemStorageAndAboutSectionContent(
                     val readyApkFromState = (dlState as? UpdateDownloadState.Ready)
                         ?.takeIf { it.release.tagName == release.tagName }
                         ?.apkFile
-                    val failedMsg = (dlState as? UpdateDownloadState.Failed)
+                    val failedState = (dlState as? UpdateDownloadState.Failed)
                         ?.takeIf { it.release.tagName == release.tagName }
-                        ?.message
+                    val failedMsg = failedState?.message
+                    val partialBytes = remember(release, dlState) {
+                        failedState?.partialBytes?.takeIf { it > 0L } ?: updateManager.findPartialBytes(release)
+                    }
                     val cachedApk = remember(release, dlState) {
                         readyApkFromState ?: updateManager.findCachedApk(release)
+                    }
+                    val fallbackUrl = remember(release, config.updateUseMirrorFallback) {
+                        AppUpdateManager.buildPreferredBrowserDownloadUrl(release, config.updateUseMirrorFallback)
                     }
                     if (curDownloading != null) {
                         com.luminaread.app.ui.components.LuminaProgressBar(
@@ -635,14 +665,28 @@ internal fun SystemStorageAndAboutSectionContent(
                     ) {
                         Text(
                             text = when {
-                                curDownloading != null -> AppUpdateManager.formatDownloadProgress(
-                                    curDownloading.downloadedBytes,
-                                    curDownloading.totalBytes,
-                                    curDownloading.percent
+                                curDownloading != null -> AppUpdateManager.formatDetailedDownloadProgress(
+                                    downloadedBytes = curDownloading.downloadedBytes,
+                                    totalBytes = curDownloading.totalBytes,
+                                    percent = curDownloading.percent,
+                                    speedBytesPerSec = curDownloading.speedBytesPerSec,
+                                    resumedFromBytes = curDownloading.resumedFromBytes,
+                                    routeLabel = curDownloading.activeRouteLabel
                                 )
-                                cachedApk != null -> "v${release.versionName} 安装包已就绪，点击立即安装"
-                                failedMsg != null -> "下载失败：$failedMsg"
-                                else -> "新版本 v${release.versionName} 支持后台静默下载"
+                                cachedApk != null -> "v${release.versionName} 安装包已校验就绪，点击立即安装"
+                                failedMsg != null && partialBytes >= 1024L * 1024L -> String.format(
+                                    Locale.US,
+                                    "下载暂停（已留 %.1f MB 断点）：%s",
+                                    partialBytes / (1024f * 1024f),
+                                    failedMsg
+                                )
+                                failedMsg != null -> "下载暂停：$failedMsg"
+                                partialBytes >= 1024L * 1024L -> String.format(
+                                    Locale.US,
+                                    "v${release.versionName} 已有 %.1f MB 断点进度，可继续续传",
+                                    partialBytes / (1024f * 1024f)
+                                )
+                                else -> "新版本 v${release.versionName} 支持后台断点续传下载"
                             },
                             style = MaterialTheme.typography.labelMedium,
                             color = palette.textPrimary,
@@ -652,10 +696,10 @@ internal fun SystemStorageAndAboutSectionContent(
                             TextButton(
                                 onClick = {
                                     updateManager.cancelBackgroundDownload()
-                                    onShowMessage("已取消更新下载")
+                                    onShowMessage("已暂停下载，已下载部分已自动保留断点")
                                 }
                             ) {
-                                Text("取消", color = palette.textSecondary)
+                                Text("暂停", color = palette.textSecondary)
                             }
                         } else if (release.apkDownloadUrl.isNotBlank()) {
                             TextButton(
@@ -681,10 +725,52 @@ internal fun SystemStorageAndAboutSectionContent(
                                         release = release,
                                         useMirrorFallback = config.updateUseMirrorFallback
                                     )
-                                    onShowMessage("已转入后台下载，通知栏可随时查看进度")
+                                    onShowMessage(
+                                        if (partialBytes >= 1024L * 1024L) "已从断点继续后台下载，通知栏可查看进度"
+                                        else "已转入后台下载，通知栏可随时查看进度"
+                                    )
                                 }
                             ) {
-                                Text(if (cachedApk != null) "立即安装" else "后台下载", color = palette.accent)
+                                Text(
+                                    when {
+                                        cachedApk != null -> "立即安装"
+                                        partialBytes >= 1024L * 1024L -> "继续续传"
+                                        else -> "后台下载"
+                                    },
+                                    color = palette.accent
+                                )
+                            }
+                        }
+                    }
+                    if (cachedApk == null && fallbackUrl.isNotBlank()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("LuminaRead APK", fallbackUrl))
+                                    onShowMessage("已复制国内加速下载链接")
+                                },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text("复制加速链接", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                            }
+                            TextButton(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl))
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                    }.onFailure {
+                                        onShowMessage("无法打开浏览器，请先复制加速链接")
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text("浏览器下载", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
                             }
                         }
                     }
