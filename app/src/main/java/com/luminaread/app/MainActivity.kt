@@ -118,6 +118,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -163,7 +164,9 @@ import com.luminaread.app.ui.glass.LocalGlassHighlightFrozen
 import com.luminaread.app.ui.glass.LocalGlassLightAngle
 import com.luminaread.app.ui.glass.LocalGlassSwipeShift
 import com.luminaread.app.ui.glass.LocalMainTopChromeHost
+import com.luminaread.app.ui.glass.LocalTabRootCoordinates
 import com.luminaread.app.ui.glass.LocalTabToken
+import com.luminaread.app.ui.glass.TabRootCoordinatesHolder
 import com.luminaread.app.ui.glass.rememberLiquidGlassBreathShiftProvider
 import com.luminaread.app.ui.glass.warmupSharedGlassShaders
 import androidx.compose.ui.input.pointer.pointerInput
@@ -272,10 +275,12 @@ class MainActivity : ComponentActivity() {
             )
             val factory = remember { LuminaViewModelFactory(this) }
 
-            var activeTab by rememberSaveable { mutableStateOf(LuminaTab.SHELF) }
+            val activeTabState = rememberSaveable { mutableStateOf(LuminaTab.SHELF) }
+            val activeTabProvider: () -> LuminaTab = remember(activeTabState) { { activeTabState.value } }
             // v3.3.0 单时钟同步切页触发器（点击底栏/返回键/外部跳转同一帧原子锁定起终点，0 帧延迟、0 闪屏）
             var externalTabNavHandler by remember { mutableStateOf<((LuminaTab) -> Unit)?>(null) }
             val visitedTabs = remember { androidx.compose.runtime.mutableStateListOf(LuminaTab.SHELF) }
+            var prewarmTab by remember { mutableStateOf<LuminaTab?>(null) }
             var savedSettingsCategoryName by rememberSaveable { mutableStateOf("APPEARANCE") }
             val settingsScrollMap = remember { mutableMapOf<String, Pair<Int, Int>>() }
             val navigateToTab: (LuminaTab) -> Unit = { target ->
@@ -283,8 +288,8 @@ class MainActivity : ComponentActivity() {
                 val handler = externalTabNavHandler
                 if (handler != null) {
                     handler(target)
-                } else if (target != activeTab) {
-                    activeTab = target
+                } else if (target != activeTabState.value) {
+                    activeTabState.value = target
                 }
             }
             val navigateToTabClearingStack: (LuminaTab) -> Unit = { target ->
@@ -293,7 +298,7 @@ class MainActivity : ComponentActivity() {
                 if (handler != null) {
                     handler(target)
                 } else {
-                    activeTab = target
+                    activeTabState.value = target
                 }
             }
             var openingBookId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -346,31 +351,35 @@ class MainActivity : ComponentActivity() {
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
 
-            // 行业标准平级主 Tab 返回：任意非书架 Tab 按返回一步直回首页书架，在书架再按返回直接退出桌面
-            BackHandler(enabled = openingBookId == null && !showNotesHub && activeTab != LuminaTab.SHELF) {
-                navigateToTab(LuminaTab.SHELF)
-            }
+            // 行业标准平级主 Tab 返回：任意非书架 Tab 按返回一步直回首页书架，在书架再按返回直接退出桌面（隔离独立作用域，切 Tab 不触发根树重组）
+            MainTabBackHandler(
+                enabledProvider = { openingBookId == null && !showNotesHub && activeTabState.value != LuminaTab.SHELF },
+                onBack = { navigateToTab(LuminaTab.SHELF) }
+            )
 
-            // 书架首帧稳定后静默预热共享 AGSL 着色器与本地 Tab，零额外联网请求，消除首次打开设置子页编译掉帧
+            // 书架首帧稳定后静默预热共享 AGSL 着色器、本地 Tab 与首帧 DisplayList/卡片基准锚点，零额外联网请求，消除首次切入冷卡顿与光束退化
             LaunchedEffect(prefState.globalConfig.eInkFastMode) {
                 if (prefState.globalConfig.eInkFastMode) return@LaunchedEffect
                 delay(180L)
                 withFrameNanos {}
                 warmupSharedGlassShaders()
-                delay(300L)
-                withFrameNanos {}
-                if (openingBookId == null && LuminaTab.STATS !in visitedTabs) {
-                    visitedTabs.add(LuminaTab.STATS)
-                }
-                delay(220L)
-                withFrameNanos {}
-                if (openingBookId == null && LuminaTab.SETTINGS !in visitedTabs) {
-                    visitedTabs.add(LuminaTab.SETTINGS)
-                }
-                delay(260L)
-                withFrameNanos {}
-                if (openingBookId == null && LuminaTab.SOURCE !in visitedTabs) {
-                    visitedTabs.add(LuminaTab.SOURCE)
+                val tabsToPrewarm = listOf(
+                    LuminaTab.STATS to 300L,
+                    LuminaTab.SETTINGS to 220L,
+                    LuminaTab.SOURCE to 260L
+                )
+                for ((tab, waitMs) in tabsToPrewarm) {
+                    delay(waitMs)
+                    withFrameNanos {}
+                    if (openingBookId == null) {
+                        if (tab !in visitedTabs) visitedTabs.add(tab)
+                        if (activeTabState.value != tab) {
+                            prewarmTab = tab
+                            withFrameNanos {}
+                            withFrameNanos {}
+                            prewarmTab = null
+                        }
+                    }
                 }
                 // v3.3.0 启动尾帧静默预热当前选中阅读字体与纸纹 Shader，点书秒开 0 首帧解码卡顿
                 delay(240L)
@@ -436,7 +445,15 @@ class MainActivity : ComponentActivity() {
                 effectiveConfig.glassMode == com.luminaread.app.data.prefs.GlassMode.LIQUID_BLUR &&
                 !LuminaMotion.isMotionDisabled(effectiveConfig) &&
                 (openingBookId == null || readerOverlayVisible)
-            val breathShiftProvider = rememberLiquidGlassBreathShiftProvider(enabled = breathShiftActive)
+            val breathPauseBridge = remember {
+                object {
+                    var provider: () -> Boolean = { false }
+                }
+            }
+            val breathShiftProvider = rememberLiquidGlassBreathShiftProvider(
+                enabled = breathShiftActive,
+                pausedProvider = { breathPauseBridge.provider() }
+            )
 
             LuminaTheme(palette = palette) {
                 CompositionLocalProvider(
@@ -678,33 +695,32 @@ class MainActivity : ComponentActivity() {
                                 } else {
                                     var shelfSheetOpen by remember { mutableStateOf(false) }
                                     var sourceSheetOpen by remember { mutableStateOf(false) }
-                                    val hideBottomBar = (activeTab == LuminaTab.SHELF && shelfSheetOpen) ||
-                                        (activeTab == LuminaTab.SOURCE && sourceSheetOpen) ||
-                                        showNotesHub
-                                    var previousTab by remember { mutableStateOf(activeTab) }
-                                    var tabDirection by remember { mutableIntStateOf(1) }
-                                    if (activeTab != previousTab) {
-                                        tabDirection = if (activeTab.ordinal >= previousTab.ordinal) 1 else -1
-                                        previousTab = activeTab
+                                    val hideBottomBar by remember {
+                                        derivedStateOf {
+                                            val curTab = activeTabState.value
+                                            (curTab == LuminaTab.SHELF && shelfSheetOpen) ||
+                                                (curTab == LuminaTab.SOURCE && sourceSheetOpen) ||
+                                                showNotesHub
+                                        }
                                     }
                                     val tabMotionDisabled = LuminaMotion.isMotionDisabled(effectiveConfig)
                                     val maxTabIdx = LuminaTab.entries.lastIndex
-                                    // v3.3.0 单一权威同步状态机：
-                                    // 1. 拆离 activeTab（底栏高亮/返回键实时响应）与 settledActiveTab（滑屏完全落定后更新 LocalIsActiveTab，滑屏全程 0 页面重组）；
-                                    // 2. pendingStartProgress 在点击/松手同一同步帧锁死起始进度，彻底消灭 progress==0f 闪目标页与松手 1 帧回跳；
-                                    // 3. 底栏滑块、悬浮顶栏与正文 100% 绑定同一时钟源，绝无双弹簧打架。
-                                    var settledActiveTab by remember { mutableStateOf(activeTab) }
+                                    // v3.4.1 单一权威零重组同步状态机：
+                                    // 1. activeTabState 脱离顶层直接读取，点击底栏第 0 帧 0 主壳重组；
+                                    // 2. settledActiveTab 在滑屏落定后更新 LocalIsActiveTab，滑屏全程 0 页面重组；
+                                    // 3. 底栏滑块、悬浮顶栏与正文 100% 绑定同一时钟源，且底栏单击水滴放大折射完整保留。
+                                    val initialTabSnapshot = remember { activeTabState.value }
+                                    var settledActiveTab by remember { mutableStateOf(initialTabSnapshot) }
                                     val scrubPosition = remember { androidx.compose.runtime.mutableFloatStateOf(-1f) }
                                     val directSlideAnim = remember { Animatable(1f) }
-                                    var slideFromIdx by remember { mutableIntStateOf(activeTab.ordinal) }
-                                    var slideToIdx by remember { mutableIntStateOf(activeTab.ordinal) }
+                                    var slideFromIdx by remember { mutableIntStateOf(initialTabSnapshot.ordinal) }
+                                    var slideToIdx by remember { mutableIntStateOf(initialTabSnapshot.ordinal) }
                                     var slideDir by remember { mutableIntStateOf(1) }
                                     var pendingStartProgress by remember { mutableStateOf<Float?>(null) }
                                     var activeSlideJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
                                     var isFingerDragging by remember { mutableStateOf(false) }
-                                    var fingerBaseIdx by remember { mutableIntStateOf(activeTab.ordinal) }
+                                    var fingerBaseIdx by remember { mutableIntStateOf(initialTabSnapshot.ordinal) }
                                     var fingerDragFraction by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
-                                    val currentActiveTabRef by androidx.compose.runtime.rememberUpdatedState(activeTab)
                                     val currentConfigRef by androidx.compose.runtime.rememberUpdatedState(effectiveConfig)
                                     val currentMotionDisabledRef by androidx.compose.runtime.rememberUpdatedState(tabMotionDisabled)
 
@@ -722,7 +738,7 @@ class MainActivity : ComponentActivity() {
                                         isFingerDragging = false
                                         fingerDragFraction = 0f
                                         scrubPosition.floatValue = -1f
-                                        activeTab = targetTab
+                                        activeTabState.value = targetTab
 
                                         if (currentMotionDisabledRef || from == to || clampedStart >= 0.999f) {
                                             slideFromIdx = to
@@ -782,7 +798,7 @@ class MainActivity : ComponentActivity() {
                                             when {
                                                 targetIdx == curVisual.toIdx -> {
                                                     // 正在滑向同一目标页：不重来，顺势继续滑完
-                                                    activeTab = target
+                                                    activeTabState.value = target
                                                 }
                                                 targetIdx == curVisual.fromIdx -> {
                                                     // 连点反向退回原页：从当前进度 1-p 无缝倒回，绝不闪跳
@@ -816,7 +832,7 @@ class MainActivity : ComponentActivity() {
                                                     targetTab = target
                                                 )
                                             } else {
-                                                activeTab = target
+                                                activeTabState.value = target
                                                 settledActiveTab = target
                                             }
                                         }
@@ -831,15 +847,19 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
 
-                                    // 仅在阅读器返回主页或外部状态同步导致 settledActiveTab 落后且当前无动画时自愈对齐
-                                    LaunchedEffect(activeTab) {
-                                        if (activeSlideJob?.isActive != true && !isFingerDragging && scrubPosition.floatValue < 0f) {
-                                            slideFromIdx = activeTab.ordinal
-                                            slideToIdx = activeTab.ordinal
-                                            pendingStartProgress = null
-                                            directSlideAnim.snapTo(1f)
-                                            settledActiveTab = activeTab
-                                        }
+                                    // 仅在阅读器返回主页或外部状态同步导致 settledActiveTab 落后且当前无动画时自愈对齐（用 snapshotFlow 避免外层重组）
+                                    LaunchedEffect(activeTabState) {
+                                        snapshotFlow { activeTabState.value }
+                                            .distinctUntilChanged()
+                                            .collect { curTab ->
+                                                if (activeSlideJob?.isActive != true && !isFingerDragging && scrubPosition.floatValue < 0f) {
+                                                    slideFromIdx = curTab.ordinal
+                                                    slideToIdx = curTab.ordinal
+                                                    pendingStartProgress = null
+                                                    directSlideAnim.snapTo(1f)
+                                                    settledActiveTab = curTab
+                                                }
+                                            }
                                     }
 
                                     val transitionVisualProvider: () -> MainTabTransitionVisual = remember {
@@ -872,6 +892,12 @@ class MainActivity : ComponentActivity() {
                                             isFingerDragging || scrubPosition.floatValue >= 0f || transitionVisualProvider().isTransitioning
                                         }
                                     }
+                                    androidx.compose.runtime.DisposableEffect(isPagerScrollingProvider) {
+                                        breathPauseBridge.provider = isPagerScrollingProvider
+                                        onDispose {
+                                            breathPauseBridge.provider = { false }
+                                        }
+                                    }
                                     val swipeShiftProvider: () -> Float = remember(tabMotionDisabled) {
                                         {
                                             if (tabMotionDisabled) {
@@ -879,8 +905,8 @@ class MainActivity : ComponentActivity() {
                                             } else {
                                                 val v = transitionVisualProvider()
                                                 if (v.isTransitioning) {
-                                                    (v.direction * kotlin.math.sin(v.progress * kotlin.math.PI).toFloat() * 0.24f)
-                                                        .coerceIn(-0.28f, 0.28f)
+                                                    (v.direction * kotlin.math.sin(v.progress * kotlin.math.PI).toFloat() * 0.12f)
+                                                        .coerceIn(-0.15f, 0.15f)
                                                 } else {
                                                     0f
                                                 }
@@ -890,8 +916,7 @@ class MainActivity : ComponentActivity() {
                                     CompositionLocalProvider(LocalGlassSwipeShift provides swipeShiftProvider) {
                                     MainAdaptiveGlassShell(
                                         isCompact = layout.isCompact,
-                                        activeTab = activeTab,
-                                        tabDirection = tabDirection,
+                                        activeTabProvider = activeTabProvider,
                                         pagerProgressProvider = pagerProgressProvider,
                                         transitionVisualProvider = transitionVisualProvider,
                                         isPagerScrollingProvider = isPagerScrollingProvider,
@@ -1002,8 +1027,9 @@ class MainActivity : ComponentActivity() {
 
                                         LuminaDirectSlideTabHost(
                                             visitedTabs = visitedTabs,
-                                            activeTab = activeTab,
+                                            activeTabProvider = activeTabProvider,
                                             transitionVisualProvider = transitionVisualProvider,
+                                            prewarmTab = prewarmTab,
                                             modifier = Modifier
                                                 .fillMaxSize()
                                                 .onSizeChanged { sz ->
@@ -1019,7 +1045,7 @@ class MainActivity : ComponentActivity() {
                                                         var lockedHorizontal = false
                                                         var yieldedToVertical = false
                                                         var velocityTracker: VelocityTracker? = null
-                                                        var baseIdx = currentActiveTabRef.ordinal
+                                                        var baseIdx = activeTabState.value.ordinal
 
                                                         while (true) {
                                                             val event = awaitPointerEvent(PointerEventPass.Main)
@@ -1046,7 +1072,7 @@ class MainActivity : ComponentActivity() {
                                                                     velocityTracker = VelocityTracker()
                                                                     activeSlideJob?.cancel()
                                                                     pendingStartProgress = null
-                                                                    baseIdx = currentActiveTabRef.ordinal
+                                                                    baseIdx = activeTabState.value.ordinal
                                                                     fingerBaseIdx = baseIdx
                                                                     fingerDragFraction = 0f
                                                                     isFingerDragging = true
@@ -1666,22 +1692,43 @@ internal fun computeDirectTabTransitionVisual(
  * - 滑动中仅 `placeWithLayer` 正在交接的 2 页，纯 GPU `translationX` 矩阵位移，滑动全程 0 重组、0 布局重测！
  */
 @Composable
+private fun MainTabBackHandler(
+    enabledProvider: () -> Boolean,
+    onBack: () -> Unit
+) {
+    val enabled by remember(enabledProvider) { derivedStateOf { enabledProvider() } }
+    BackHandler(enabled = enabled, onBack = onBack)
+}
+
+@Composable
 private fun LuminaDirectSlideTabHost(
     visitedTabs: List<LuminaTab>,
-    activeTab: LuminaTab,
+    activeTabProvider: () -> LuminaTab,
     transitionVisualProvider: () -> MainTabTransitionVisual,
+    prewarmTab: LuminaTab? = null,
     modifier: Modifier = Modifier,
     pageContent: @Composable (LuminaTab) -> Unit
 ) {
     // 仅依赖 visitedTabs 决定挂载列表（launchDirectSlideSync 与预热均保证目标页已在 visitedTabs 内），
-    // 避免点击底栏切 Tab 第 0 帧因 activeTab 变化导致 4 页容器整树重组卡顿
+    // 避免点击底栏切 Tab 第 0 帧因 activeTab 变化导致 4 页容器整树重组卡顿；
+    // 每页根容器挂载 TabRootCoordinatesHolder，让全站卡片始终获取归位基准坐标（0 退化白光、0 落停跳光）。
     val mountedTabs = LuminaTab.entries.filter { it in visitedTabs || it == LuminaTab.SHELF }
-    val activeTabRef = androidx.compose.runtime.rememberUpdatedState(activeTab)
     Layout(
         content = {
             mountedTabs.forEach { tab ->
                 androidx.compose.runtime.key(tab.name) {
-                    pageContent(tab)
+                    val tabRootHolder = remember(tab) { TabRootCoordinatesHolder() }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .onPlaced { coords ->
+                                tabRootHolder.coordinates = coords
+                            }
+                    ) {
+                        CompositionLocalProvider(LocalTabRootCoordinates provides tabRootHolder) {
+                            pageContent(tab)
+                        }
+                    }
                 }
             }
         },
@@ -1694,15 +1741,25 @@ private fun LuminaDirectSlideTabHost(
         layout(width, height) {
             val visual = transitionVisualProvider()
             val wf = width.toFloat()
-            val fallbackTab = activeTabRef.value
+            val fallbackTab = activeTabProvider()
             if (!visual.isTransitioning) {
                 val targetTab = LuminaTab.entries.getOrNull(visual.toIdx) ?: fallbackTab
                 val idxInMounted = mountedTabs.indexOf(targetTab)
                 if (idxInMounted >= 0) {
-                    // 保持稳定轻量硬件平移层（CompositingStrategy.Auto 零额外 FBO），杜绝起手第 1 帧从 placeRelative 切层重录 DisplayList 顿挫
+                    // 保持稳定轻量硬件平移层（alpha = 1f 零额外 Offscreen SaveLayer），杜绝起手切层重录顿挫与全屏卡片泛白
                     placeables[idxInMounted].placeWithLayer(0, 0) {
                         translationX = 0f
                         alpha = 1f
+                    }
+                }
+                // 静默预热首帧 DisplayList 与卡片归位基准坐标（仅 2 帧置于屏外右侧，肉眼 100% 不可见、GPU 视锥剔除零像素填充）
+                if (prewarmTab != null && prewarmTab != targetTab) {
+                    val prewarmIdx = mountedTabs.indexOf(prewarmTab)
+                    if (prewarmIdx >= 0) {
+                        placeables[prewarmIdx].placeWithLayer(0, 0) {
+                            translationX = wf
+                            alpha = 1f
+                        }
                     }
                 }
             } else if (visual.fromIdx == visual.toIdx) {
@@ -1721,17 +1778,17 @@ private fun LuminaDirectSlideTabHost(
                 val toMountedIdx = if (toTab != null) mountedTabs.indexOf(toTab) else -1
                 val p = visual.progress.coerceIn(0f, 1f)
                 val dir = visual.direction
-                val fadeDepth = LuminaMotion.MAIN_TAB_SOFT_FADE_DEPTH
+                // v3.4.1 全程 alpha = 1f 纯硬件矩阵平移（0 离屏 SaveLayer、彻底根治全站卡片切页泛白）
                 if (fromMountedIdx >= 0) {
                     placeables[fromMountedIdx].placeWithLayer(0, 0) {
                         translationX = -dir * p * wf
-                        alpha = (1f - p * fadeDepth).coerceIn(0.82f, 1f)
+                        alpha = 1f
                     }
                 }
                 if (toMountedIdx >= 0 && toMountedIdx != fromMountedIdx) {
                     placeables[toMountedIdx].placeWithLayer(0, 0) {
                         translationX = dir * (1f - p) * wf
-                        alpha = (1f - fadeDepth + fadeDepth * p).coerceIn(0.82f, 1f)
+                        alpha = 1f
                     }
                 }
             }
@@ -1743,11 +1800,11 @@ private fun LuminaDirectSlideTabHost(
 @Composable
 private fun MainAdaptiveGlassShell(
     isCompact: Boolean,
-    activeTab: LuminaTab,
-    tabDirection: Int,
-    pagerProgressProvider: () -> Float = { activeTab.ordinal.toFloat() },
+    activeTabProvider: () -> LuminaTab,
+    pagerProgressProvider: () -> Float = { activeTabProvider().ordinal.toFloat() },
     transitionVisualProvider: () -> MainTabTransitionVisual = {
-        MainTabTransitionVisual(activeTab.ordinal, activeTab.ordinal, 1f, 1)
+        val idx = activeTabProvider().ordinal
+        MainTabTransitionVisual(idx, idx, 1f, 1)
     },
     isPagerScrollingProvider: () -> Boolean = { false },
     onSelectTab: (LuminaTab) -> Unit,
@@ -1798,7 +1855,7 @@ private fun MainAdaptiveGlassShell(
         )
     }
 
-    // 书架开启「封面动态氛围」时，顶部强调色天光柔和让位至 0.38x 与封面双色柔融防过曝，滑向其余 3 页随进度无缝回满 1.0x（0 重组）
+    // 书架开启「封面动态氛围」时，顶部强调色天光温和退让至 0.64x（非线性快补曲线，切离刚过 30% 即回满 82%+，彻底消灭切页半途白底断层）
     val shelfAmbientEnabled = config.ambientShelfCanvas && !config.eInkFastMode
     val topAccentDampProvider: () -> Float = remember(shelfAmbientEnabled, transitionVisualProvider) {
         {
@@ -1813,7 +1870,7 @@ private fun MainAdaptiveGlassShell(
                 } else {
                     toShelf
                 }
-                (1f - shelfWeight * 0.62f).coerceIn(0.38f, 1f)
+                (1f - shelfWeight * shelfWeight * 0.36f).coerceIn(0.64f, 1f)
             }
         }
     }
@@ -1868,15 +1925,12 @@ private fun MainAdaptiveGlassShell(
                 }
             }
 
-            // (b) 悬浮顶栏 + 悬浮导航栏兄弟节点（位于 mainBackdrop 之外，独享 48ms 活水呼吸；滑屏期间让路冻结 highlight 稳锁 120Hz）
+            // (b) 悬浮顶栏 + 悬浮导航栏兄弟节点（位于 mainBackdrop 之外，独享 120Hz 原地冻帧无缝续接活水呼吸，滑屏期绝不断崖归零跳光）
             val outerBreathProvider = LocalGlassBreathShift.current
-            val gatedBreathProvider: () -> Float = remember(outerBreathProvider, isPagerScrollingProvider) {
-                { if (isPagerScrollingProvider()) 0f else outerBreathProvider() }
-            }
             CompositionLocalProvider(
                 LocalLuminaBackdrop provides if (useAgslBackdrop) mainBackdrop else null,
                 LocalLuminaHazeState provides if (useHazeFallback) hazeState else null,
-                LocalGlassBreathShift provides gatedBreathProvider,
+                LocalGlassBreathShift provides outerBreathProvider,
                 LocalGlassHighlightFrozen provides isPagerScrollingProvider,
                 LocalAdaptiveContentInsets provides adaptiveInsets
             ) {
@@ -1922,22 +1976,28 @@ private fun MainAdaptiveGlassShell(
                             }
                     )
                 }
-                // 各 Tab 顶栏 4 槽预挂保活 + 与正文 1:1 同向同速整块推拉（0 闪白、0 重测，方案 2 轻柔淡入淡出缓冲）
+                // 各 Tab 顶栏 4 槽预挂保活 + 与正文 1:1 同向同速整块推拉（全程 alpha = 1f 零泛白、Tab 基准坐标零跳光、≥98% 出屏省模糊）
                 if (navVisibleProgress > 0.01f) {
                     val registeredEntries = LuminaTab.entries.mapNotNull { tab ->
                         val slot = topChromeHost.slotsByTab[tab]
                         if (slot != null) tab to slot else null
                     }
-                    val activeTabRefForChrome = androidx.compose.runtime.rememberUpdatedState(activeTab)
                     if (registeredEntries.isNotEmpty()) {
                         Layout(
                                 content = {
                                     registeredEntries.forEach { (tab, slot) ->
                                         androidx.compose.runtime.key(tab.name) {
-                                            CompositionLocalProvider(LocalFloatingHeaderScrollOverlap provides slot.scrollOverlapProvider) {
+                                            val chromeRootHolder = remember(tab) { TabRootCoordinatesHolder() }
+                                            CompositionLocalProvider(
+                                                LocalFloatingHeaderScrollOverlap provides slot.scrollOverlapProvider,
+                                                LocalTabRootCoordinates provides chromeRootHolder
+                                            ) {
                                                 Box(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
+                                                        .onPlaced { coords ->
+                                                            chromeRootHolder.coordinates = coords
+                                                        }
                                                         .padding(
                                                             start = slot.headerHorizontalStart,
                                                             end = slot.headerHorizontalEnd,
@@ -1969,11 +2029,11 @@ private fun MainAdaptiveGlassShell(
                             ) { measurables, constraints ->
                                 val childConstraints = constraints.copy(minWidth = constraints.maxWidth, minHeight = 0)
                                 val placeables = measurables.map { it.measure(childConstraints) }
-                                // 容器高度仅依赖静态测量结果，绝不在 Measure 阶段读 transitionVisualProvider()！
+                                // 容器高度仅依赖静态测量结果，绝不在 Measure 阶段读 transitionVisualProvider() 或 activeTabProvider()！
                                 val layoutH = placeables.maxOfOrNull { it.height } ?: 0
                                 val wf = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-                                val fallbackTab = activeTabRefForChrome.value
                                 layout(constraints.maxWidth, layoutH) {
+                                    val fallbackTab = activeTabProvider()
                                     val visual = transitionVisualProvider()
                                     val fromTab = LuminaTab.entries.getOrNull(visual.fromIdx) ?: fallbackTab
                                     val toTab = LuminaTab.entries.getOrNull(visual.toIdx) ?: fallbackTab
@@ -1998,17 +2058,17 @@ private fun MainAdaptiveGlassShell(
                                     } else {
                                         val p = visual.progress.coerceIn(0f, 1f)
                                         val dir = visual.direction
-                                        val fadeDepth = LuminaMotion.MAIN_TAB_SOFT_FADE_DEPTH
-                                        if (fromIdx >= 0) {
+                                        // 仅在真正滑出屏幕外（≥98%）时提前停止绘制屏外顶栏，零视觉损失并砍掉尾段双模糊重叠；全程 alpha = 1f 零曝光跳变
+                                        if (fromIdx >= 0 && p < 0.98f) {
                                             placeables[fromIdx].placeWithLayer(0, 0) {
                                                 translationX = -dir * p * wf
-                                                alpha = (1f - p * fadeDepth).coerceIn(0.82f, 1f)
+                                                alpha = 1f
                                             }
                                         }
-                                        if (toIdx >= 0 && toIdx != fromIdx) {
+                                        if (toIdx >= 0 && toIdx != fromIdx && p > 0.02f) {
                                             placeables[toIdx].placeWithLayer(0, 0) {
                                                 translationX = dir * (1f - p) * wf
-                                                alpha = (1f - fadeDepth + fadeDepth * p).coerceIn(0.82f, 1f)
+                                                alpha = 1f
                                             }
                                         }
                                     }
@@ -2031,19 +2091,18 @@ private fun MainAdaptiveGlassShell(
                         val density = LocalDensity.current
                         val haptic = LocalHapticFeedback.current
                         val tabCount = LuminaTab.entries.size
-                        val activeIdx = LuminaTab.entries.indexOf(activeTab).coerceAtLeast(0)
+                        val initialActiveIdx = remember { LuminaTab.entries.indexOf(activeTabProvider()).coerceAtLeast(0) }
                         var navInnerWidthPx by remember { mutableIntStateOf(0) }
                         val tabWidthPx = if (navInnerWidthPx > 0) navInnerWidthPx.toFloat() / tabCount else 0f
                         val tabWidthDp = if (tabWidthPx > 0f) with(density) { tabWidthPx.toDp() } else 0.dp
                         val dragSlopPx = with(density) { 4.dp.toPx() }
-                        val currentActiveTab by androidx.compose.runtime.rememberUpdatedState(activeTab)
                         val currentOnSelectTab by androidx.compose.runtime.rememberUpdatedState(onSelectTab)
                         val currentOnScrubStart by androidx.compose.runtime.rememberUpdatedState(onScrubStart)
                         val currentOnScrubFraction by androidx.compose.runtime.rememberUpdatedState(onScrubFraction)
                         val currentOnScrubEnd by androidx.compose.runtime.rememberUpdatedState(onScrubEnd)
                         val currentTabWidthPx by androidx.compose.runtime.rememberUpdatedState(tabWidthPx)
                         val currentHideBottomBar by androidx.compose.runtime.rememberUpdatedState(hideBottomBar)
-                        // 响应式拖拽掌控状态（仅手指实际按住拖动底栏水滴时启用；点击切页与正文横滑 100% 走单一 pagerProgressProvider 时钟源）
+                        // 响应式拖拽掌控状态（完整保留单击与按住拖动水滴放大折射；点击切页与正文横滑 100% 走单一 pagerProgressProvider 时钟源）
                         var navHoldingThumb by remember { mutableStateOf(false) }
                         var navScrubbingThumb by remember { mutableStateOf(false) }
                         val navDragState = remember {
@@ -2058,7 +2117,7 @@ private fun MainAdaptiveGlassShell(
                         val dragAnim = remember(navScope, tabCount) {
                             DampedDragAnimation(
                                 animationScope = navScope,
-                                initialValue = activeIdx.toFloat(),
+                                initialValue = initialActiveIdx.toFloat(),
                                 valueRange = 0f..(tabCount - 1).toFloat(),
                                 visibilityThreshold = 0.002f,
                                 initialScale = 1f,
@@ -2073,7 +2132,7 @@ private fun MainAdaptiveGlassShell(
                                     val hitSlot = if (tw > 1f) {
                                         (downPos.x / tw).toInt().coerceIn(0, tabCount - 1)
                                     } else {
-                                        LuminaTab.entries.indexOf(currentActiveTab).coerceAtLeast(0)
+                                        LuminaTab.entries.indexOf(activeTabProvider()).coerceAtLeast(0)
                                     }
                                     navDragState.downSlot = hitSlot
                                     navDragState.liveSlot = hitSlot
@@ -2085,8 +2144,9 @@ private fun MainAdaptiveGlassShell(
                                     val wasDrag = navDragState.didDragMove
                                     navDragState.didDragMove = false
                                     navScrubbingThumb = false
+                                    val curActiveTab = activeTabProvider()
                                     if (currentHideBottomBar) {
-                                        val curIdx = LuminaTab.entries.indexOf(currentActiveTab).coerceAtLeast(0)
+                                        val curIdx = LuminaTab.entries.indexOf(curActiveTab).coerceAtLeast(0)
                                         snapToValue(curIdx.toFloat())
                                     } else {
                                         val tw = currentTabWidthPx
@@ -2100,7 +2160,7 @@ private fun MainAdaptiveGlassShell(
                                             navDragState.downSlot.coerceIn(0, tabCount - 1)
                                         }
                                         val snappedTab = LuminaTab.entries[snapped]
-                                        if (snappedTab != currentActiveTab && config.hapticsEnabled) {
+                                        if (snappedTab != curActiveTab && config.hapticsEnabled) {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         }
                                         // 同步单时钟启动页面滑动，底栏滑块直接跟随同一 pagerProgressProvider 曲线（0 双弹簧打架）
@@ -2149,15 +2209,18 @@ private fun MainAdaptiveGlassShell(
                                 }
                             )
                         }
-                        // 非拖拽期静默对齐 dragAnim 基准槽位，确保下次按下水滴精确就位
-                        LaunchedEffect(activeIdx) {
-                            if (!navHoldingThumb && !navScrubbingThumb && !dragAnim.isUserDragging) {
-                                dragAnim.snapToValue(activeIdx.toFloat())
-                            }
+                        // 非拖拽期静默对齐 dragAnim 基准槽位（用 snapshotFlow 彻底不触发底栏外层重组）
+                        LaunchedEffect(activeTabProvider, dragAnim) {
+                            snapshotFlow { LuminaTab.entries.indexOf(activeTabProvider()).coerceAtLeast(0) }
+                                .distinctUntilChanged()
+                                .collect { idx ->
+                                    if (!navHoldingThumb && !navScrubbingThumb && !dragAnim.isUserDragging) {
+                                        dragAnim.snapToValue(idx.toFloat())
+                                    }
+                                }
                         }
-                        // 仅底栏图标/文字读实时高亮索引：过中线即 0ms 变色跟手，且绝不引爆主页面整树重组
-                        val liveHighlightIdx by remember(pagerProgressProvider, navScrubbingThumb) {
-                            derivedStateOf {
+                        val liveHighlightIdxProvider: () -> Int = remember(pagerProgressProvider, dragAnim) {
+                            {
                                 if (navScrubbingThumb) {
                                     kotlin.math.round(dragAnim.value).toInt().coerceIn(0, tabCount - 1)
                                 } else {
@@ -2287,55 +2350,24 @@ private fun MainAdaptiveGlassShell(
                                         )
                                     }
 
-                                    // Layer 3（主交互 Tab 行：图标与文字锐利清晰浮于静息滑块之上；按压态直接被 Layer 4 局部折射水滴透镜放大）
+                                    // Layer 3（主交互 Tab 行：每个 Tab 拆成独立最小重组作用域，变色帧绝不触发底栏整行与水滴透镜重组）
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceEvenly,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         LuminaTab.entries.forEachIndexed { tabIdx, tab ->
-                                            val selected = tabIdx == liveHighlightIdx
-                                            val navTint by animateColorAsState(
-                                                targetValue = if (selected) navGlaze.contentColor else idleTabContentColor,
-                                                animationSpec = navColorSpec,
-                                                label = "bottom_nav_tint"
+                                            BottomNavTabItem(
+                                                tab = tab,
+                                                tabIdx = tabIdx,
+                                                liveHighlightIdxProvider = liveHighlightIdxProvider,
+                                                selectedColor = navGlaze.contentColor,
+                                                idleColor = idleTabContentColor,
+                                                colorSpec = navColorSpec,
+                                                showUpdateDot = hasAppUpdate && tab == LuminaTab.SETTINGS,
+                                                shape = bottomSliderShape,
+                                                modifier = Modifier.weight(1f)
                                             )
-                                            Column(
-                                                horizontalAlignment = Alignment.CenterHorizontally,
-                                                verticalArrangement = Arrangement.Center,
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .height(50.dp)
-                                                    .clip(bottomSliderShape)
-                                            ) {
-                                                Box {
-                                                    Icon(
-                                                        imageVector = if (selected) tab.selectedIcon else tab.icon,
-                                                        contentDescription = tab.label,
-                                                        tint = navTint,
-                                                        modifier = Modifier
-                                                            .size(22.dp)
-                                                            .luminaSelectionPop(selected)
-                                                    )
-                                                    if (hasAppUpdate && tab == LuminaTab.SETTINGS) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .align(Alignment.TopEnd)
-                                                                .offset(x = 3.dp, y = (-2).dp)
-                                                                .size(7.dp)
-                                                                .clip(CircleShape)
-                                                                .background(Color(0xFFD9534F))
-                                                        )
-                                                    }
-                                                }
-                                                Spacer(modifier = Modifier.height(2.dp))
-                                                Text(
-                                                    text = tab.label,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                                    color = navTint
-                                                )
-                                            }
                                         }
                                     }
                                 }
@@ -2438,7 +2470,7 @@ private fun MainAdaptiveGlassShell(
                                                     val targetSlot = if (wasDrag && currentTabWidthPx > 1f) {
                                                         (navDragState.currentX / currentTabWidthPx).toInt().coerceIn(0, tabCount - 1)
                                                     } else {
-                                                        LuminaTab.entries.indexOf(currentActiveTab).coerceAtLeast(0)
+                                                        LuminaTab.entries.indexOf(activeTabProvider()).coerceAtLeast(0)
                                                     }
                                                     val targetTab = LuminaTab.entries[targetSlot]
                                                     currentOnScrubEnd(targetTab)
@@ -2485,8 +2517,6 @@ private fun MainAdaptiveGlassShell(
 
                             val railItemH = 56.dp
                             val railGap = 10.dp
-                            val activeIdx = LuminaTab.entries.indexOf(activeTab).coerceAtLeast(0)
-                            val targetY = (railItemH + railGap) * activeIdx
                             val railGlaze = remember(palette.accent, palette.textPrimary, palette.isDark, palette.surface, config) {
                                 AccentGlazeTokens.navigation(
                                     accent = palette.accent,
@@ -2498,15 +2528,16 @@ private fun MainAdaptiveGlassShell(
                             }
                             val railColorSpec = LuminaMotion.colorSpec(140, config)
                             Box(modifier = Modifier.width(52.dp)) {
-                                // Q 弹纵向滑块指示器（实时联动 HorizontalPager 连续进度 + 0 重组 offset）
+                                // Q 弹纵向滑块指示器（实时联动连续进度 + 0 重组 offset）
                                 Box(
                                     modifier = Modifier
                                         .graphicsLayer {
                                             val stepPx = (railItemH + railGap).toPx()
                                             val livePos = pagerProgressProvider()
+                                            val targetIdx = LuminaTab.entries.indexOf(activeTabProvider()).coerceAtLeast(0)
                                             translationY = livePos * stepPx
                                             if (!motionDisabled && size.height > 1f) {
-                                                val deltaPx = kotlin.math.abs(livePos * stepPx - targetY.toPx())
+                                                val deltaPx = kotlin.math.abs(livePos - targetIdx) * stepPx
                                                 if (deltaPx > 0.5f) {
                                                     val stretch = (deltaPx / (size.height * 1.4f)).coerceIn(0f, 1f)
                                                     scaleY = 1f + 0.08f * stretch
@@ -2539,49 +2570,17 @@ private fun MainAdaptiveGlassShell(
                                     verticalArrangement = Arrangement.spacedBy(railGap)
                                 ) {
                                     LuminaTab.entries.forEach { tab ->
-                                        val selected = tab == activeTab
-                                        val railTint by animateColorAsState(
-                                            targetValue = if (selected) railGlaze.contentColor else palette.textSecondary,
-                                            animationSpec = railColorSpec,
-                                            label = "rail_nav_tint"
+                                        RailNavTabItem(
+                                            tab = tab,
+                                            activeTabProvider = activeTabProvider,
+                                            selectedColor = railGlaze.contentColor,
+                                            idleColor = palette.textSecondary,
+                                            colorSpec = railColorSpec,
+                                            showUpdateDot = hasAppUpdate && tab == LuminaTab.SETTINGS,
+                                            itemHeight = railItemH,
+                                            shape = railSliderShape,
+                                            onSelect = { onSelectTab(tab) }
                                         )
-                                        Column(
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.Center,
-                                            modifier = Modifier
-                                                .width(52.dp)
-                                                .height(railItemH)
-                                                .clip(railSliderShape)
-                                                .luminaPressable { onSelectTab(tab) }
-                                        ) {
-                                            Box {
-                                                Icon(
-                                                    imageVector = if (selected) tab.selectedIcon else tab.icon,
-                                                    contentDescription = tab.label,
-                                                    tint = railTint,
-                                                    modifier = Modifier
-                                                        .size(21.dp)
-                                                        .luminaSelectionPop(selected)
-                                                )
-                                                if (hasAppUpdate && tab == LuminaTab.SETTINGS) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .align(Alignment.TopEnd)
-                                                            .offset(x = 3.dp, y = (-2).dp)
-                                                            .size(7.dp)
-                                                            .clip(CircleShape)
-                                                            .background(Color(0xFFD9534F))
-                                                    )
-                                                }
-                                            }
-                                            Spacer(modifier = Modifier.height(3.dp))
-                                            Text(
-                                                text = tab.label,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                                color = railTint
-                                            )
-                                        }
                                     }
                                 }
                             }
@@ -2593,6 +2592,122 @@ private fun MainAdaptiveGlassShell(
                 overlay()
             }
         }
+    }
+}
+
+@Composable
+private fun BottomNavTabItem(
+    tab: LuminaTab,
+    tabIdx: Int,
+    liveHighlightIdxProvider: () -> Int,
+    selectedColor: Color,
+    idleColor: Color,
+    colorSpec: androidx.compose.animation.core.FiniteAnimationSpec<Color>,
+    showUpdateDot: Boolean,
+    shape: androidx.compose.ui.graphics.Shape,
+    modifier: Modifier = Modifier
+) {
+    val selected by remember(tabIdx, liveHighlightIdxProvider) {
+        derivedStateOf { liveHighlightIdxProvider() == tabIdx }
+    }
+    val navTint by animateColorAsState(
+        targetValue = if (selected) selectedColor else idleColor,
+        animationSpec = colorSpec,
+        label = "bottom_nav_tint"
+    )
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = modifier
+            .height(50.dp)
+            .clip(shape)
+    ) {
+        Box {
+            Icon(
+                imageVector = if (selected) tab.selectedIcon else tab.icon,
+                contentDescription = tab.label,
+                tint = navTint,
+                modifier = Modifier
+                    .size(22.dp)
+                    .luminaSelectionPop(selected)
+            )
+            if (showUpdateDot) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 3.dp, y = (-2).dp)
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFD9534F))
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = tab.label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = navTint
+        )
+    }
+}
+
+@Composable
+private fun RailNavTabItem(
+    tab: LuminaTab,
+    activeTabProvider: () -> LuminaTab,
+    selectedColor: Color,
+    idleColor: Color,
+    colorSpec: androidx.compose.animation.core.FiniteAnimationSpec<Color>,
+    showUpdateDot: Boolean,
+    itemHeight: androidx.compose.ui.unit.Dp,
+    shape: androidx.compose.ui.graphics.Shape,
+    onSelect: () -> Unit
+) {
+    val selected by remember(tab, activeTabProvider) {
+        derivedStateOf { activeTabProvider() == tab }
+    }
+    val railTint by animateColorAsState(
+        targetValue = if (selected) selectedColor else idleColor,
+        animationSpec = colorSpec,
+        label = "rail_nav_tint"
+    )
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = Modifier
+            .width(52.dp)
+            .height(itemHeight)
+            .clip(shape)
+            .luminaPressable(onClick = onSelect)
+    ) {
+        Box {
+            Icon(
+                imageVector = if (selected) tab.selectedIcon else tab.icon,
+                contentDescription = tab.label,
+                tint = railTint,
+                modifier = Modifier
+                    .size(21.dp)
+                    .luminaSelectionPop(selected)
+            )
+            if (showUpdateDot) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 3.dp, y = (-2).dp)
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFD9534F))
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(3.dp))
+        Text(
+            text = tab.label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = railTint
+        )
     }
 }
 

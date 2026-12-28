@@ -128,7 +128,8 @@ class V340FinalPolishContractTest {
     fun mainTabPlan2_preservesFullSlideWithSnappySpringAndZeroTopBarFlash() {
         assertTrue(LuminaMotion.MAIN_TAB_SLIDE_STIFFNESS >= 600f)
         assertTrue(LuminaMotion.MAIN_TAB_SLIDE_DAMPING in 0.94f..1.0f)
-        assertTrue(LuminaMotion.MAIN_TAB_SOFT_FADE_DEPTH in 0.08f..0.22f)
+        // v3.4.1 正式将切页 alpha 归位 1.0f（MAIN_TAB_SOFT_FADE_DEPTH = 0f）彻底根治全站卡片离屏泛白
+        assertEquals(0f, LuminaMotion.MAIN_TAB_SOFT_FADE_DEPTH, 0.0001f)
 
         val mainSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/MainActivity.kt").readText()
         val physicsSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/glass/LiquidGlassPhysics.kt").readText()
@@ -136,7 +137,6 @@ class V340FinalPolishContractTest {
 
         assertTrue("MainActivity must use MAIN_TAB_SLIDE_STIFFNESS", mainSrc.contains("LuminaMotion.MAIN_TAB_SLIDE_STIFFNESS"))
         assertTrue("MainActivity must preserve full-width translationX", mainSrc.contains("translationX = -dir * p * wf"))
-        assertTrue("MainActivity must apply gentle fade buffer", mainSrc.contains("LuminaMotion.MAIN_TAB_SOFT_FADE_DEPTH"))
         assertTrue("MainActivity must blend shelf ambient with top accent", mainSrc.contains("topAccentDampProvider"))
         assertTrue("LuminaBackdrop must support topAccentDampProvider", glassSrc.contains("topAccentDampProvider: () -> Float"))
         assertFalse("Dead LocalTopChromeFastSlide must stay removed", physicsSrc.contains("LocalTopChromeFastSlide"))

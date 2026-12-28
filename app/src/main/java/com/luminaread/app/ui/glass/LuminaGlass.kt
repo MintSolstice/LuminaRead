@@ -2203,6 +2203,7 @@ fun GlassSurface(
             !LuminaMotion.isMotionDisabled(config) &&
             (tier == GlassTier.CHROME || tier == GlassTier.SHEET)
         val agslHostView = LocalView.current
+        val agslTabRootHolder = LocalTabRootCoordinates.current
         val staticHighlight = remember(tier, palette.isDark, pureFrostOnText) {
             resolveGlassHighlight(tier = tier, isDark = palette.isDark, pureFrostOnText = pureFrostOnText, lightAngle = 45f)
         }
@@ -2266,7 +2267,8 @@ fun GlassSurface(
                                 coords,
                                 agslHostView.width.toFloat(),
                                 agslHostView.height.toFloat(),
-                                notifyScrollParallax = config.glassScrollParallaxStrength > 0.01f
+                                notifyScrollParallax = config.glassScrollParallaxStrength > 0.01f,
+                                tabRootCoordinates = agslTabRootHolder?.coordinates
                             )
                         }
                     }
@@ -2639,19 +2641,26 @@ fun GlassSurface(
     val cardTouchState = remember { TouchSpecularHighlightState() }
     val cardTouchScope = androidx.compose.runtime.rememberCoroutineScope()
     val cardHostView = LocalView.current
+    val cardTabRootHolder = LocalTabRootCoordinates.current
 
     // v3.3.0 彻底消除光效糊字：全部斜光束、边缘因果流光与触控反光严格绘制在 drawContent() 之前，
     // 100% 保留天窗 2~3 道错落光质感，同时让卡片文字与图标像丝印般锐利浮于最表层。
+    // v3.4.1 接入 Tab 归位基准坐标锚点（cardTabRootHolder）：滑屏推拉全程卡片相对坐标恒定不变，
+    // 首次滑入第 0 帧即命中世界天窗 2~3 道错落彩光，彻底消灭退化居中白光与落停跳光，且 0 脏染 mainBackdrop。
     Box(
         modifier = modifier
             .onGloballyPositioned { coords ->
-                // 滑屏横移期间冻结卡片坐标通知，避免每滑 6px 触发全屏 12 张卡重绘并脏染 mainBackdrop
-                if (useCardSpatialGlint && !fallbackHighlightFrozenProvider()) {
+                val rootCoords = cardTabRootHolder?.coordinates
+                val canUpdate = useCardSpatialGlint && (
+                    rootCoords != null || !fallbackHighlightFrozenProvider() || !cardSpatialAnchor.isValid
+                )
+                if (canUpdate) {
                     cardSpatialAnchor.update(
                         coords,
                         cardHostView.width.toFloat(),
                         cardHostView.height.toFloat(),
-                        notifyScrollParallax = config.glassScrollParallaxStrength > 0.01f
+                        notifyScrollParallax = config.glassScrollParallaxStrength > 0.01f,
+                        tabRootCoordinates = rootCoords
                     )
                 }
             }

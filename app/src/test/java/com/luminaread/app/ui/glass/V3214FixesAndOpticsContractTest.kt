@@ -172,8 +172,8 @@ class V3214FixesAndOpticsContractTest {
             glassSrc.contains("includeAmbientCurvatureSheen = true")
         )
         assertTrue(
-            "Card fallback must freeze spatial parallax updates during tab scroll and use zero-alloc GPU sweep",
-            glassSrc.contains("useCardSpatialGlint && !fallbackHighlightFrozenProvider()") &&
+            "Card fallback must isolate tab-scroll parallax via tab-root baseline or highlight freeze and use zero-alloc GPU sweep",
+            (glassSrc.contains("cardTabRootHolder") && glassSrc.contains("!fallbackHighlightFrozenProvider()")) &&
                 glassSrc.contains("drawLiquidTiltSpecularSweep(")
         )
 

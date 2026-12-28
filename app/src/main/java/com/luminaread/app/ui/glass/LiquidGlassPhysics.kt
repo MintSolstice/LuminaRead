@@ -92,7 +92,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.math.tanh
 
 /**
  * 零 slop 即时手势追踪管线（借鉴 iOS 26 Liquid Glass 手感）：
@@ -524,9 +527,22 @@ internal const val GOLDEN_STATIC_LIGHT_ANGLE = 45f
 val LocalGlassLightAngle = staticCompositionLocalOf<() -> Float> { { GOLDEN_STATIC_LIGHT_ANGLE } }
 
 /**
+ * 当前 Tab 根容器的静息坐标锚点持有者：
+ * 让各 Tab 内的卡片与悬浮顶栏通过 `rootCoords.localPositionOf(cardCoords)` 直接获取归位基准坐标，
+ * 彻底剥离水平滑屏 `translationX` 带来的窗口坐标漂移（滑入第 0 帧即命中世界天窗彩光、落停 0 像素跳变）。
+ */
+@Stable
+internal class TabRootCoordinatesHolder {
+    var coordinates: LayoutCoordinates? = null
+}
+
+internal val LocalTabRootCoordinates = staticCompositionLocalOf<TabRootCoordinatesHolder?> { null }
+
+/**
  * 零重组窗口空间坐标锚点（仅供 DrawScope 物理空间光场读取）：
  * - `drawTick` 仅在 DrawScope 渲染回调中读取，绝不在 Composition / Layout 阶段读取；
- * - 列表滚动移动 >= 6px 时仅触发精确局部 Draw 失效，实现 0 Compose 重组、0 重新布局的 120Hz 滚动视差流光。
+ * - 优先相对 [TabRootCoordinatesHolder] 计算归位基准坐标，切 Tab 水平推拉全程坐标恒定、0 跳变、0 脏染 `mainBackdrop`；
+ * - 列表纵向滚动移动 >= 6px 时仅触发精确局部 Draw 失效，实现 0 Compose 重组、0 重新布局的 120Hz 滚动视差流光。
  */
 internal class SpatialWindowAnchor {
     var originX: Float = -1f
@@ -546,11 +562,23 @@ internal class SpatialWindowAnchor {
         coordinates: LayoutCoordinates,
         windowWidthPx: Float,
         windowHeightPx: Float,
-        notifyScrollParallax: Boolean = true
+        notifyScrollParallax: Boolean = true,
+        tabRootCoordinates: LayoutCoordinates? = null
     ) {
         if (!coordinates.isAttached) return
-        val pos = coordinates.positionInWindow()
+        val pos = if (tabRootCoordinates != null && tabRootCoordinates.isAttached) {
+            runCatching { tabRootCoordinates.localPositionOf(coordinates, Offset.Zero) }
+                .getOrElse { coordinates.positionInWindow() }
+        } else {
+            val winPos = coordinates.positionInWindow()
+            // 极端情况下尚无 Tab 根坐标且位于屏外预热区：拒收屏外脏坐标，避免卡片退化或偏出天光束
+            if (windowWidthPx > 1f && (winPos.x >= windowWidthPx * 0.95f || winPos.x + coordinates.size.width <= 1f)) {
+                return
+            }
+            winPos
+        }
         val sz = coordinates.size
+        val wasValid = isValid
         originX = pos.x
         originY = pos.y
         val nextX = pos.x + sz.width * 0.5f
@@ -559,7 +587,11 @@ internal class SpatialWindowAnchor {
         centerY = nextY
         if (windowWidthPx > 1f) viewportWidth = windowWidthPx
         if (windowHeightPx > 1f) viewportHeight = windowHeightPx
-        if (notifyScrollParallax &&
+        if (!wasValid && isValid) {
+            lastPublishedX = nextX
+            lastPublishedY = nextY
+            drawTick.intValue = drawTick.intValue + 1
+        } else if (notifyScrollParallax &&
             (abs(nextX - lastPublishedX) >= 6f || abs(nextY - lastPublishedY) >= 6f)
         ) {
             lastPublishedX = nextX
@@ -830,9 +862,151 @@ internal fun remapGravityToDisplay(
 }
 
 /**
- * 纯函数重力分量 → 玻璃高光角映射（支持手持、横屏与平放桌面黄金角自回正）：
- * - 平放桌面（屏幕近水平，平面重力 < 1.6 m/s² 且 |az| > 8.6）：平滑回归 42° 黄金定格角，绝不歪斜；
- * - 正常手持（竖屏或平板横屏）：以经典 42°~45° 为中心，随手腕轻倾在 [-40°..+130°] 柔顺流转。
+ * 将硬件陀螺仪角速度 `(rawWx, rawWy)`（rad/s）按当前屏幕旋转方向重映射到屏幕视觉轴：
+ * - `screenWx`：绕屏幕横轴前后俯仰角速度；
+ * - `screenWy`：绕屏幕纵轴左右摇转角速度；
+ * 彻底保证正坐、平躺、侧躺与平板横屏四个方向的手腕微倾方向 100% 一致。
+ */
+internal fun remapGyroToDisplay(
+    rawWx: Float,
+    rawWy: Float,
+    displayRotation: Int
+): Pair<Float, Float> = when (displayRotation) {
+    Surface.ROTATION_90 -> (-rawWy) to rawWx
+    Surface.ROTATION_180 -> (-rawWx) to (-rawWy)
+    Surface.ROTATION_270 -> rawWy to (-rawWx)
+    else -> rawWx to rawWy
+}
+
+/**
+ * 方案 A1 全姿态真陀螺仪积分器（正坐 / 半卧 / 平躺仰卧 / 左·右侧躺 / 平板横屏全通杀）：
+ * - 基于角速度积分，与地球重力指向 100% 解耦，任何躺姿都不存在重力极点死区或限幅卡死；
+ * - 采用 `tanh` 柔边压缩（`±64°`），连续大幅转动绝不生硬撞墙；
+ * - 手腕停稳后按 `τ = 1.20s` 指数阻尼在 ~2.6–3.0 秒内如水面般温和泊回 `45°` 黄金居中角，静止自动休眠 0 耗电。
+ */
+internal class GyroTiltIntegrator(
+    private val baseAngle: Float = GOLDEN_STATIC_LIGHT_ANGLE,
+    private val sensitivityDegPerRad: Float = 96f,
+    private val pitchMix: Float = 0.36f,
+    private val twistMix: Float = 0.22f,
+    private val maxSoftOffsetDeg: Float = 64f,
+    private val recenterTauSec: Float = 1.20f,
+    private val noiseFloorRadPerSec: Float = 0.045f
+) {
+    private var rawOffsetDeg: Float = 0f
+
+    @Synchronized
+    fun reset() {
+        rawOffsetDeg = 0f
+    }
+
+    /** 注入一帧硬件陀螺仪屏幕角速度（rad/s）与采样间隔 dt（秒），返回是否存在有效微倾变化 */
+    @Synchronized
+    fun onGyroSample(screenWx: Float, screenWy: Float, dtSec: Float, screenWz: Float = 0f): Boolean {
+        val dt = dtSec.coerceIn(0.001f, 0.06f)
+        val wx = if (abs(screenWx) < noiseFloorRadPerSec) 0f else screenWx
+        val wy = if (abs(screenWy) < noiseFloorRadPerSec) 0f else screenWy
+        val wz = if (abs(screenWz) < noiseFloorRadPerSec) 0f else screenWz
+        if (wx == 0f && wy == 0f && wz == 0f) return false
+        // 右倾（屏幕法线转向右侧）wy > 0 -> 光束按真实镜面反射向负角侧滑，叠加俯仰与平面微转确保正坐/平躺/侧躺全向灵敏
+        val driveRadPerSec = -wy + wx * pitchMix + wz * twistMix
+        rawOffsetDeg = (rawOffsetDeg + driveRadPerSec * sensitivityDegPerRad * dt)
+            .coerceIn(-maxSoftOffsetDeg * 2.1f, maxSoftOffsetDeg * 2.1f)
+        return true
+    }
+
+    /** 温和自回中阻尼步进（约 2.6–3.0 秒回落至 90%+ 居中）；返回是否仍在回中运动中 */
+    @Synchronized
+    fun decay(dtSec: Float): Boolean {
+        if (abs(rawOffsetDeg) < 0.12f) {
+            rawOffsetDeg = 0f
+            return false
+        }
+        val dt = dtSec.coerceIn(0.001f, 0.06f)
+        rawOffsetDeg *= exp(-dt / recenterTauSec)
+        if (abs(rawOffsetDeg) < 0.12f) {
+            rawOffsetDeg = 0f
+            return false
+        }
+        return true
+    }
+
+    @Synchronized
+    fun targetAngleDeg(): Float {
+        val softOffset = (maxSoftOffsetDeg * tanh((rawOffsetDeg / maxSoftOffsetDeg).toDouble())).toFloat()
+        return baseAngle + softOffset
+    }
+
+    @Synchronized
+    fun isSettledAtCenter(): Boolean = abs(rawOffsetDeg) < 0.12f
+}
+
+/**
+ * 无硬件陀螺仪设备的 3D 重力矢量自适应零点兜底器：
+ * - 维护一个慢速自适应基准重力单位向量 `gRef`（τ ≈ 2.4s），换坐姿/平躺/侧躺停 2 秒即自动把当前姿态校准为 0° 新中心；
+ * - 通过 3D 叉积 `gRef × gCur` 计算相对当前任意躺姿的局部旋转增量，彻底根治平躺 `az = -9.8` 误判桌面与侧躺 `ax = ±9.8` 顶墙卡死。
+ */
+internal class AdaptiveGravityTiltTracker(
+    private val baseAngle: Float = GOLDEN_STATIC_LIGHT_ANGLE,
+    private val refFollowTauSec: Float = 2.4f,
+    private val maxSoftOffsetDeg: Float = 64f
+) {
+    private var initialized = false
+    private var refX = 0f
+    private var refY = 0.707f
+    private var refZ = 0.707f
+    private var lastTargetAngle = baseAngle
+
+    @Synchronized
+    fun reset() {
+        initialized = false
+        lastTargetAngle = baseAngle
+    }
+
+    @Synchronized
+    fun onGravitySample(gx: Float, gy: Float, gz: Float, dtSec: Float): Float {
+        val mag = sqrt((gx * gx + gy * gy + gz * gz).toDouble()).toFloat()
+        if (mag < 2.0f) return lastTargetAngle
+        val nx = gx / mag
+        val ny = gy / mag
+        val nz = gz / mag
+        if (!initialized) {
+            refX = nx
+            refY = ny
+            refZ = nz
+            initialized = true
+            lastTargetAngle = baseAngle
+            return baseAngle
+        }
+        val dt = dtSec.coerceIn(0.002f, 0.08f)
+        // 3D 叉积 gRef × gCur：在球面任意姿态（正坐/平躺/侧躺）下均保持正交灵敏
+        val cx = refY * nz - refZ * ny
+        val cy = refZ * nx - refX * nz
+        val cz = refX * ny - refY * nx
+        val crossMag = sqrt((cx * cx + cy * cy + cz * cz).toDouble()).toFloat()
+
+        val rawDelta = if (crossMag < 0.008f) 0f else (cy * 92f + cx * 26f + cz * 54f)
+        val softOffset = (maxSoftOffsetDeg * tanh((rawDelta / maxSoftOffsetDeg).toDouble())).toFloat()
+        lastTargetAngle = baseAngle + softOffset
+
+        // 慢速自适应追踪当前握持/躺姿基准向量（实现 2.5~3s 温和自回中与全姿态自动校准）
+        val alpha = (1f - exp(-dt / refFollowTauSec)).coerceIn(0.001f, 0.25f)
+        val mx = refX + (nx - refX) * alpha
+        val my = refY + (ny - refY) * alpha
+        val mz = refZ + (nz - refZ) * alpha
+        val mMag = sqrt((mx * mx + my * my + mz * mz).toDouble()).toFloat().coerceAtLeast(1e-4f)
+        refX = mx / mMag
+        refY = my / mMag
+        refZ = mz / mMag
+
+        return lastTargetAngle
+    }
+}
+
+/**
+ * 纯函数重力分量 → 玻璃高光角映射（保留兼容旧基准测试与无动态态回退）：
+ * - 平放桌面（屏幕近水平，平面重力 < 1.6 m/s² 且 |az| > 8.6）：平滑回归 45° 黄金定格角；
+ * - 正常手持（竖屏或平板横屏）：以经典 45° 为中心，随手腕轻倾在 [-40°..+130°] 柔顺流转。
  */
 internal fun computeTiltLightAngle(
     ax: Float,
@@ -867,10 +1041,11 @@ private fun resolveDisplayRotation(context: Context): Int = runCatching {
 }.getOrDefault(Surface.ROTATION_0)
 
 /**
- * 低功耗生命周期感知「手持微倾流动高光」传感器驱动器：
- * - 无重力/加速度传感器的平板或外设：零注册、零耗电，优雅定格于 42° 黄金摄影天光角；
- * - 仅在 `enabled == true` 且宿主处于 `ON_RESUME` 时注册 `TYPE_GRAVITY`（回退 `TYPE_ACCELEROMETER`）；
- * - 自动按 `Display.rotation` 校正平板横屏坐标，并内置低通滤波 + 滞回死区（平放桌面 0 帧空转）。
+ * 方案 A1 全姿态低功耗「手持微倾流动高光」传感器驱动器：
+ * - 主轨：优先注册硬件陀螺仪 `TYPE_GYROSCOPE`（角速度积分 + `tanh` 柔边 + 2.5–3s 温和自回中），
+ *   正坐 / 半卧 / 平躺仰卧 / 左·右侧躺 / 平板横屏全姿态无死角灵动追光，彻底告别躺姿失灵；
+ * - 兜底轨：无硬件陀螺仪的平板自动切换 `TYPE_GRAVITY` / `TYPE_ACCELEROMETER` + 3D 重力自适应零点；
+ * - 无传感器设备零注册零耗电优雅定格 45°；静止回中后挂起 `wakeChannel` 0 CPU 空转。
  */
 @Composable
 fun rememberLiquidGlassTiltAngleProvider(
@@ -882,30 +1057,47 @@ fun rememberLiquidGlassTiltAngleProvider(
     val angleState = remember { mutableFloatStateOf(GOLDEN_STATIC_LIGHT_ANGLE) }
     val targetAngleState = remember { mutableFloatStateOf(GOLDEN_STATIC_LIGHT_ANGLE) }
     val wakeChannel = remember { Channel<Unit>(Channel.CONFLATED) }
+    val gyroIntegrator = remember { GyroTiltIntegrator() }
+    val usingGyroRef = remember { booleanArrayOf(false) }
 
-    // 硬件传感器监听（SENSOR_DELAY_GAME 高频丝滑采样 + 连续低通滤波 + 旋转重映射 + 0ms 事件唤醒）
+    // 硬件传感器监听（优先真陀螺仪 TYPE_GYROSCOPE，无陀螺仪优雅降级 3D 自适应重力零点）
     DisposableEffect(context, lifecycleOwner, enabled) {
         if (!enabled) {
+            usingGyroRef[0] = false
+            gyroIntegrator.reset()
             targetAngleState.floatValue = GOLDEN_STATIC_LIGHT_ANGLE
             angleState.floatValue = GOLDEN_STATIC_LIGHT_ANGLE
             return@DisposableEffect onDispose {}
         }
         val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
             ?: run {
+                usingGyroRef[0] = false
                 targetAngleState.floatValue = GOLDEN_STATIC_LIGHT_ANGLE
                 return@DisposableEffect onDispose {}
             }
-        val sensor = sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY)
-            ?: sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        val gyroSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+        val gravitySensor = if (gyroSensor == null) {
+            sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY)
+                ?: sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        } else {
+            null
+        }
+        val activeSensor = gyroSensor ?: gravitySensor
             ?: run {
+                usingGyroRef[0] = false
                 targetAngleState.floatValue = GOLDEN_STATIC_LIGHT_ANGLE
                 return@DisposableEffect onDispose {}
             }
 
+        val isGyroMode = gyroSensor != null
+        usingGyroRef[0] = isGyroMode
+        gyroIntegrator.reset()
+        val adaptiveGravityTracker = AdaptiveGravityTiltTracker()
+        var lastEventTimestampNs = 0L
         var filteredAx = 0f
         var filteredAy = 6.5f
         var filteredAz = 7.4f
-        var initialized = false
+        var gravityInitialized = false
         var lastMoveUptimeMs = 0L
         var registered = false
 
@@ -913,29 +1105,44 @@ fun rememberLiquidGlassTiltAngleProvider(
             override fun onSensorChanged(event: SensorEvent) {
                 val values = event.values
                 if (values.size < 2) return
-                val rot = resolveDisplayRotation(context)
-                val (screenAx, screenAy) = remapGravityToDisplay(values[0], values[1], rot)
-                val screenAz = if (values.size >= 3) values[2] else 7.4f
-                if (!initialized) {
-                    filteredAx = screenAx
-                    filteredAy = screenAy
-                    filteredAz = screenAz
-                    initialized = true
-                    targetAngleState.floatValue = computeTiltLightAngle(filteredAx, filteredAy, filteredAz)
-                    wakeChannel.trySend(Unit)
-                    return
+                val ts = event.timestamp
+                val dtSec = if (lastEventTimestampNs > 0L && ts > lastEventTimestampNs) {
+                    ((ts - lastEventTimestampNs) / 1_000_000_000f).coerceIn(0.002f, 0.06f)
+                } else {
+                    0.02f
                 }
-                filteredAx += (screenAx - filteredAx) * 0.28f
-                filteredAy += (screenAy - filteredAy) * 0.28f
-                filteredAz += (screenAz - filteredAz) * 0.28f
-                val target = computeTiltLightAngle(filteredAx, filteredAy, filteredAz)
-                val nowMs = SystemClock.uptimeMillis()
-                val isActivelyTilting = (nowMs - lastMoveUptimeMs) < 380L
-                val deadzone = if (isActivelyTilting) 0.14f else 0.34f
-                if (abs(target - targetAngleState.floatValue) >= deadzone) {
-                    targetAngleState.floatValue = target
-                    lastMoveUptimeMs = nowMs
-                    wakeChannel.trySend(Unit)
+                lastEventTimestampNs = ts
+                val rot = resolveDisplayRotation(context)
+
+                if (isGyroMode) {
+                    val (screenWx, screenWy) = remapGyroToDisplay(values[0], values[1], rot)
+                    val screenWz = if (values.size >= 3) values[2] else 0f
+                    if (gyroIntegrator.onGyroSample(screenWx, screenWy, dtSec, screenWz)) {
+                        targetAngleState.floatValue = gyroIntegrator.targetAngleDeg()
+                        wakeChannel.trySend(Unit)
+                    }
+                } else {
+                    val (screenAx, screenAy) = remapGravityToDisplay(values[0], values[1], rot)
+                    val screenAz = if (values.size >= 3) values[2] else 7.4f
+                    if (!gravityInitialized) {
+                        filteredAx = screenAx
+                        filteredAy = screenAy
+                        filteredAz = screenAz
+                        gravityInitialized = true
+                    } else {
+                        filteredAx += (screenAx - filteredAx) * 0.30f
+                        filteredAy += (screenAy - filteredAy) * 0.30f
+                        filteredAz += (screenAz - filteredAz) * 0.30f
+                    }
+                    val target = adaptiveGravityTracker.onGravitySample(filteredAx, filteredAy, filteredAz, dtSec)
+                    val nowMs = SystemClock.uptimeMillis()
+                    val isActivelyTilting = (nowMs - lastMoveUptimeMs) < 420L
+                    val deadzone = if (isActivelyTilting) 0.12f else 0.28f
+                    if (abs(target - targetAngleState.floatValue) >= deadzone) {
+                        targetAngleState.floatValue = target
+                        lastMoveUptimeMs = nowMs
+                        wakeChannel.trySend(Unit)
+                    }
                 }
             }
 
@@ -944,7 +1151,10 @@ fun rememberLiquidGlassTiltAngleProvider(
 
         fun startListening() {
             if (!registered) {
-                registered = sensorManager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)
+                lastEventTimestampNs = 0L
+                gyroIntegrator.reset()
+                adaptiveGravityTracker.reset()
+                registered = sensorManager.registerListener(listener, activeSensor, SensorManager.SENSOR_DELAY_GAME)
             }
         }
 
@@ -976,7 +1186,7 @@ fun rememberLiquidGlassTiltAngleProvider(
         }
     }
 
-    // 真 120Hz Choreographer VSync 同步弹簧追光：晃动瞬间 0ms 响应丝绸顺滑，静止自动挂起 0 CPU 空转
+    // 真 120Hz Choreographer VSync 同步弹簧追光 + A1 温和自回中：晃动 0ms 响应丝绸顺滑，回中停稳即挂起 0 CPU 空转
     androidx.compose.runtime.LaunchedEffect(lifecycleOwner, enabled) {
         if (!enabled) {
             angleState.floatValue = GOLDEN_STATIC_LIGHT_ANGLE
@@ -989,8 +1199,13 @@ fun rememberLiquidGlassTiltAngleProvider(
                 delay(240L)
                 continue
             }
-            val desiredIdle = targetAngleState.floatValue.coerceIn(-45f, 135f)
-            if (abs(desiredIdle - currentAngle) <= 0.08f && abs(velocity) <= 0.15f) {
+            val gyroStillMoving = usingGyroRef[0] && !gyroIntegrator.isSettledAtCenter()
+            val desiredIdle = if (usingGyroRef[0]) {
+                gyroIntegrator.targetAngleDeg().coerceIn(-45f, 135f)
+            } else {
+                targetAngleState.floatValue.coerceIn(-45f, 135f)
+            }
+            if (!gyroStillMoving && abs(desiredIdle - currentAngle) <= 0.08f && abs(velocity) <= 0.15f) {
                 if (abs(currentAngle - desiredIdle) > 0.001f) {
                     currentAngle = desiredIdle
                     angleState.floatValue = currentAngle
@@ -1008,14 +1223,21 @@ fun rememberLiquidGlassTiltAngleProvider(
                 }
                 val dt = ((frameNs - prevFrameNs) / 1_000_000_000f).coerceIn(0.004f, 0.045f)
                 prevFrameNs = frameNs
+                val gyroDecaying = if (usingGyroRef[0]) {
+                    val active = gyroIntegrator.decay(dt)
+                    targetAngleState.floatValue = gyroIntegrator.targetAngleDeg()
+                    active
+                } else {
+                    false
+                }
                 val desired = targetAngleState.floatValue.coerceIn(-45f, 135f)
-                val accel = (desired - currentAngle) * 62f - velocity * 14.2f
+                val accel = (desired - currentAngle) * 68f - velocity * 14.8f
                 velocity += accel * dt
                 currentAngle += velocity * dt
-                if (abs(currentAngle - angleState.floatValue) >= 0.06f) {
+                if (abs(currentAngle - angleState.floatValue) >= 0.05f) {
                     angleState.floatValue = currentAngle
                 }
-                if (abs(desired - currentAngle) <= 0.08f && abs(velocity) <= 0.15f) {
+                if (!gyroDecaying && abs(desired - currentAngle) <= 0.08f && abs(velocity) <= 0.15f) {
                     currentAngle = desired
                     velocity = 0f
                     angleState.floatValue = currentAngle
@@ -1031,11 +1253,15 @@ fun rememberLiquidGlassTiltAngleProvider(
 /**
  * 独立低功耗 120Hz VSync 同步水光潮汐呼吸驱动器（周期 ~9.6s，振幅 `±0.085f`）：
  * - 彻底摒弃旧版 20fps `delay(48L)` 非对齐轮询，改用 Choreographer `withFrameNanos` 严格帧同步丝滑流动；
+ * - 支持 `pausedProvider`（如主 Tab 滑屏期间）：**原地暂停相位推进并保持当前偏移值（绝不归零）**，滑停后从同一相位无缝续接，彻底消灭切页起止瞬间的光束断崖跳变；
  * - 专供悬浮 CHROME 的 AGSL 因果光幕与锐棱 uniform 消费，**绝不 invalidate `kyant0:backdrop` 的 `blur`/`lens` RenderEffect**；
  * - 后台/墨水屏/关动效立即挂起停转 0 耗电。
  */
 @Composable
-fun rememberLiquidGlassBreathShiftProvider(enabled: Boolean): () -> Float {
+fun rememberLiquidGlassBreathShiftProvider(
+    enabled: Boolean,
+    pausedProvider: () -> Boolean = { false }
+): () -> Float {
     val lifecycleOwner = LocalLifecycleOwner.current
     val shiftState = remember { mutableFloatStateOf(0f) }
 
@@ -1044,14 +1270,26 @@ fun rememberLiquidGlassBreathShiftProvider(enabled: Boolean): () -> Float {
             shiftState.floatValue = 0f
             return@LaunchedEffect
         }
+        var phaseSec = 0.0
+        var prevFrameNs = 0L
         while (true) {
             if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                prevFrameNs = 0L
                 delay(260L)
                 continue
             }
             val frameNs = withFrameNanos { it }
-            val sec = frameNs / 1_000_000_000.0
-            shiftState.floatValue = (kotlin.math.sin(sec / 1.528) * 0.085).toFloat()
+            if (pausedProvider()) {
+                // 切页滑屏期间原地冻结当前呼吸相位与偏移值，避免断崖归零跳光与无效状态写入
+                prevFrameNs = 0L
+                continue
+            }
+            if (prevFrameNs > 0L) {
+                val dtSec = ((frameNs - prevFrameNs) / 1_000_000_000.0).coerceIn(0.0, 0.05)
+                phaseSec += dtSec
+            }
+            prevFrameNs = frameNs
+            shiftState.floatValue = (kotlin.math.sin(phaseSec / 1.528) * 0.085).toFloat()
         }
     }
 
