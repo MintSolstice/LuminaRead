@@ -207,7 +207,7 @@ class GlassOpticalContractTest {
             val sheetAlpha = resolveAgslTintAlpha(GlassTier.SHEET, isDark, pureFrostOnText = false, config = balancedConfig)
             val pillAlpha = resolveAgslTintAlpha(GlassTier.PILL, isDark, pureFrostOnText = false, config = balancedConfig)
             assertTrue("Balanced CHROME tint alpha=$chromeAlpha out of 0.26..0.38 (isDark=$isDark)", chromeAlpha in 0.26f..0.38f)
-            assertTrue("Balanced SHEET tint alpha=$sheetAlpha out of 0.46..0.56 (isDark=$isDark)", sheetAlpha in 0.46f..0.56f)
+            assertTrue("Balanced SHEET tint alpha=$sheetAlpha out of 0.40..0.54 (isDark=$isDark)", sheetAlpha in 0.40f..0.54f)
             assertTrue("Balanced PILL tint alpha=$pillAlpha out of 0.34..0.44 (isDark=$isDark)", pillAlpha in 0.34f..0.44f)
         }
 

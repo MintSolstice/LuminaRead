@@ -184,14 +184,13 @@ fun TtsControlSheet(
         }
     }
 
-    val topBarInset = if (layout.isExpanded) {
-        com.luminaread.app.ui.glass.resolveEffectiveMainTopInsetDp(
-            statusBarMode = config.statusBarMode,
-            extendIntoCutout = config.extendIntoCutout,
-            statusBarTopDp = WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
-            cutoutTopDp = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
-        )
-    } else 0.dp
+    val rawTopInset = com.luminaread.app.ui.glass.resolveReaderOverlayTopInsetDp(
+        statusBarMode = config.statusBarMode,
+        extendIntoCutout = config.extendIntoCutout,
+        statusBarTopDp = WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
+        cutoutTopDp = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
+    )
+    val topBarInset = 0.dp
     val cardCorner = glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle)
     val islandShape = remember(config.cornerRadiusStyle) { luminaTierShape(GlassTier.CARD, config.cornerRadiusStyle) }
     val pickerBoxShape = remember(cardCorner) { luminaShape(cardCorner.coerceAtMost(12.dp)) }
@@ -706,12 +705,24 @@ fun TtsControlSheet(
             exit = LuminaMotion.sheetSlideExit(toEnd = layout.isExpanded, config = config),
             modifier = Modifier.align(if (layout.isExpanded) Alignment.CenterEnd else Alignment.BottomCenter)
         ) {
+            val safeEndInset = if (layout.isExpanded) {
+                maxOf(
+                    WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr),
+                    WindowInsets.displayCutout.asPaddingValues().calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr)
+                )
+            } else 0.dp
+            val safeBottomInset = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
             GlassSurface(
                 tier = GlassTier.SHEET,
-                dockedEdge = if (layout.isExpanded) GlassDockedEdge.END else GlassDockedEdge.BOTTOM,
+                dockedEdge = if (layout.isExpanded) null else GlassDockedEdge.BOTTOM,
                 modifier = (if (layout.isExpanded) {
                     Modifier
-                        .width(380.dp)
+                        .padding(
+                            top = rawTopInset + 12.dp,
+                            end = safeEndInset + 14.dp,
+                            bottom = safeBottomInset + 12.dp
+                        )
+                        .width(400.dp)
                         .fillMaxHeight()
                 } else {
                     Modifier
@@ -747,13 +758,7 @@ fun TtsControlSheet(
                     onClick = {}
                 )
             ) {
-                val safeEndInset = if (layout.isExpanded) {
-                    maxOf(
-                        WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr),
-                        WindowInsets.displayCutout.asPaddingValues().calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr)
-                    )
-                } else 0.dp
-                Box(modifier = Modifier.fillMaxSize().padding(end = safeEndInset)) {
+                Box(modifier = Modifier.fillMaxSize()) {
                     panelBody()
                 }
             }

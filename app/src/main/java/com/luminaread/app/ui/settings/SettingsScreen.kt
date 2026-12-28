@@ -48,6 +48,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListPrefetchStrategy
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -232,7 +233,7 @@ fun SettingsScreen(
     var activeSubPage by rememberSaveable { mutableStateOf<SettingsSubPage?>(null) }
 
     // 仅当前激活为设置 Tab 时才响应二级子页返回键，根治在书架/统计/书源按返回误关设置子页的跨 Tab 劫持 Bug
-    BackHandler(enabled = isActiveTab && activeSubPage != null) {
+    BackHandler(enabled = isActiveTab && !layout.isExpanded && activeSubPage != null) {
         activeSubPage = null
     }
     LaunchedEffect(selectedCategory) {
@@ -275,156 +276,202 @@ fun SettingsScreen(
 
     Box(modifier = modifier.fillMaxSize()) {
         if (layout.isExpanded) {
+            // 3A：iPadOS 悬浮液态玻璃分级目录树 + 右侧直达具体设置面板（彻底告别 70% 空白死白长柱与二次空壳入口）
+            val currentExpandedSubPage = activeSubPage
+                ?: remember(selectedCategory) {
+                    SettingsSubPage.entries.firstOrNull { it.categoryName == selectedCategory.name }
+                        ?: SettingsSubPage.APPEARANCE_THEME
+                }
+            val sideNavGlaze = remember(palette.accent, palette.textPrimary, palette.isDark, palette.surface, config) {
+                AccentGlazeTokens.navigation(
+                    accent = palette.accent,
+                    textPrimary = palette.textPrimary,
+                    isDark = palette.isDark,
+                    config = config,
+                    surfaceColor = palette.surface
+                )
+            }
+            val sideColorSpec = LuminaMotion.colorSpec(140, config)
+            val sideItemShape = remember(config.cornerRadiusStyle) {
+                luminaShape((glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle) - 4.dp).coerceAtLeast(10.dp))
+            }
+            val navListState = rememberLazyListState()
+
             Row(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(start = startPad, end = endPad, top = adaptiveInsets.topInset + 14.dp, bottom = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(18.dp)
+                horizontalArrangement = Arrangement.spacedBy(20.dp)
             ) {
+                // 左侧清透液态玻璃分级目录树（GlassTier.CARD 融入主壳体空间天窗光场，告别实心死白柱）
                 GlassSurface(
-                    tier = GlassTier.CHROME,
+                    tier = GlassTier.CARD,
                     modifier = Modifier
                         .width(layout.settingsDualPaneNavWidthDp)
                         .fillMaxHeight()
                 ) {
-                    val itemH = 44.dp
-                    val itemGap = 6.dp
-                    val selectedIdx = SettingsCategory.entries.indexOf(selectedCategory).coerceAtLeast(0)
-                    val indicatorYState = animateDpAsState(
-                        targetValue = (itemH + itemGap) * selectedIdx,
-                        animationSpec = LuminaMotion.detentSpring(config),
-                        label = "settings_nav_slide_y"
-                    )
-                    val sideNavGlaze = remember(palette.accent, palette.textPrimary, palette.isDark, config) {
-                        AccentGlazeTokens.navigation(palette.accent, palette.textPrimary, palette.isDark, config)
-                    }
-                    val sideColorSpec = LuminaMotion.colorSpec(140, config)
-                    val sideItemShape = remember(config.cornerRadiusStyle) {
-                        luminaShape(glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle))
-                    }
-                    Box(
+                    Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(12.dp)
+                            .padding(horizontal = 12.dp, vertical = 14.dp)
                     ) {
-                        Box(
+                        Row(
                             modifier = Modifier
-                                .offset { IntOffset(0, indicatorYState.value.roundToPx()) }
                                 .fillMaxWidth()
-                                .height(itemH)
-                                .then(
-                                    if (sideNavGlaze.shadowElevation > 0.dp) {
-                                        Modifier.shadow(
-                                            elevation = sideNavGlaze.shadowElevation,
-                                            shape = sideItemShape,
-                                            clip = false,
-                                            ambientColor = sideNavGlaze.ambientShadowColor,
-                                            spotColor = sideNavGlaze.spotShadowColor
-                                        )
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                                .clip(sideItemShape)
-                                .background(sideNavGlaze.fillBrush, sideItemShape)
-                                .background(sideNavGlaze.specularBrush, sideItemShape)
-                                .border(
-                                    width = 0.8.dp,
-                                    brush = sideNavGlaze.borderBrush,
-                                    shape = sideItemShape
-                                )
-                        )
-                        Column(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(itemGap)
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            SettingsCategory.entries.forEach { cat ->
-                                val selected = selectedCategory == cat
-                                val itemTint by animateColorAsState(
-                                    targetValue = if (selected) sideNavGlaze.contentColor else palette.textSecondary,
-                                    animationSpec = sideColorSpec,
-                                    label = "settings_nav_tint"
-                                )
-                                val itemTextColor by animateColorAsState(
-                                    targetValue = if (selected) sideNavGlaze.contentColor else palette.textPrimary,
-                                    animationSpec = sideColorSpec,
-                                    label = "settings_nav_text"
-                                )
+                            Text(
+                                text = "设置",
+                                style = MaterialTheme.typography.headlineSmall.copy(
+                                    fontFamily = FontFamily.Serif,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 22.sp,
+                                    letterSpacing = (-0.3).sp
+                                ),
+                                color = palette.textPrimary
+                            )
+                            Text(
+                                text = "v${BuildConfig.VERSION_NAME}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = palette.textSecondary.copy(alpha = 0.85f)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        LazyColumn(
+                            state = navListState,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            contentPadding = PaddingValues(bottom = 12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            SettingsCategory.entries.forEachIndexed { catIdx, cat ->
+                                val subPages = SettingsSubPage.entries.filter { it.categoryName == cat.name }
+                                item(key = "cat_hdr_${cat.name}", contentType = "settings_tree_group") {
+                                    Text(
+                                        text = cat.title,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            letterSpacing = 0.6.sp
+                                        ),
+                                        color = palette.textSecondary.copy(alpha = 0.78f),
+                                        modifier = Modifier.padding(
+                                            start = 10.dp,
+                                            top = if (catIdx == 0) 2.dp else 12.dp,
+                                            bottom = 4.dp
+                                        )
+                                    )
+                                }
+                                items(
+                                    items = subPages,
+                                    key = { "tree_${it.name}" },
+                                    contentType = { "settings_tree_item" }
+                                ) { sp ->
+                                    val selected = currentExpandedSubPage == sp
+                                    val itemTint by animateColorAsState(
+                                        targetValue = if (selected) sideNavGlaze.contentColor else palette.textSecondary,
+                                        animationSpec = sideColorSpec,
+                                        label = "settings_tree_tint"
+                                    )
+                                    val itemTextColor by animateColorAsState(
+                                        targetValue = if (selected) sideNavGlaze.contentColor else palette.textPrimary,
+                                        animationSpec = sideColorSpec,
+                                        label = "settings_tree_text"
+                                    )
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(itemH)
-                                            .clip(sideItemShape)
-                                            .luminaPressable {
+                                            .height(42.dp)
+                                            .then(
+                                                if (selected) {
+                                                    Modifier
+                                                        .clip(sideItemShape)
+                                                        .background(sideNavGlaze.fillBrush, sideItemShape)
+                                                        .background(sideNavGlaze.specularBrush, sideItemShape)
+                                                        .border(0.75.dp, sideNavGlaze.borderBrush, sideItemShape)
+                                                } else {
+                                                    Modifier.clip(sideItemShape)
+                                                }
+                                            )
+                                            .luminaPressable(pressedScale = 0.985f) {
                                                 selectedCategory = cat
-                                                activeSubPage = null
+                                                activeSubPage = sp
                                             }
-                                            .padding(horizontal = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                            .padding(horizontal = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                    Icon(
-                                        imageVector = cat.icon,
-                                        contentDescription = null,
-                                        tint = itemTint,
-                                        modifier = Modifier
-                                            .size(19.dp)
-                                            .luminaSelectionPop(selected)
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Text(
-                                        text = cat.title,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = itemTextColor
-                                    )
+                                        Icon(
+                                            imageVector = sp.icon,
+                                            contentDescription = null,
+                                            tint = itemTint,
+                                            modifier = Modifier
+                                                .size(18.dp)
+                                                .luminaSelectionPop(selected)
+                                        )
+                                        Text(
+                                            text = sp.title,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = itemTextColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
+                // 右侧宽幅直达真实设置内容区（最大 960dp 舒展铺排，零二次空壳跳转）
                 AnimatedContent(
-                    targetState = selectedCategory,
+                    targetState = currentExpandedSubPage,
                     transitionSpec = {
                         if (LuminaMotion.isMotionDisabled(config) || animMs <= 0) {
                             EnterTransition.None togetherWith ExitTransition.None
                         } else {
                             val sign = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-                            (slideInVertically(tween(animMs, easing = LuminaMotion.StandardEasing)) { sign * 24 } +
+                            (slideInVertically(tween(animMs, easing = LuminaMotion.StandardEasing)) { sign * 20 } +
                                 fadeIn(LuminaMotion.alphaSpec(LuminaMotion.QUICK_MS, config)))
                                 .togetherWith(
-                                    slideOutVertically(tween(animMs, easing = LuminaMotion.ExitEasing)) { -sign * 20 } +
+                                    slideOutVertically(tween(animMs, easing = LuminaMotion.ExitEasing)) { -sign * 16 } +
                                         fadeOut(LuminaMotion.exitAlphaSpec(LuminaMotion.QUICK_MS, config))
                                 )
                         }
                     },
-                    label = "settings_pane",
+                    label = "settings_expanded_detail_pane",
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                ) { cat ->
+                ) { targetSubPage ->
+                    val targetCat = SettingsCategory.entries.firstOrNull { it.name == targetSubPage.categoryName }
+                        ?: selectedCategory
                     Box(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.TopCenter
                     ) {
                         SettingsCategoryPane(
-                            category = cat,
-                            activeSubPage = activeSubPage?.takeIf { it.categoryName == cat.name },
+                            category = targetCat,
+                            activeSubPage = targetSubPage,
                             onOpenSubPage = { activeSubPage = it },
                             onCloseSubPage = { activeSubPage = null },
                             showInlineSubPageHeader = true,
+                            directDetailOnly = true,
                             config = config,
                             customFonts = prefState.customFonts,
-                            contentPadding = PaddingValues(bottom = bottomClearance.coerceAtLeast(36.dp)),
-                            initialScroll = getCategoryScroll(cat.name),
-                            onSaveScroll = { i, o -> saveCategoryScroll(cat.name, i, o) },
+                            contentPadding = PaddingValues(top = 2.dp, bottom = bottomClearance.coerceAtLeast(36.dp)),
+                            initialScroll = 0 to 0,
+                            onSaveScroll = { _, _ -> },
                             onUpdateGlobal = updateGlobal,
                             onImportFont = onImportFont,
                             onRemoveFont = onRemoveFont,
                             onShowMessage = onShowMessage,
                             modifier = Modifier
                                 .fillMaxHeight()
-                                .widthIn(max = 760.dp)
+                                .widthIn(max = 960.dp)
                         )
                     }
                 }
@@ -633,6 +680,7 @@ private fun SettingsCategoryPane(
     onOpenSubPage: (SettingsSubPage) -> Unit,
     onCloseSubPage: () -> Unit,
     showInlineSubPageHeader: Boolean,
+    directDetailOnly: Boolean = false,
     config: ReaderConfig,
     customFonts: List<CustomFontEntry>,
     contentPadding: PaddingValues,
@@ -972,7 +1020,8 @@ private fun SettingsCategoryPane(
                             subPageWidthPx = sz.width
                         }
                     }
-                    .pointerInput(subPage, edgeSwipeZonePx, touchSlop) {
+                    .pointerInput(subPage, directDetailOnly, edgeSwipeZonePx, touchSlop) {
+                        if (directDetailOnly) return@pointerInput
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             // 仅在左侧边缘 36dp 内监听右滑返回，彻底避开所有滑条与横向控件
@@ -1066,30 +1115,52 @@ private fun SettingsCategoryPane(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(backPillShape)
-                                        .background(palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.11f), backPillShape)
-                                        .border(0.65.dp, palette.accent.copy(alpha = if (palette.isDark) 0.34f else 0.22f), backPillShape)
-                                        .luminaPressable(pressedScale = 0.92f) { onCloseSubPage() },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                                        contentDescription = "返回",
-                                        tint = readableAccentOnGlass(palette.accent, palette.isDark, palette.textPrimary),
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                if (!directDetailOnly) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(backPillShape)
+                                            .background(palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.11f), backPillShape)
+                                            .border(0.65.dp, palette.accent.copy(alpha = if (palette.isDark) 0.34f else 0.22f), backPillShape)
+                                            .luminaPressable(pressedScale = 0.92f) { onCloseSubPage() },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                            contentDescription = "返回",
+                                            tint = readableAccentOnGlass(palette.accent, palette.isDark, palette.textPrimary),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                } else {
+                                    val iconBoxShape = remember { luminaShape(12.dp) }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(iconBoxShape)
+                                            .background(palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.11f), iconBoxShape)
+                                            .border(0.65.dp, palette.accent.copy(alpha = if (palette.isDark) 0.32f else 0.20f), iconBoxShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = subPage.icon,
+                                            contentDescription = null,
+                                            tint = readableAccentOnGlass(palette.accent, palette.isDark, palette.textPrimary),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                 }
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
                                         text = subPage.title,
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = if (directDetailOnly) 18.sp else 16.sp
+                                        ),
                                         color = palette.textPrimary
                                     )
                                     Text(

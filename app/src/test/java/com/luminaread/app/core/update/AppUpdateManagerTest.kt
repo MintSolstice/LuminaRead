@@ -96,10 +96,12 @@ class AppUpdateManagerTest {
         assertEquals(listOf(raw), directOnly)
 
         val manifestUrls = AppUpdateManager.buildManifestCandidateUrls("MintSolstice/LuminaRead", true)
-        assertEquals(4, manifestUrls.size)
-        assertTrue(manifestUrls[0].startsWith("https://gcore.jsdelivr.net/"))
-        assertTrue(manifestUrls[1].startsWith("https://cdn.jsdmirror.com/"))
-        assertTrue(manifestUrls[2].startsWith("https://fastly.jsdelivr.net/"))
+        assertEquals(6, manifestUrls.size)
+        assertTrue(manifestUrls[0].startsWith("https://gh-proxy.com/https://raw.githubusercontent.com/"))
+        assertTrue(manifestUrls[1].startsWith("https://edgeone.gh-proxy.org/https://raw.githubusercontent.com/"))
+        assertTrue(manifestUrls[2].startsWith("https://gcore.jsdelivr.net/"))
+        assertTrue(manifestUrls[3].startsWith("https://cdn.jsdmirror.com/"))
+        assertTrue(manifestUrls[4].startsWith("https://fastly.jsdelivr.net/"))
     }
 
     @Test

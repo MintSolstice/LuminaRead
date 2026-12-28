@@ -1302,11 +1302,13 @@ fun ReaderScreen(
                 )
             }
 
-            // 仅读取稳定 IgnoringVisibility Insets，消除拉起菜单时的整页重组
+            // 仅读取稳定 IgnoringVisibility Insets 并与系统状态栏显隐策略保持唯一真相源对齐，消除拉起菜单时整页重组与顶部撞车/空留白
             val bottomBarInset = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
-            val topBarInset = maxOf(
-                WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
-                WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
+            val topBarInset = com.luminaread.app.ui.glass.resolveReaderOverlayTopInsetDp(
+                statusBarMode = config.statusBarMode,
+                extendIntoCutout = config.extendIntoCutout,
+                statusBarTopDp = WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
+                cutoutTopDp = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
             )
 
             // 顶部液态玻璃轻量控制栏 + 独立悬浮「最近阅读」胶囊条（平板 AI 分屏时严格约束在左侧正文宽度内，零重叠）

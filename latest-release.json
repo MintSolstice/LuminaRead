@@ -1,12 +1,12 @@
 {
-  "versionName": "3.5.0",
-  "versionCode": 75,
-  "tagName": "v3.5.0",
+  "versionName": "3.6.0",
+  "versionCode": 76,
+  "tagName": "v3.6.0",
   "publishedAt": "2026-12-28",
-  "apkFileName": "LuminaRead-v3.5.0.apk",
+  "apkFileName": "LuminaRead-v3.6.0.apk",
   "apkSizeBytes": 119564367,
-  "apkSha256": "B3C57CC88A5D2FB8F9D95130B954E3260A14BC34963E3A7C34265DB50A7459BE",
-  "apkDownloadUrl": "https://github.com/MintSolstice/LuminaRead/releases/download/v3.5.0/LuminaRead-v3.5.0.apk",
-  "htmlUrl": "https://github.com/MintSolstice/LuminaRead/releases/tag/v3.5.0",
-  "releaseNotes": "1. 纯0成本国内免VPN自动更新：静态CDN并发查版 + 5家多家族镜像跨线路断点续传 + SHA-256验包，根治下完失败重下，支持每次打开自动检测弹卡片与后台续传；\n2. 平板触控笔全套适配：笔尖0延迟直划即高亮、手掌防误触、悬停柔光准星、橡皮擦/侧键擦除高亮、侧键与方向键翻页；\n3. 阅读选字体验重构：浮条按选区外接框智能避让不挡字、左上/右下错位水滴手柄、1.6x液态玻璃手指放大镜、轻点已有高亮直接改色/切直线波浪/微调范围/删除，同步升级滚动模式选字。"
+  "apkSha256": "1B86D94E7C1C7036830A048005ABCF33AE179F98AB9A59671E3563DF07FF4B75",
+  "apkDownloadUrl": "https://github.com/MintSolstice/LuminaRead/releases/download/v3.6.0/LuminaRead-v3.6.0.apk",
+  "htmlUrl": "https://github.com/MintSolstice/LuminaRead/releases/tag/v3.6.0",
+  "releaseNotes": "1. 分辨率与像素面积自适配 GPU 渲染管线大治本：将 120Hz 流光呼吸层从 drawBackdrop 节点物理解耦，彻底消灭待机满载重模糊与陀螺仪微抖重录全屏纹理；按单块玻璃真实像素面积连续自适配模糊核与折射预算，天然兼容原生 2.5K/3K 平板、改分辨率设备与折叠屏，手机端 100% 满血零缩水且更省电；\n2. 平板端 4 大专属重构：左侧纵栏切换改为 1:1 纵向推滑并支持按住水滴纵拖、关闭正文横滑防误切；修复阅读器始终隐藏状态栏仍被强行唤出撞车问题；设置页升级为 iPadOS 悬浮液态玻璃分级目录树直达真实面板；书源找源/详情、阅读器美化/目录/听书/声景、全书笔记与漫画侧栏统一升级为清透悬浮圆角侧卡并去除多余手机拖条；\n3. 国内免 VPN 自动更新查版再提速：并发引入低延迟 raw 镜像，发版后数秒内即查即下无缓存滞后。"
 }

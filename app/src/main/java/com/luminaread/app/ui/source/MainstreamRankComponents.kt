@@ -1127,9 +1127,14 @@ internal fun RankBookSourceMatcherSheet(
 
             GlassSurface(
                 tier = GlassTier.SHEET,
-                dockedEdge = if (useSideSheet) GlassDockedEdge.END else GlassDockedEdge.BOTTOM,
+                dockedEdge = if (useSideSheet) null else GlassDockedEdge.BOTTOM,
                 modifier = (if (useSideSheet) {
                     Modifier
+                        .padding(
+                            top = matcherAdaptiveInsets.topInset + 12.dp,
+                            end = matcherAdaptiveInsets.rightInset + 14.dp,
+                            bottom = matcherNavBottomInset + 12.dp
+                        )
                         .width(430.dp)
                         .fillMaxHeight()
                 } else {
@@ -1149,47 +1154,48 @@ internal fun RankBookSourceMatcherSheet(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(
-                            top = if (useSideSheet) 10.dp else 0.dp,
-                            end = if (useSideSheet) matcherAdaptiveInsets.rightInset else 0.dp,
-                            bottom = matcherNavBottomInset
+                            top = if (useSideSheet) 14.dp else 0.dp,
+                            bottom = if (useSideSheet) 10.dp else matcherNavBottomInset
                         )
                 ) {
-                    // 下拉抓手（跟手拖拽 + 88dp 阈值关闭 + spatialSpring 弹性回弹）
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .pointerInput(dismissThresholdPx, config) {
-                                detectVerticalDragGestures(
-                                    onDragEnd = {
-                                        if (dragOffsetY.value >= dismissThresholdPx) {
-                                            onDismiss()
-                                        } else {
+                    // 仅手机/窄窗底部弹窗显示下拉抓手；平板悬浮侧卡彻底隐藏手机拖条
+                    if (!useSideSheet) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .pointerInput(dismissThresholdPx, config) {
+                                    detectVerticalDragGestures(
+                                        onDragEnd = {
+                                            if (dragOffsetY.value >= dismissThresholdPx) {
+                                                onDismiss()
+                                            } else {
+                                                scope.launch {
+                                                    dragOffsetY.animateTo(0f, LuminaMotion.spatialSpring(config))
+                                                }
+                                            }
+                                        },
+                                        onDragCancel = {
                                             scope.launch {
                                                 dragOffsetY.animateTo(0f, LuminaMotion.spatialSpring(config))
                                             }
+                                        },
+                                        onVerticalDrag = { _, dragAmount ->
+                                            val next = (dragOffsetY.value + dragAmount).coerceAtLeast(0f)
+                                            scope.launch { dragOffsetY.snapTo(next) }
                                         }
-                                    },
-                                    onDragCancel = {
-                                        scope.launch {
-                                            dragOffsetY.animateTo(0f, LuminaMotion.spatialSpring(config))
-                                        }
-                                    },
-                                    onVerticalDrag = { _, dragAmount ->
-                                        val next = (dragOffsetY.value + dragAmount).coerceAtLeast(0f)
-                                        scope.launch { dragOffsetY.snapTo(next) }
-                                    }
-                                )
-                            }
-                            .padding(top = 10.dp, bottom = 6.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(36.dp)
-                                .height(4.dp)
-                                .clip(handleShape)
-                                .background(palette.textSecondary.copy(alpha = 0.34f))
-                        )
+                                    )
+                                }
+                                .padding(top = 10.dp, bottom = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(36.dp)
+                                    .height(4.dp)
+                                    .clip(handleShape)
+                                    .background(palette.textSecondary.copy(alpha = 0.34f))
+                            )
+                        }
                     }
 
                     Column(

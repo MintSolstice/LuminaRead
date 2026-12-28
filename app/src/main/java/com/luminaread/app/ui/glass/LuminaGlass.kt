@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
@@ -367,7 +368,7 @@ internal fun resolveAgslTintAlpha(
     } else {
         when (tier) {
             GlassTier.CHROME -> (if (isDark) 0.08f else 0.06f) + 0.54f * t
-            GlassTier.SHEET -> (if (isDark) 0.35f else 0.33f) + 0.40f * t
+            GlassTier.SHEET -> (if (isDark) 0.32f else 0.25f) + 0.41f * t
             GlassTier.PILL -> (if (isDark) 0.22f else 0.21f) + 0.38f * t
             GlassTier.CARD -> (if (isDark) 0.56f else 0.64f) + 0.32f * t
         }
@@ -2097,7 +2098,11 @@ fun GlassSurface(
             config.glassMode == GlassMode.FROSTED_LITE -> computedAlpha.coerceIn(0.54f, 0.94f)
             else -> maxOf(computedAlpha, if (palette.isDark) 0.90f else 0.92f)
         }
-        GlassTier.SHEET -> 1f
+        GlassTier.SHEET -> when {
+            config.glassMode == GlassMode.PURE_PAPER || config.eInkFastMode -> 1f
+            config.glassMode == GlassMode.FROSTED_LITE -> computedAlpha.coerceIn(0.62f, 0.94f)
+            else -> if (palette.isDark) 0.90f else 0.93f
+        }
         GlassTier.PILL -> when {
             config.glassMode == GlassMode.PURE_PAPER -> 1f
             insideGlassContainer -> if (palette.isDark) 0.30f + 0.28f * t else 0.42f + 0.30f * t
@@ -2257,7 +2262,9 @@ fun GlassSurface(
         }
         val tierCornerRadiusDp = glassCornerRadius(tier, config.cornerRadiusStyle)
 
-        // 用 key(effectiveShape) 确保切换柔和/标准/利落微圆角时同步重建 AGSL drawBackdrop 裁剪与 Outline，彻底根治四角露月牙错位
+        // 用 key(effectiveShape) 确保切换柔和/标准/利落微圆角时同步重建 AGSL drawBackdrop 裁剪与 Outline，彻底根治四角露月牙错位。
+        // v3.6.0 治本解耦：将 120Hz 水光呼吸与因果流光层从 drawBackdrop 节点剥离为独立兄弟 Spacer，
+        // 彻底斩断 breathShift 每帧绑架底层 blur + lens 重算的 30fps GPU 死循环（0 视觉缩水、待机重模糊清零）。
         key(effectiveShape) {
             Box(
                 modifier = modifier
@@ -2277,228 +2284,245 @@ fun GlassSurface(
                         state = agslTouchState,
                         scope = agslTouchScope
                     )
-                    .drawBackdrop(
-                        backdrop = backdrop,
-                        shape = { effectiveShape },
-                        effects = {
-                            val scrollOptics = if (effectiveScrollOverlapProvider != null && !pureFrostOnText) {
-                                resolveFloatingHeaderOptics(config, palette.isDark, effectiveScrollOverlapProvider.invoke())
-                            } else {
-                                FloatingHeaderOptics(0f, 0f)
-                            }
-                            // 保持 effects 节点拓扑恒定：绝不在滑屏启停帧动态增删 colorControls / lens，彻底消除 RenderEffect 重建顿挫
-                            if (opticalPlan.enableVibrancy) {
-                                // 克制苹果光学调色（饱和度收至 1.10~1.16，通透不艳俗；PureFrost 严禁调用）
-                                if (palette.isDark) {
-                                    colorControls(brightness = -0.02f, contrast = 1.04f, saturation = 1.15f)
-                                } else {
-                                    colorControls(brightness = 0.015f, contrast = 0.99f, saturation = 1.14f)
-                                }
-                            }
-                            // 滚动期将 extraBlurDp 按 2dp 步进量化（最多 3 个缓存档），主 Tab 水平滑动期间仅冻结模糊阶跃与高光角，
-                            // v3.3.1 彻底消除顶栏滑屏期 16dp↔6dp 模糊跳变与折射砍半（既根治闪白，又保 Skia Scratch RT 100% 命中复用）
-                            val quantizedExtraBlur = if (highlightFrozenProvider()) {
-                                lastQuantizedExtraBlurRef[0]
-                            } else {
-                                (kotlin.math.round(scrollOptics.extraBlurDp / 2f) * 2f).also {
-                                    lastQuantizedExtraBlurRef[0] = it
-                                }
-                            }
-                            val dynamicBlurDp = (blurRadius.value + quantizedExtraBlur).coerceIn(4f, 34f)
-                            blur(dynamicBlurDp.dp.toPx())
-                            if (opticalPlan.enableLens && size.minDimension > 2f) {
-                                val cornerCapPx = if (tierCornerRadiusDp >= 900.dp) {
-                                    size.minDimension * 0.5f
-                                } else {
-                                    tierCornerRadiusDp.toPx()
-                                }
-                                val clampedH = minOf(
-                                    refractHeight.dp.toPx(),
-                                    size.minDimension * 0.42f,
-                                    (cornerCapPx * 0.85f).coerceAtLeast(2f)
-                                )
-                                val clampedA = minOf(refractAmount.dp.toPx(), size.minDimension * 0.64f)
-                                lens(
-                                    refractionHeight = clampedH,
-                                    refractionAmount = clampedA,
-                                    depthEffect = (tier == GlassTier.CHROME || tier == GlassTier.SHEET)
-                                )
-                            }
-                        },
-                        highlight = {
-                            if (!opticalPlan.enableHighlight) {
-                                null
-                            } else if (useTiltSpecular) {
-                                val quantized = if (highlightFrozenProvider()) {
-                                    lastHighlightAngleRef[0]
-                                } else {
-                                    agslSpatialAnchor.observeDrawTick()
-                                    val baseDeg = if (config.glassTiltHighlightEnabled) tiltAngleProvider() else GOLDEN_STATIC_LIGHT_ANGLE
-                                    val spatialDeg = computeSpatialGlassLightAngle(
-                                        globalLightAngleDeg = baseDeg,
-                                        centerX = agslSpatialAnchor.centerX,
-                                        centerY = agslSpatialAnchor.centerY,
-                                        viewportWidthPx = agslSpatialAnchor.viewportWidth,
-                                        viewportHeightPx = agslSpatialAnchor.viewportHeight,
-                                        parallaxStrength = config.glassScrollParallaxStrength
-                                    )
-                                    // 对 backdrop.Highlight 光角做 8° 量化（AGSL 边缘流光与斜光束仍保持 0° 无级 120Hz 丝滑），大幅削减离屏 512x256 RT 抖动与 draw command 耗时
-                                    quantizeLightAngleBucket(spatialDeg, stepDeg = 8).toFloat().also {
-                                        lastHighlightAngleRef[0] = it
-                                    }
-                                }
-                                resolveGlassHighlight(
-                                    tier = tier,
-                                    isDark = palette.isDark,
-                                    pureFrostOnText = false,
-                                    lightAngle = quantized
-                                )
-                            } else {
-                                staticHighlight
-                            }
-                        },
-                        shadow = {
-                            if (glassShadowRadius > 0.dp) {
-                                Shadow(radius = glassShadowRadius, color = shadowColor)
-                            } else {
-                                null
-                            }
-                        },
-                        innerShadow = {
-                            if (!pureFrostOnText && !isSolidTint && (tier == GlassTier.CHROME || tier == GlassTier.SHEET)) {
-                                // 双极性折射厚度影：深色用柔白内边反光，浅色用冷墨微暗内折射影，告别白底白影隐形！
-                                InnerShadow(
-                                    radius = if (tier == GlassTier.CHROME) 5.5.dp else 4.5.dp,
-                                    color = if (palette.isDark) {
-                                        Color.White.copy(alpha = 0.14f)
-                                    } else {
-                                        Color(0xFF0F172A).copy(alpha = if (tier == GlassTier.CHROME) 0.085f else 0.065f)
-                                    },
-                                    alpha = if (opticalPlan.enableLens) 0.88f else 0.42f
-                                )
-                            } else {
-                                null
-                            }
-                        },
-                        onDrawSurface = {
-                            val scrollOptics = if (effectiveScrollOverlapProvider != null && !pureFrostOnText && !isSolidTint && !hasExplicitTranslucentTint) {
-                                resolveFloatingHeaderOptics(config, palette.isDark, effectiveScrollOverlapProvider.invoke())
-                            } else {
-                                FloatingHeaderOptics(0f, 0f)
-                            }
-                            val finalSurfaceColor = if (scrollOptics.extraTintAlpha > 0.001f) {
-                                effectiveAgslSurfaceColor.copy(
-                                    alpha = (effectiveAgslSurfaceColor.alpha + scrollOptics.extraTintAlpha).coerceIn(0.06f, 0.92f)
-                                )
-                            } else {
-                                effectiveAgslSurfaceColor
-                            }
-                            drawRect(finalSurfaceColor)
-                            if (tintOverride == null) {
-                                drawRect(sheenBrush)
-                                if (useTiltSpecular && (tier == GlassTier.CHROME || tier == GlassTier.SHEET)) {
-                                    agslSpatialAnchor.observeDrawTick()
-                                    val globalAngle = if (config.glassTiltHighlightEnabled) tiltAngleProvider() else GOLDEN_STATIC_LIGHT_ANGLE
-                                    val localAngle = computeSpatialGlassLightAngle(
-                                        globalLightAngleDeg = globalAngle,
-                                        centerX = agslSpatialAnchor.centerX,
-                                        centerY = agslSpatialAnchor.centerY,
-                                        viewportWidthPx = agslSpatialAnchor.viewportWidth,
-                                        viewportHeightPx = agslSpatialAnchor.viewportHeight,
-                                        parallaxStrength = config.glassScrollParallaxStrength
-                                    )
-                                    val phaseShift = computeSpatialPhaseShift(
-                                        centerX = agslSpatialAnchor.centerX,
-                                        centerY = agslSpatialAnchor.centerY,
-                                        viewportWidthPx = agslSpatialAnchor.viewportWidth,
-                                        viewportHeightPx = agslSpatialAnchor.viewportHeight,
-                                        parallaxStrength = config.glassScrollParallaxStrength
-                                    )
-                                    val swipeShift = swipeShiftProvider()
-                                    val breathShift = breathShiftProvider()
-                                    val localDrift = computeSpatialPhaseShift(
-                                        centerX = agslSpatialAnchor.centerX,
-                                        centerY = agslSpatialAnchor.centerY,
-                                        viewportWidthPx = agslSpatialAnchor.viewportWidth,
-                                        viewportHeightPx = agslSpatialAnchor.viewportHeight,
-                                        parallaxStrength = config.glassScrollParallaxStrength
-                                    ) * 0.28f
-                                    val worldBeams = computeWorldBeamField(
-                                        globalAngleDeg = globalAngle,
-                                        swipeShift = swipeShift,
-                                        breathShift = breathShift,
-                                        localRefractionDrift = localDrift
-                                    )
-                                    val (coupledSweepCenter, coupledBoost) = if (agslSpatialAnchor.isValid) {
-                                        computeCardWorldBeamCoupling(
-                                            originX = agslSpatialAnchor.originX,
-                                            centerY = agslSpatialAnchor.centerY,
-                                            cardWidthPx = size.width,
-                                            viewportWidthPx = agslSpatialAnchor.viewportWidth,
-                                            viewportHeightPx = agslSpatialAnchor.viewportHeight,
-                                            field = worldBeams
-                                        )
-                                    } else {
-                                        computeCausalSweepCenter(localAngle, phaseShift, swipeShift + breathShift) to 1.0f
-                                    }
-                                    val tierMult = (if (tier == GlassTier.CHROME) 1.0f else 0.78f) * lightFieldMultiplier
-                                    val isTopHalf = agslSpatialAnchor.isValid && agslSpatialAnchor.centerY < agslSpatialAnchor.viewportHeight * 0.5f
-                                    drawLiquidTiltSpecularSweep(
-                                        angleDeg = localAngle,
-                                        isDark = palette.isDark,
-                                        intensity = (0.98f * tierMult).coerceAtMost(1.60f),
-                                        includeThinFilmRim = opticalPlan.enableLens,
-                                        spatialPhaseShift = phaseShift,
-                                        swipeShift = swipeShift + breathShift,
-                                        accentColor = palette.accent,
-                                        prismDispersion = config.glassPrismDispersion,
-                                        accentRimTintStrength = config.glassAccentRimTintStrength,
-                                        mirrorSign = if (isTopHalf) -1f else 1f,
-                                        showSparkle = true,
-                                        whitePeakScale = effectiveOpticalRole.whitePeakScale,
-                                        worldAnchor = agslSpatialAnchor.takeIf { it.isValid },
-                                        worldBeams = worldBeams,
-                                        cache = agslSweepCache
-                                    )
-                                    val cornerPx = if (tierCornerRadiusDp >= 900.dp) {
-                                        size.minDimension * 0.5f
-                                    } else {
-                                        tierCornerRadiusDp.toPx().coerceAtMost(size.minDimension * 0.5f)
-                                    }
-                                    drawLiquidSpatialCornerGlint(
-                                        cornerRadiusPx = cornerPx,
-                                        angleDeg = localAngle,
-                                        isDark = palette.isDark,
-                                        intensity = tierMult.coerceAtMost(1.75f),
-                                        includeAmbientCurvatureSheen = false,
-                                        accentColor = palette.accent,
-                                        prismDispersion = config.glassPrismDispersion,
-                                        innerCausticStrength = config.glassInnerCausticStrength,
-                                        accentRimTintStrength = config.glassAccentRimTintStrength,
-                                        sweepCenter = coupledSweepCenter,
-                                        sweepBoost = coupledBoost,
-                                        cache = agslGlintCache
-                                    )
-                                    if (enableAgslTouchSpecular) {
-                                        drawGlassTouchSpecularOverlay(
-                                            state = agslTouchState,
-                                            cornerRadiusPx = cornerPx,
-                                            isDark = palette.isDark,
-                                            accent = palette.accent,
-                                            accentTintStrength = config.glassAccentRimTintStrength,
-                                            intensity = lightFieldMultiplier
-                                        )
-                                    }
-                                }
-                            }
-                            if (pureFrostDarkAccentRim != null && tintOverride == null) {
-                                drawRect(pureFrostDarkAccentRim)
-                            }
-                        }
-                    )
                     .then(agslBorderModifier)
             ) {
-                // 嵌套玻璃护栏：屏蔽祖先 backdrop/hazeState，防止内部嵌套套娃或成环；CHROME/SHEET/CARD 向下透传容器标记
+                // Layer 1：底层纯光学折射与模糊层（完全不订阅 breathShift，避免多余 graphicsLayer 造成 Scratch RT 暴涨）
+                Spacer(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .drawBackdrop(
+                            backdrop = backdrop,
+                            shape = { effectiveShape },
+                            effects = {
+                                val scrollOptics = if (effectiveScrollOverlapProvider != null && !pureFrostOnText) {
+                                    resolveFloatingHeaderOptics(config, palette.isDark, effectiveScrollOverlapProvider.invoke())
+                                } else {
+                                    FloatingHeaderOptics(0f, 0f)
+                                }
+                                val surfaceAreaPx = size.width * size.height
+                                val viewportAreaPx = (agslHostView.width.toFloat() * agslHostView.height.toFloat())
+                                    .coerceAtLeast(surfaceAreaPx)
+                                val adaptiveBudget = resolveAdaptiveGlassBudget(
+                                    surfaceAreaPx = surfaceAreaPx,
+                                    viewportAreaPx = viewportAreaPx,
+                                    tier = tier
+                                )
+                                // 保持 effects 节点拓扑恒定：绝不在滑屏启停帧动态增删 colorControls / lens，彻底消除 RenderEffect 重建顿挫
+                                if (opticalPlan.enableVibrancy) {
+                                    // 克制苹果光学调色（饱和度收至 1.10~1.16，通透不艳俗；PureFrost 严禁调用）
+                                    if (palette.isDark) {
+                                        colorControls(brightness = -0.02f, contrast = 1.04f, saturation = 1.15f)
+                                    } else {
+                                        colorControls(brightness = 0.015f, contrast = 0.99f, saturation = 1.14f)
+                                    }
+                                }
+                                // 滚动期将 extraBlurDp 按 2dp 步进量化（最多 3 个缓存档），按真实玻璃面积自适配平滑收紧超大模糊核上限
+                                val quantizedExtraBlur = if (highlightFrozenProvider()) {
+                                    lastQuantizedExtraBlurRef[0]
+                                } else {
+                                    (kotlin.math.round(scrollOptics.extraBlurDp / 2f) * 2f).also {
+                                        lastQuantizedExtraBlurRef[0] = it
+                                    }
+                                }
+                                val dynamicBlurDp = (blurRadius.value + quantizedExtraBlur)
+                                    .coerceIn(4f, adaptiveBudget.blurCapDp)
+                                blur(dynamicBlurDp.dp.toPx())
+                                if (opticalPlan.enableLens && size.minDimension > 2f) {
+                                    val cornerCapPx = if (tierCornerRadiusDp >= 900.dp) {
+                                        size.minDimension * 0.5f
+                                    } else {
+                                        tierCornerRadiusDp.toPx()
+                                    }
+                                    val clampedH = minOf(
+                                        refractHeight.dp.toPx(),
+                                        size.minDimension * 0.42f,
+                                        (cornerCapPx * 0.85f).coerceAtLeast(2f)
+                                    )
+                                    val clampedA = minOf(refractAmount.dp.toPx(), size.minDimension * 0.64f)
+                                    lens(
+                                        refractionHeight = clampedH,
+                                        refractionAmount = clampedA,
+                                        depthEffect = adaptiveBudget.allowDepthEffect
+                                    )
+                                }
+                            },
+                            highlight = {
+                                if (!opticalPlan.enableHighlight) {
+                                    null
+                                } else if (useTiltSpecular) {
+                                    val quantized = if (highlightFrozenProvider()) {
+                                        lastHighlightAngleRef[0]
+                                    } else {
+                                        agslSpatialAnchor.observeDrawTick()
+                                        val baseDeg = if (config.glassTiltHighlightEnabled) tiltAngleProvider() else GOLDEN_STATIC_LIGHT_ANGLE
+                                        val spatialDeg = computeSpatialGlassLightAngle(
+                                            globalLightAngleDeg = baseDeg,
+                                            centerX = agslSpatialAnchor.centerX,
+                                            centerY = agslSpatialAnchor.centerY,
+                                            viewportWidthPx = agslSpatialAnchor.viewportWidth,
+                                            viewportHeightPx = agslSpatialAnchor.viewportHeight,
+                                            parallaxStrength = config.glassScrollParallaxStrength
+                                        )
+                                        // 对 backdrop.Highlight 光角做 8° 量化，大幅削减离屏 512x256 RT 抖动与 draw command 耗时
+                                        quantizeLightAngleBucket(spatialDeg, stepDeg = 8).toFloat().also {
+                                            lastHighlightAngleRef[0] = it
+                                        }
+                                    }
+                                    resolveGlassHighlight(
+                                        tier = tier,
+                                        isDark = palette.isDark,
+                                        pureFrostOnText = false,
+                                        lightAngle = quantized
+                                    )
+                                } else {
+                                    staticHighlight
+                                }
+                            },
+                            shadow = {
+                                if (glassShadowRadius > 0.dp) {
+                                    Shadow(radius = glassShadowRadius, color = shadowColor)
+                                } else {
+                                    null
+                                }
+                            },
+                            innerShadow = {
+                                if (!pureFrostOnText && !isSolidTint && (tier == GlassTier.CHROME || tier == GlassTier.SHEET)) {
+                                    // 双极性折射厚度影：深色用柔白内边反光，浅色用冷墨微暗内折射影，告别白底白影隐形！
+                                    InnerShadow(
+                                        radius = if (tier == GlassTier.CHROME) 5.5.dp else 4.5.dp,
+                                        color = if (palette.isDark) {
+                                            Color.White.copy(alpha = 0.14f)
+                                        } else {
+                                            Color(0xFF0F172A).copy(alpha = if (tier == GlassTier.CHROME) 0.085f else 0.065f)
+                                        },
+                                        alpha = if (opticalPlan.enableLens) 0.88f else 0.42f
+                                    )
+                                } else {
+                                    null
+                                }
+                            },
+                            onDrawSurface = {
+                                val scrollOptics = if (effectiveScrollOverlapProvider != null && !pureFrostOnText && !isSolidTint && !hasExplicitTranslucentTint) {
+                                    resolveFloatingHeaderOptics(config, palette.isDark, effectiveScrollOverlapProvider.invoke())
+                                } else {
+                                    FloatingHeaderOptics(0f, 0f)
+                                }
+                                val finalSurfaceColor = if (scrollOptics.extraTintAlpha > 0.001f) {
+                                    effectiveAgslSurfaceColor.copy(
+                                        alpha = (effectiveAgslSurfaceColor.alpha + scrollOptics.extraTintAlpha).coerceIn(0.06f, 0.92f)
+                                    )
+                                } else {
+                                    effectiveAgslSurfaceColor
+                                }
+                                drawRect(finalSurfaceColor)
+                                if (tintOverride == null) {
+                                    drawRect(sheenBrush)
+                                }
+                                if (pureFrostDarkAccentRim != null && tintOverride == null) {
+                                    drawRect(pureFrostDarkAccentRim)
+                                }
+                            }
+                        )
+                )
+
+                // Layer 2：独立流光/呼吸/触控反光叠加层（剥离出 drawBackdrop 节点，保留完整 120Hz 流光且零额外离屏 RT）
+                if (tintOverride == null && useTiltSpecular && (tier == GlassTier.CHROME || tier == GlassTier.SHEET)) {
+                    Spacer(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .clip(effectiveShape)
+                            .drawBehind {
+                                agslSpatialAnchor.observeDrawTick()
+                                val globalAngle = if (config.glassTiltHighlightEnabled) tiltAngleProvider() else GOLDEN_STATIC_LIGHT_ANGLE
+                                val localAngle = computeSpatialGlassLightAngle(
+                                    globalLightAngleDeg = globalAngle,
+                                    centerX = agslSpatialAnchor.centerX,
+                                    centerY = agslSpatialAnchor.centerY,
+                                    viewportWidthPx = agslSpatialAnchor.viewportWidth,
+                                    viewportHeightPx = agslSpatialAnchor.viewportHeight,
+                                    parallaxStrength = config.glassScrollParallaxStrength
+                                )
+                                val phaseShift = computeSpatialPhaseShift(
+                                    centerX = agslSpatialAnchor.centerX,
+                                    centerY = agslSpatialAnchor.centerY,
+                                    viewportWidthPx = agslSpatialAnchor.viewportWidth,
+                                    viewportHeightPx = agslSpatialAnchor.viewportHeight,
+                                    parallaxStrength = config.glassScrollParallaxStrength
+                                )
+                                val swipeShift = swipeShiftProvider()
+                                val breathShift = breathShiftProvider()
+                                val localDrift = phaseShift * 0.28f
+                                val worldBeams = computeWorldBeamField(
+                                    globalAngleDeg = globalAngle,
+                                    swipeShift = swipeShift,
+                                    breathShift = breathShift,
+                                    localRefractionDrift = localDrift
+                                )
+                                val (coupledSweepCenter, coupledBoost) = if (agslSpatialAnchor.isValid) {
+                                    computeCardWorldBeamCoupling(
+                                        originX = agslSpatialAnchor.originX,
+                                        centerY = agslSpatialAnchor.centerY,
+                                        cardWidthPx = size.width,
+                                        viewportWidthPx = agslSpatialAnchor.viewportWidth,
+                                        viewportHeightPx = agslSpatialAnchor.viewportHeight,
+                                        field = worldBeams
+                                    )
+                                } else {
+                                    computeCausalSweepCenter(localAngle, phaseShift, swipeShift + breathShift) to 1.0f
+                                }
+                                val tierMult = (if (tier == GlassTier.CHROME) 1.0f else 0.78f) * lightFieldMultiplier
+                                val isTopHalf = agslSpatialAnchor.isValid && agslSpatialAnchor.centerY < agslSpatialAnchor.viewportHeight * 0.5f
+                                drawLiquidTiltSpecularSweep(
+                                    angleDeg = localAngle,
+                                    isDark = palette.isDark,
+                                    intensity = (0.98f * tierMult).coerceAtMost(1.60f),
+                                    includeThinFilmRim = opticalPlan.enableLens,
+                                    spatialPhaseShift = phaseShift,
+                                    swipeShift = swipeShift + breathShift,
+                                    accentColor = palette.accent,
+                                    prismDispersion = config.glassPrismDispersion,
+                                    accentRimTintStrength = config.glassAccentRimTintStrength,
+                                    mirrorSign = if (isTopHalf) -1f else 1f,
+                                    showSparkle = true,
+                                    whitePeakScale = effectiveOpticalRole.whitePeakScale,
+                                    worldAnchor = agslSpatialAnchor.takeIf { it.isValid },
+                                    worldBeams = worldBeams,
+                                    cache = agslSweepCache
+                                )
+                                val cornerPx = if (tierCornerRadiusDp >= 900.dp) {
+                                    size.minDimension * 0.5f
+                                } else {
+                                    tierCornerRadiusDp.toPx().coerceAtMost(size.minDimension * 0.5f)
+                                }
+                                drawLiquidSpatialCornerGlint(
+                                    cornerRadiusPx = cornerPx,
+                                    angleDeg = localAngle,
+                                    isDark = palette.isDark,
+                                    intensity = tierMult.coerceAtMost(1.75f),
+                                    includeAmbientCurvatureSheen = false,
+                                    accentColor = palette.accent,
+                                    prismDispersion = config.glassPrismDispersion,
+                                    innerCausticStrength = config.glassInnerCausticStrength,
+                                    accentRimTintStrength = config.glassAccentRimTintStrength,
+                                    sweepCenter = coupledSweepCenter,
+                                    sweepBoost = coupledBoost,
+                                    cache = agslGlintCache
+                                )
+                                if (enableAgslTouchSpecular) {
+                                    drawGlassTouchSpecularOverlay(
+                                        state = agslTouchState,
+                                        cornerRadiusPx = cornerPx,
+                                        isDark = palette.isDark,
+                                        accent = palette.accent,
+                                        accentTintStrength = config.glassAccentRimTintStrength,
+                                        intensity = lightFieldMultiplier
+                                    )
+                                }
+                            }
+                    )
+                }
+
+                // Layer 3：锐利内容层 + 嵌套玻璃护栏（文字/图标 100% 浮于流光之上永不发糊）
                 CompositionLocalProvider(
                     LocalLuminaBackdrop provides null,
                     LocalLuminaHazeState provides null,
@@ -2684,10 +2708,21 @@ fun GlassSurface(
                 }
                 if (useCardSpatialGlint) {
                     cardSpatialAnchor.observeDrawTick()
-                    val baseAngle = if (config.glassTiltHighlightEnabled && !LuminaMotion.isMotionDisabled(config)) {
+                    val rawAngle = if (config.glassTiltHighlightEnabled && !LuminaMotion.isMotionDisabled(config)) {
                         fallbackTiltAngleProvider()
                     } else {
                         GOLDEN_STATIC_LIGHT_ANGLE
+                    }
+                    val cardViewportArea = (cardHostView.width.toFloat() * cardHostView.height.toFloat()).coerceAtLeast(1f)
+                    val cardTiltStep = resolveAdaptiveGlassBudget(
+                        surfaceAreaPx = size.width * size.height,
+                        viewportAreaPx = cardViewportArea,
+                        tier = GlassTier.CARD
+                    ).cardTiltQuantizeDeg
+                    val baseAngle = if (cardTiltStep > 0.2f) {
+                        kotlin.math.round(rawAngle / cardTiltStep) * cardTiltStep
+                    } else {
+                        rawAngle
                     }
                     val localAngle = computeSpatialGlassLightAngle(
                         globalLightAngleDeg = baseAngle,

@@ -143,14 +143,12 @@ fun AmbientAndEyeCareDialog(
     val sceneIconShape = remember(cardCorner) { luminaShape((cardCorner - 4.dp).coerceIn(6.dp, 12.dp)) }
     val dismissThresholdPx = with(density) { 88.dp.toPx() }
 
-    val topBarInset = if (layout.isExpanded) {
-        com.luminaread.app.ui.glass.resolveEffectiveMainTopInsetDp(
-            statusBarMode = config.statusBarMode,
-            extendIntoCutout = config.extendIntoCutout,
-            statusBarTopDp = WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
-            cutoutTopDp = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
-        )
-    } else 0.dp
+    val rawTopInset = com.luminaread.app.ui.glass.resolveReaderOverlayTopInsetDp(
+        statusBarMode = config.statusBarMode,
+        extendIntoCutout = config.extendIntoCutout,
+        statusBarTopDp = WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
+        cutoutTopDp = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
+    )
     val bottomInset = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
     val safeEndInset = if (layout.isExpanded) {
         maxOf(
@@ -190,10 +188,15 @@ fun AmbientAndEyeCareDialog(
         ) {
             GlassSurface(
                 tier = GlassTier.SHEET,
-                dockedEdge = if (layout.isExpanded) GlassDockedEdge.END else GlassDockedEdge.BOTTOM,
+                dockedEdge = if (layout.isExpanded) null else GlassDockedEdge.BOTTOM,
                 modifier = (if (layout.isExpanded) {
                     Modifier
-                        .width(380.dp)
+                        .padding(
+                            top = rawTopInset + 12.dp,
+                            end = safeEndInset + 14.dp,
+                            bottom = bottomInset + 12.dp
+                        )
+                        .width(396.dp)
                         .fillMaxHeight()
                 } else {
                     Modifier
@@ -234,9 +237,9 @@ fun AmbientAndEyeCareDialog(
                         .fillMaxSize()
                         .padding(
                             start = 18.dp,
-                            end = 18.dp + safeEndInset,
-                            top = if (layout.isExpanded) topBarInset + 14.dp else 10.dp,
-                            bottom = bottomInset + 12.dp
+                            end = 18.dp,
+                            top = if (layout.isExpanded) 16.dp else 10.dp,
+                            bottom = if (layout.isExpanded) 14.dp else bottomInset + 12.dp
                         )
                 ) {
                     if (!layout.isExpanded) {

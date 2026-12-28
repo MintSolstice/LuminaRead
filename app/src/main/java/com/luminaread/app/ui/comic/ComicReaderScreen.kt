@@ -393,10 +393,12 @@ fun ComicReaderScreen(
 
     val comicBackdrop = rememberLayerBackdrop()
     val comicHazeState = rememberHazeState()
-    // 仅读取稳定 IgnoringVisibility + displayCutout 固定数值内边距，彻底消除系统栏显隐动画期间的 Insets 跳变与整页重组
-    val topBarInset = maxOf(
-        WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
-        WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
+    // 与系统状态栏显隐策略保持唯一真相源对齐，消除 ALWAYS_HIDE 顶部空白与 HIDE_IN_READER 状态栏碰撞
+    val topBarInset = com.luminaread.app.ui.glass.resolveReaderOverlayTopInsetDp(
+        statusBarMode = config.statusBarMode,
+        extendIntoCutout = config.extendIntoCutout,
+        statusBarTopDp = WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
+        cutoutTopDp = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
     )
     val bottomBarInset = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
 
@@ -945,22 +947,39 @@ fun ComicReaderScreen(
                 },
                 modifier = Modifier.align(Alignment.CenterStart)
             ) {
+                val safeStartInset = maxOf(
+                    WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateLeftPadding(androidx.compose.ui.unit.LayoutDirection.Ltr),
+                    WindowInsets.displayCutout.asPaddingValues().calculateLeftPadding(androidx.compose.ui.unit.LayoutDirection.Ltr)
+                )
                 GlassSurface(
                     tier = GlassTier.SHEET,
-                    dockedEdge = GlassDockedEdge.START,
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .width(if (layout.isExpanded) 340.dp else 280.dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = {}
-                        )
+                    dockedEdge = if (layout.isExpanded) null else GlassDockedEdge.START,
+                    modifier = (if (layout.isExpanded) {
+                        Modifier
+                            .padding(
+                                start = safeStartInset + 14.dp,
+                                top = topBarInset + 12.dp,
+                                bottom = bottomBarInset + 12.dp
+                            )
+                            .fillMaxHeight()
+                            .width(360.dp)
+                    } else {
+                        Modifier
+                            .fillMaxHeight()
+                            .width(280.dp)
+                    }).clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(top = topBarInset, bottom = bottomBarInset)
+                            .padding(
+                                top = if (layout.isExpanded) 6.dp else topBarInset,
+                                bottom = if (layout.isExpanded) 8.dp else bottomBarInset
+                            )
                     ) {
                         Row(
                             modifier = Modifier

@@ -174,13 +174,13 @@ fun ReaderSettingsPanel(
     val expandSwipeThresholdPx = with(density) { 56.dp.toPx() }
 
     val panelConfig = com.luminaread.app.ui.glass.LocalLuminaConfig.current
-    val rawTopInset = com.luminaread.app.ui.glass.resolveEffectiveMainTopInsetDp(
+    val rawTopInset = com.luminaread.app.ui.glass.resolveReaderOverlayTopInsetDp(
         statusBarMode = panelConfig.statusBarMode,
         extendIntoCutout = panelConfig.extendIntoCutout,
         statusBarTopDp = WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
         cutoutTopDp = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
     )
-    val topBarInset = if (layout.isExpanded) rawTopInset else 0.dp
+    val topBarInset = 0.dp
     val safeEndInset = maxOf(
         WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr),
         WindowInsets.displayCutout.asPaddingValues().calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr)
@@ -249,19 +249,24 @@ fun ReaderSettingsPanel(
                     exit = LuminaMotion.sheetSlideExit(toEnd = true, config = config),
                     modifier = Modifier.align(Alignment.CenterEnd)
                 ) {
+                    // 4A：平板端统一悬浮圆角液态玻璃侧卡（四周留呼吸边距 + 精确避让状态栏与挖孔，零撞车、告别死白贴边板）
                     GlassSurface(
                         tier = GlassTier.SHEET,
-                        dockedEdge = GlassDockedEdge.END,
                         modifier = Modifier
+                            .padding(
+                                top = rawTopInset + 12.dp,
+                                end = safeEndInset + 14.dp,
+                                bottom = bottomInset + 12.dp
+                            )
                             .fillMaxHeight()
-                            .width(380.dp)
+                            .width(396.dp)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
                                 onClick = {}
                             )
                     ) {
-                        Box(modifier = Modifier.fillMaxSize().padding(end = safeEndInset)) {
+                        Box(modifier = Modifier.fillMaxSize()) {
                             renderBody(0.dp)
                         }
                     }

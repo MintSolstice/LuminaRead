@@ -71,11 +71,11 @@ class V327TabletAndGlazeContractTest {
     fun statsChartsAndSettingsDualPane_thresholdsAvoidCramping() {
         val narrowExpanded = WindowLayoutState.fromDimensions(840.dp, 1100.dp)
         assertFalse("840dp should stack stats charts vertically to prevent heatmap overlap", narrowExpanded.shouldUseSideBySideStatsCharts)
-        assertEquals(176.dp, narrowExpanded.settingsDualPaneNavWidthDp)
+        assertEquals(236.dp, narrowExpanded.settingsDualPaneNavWidthDp)
 
         val fullLandscapePad = WindowLayoutState.fromDimensions(1200.dp, 750.dp)
         assertTrue("1200dp tablet should render stats charts side-by-side", fullLandscapePad.shouldUseSideBySideStatsCharts)
-        assertEquals(212.dp, fullLandscapePad.settingsDualPaneNavWidthDp)
+        assertEquals(268.dp, fullLandscapePad.settingsDualPaneNavWidthDp)
     }
 
     @Test

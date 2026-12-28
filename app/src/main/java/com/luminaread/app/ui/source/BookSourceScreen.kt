@@ -826,17 +826,20 @@ fun BookSourceScreen(
             ) {
                 val activeDetail = state.selectedBookDetail ?: cachedDetailForExit
                 if (activeDetail != null) {
+                    // 4A：平板书源右侧详情与找源侧卡统一为悬浮圆角液态玻璃侧卡
                     GlassSurface(
                         tier = GlassTier.SHEET,
-                        dockedEdge = GlassDockedEdge.END,
                         modifier = Modifier
+                            .padding(
+                                top = adaptiveInsets.topInset + 12.dp,
+                                end = adaptiveInsets.rightInset + 14.dp,
+                                bottom = adaptiveInsets.bottomInset + 12.dp
+                            )
                             .width(splitGeo.detailPaneWidth.coerceAtLeast(330.dp))
                             .fillMaxHeight()
                     ) {
                         Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(top = adaptiveInsets.topInset, end = adaptiveInsets.rightInset)
+                            modifier = Modifier.fillMaxSize()
                         ) {
                             BookDetailPane(
                                 detail = activeDetail,

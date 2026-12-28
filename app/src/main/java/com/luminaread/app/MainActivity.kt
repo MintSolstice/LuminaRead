@@ -710,9 +710,14 @@ class MainActivity : ComponentActivity() {
                                     val hideBottomBar by remember {
                                         derivedStateOf {
                                             val curTab = activeTabState.value
-                                            (curTab == LuminaTab.SHELF && shelfSheetOpen) ||
-                                                (curTab == LuminaTab.SOURCE && sourceSheetOpen) ||
-                                                showNotesHub
+                                            // 平板宽屏右侧打开书源找源/全书笔记侧卡时，毫不遮挡左侧主 Rail，保持左侧 Rail 稳定不闪隐
+                                            if (!layout.isCompact) {
+                                                curTab == LuminaTab.SHELF && shelfSheetOpen
+                                            } else {
+                                                (curTab == LuminaTab.SHELF && shelfSheetOpen) ||
+                                                    (curTab == LuminaTab.SOURCE && sourceSheetOpen) ||
+                                                    showNotesHub
+                                            }
                                         }
                                     }
                                     val tabMotionDisabled = LuminaMotion.isMotionDisabled(effectiveConfig)
@@ -1030,9 +1035,9 @@ class MainActivity : ComponentActivity() {
                                     ) {
                                         // 方案 A：零中转直连 1 格同款滑动容器（LuminaDirectSlideTabHost）
                                         // 1. 4 个主 Tab 预热常驻保活，静息态仅绘制当前页（0 离屏层、0 非可见页 GPU 绘制）；
-                                        // 2. 无论相邻 1 格还是跨 2/3 格，全部紧贴着 1:1 顺滑推拉，0 中间页闪过、0 两段式闪烁；
-                                        // 3. 完整支持手指正文横滑切页（严格尊重子组件续读卡/筛选条/滑块消费，绝不抢断手势）与底栏水滴跟手预览。
-                                        val userSwipeEnabled = !hideBottomBar && openingBookId == null
+                                        // 2. 手机端水平推拉 + 正文横滑切页；平板宽屏与左侧纵栏 1:1 同向纵向推拉，关闭正文横滑防误切；
+                                        // 3. 完整支持手机底栏与平板侧栏按住水滴跟手预览切换。
+                                        val userSwipeEnabled = layout.isCompact && !hideBottomBar && openingBookId == null
                                         val swipeDensity = LocalDensity.current
                                         val flingVelThresholdPx = remember(swipeDensity) { with(swipeDensity) { 360.dp.toPx() } }
                                         var hostWidthPx by remember { mutableIntStateOf(1) }
@@ -1042,6 +1047,7 @@ class MainActivity : ComponentActivity() {
                                             activeTabProvider = activeTabProvider,
                                             transitionVisualProvider = transitionVisualProvider,
                                             prewarmTab = prewarmTab,
+                                            verticalAxis = !layout.isCompact,
                                             modifier = Modifier
                                                 .fillMaxSize()
                                                 .onSizeChanged { sz ->
@@ -1514,11 +1520,11 @@ class MainActivity : ComponentActivity() {
         lastForceDarkSurface = forceDarkSurface
         lastExtendIntoCutout = extendIntoCutout
 
-        val shouldHide = when (statusBarMode) {
-            StatusBarMode.ALWAYS_HIDE -> !(isInReader && showReaderOverlay)
-            StatusBarMode.HIDE_IN_READER -> isInReader && !showReaderOverlay
-            StatusBarMode.ALWAYS_SHOW -> false
-        }
+        val shouldHide = com.luminaread.app.ui.glass.shouldHideSystemStatusBar(
+            statusBarMode = statusBarMode,
+            isInReader = isInReader,
+            showReaderOverlay = showReaderOverlay
+        )
 
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         if (!appliedSystemBarsInitialized) {
@@ -1814,11 +1820,12 @@ private fun LuminaDirectSlideTabHost(
     activeTabProvider: () -> LuminaTab,
     transitionVisualProvider: () -> MainTabTransitionVisual,
     prewarmTab: LuminaTab? = null,
+    verticalAxis: Boolean = false,
     modifier: Modifier = Modifier,
     pageContent: @Composable (LuminaTab) -> Unit
 ) {
     // 仅依赖 visitedTabs 决定挂载列表（launchDirectSlideSync 与预热均保证目标页已在 visitedTabs 内），
-    // 避免点击底栏切 Tab 第 0 帧因 activeTab 变化导致 4 页容器整树重组卡顿；
+    // 避免点击导航切 Tab 第 0 帧因 activeTab 变化导致 4 页容器整树重组卡顿；
     // 每页根容器挂载 TabRootCoordinatesHolder，让全站卡片始终获取归位基准坐标（0 退化白光、0 落停跳光）。
     val mountedTabs = LuminaTab.entries.filter { it in visitedTabs || it == LuminaTab.SHELF }
     Layout(
@@ -1849,6 +1856,7 @@ private fun LuminaDirectSlideTabHost(
         layout(width, height) {
             val visual = transitionVisualProvider()
             val wf = width.toFloat()
+            val hf = height.toFloat()
             val fallbackTab = activeTabProvider()
             if (!visual.isTransitioning) {
                 val targetTab = LuminaTab.entries.getOrNull(visual.toIdx) ?: fallbackTab
@@ -1857,15 +1865,22 @@ private fun LuminaDirectSlideTabHost(
                     // 保持稳定轻量硬件平移层（alpha = 1f 零额外 Offscreen SaveLayer），杜绝起手切层重录顿挫与全屏卡片泛白
                     placeables[idxInMounted].placeWithLayer(0, 0) {
                         translationX = 0f
+                        translationY = 0f
                         alpha = 1f
                     }
                 }
-                // 静默预热首帧 DisplayList 与卡片归位基准坐标（仅 2 帧置于屏外右侧，肉眼 100% 不可见、GPU 视锥剔除零像素填充）
+                // 静默预热首帧 DisplayList 与卡片归位基准坐标（仅 2 帧置于屏外，肉眼 100% 不可见、GPU 视锥剔除零像素填充）
                 if (prewarmTab != null && prewarmTab != targetTab) {
                     val prewarmIdx = mountedTabs.indexOf(prewarmTab)
                     if (prewarmIdx >= 0) {
                         placeables[prewarmIdx].placeWithLayer(0, 0) {
-                            translationX = wf
+                            if (verticalAxis) {
+                                translationX = 0f
+                                translationY = hf
+                            } else {
+                                translationX = wf
+                                translationY = 0f
+                            }
                             alpha = 1f
                         }
                     }
@@ -1875,7 +1890,13 @@ private fun LuminaDirectSlideTabHost(
                 val idxInMounted = mountedTabs.indexOf(targetTab)
                 if (idxInMounted >= 0) {
                     placeables[idxInMounted].placeWithLayer(0, 0) {
-                        translationX = visual.edgeOverscrollFraction * wf
+                        if (verticalAxis) {
+                            translationX = 0f
+                            translationY = visual.edgeOverscrollFraction * hf
+                        } else {
+                            translationX = visual.edgeOverscrollFraction * wf
+                            translationY = 0f
+                        }
                         alpha = 1f
                     }
                 }
@@ -1886,16 +1907,28 @@ private fun LuminaDirectSlideTabHost(
                 val toMountedIdx = if (toTab != null) mountedTabs.indexOf(toTab) else -1
                 val p = visual.progress.coerceIn(0f, 1f)
                 val dir = visual.direction
-                // v3.4.1 全程 alpha = 1f 纯硬件矩阵平移（0 离屏 SaveLayer、彻底根治全站卡片切页泛白）
+                // 全程 alpha = 1f 纯硬件矩阵平移（0 离屏 SaveLayer、彻底根治全站卡片切页泛白；平板沿纵轴与左侧 Rail 同向联动）
                 if (fromMountedIdx >= 0) {
                     placeables[fromMountedIdx].placeWithLayer(0, 0) {
-                        translationX = -dir * p * wf
+                        if (verticalAxis) {
+                            translationX = 0f
+                            translationY = -dir * p * hf
+                        } else {
+                            translationX = -dir * p * wf
+                            translationY = 0f
+                        }
                         alpha = 1f
                     }
                 }
                 if (toMountedIdx >= 0 && toMountedIdx != fromMountedIdx) {
                     placeables[toMountedIdx].placeWithLayer(0, 0) {
-                        translationX = dir * (1f - p) * wf
+                        if (verticalAxis) {
+                            translationX = 0f
+                            translationY = dir * (1f - p) * hf
+                        } else {
+                            translationX = dir * (1f - p) * wf
+                            translationY = 0f
+                        }
                         alpha = 1f
                     }
                 }
@@ -2140,6 +2173,8 @@ private fun MainAdaptiveGlassShell(
                                 // 容器高度仅依赖静态测量结果，绝不在 Measure 阶段读 transitionVisualProvider() 或 activeTabProvider()！
                                 val layoutH = placeables.maxOfOrNull { it.height } ?: 0
                                 val wf = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                                val verticalChromeSlide = !isCompact
+                                val chromeVertTravelPx = (layoutH.toFloat() * 1.15f).coerceAtLeast(140f)
                                 layout(constraints.maxWidth, layoutH) {
                                     val fallbackTab = activeTabProvider()
                                     val visual = transitionVisualProvider()
@@ -2152,6 +2187,7 @@ private fun MainAdaptiveGlassShell(
                                         if (showIdx >= 0) {
                                             placeables[showIdx].placeWithLayer(0, 0) {
                                                 translationX = 0f
+                                                translationY = 0f
                                                 alpha = 1f
                                             }
                                         }
@@ -2159,7 +2195,13 @@ private fun MainAdaptiveGlassShell(
                                         val showIdx = if (toIdx >= 0) toIdx else fromIdx
                                         if (showIdx >= 0) {
                                             placeables[showIdx].placeWithLayer(0, 0) {
-                                                translationX = visual.edgeOverscrollFraction * wf
+                                                if (verticalChromeSlide) {
+                                                    translationX = 0f
+                                                    translationY = visual.edgeOverscrollFraction * chromeVertTravelPx
+                                                } else {
+                                                    translationX = visual.edgeOverscrollFraction * wf
+                                                    translationY = 0f
+                                                }
                                                 alpha = 1f
                                             }
                                         }
@@ -2169,13 +2211,25 @@ private fun MainAdaptiveGlassShell(
                                         // 仅在真正滑出屏幕外（≥98%）时提前停止绘制屏外顶栏，零视觉损失并砍掉尾段双模糊重叠；全程 alpha = 1f 零曝光跳变
                                         if (fromIdx >= 0 && p < 0.98f) {
                                             placeables[fromIdx].placeWithLayer(0, 0) {
-                                                translationX = -dir * p * wf
+                                                if (verticalChromeSlide) {
+                                                    translationX = 0f
+                                                    translationY = -dir * p * chromeVertTravelPx
+                                                } else {
+                                                    translationX = -dir * p * wf
+                                                    translationY = 0f
+                                                }
                                                 alpha = 1f
                                             }
                                         }
                                         if (toIdx >= 0 && toIdx != fromIdx && p > 0.02f) {
                                             placeables[toIdx].placeWithLayer(0, 0) {
-                                                translationX = dir * (1f - p) * wf
+                                                if (verticalChromeSlide) {
+                                                    translationX = 0f
+                                                    translationY = dir * (1f - p) * chromeVertTravelPx
+                                                } else {
+                                                    translationX = dir * (1f - p) * wf
+                                                    translationY = 0f
+                                                }
                                                 alpha = 1f
                                             }
                                         }
@@ -2594,8 +2648,12 @@ private fun MainAdaptiveGlassShell(
                     val railSliderShape = remember(config.cornerRadiusStyle) {
                         luminaShape((glassCornerRadius(GlassTier.CHROME, config.cornerRadiusStyle) - 7.dp).coerceAtLeast(6.dp))
                     }
+                    // 平板左侧主 Rail 位于 contentStart 避让区之外，下方恒为纯净背景无滚动重叠内容：
+                    // 显式传入 backdrop = null 消除 1400px 竖条冗余全屏重模糊（彻底砍掉 {128x1536}/{256x1536} 巨型 RT），
+                    // 同时 100% 保留清透液态玻璃渐变质感、水滴按住纵拖与顶栏/手机底栏的完整真 AGSL 折射。
                     GlassSurface(
-                        tier = GlassTier.CHROME,
+                        tier = GlassTier.CARD,
+                        backdrop = null,
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .padding(
@@ -2625,6 +2683,21 @@ private fun MainAdaptiveGlassShell(
 
                             val railItemH = 56.dp
                             val railGap = 10.dp
+                            val railDensity = LocalDensity.current
+                            val railHaptic = LocalHapticFeedback.current
+                            val railTabCount = LuminaTab.entries.size
+                            val railStepPx = with(railDensity) { (railItemH + railGap).toPx() }
+                            val railDragSlopPx = with(railDensity) { 6.dp.toPx() }
+                            val railCurrentOnSelect by androidx.compose.runtime.rememberUpdatedState(onSelectTab)
+                            val railCurrentOnScrubStart by androidx.compose.runtime.rememberUpdatedState(onScrubStart)
+                            val railCurrentOnScrubFraction by androidx.compose.runtime.rememberUpdatedState(onScrubFraction)
+                            val railCurrentOnScrubEnd by androidx.compose.runtime.rememberUpdatedState(onScrubEnd)
+                            var railHoldingThumb by remember { mutableStateOf(false) }
+                            val railThumbScale by animateFloatAsState(
+                                targetValue = if (railHoldingThumb && !motionDisabled) 1.07f else 1f,
+                                animationSpec = LuminaMotion.detentSpring(config, dampingFluid = 0.72f, stiffnessBase = 520f),
+                                label = "rail_thumb_press_scale"
+                            )
                             val railGlaze = remember(palette.accent, palette.textPrimary, palette.isDark, palette.surface, config) {
                                 AccentGlazeTokens.navigation(
                                     accent = palette.accent,
@@ -2635,8 +2708,63 @@ private fun MainAdaptiveGlassShell(
                                 )
                             }
                             val railColorSpec = LuminaMotion.colorSpec(140, config)
-                            Box(modifier = Modifier.width(52.dp)) {
-                                // Q 弹纵向滑块指示器（实时联动连续进度 + 0 重组 offset）
+                            Box(
+                                modifier = Modifier
+                                    .width(52.dp)
+                                    .pointerInput(railStepPx, railTabCount, config.hapticsEnabled) {
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                            val startY = down.position.y
+                                            val downSlot = (startY / railStepPx).toInt().coerceIn(0, railTabCount - 1)
+                                            var didDrag = false
+                                            var liveSlot = downSlot
+                                            railHoldingThumb = true
+                                            var cancelled = false
+                                            try {
+                                                while (true) {
+                                                    val event = awaitPointerEvent()
+                                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                    if (!change.pressed) break
+                                                    val curY = change.position.y
+                                                    if (!didDrag && kotlin.math.abs(curY - startY) > railDragSlopPx) {
+                                                        didDrag = true
+                                                        railCurrentOnScrubStart()
+                                                    }
+                                                    if (didDrag) {
+                                                        change.consume()
+                                                        val rawFrac = ((curY - railStepPx * 0.45f) / railStepPx)
+                                                            .coerceIn(0f, (railTabCount - 1).toFloat())
+                                                        railCurrentOnScrubFraction(rawFrac)
+                                                        val nearest = kotlin.math.round(rawFrac).toInt().coerceIn(0, railTabCount - 1)
+                                                        if (nearest != liveSlot) {
+                                                            liveSlot = nearest
+                                                            if (config.hapticsEnabled) {
+                                                                railHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            } catch (_: Throwable) {
+                                                cancelled = true
+                                            } finally {
+                                                railHoldingThumb = false
+                                            }
+                                            if (!cancelled) {
+                                                if (didDrag) {
+                                                    railCurrentOnScrubEnd(LuminaTab.entries[liveSlot])
+                                                } else {
+                                                    if (config.hapticsEnabled) {
+                                                        railHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    }
+                                                    railCurrentOnSelect(LuminaTab.entries[downSlot])
+                                                }
+                                            } else if (didDrag) {
+                                                railCurrentOnScrubEnd(LuminaTab.entries[liveSlot])
+                                            }
+                                        }
+                                    }
+                            ) {
+                                // Q 弹纵向水滴滑块指示器（实时联动单击与按住纵拖连续进度 + 0 重组 offset）
                                 Box(
                                     modifier = Modifier
                                         .graphicsLayer {
@@ -2644,14 +2772,18 @@ private fun MainAdaptiveGlassShell(
                                             val livePos = pagerProgressProvider()
                                             val targetIdx = LuminaTab.entries.indexOf(activeTabProvider()).coerceAtLeast(0)
                                             translationY = livePos * stepPx
+                                            var sx = railThumbScale
+                                            var sy = railThumbScale
                                             if (!motionDisabled && size.height > 1f) {
                                                 val deltaPx = kotlin.math.abs(livePos - targetIdx) * stepPx
                                                 if (deltaPx > 0.5f) {
                                                     val stretch = (deltaPx / (size.height * 1.4f)).coerceIn(0f, 1f)
-                                                    scaleY = 1f + 0.08f * stretch
-                                                    scaleX = 1f - 0.04f * stretch
+                                                    sy *= 1f + 0.08f * stretch
+                                                    sx *= 1f - 0.04f * stretch
                                                 }
                                             }
+                                            scaleX = sx
+                                            scaleY = sy
                                         }
                                         .width(52.dp)
                                         .height(railItemH)
@@ -2686,8 +2818,7 @@ private fun MainAdaptiveGlassShell(
                                             colorSpec = railColorSpec,
                                             showUpdateDot = hasAppUpdate && tab == LuminaTab.SETTINGS,
                                             itemHeight = railItemH,
-                                            shape = railSliderShape,
-                                            onSelect = { onSelectTab(tab) }
+                                            shape = railSliderShape
                                         )
                                     }
                                 }
@@ -2769,8 +2900,7 @@ private fun RailNavTabItem(
     colorSpec: androidx.compose.animation.core.FiniteAnimationSpec<Color>,
     showUpdateDot: Boolean,
     itemHeight: androidx.compose.ui.unit.Dp,
-    shape: androidx.compose.ui.graphics.Shape,
-    onSelect: () -> Unit
+    shape: androidx.compose.ui.graphics.Shape
 ) {
     val selected by remember(tab, activeTabProvider) {
         derivedStateOf { activeTabProvider() == tab }
@@ -2787,7 +2917,6 @@ private fun RailNavTabItem(
             .width(52.dp)
             .height(itemHeight)
             .clip(shape)
-            .luminaPressable(onClick = onSelect)
     ) {
         Box {
             Icon(

@@ -1013,7 +1013,11 @@ class AppUpdateManager(
             if (repo.isBlank() || !repo.contains('/')) return emptyList()
             val rawUrl = "https://raw.githubusercontent.com/$repo/main/latest-release.json"
             return if (useMirrorFallback) {
-                DOMESTIC_MANIFEST_CDN_TEMPLATES.map { String.format(Locale.US, it, repo) } + rawUrl
+                // 低延迟 raw 镜像（发版 10 秒内即刷新，无 jsDelivr 边缘缓存滞后）+ 3 家静态 CDN 并发竞速
+                listOf(
+                    "https://gh-proxy.com/$rawUrl",
+                    "https://edgeone.gh-proxy.org/$rawUrl"
+                ) + DOMESTIC_MANIFEST_CDN_TEMPLATES.map { String.format(Locale.US, it, repo) } + rawUrl
             } else {
                 listOf(rawUrl)
             }

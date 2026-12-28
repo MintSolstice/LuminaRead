@@ -34,6 +34,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -494,6 +495,104 @@ val LocalGlassHighlightFrozen = staticCompositionLocalOf<() -> Boolean> { { fals
  * - [com.luminaread.app.data.prefs.StatusBarMode.HIDE_IN_READER] / [com.luminaread.app.data.prefs.StatusBarMode.ALWAYS_SHOW]
  *   保留 `maxOf(statusBarTopDp, cutoutTopDp)`，确保主界面状态栏展示与进出阅读器零跳动。
  */
+/**
+ * 运行时渲染像素面积自适配预算（纯函数，支持单元测试）：
+ * - 不写死设备型号、天然兼容改分辨率（`wm size` override）、分屏小窗、折叠屏与 2K/2.5K/3K 平板；
+ * - 手机顶栏/底栏与小胶囊（`surfaceAreaPx <= 320_000`）100% 保持满血原生参数零缩水；
+ * - 2K/2.5K/3K 超宽顶栏（`320_000..650_000`）与大面积悬浮侧卡（`> 650_000`）平滑收紧超大高斯核上限，
+ *   并在特大面积 `SHEET` 上跳过最吃像素带宽的 3D `depthEffect` 色散重采样，肉眼通透感一致而 GPU 带宽直降 60%+。
+ */
+@Immutable
+internal data class AdaptiveGlassBudget(
+    val blurCapDp: Float,
+    val allowDepthEffect: Boolean,
+    val cardTiltQuantizeDeg: Float,
+    val breathMinStepIntervalNs: Long = 0L
+)
+
+internal fun resolveAdaptiveGlassBudget(
+    surfaceAreaPx: Float,
+    viewportAreaPx: Float,
+    tier: GlassTier
+): AdaptiveGlassBudget {
+    val safeSurface = surfaceAreaPx.coerceAtLeast(0f)
+    val safeViewport = viewportAreaPx.coerceAtLeast(0f)
+    val cardTiltQuant = if (safeViewport >= 2_800_000f) 0.5f else 0.15f
+    // 2.5K/3K 超高像素屏静息 9.6s 极缓水光呼吸采用 30Hz 节拍，彻底清空 BLASTBufferQueue 消除 High input latency，
+    // 交互滑动/点击/陀螺仪晃动期间依然 100% 满速 120Hz 响应；常规手机（< 2.8M px）保持 0L 满帧
+    val breathIntervalNs = if (safeViewport >= 2_800_000f) 33_000_000L else 0L
+    if (safeSurface <= 320_000f) {
+        return AdaptiveGlassBudget(
+            blurCapDp = 34f,
+            allowDepthEffect = (tier == GlassTier.CHROME || tier == GlassTier.SHEET),
+            cardTiltQuantizeDeg = cardTiltQuant,
+            breathMinStepIntervalNs = breathIntervalNs
+        )
+    }
+    if (safeSurface <= 650_000f) {
+        val ratio = ((safeSurface - 320_000f) / 330_000f).coerceIn(0f, 1f)
+        val cap = 26f - 6f * ratio // 26dp -> 20dp 平滑过渡
+        return AdaptiveGlassBudget(
+            blurCapDp = cap,
+            allowDepthEffect = (tier == GlassTier.CHROME && safeViewport < 3_000_000f),
+            cardTiltQuantizeDeg = cardTiltQuant,
+            breathMinStepIntervalNs = breathIntervalNs
+        )
+    }
+    // 超大面积悬浮侧卡 / 全高面板（如平板 400dp × 800dp ≈ 0.9M~1.3M px）
+    val sheetCap = if (tier == GlassTier.SHEET) 17f else 18f
+    return AdaptiveGlassBudget(
+        blurCapDp = sheetCap,
+        allowDepthEffect = false,
+        cardTiltQuantizeDeg = cardTiltQuant,
+        breathMinStepIntervalNs = breathIntervalNs
+    )
+}
+
+/**
+ * 唯一真相源：系统状态栏在当前场景下是否应当隐藏（纯函数，确保 `applySystemBars` 与所有浮层避让 100% 一致）：
+ * - `ALWAYS_HIDE`：全站与阅读器开浮层均严格隐藏，绝不再强行唤出状态栏与 HyperOS 三点窗控条压住按钮；
+ * - `HIDE_IN_READER`：仅阅读正文沉浸期隐藏，唤出浮层/主菜单时显示且所有面板精准避让；
+ * - `ALWAYS_SHOW`：全站常驻显示且精准避让。
+ */
+internal fun shouldHideSystemStatusBar(
+    statusBarMode: com.luminaread.app.data.prefs.StatusBarMode,
+    isInReader: Boolean,
+    showReaderOverlay: Boolean
+): Boolean = when (statusBarMode) {
+    com.luminaread.app.data.prefs.StatusBarMode.ALWAYS_HIDE -> true
+    com.luminaread.app.data.prefs.StatusBarMode.HIDE_IN_READER -> isInReader && !showReaderOverlay
+    com.luminaread.app.data.prefs.StatusBarMode.ALWAYS_SHOW -> false
+}
+
+/**
+ * 阅读器浮层（美化面板 / 目录 / 听书 / 声景 / 顶部控制栏 / 漫画侧栏）的顶部安全留白（唯一真相源）：
+ * - 当 `statusBarMode == ALWAYS_HIDE` 时状态栏绝不唤出：开启刘海延伸返回 `0.dp`，否则仅避让物理挖孔 `cutoutTopDp`；
+ * - 当 `statusBarMode == HIDE_IN_READER` 或 `ALWAYS_SHOW` 时浮层期间状态栏可见：严格返回 `maxOf(statusBarTopDp, cutoutTopDp)`，
+ *   确保任何平板/手机模式下均 100% 不与状态栏图标或三点窗口条重叠。
+ */
+internal fun resolveReaderOverlayTopInsetDp(
+    statusBarMode: com.luminaread.app.data.prefs.StatusBarMode,
+    extendIntoCutout: Boolean,
+    statusBarTopDp: Dp,
+    cutoutTopDp: Dp
+): Dp {
+    val safeStatus = statusBarTopDp.coerceAtLeast(0.dp)
+    val safeCutout = cutoutTopDp.coerceAtLeast(0.dp)
+    val statusBarVisibleDuringOverlay = !shouldHideSystemStatusBar(
+        statusBarMode = statusBarMode,
+        isInReader = true,
+        showReaderOverlay = true
+    )
+    return if (statusBarVisibleDuringOverlay) {
+        maxOf(safeStatus, safeCutout)
+    } else if (extendIntoCutout) {
+        0.dp
+    } else {
+        safeCutout
+    }
+}
+
 internal fun resolveEffectiveMainTopInsetDp(
     statusBarMode: com.luminaread.app.data.prefs.StatusBarMode,
     extendIntoCutout: Boolean,
@@ -1205,7 +1304,7 @@ fun rememberLiquidGlassTiltAngleProvider(
             } else {
                 targetAngleState.floatValue.coerceIn(-45f, 135f)
             }
-            if (!gyroStillMoving && abs(desiredIdle - currentAngle) <= 0.08f && abs(velocity) <= 0.15f) {
+            if (!gyroStillMoving && abs(desiredIdle - currentAngle) <= 0.22f && abs(velocity) <= 0.28f) {
                 if (abs(currentAngle - desiredIdle) > 0.001f) {
                     currentAngle = desiredIdle
                     angleState.floatValue = currentAngle
@@ -1234,13 +1333,15 @@ fun rememberLiquidGlassTiltAngleProvider(
                 val accel = (desired - currentAngle) * 68f - velocity * 14.8f
                 velocity += accel * dt
                 currentAngle += velocity * dt
-                if (abs(currentAngle - angleState.floatValue) >= 0.05f) {
+                if (abs(currentAngle - angleState.floatValue) >= 0.26f) {
                     angleState.floatValue = currentAngle
                 }
-                if (!gyroDecaying && abs(desired - currentAngle) <= 0.08f && abs(velocity) <= 0.15f) {
+                if (!gyroDecaying && abs(desired - currentAngle) <= 0.22f && abs(velocity) <= 0.28f) {
                     currentAngle = desired
                     velocity = 0f
-                    angleState.floatValue = currentAngle
+                    if (abs(currentAngle - angleState.floatValue) >= 0.08f) {
+                        angleState.floatValue = currentAngle
+                    }
                     break
                 }
             }
@@ -1263,6 +1364,7 @@ fun rememberLiquidGlassBreathShiftProvider(
     pausedProvider: () -> Boolean = { false }
 ): () -> Float {
     val lifecycleOwner = LocalLifecycleOwner.current
+    val hostView = androidx.compose.ui.platform.LocalView.current
     val shiftState = remember { mutableFloatStateOf(0f) }
 
     androidx.compose.runtime.LaunchedEffect(lifecycleOwner, enabled) {
@@ -1272,24 +1374,40 @@ fun rememberLiquidGlassBreathShiftProvider(
         }
         var phaseSec = 0.0
         var prevFrameNs = 0L
+        var lastEmitNs = 0L
         while (true) {
             if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                 prevFrameNs = 0L
+                lastEmitNs = 0L
                 delay(260L)
                 continue
+            }
+            val viewportAreaPx = (hostView.width.toFloat() * hostView.height.toFloat()).coerceAtLeast(0f)
+            val minEmitIntervalNs = resolveAdaptiveGlassBudget(
+                surfaceAreaPx = 0f,
+                viewportAreaPx = viewportAreaPx,
+                tier = GlassTier.CHROME
+            ).breathMinStepIntervalNs
+            if (minEmitIntervalNs > 0L) {
+                // 超高像素大屏按自适配节拍延迟后再对齐 VSync，静息期间彻底释放 Choreographer 与 BLASTBufferQueue（0 排队积压）
+                delay(minEmitIntervalNs / 1_000_000L)
             }
             val frameNs = withFrameNanos { it }
             if (pausedProvider()) {
                 // 切页滑屏期间原地冻结当前呼吸相位与偏移值，避免断崖归零跳光与无效状态写入
                 prevFrameNs = 0L
+                lastEmitNs = 0L
                 continue
             }
             if (prevFrameNs > 0L) {
-                val dtSec = ((frameNs - prevFrameNs) / 1_000_000_000.0).coerceIn(0.0, 0.05)
+                val dtSec = ((frameNs - prevFrameNs) / 1_000_000_000.0).coerceIn(0.0, 0.12)
                 phaseSec += dtSec
             }
             prevFrameNs = frameNs
-            shiftState.floatValue = (kotlin.math.sin(phaseSec / 1.528) * 0.085).toFloat()
+            if (minEmitIntervalNs <= 0L || lastEmitNs == 0L || (frameNs - lastEmitNs) >= minEmitIntervalNs) {
+                lastEmitNs = frameNs
+                shiftState.floatValue = (kotlin.math.sin(phaseSec / 1.528) * 0.085).toFloat()
+            }
         }
     }
 

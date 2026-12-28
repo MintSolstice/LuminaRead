@@ -309,9 +309,14 @@ fun NotesHubSheet(
         ) {
             GlassSurface(
                 tier = GlassTier.SHEET,
-                dockedEdge = if (layout.isExpanded) GlassDockedEdge.END else GlassDockedEdge.BOTTOM,
+                dockedEdge = if (layout.isExpanded) null else GlassDockedEdge.BOTTOM,
                 modifier = (if (layout.isExpanded) {
                     Modifier
+                        .padding(
+                            top = topBarInset + 12.dp,
+                            end = safeEndInset + 14.dp,
+                            bottom = bottomInset + 12.dp
+                        )
                         .width(440.dp)
                         .fillMaxHeight()
                 } else {
@@ -331,9 +336,8 @@ fun NotesHubSheet(
                         .fillMaxSize()
                         .imePadding()
                         .padding(
-                            top = if (layout.isExpanded) topBarInset + 14.dp else 8.dp,
-                            end = safeEndInset,
-                            bottom = bottomInset + 10.dp
+                            top = if (layout.isExpanded) 14.dp else 8.dp,
+                            bottom = if (layout.isExpanded) 10.dp else bottomInset + 10.dp
                         )
                 ) {
                     // 手机端顶部抓手条区域支持下拉关闭

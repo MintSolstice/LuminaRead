@@ -150,9 +150,9 @@ data class WindowLayoutState(
     val shouldUseSideBySideStatsCharts: Boolean
         get() = widthDp >= 960.dp
 
-    /** 设置页宽屏左侧分类栏自适应宽度 */
+    /** 设置页宽屏左侧 iPadOS 分级目录树自适应宽度 */
     val settingsDualPaneNavWidthDp: Dp
-        get() = if (widthDp >= 1020.dp) 212.dp else 176.dp
+        get() = if (widthDp >= 1080.dp) 268.dp else 236.dp
 
     fun shelfHorizontalGapDp(density: ShelfDensity): Dp {
         return when (density) {

@@ -138,14 +138,13 @@ internal fun ReaderDrawerPanel(
     var searchText by remember { mutableStateOf("") }
     val tabOptions = remember { listOf("目录", "书签", "批注", "搜索").mapIndexed { idx, label -> idx to label } }
 
-    val topBarInset = if (layout.isExpanded) {
-        com.luminaread.app.ui.glass.resolveEffectiveMainTopInsetDp(
-            statusBarMode = drawerConfig.statusBarMode,
-            extendIntoCutout = drawerConfig.extendIntoCutout,
-            statusBarTopDp = WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
-            cutoutTopDp = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
-        )
-    } else 0.dp
+    val rawTopInset = com.luminaread.app.ui.glass.resolveReaderOverlayTopInsetDp(
+        statusBarMode = drawerConfig.statusBarMode,
+        extendIntoCutout = drawerConfig.extendIntoCutout,
+        statusBarTopDp = WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding(),
+        cutoutTopDp = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
+    )
+    val topBarInset = 0.dp
 
     val body: @Composable () -> Unit = {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -410,19 +409,25 @@ internal fun ReaderDrawerPanel(
                     WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr),
                     WindowInsets.displayCutout.asPaddingValues().calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr)
                 )
+                val safeBottomInset = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
+                // 4A：平板悬浮圆角液态玻璃侧卡（四周留呼吸边距 + 精确避让状态栏）
                 GlassSurface(
                     tier = GlassTier.SHEET,
-                    dockedEdge = GlassDockedEdge.END,
                     modifier = Modifier
+                        .padding(
+                            top = rawTopInset + 12.dp,
+                            end = safeEndInset + 14.dp,
+                            bottom = safeBottomInset + 12.dp
+                        )
                         .fillMaxHeight()
-                        .width(380.dp)
+                        .width(396.dp)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClick = {}
                         )
                 ) {
-                    Box(modifier = Modifier.fillMaxSize().padding(end = safeEndInset)) {
+                    Box(modifier = Modifier.fillMaxSize()) {
                         body()
                     }
                 }
