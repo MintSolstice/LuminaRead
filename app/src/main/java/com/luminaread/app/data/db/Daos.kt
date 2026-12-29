@@ -138,6 +138,7 @@ interface BookDao {
             overallProgress = :overallProgress,
             lastReadAt = :readAt,
             updatedAt = :readAt,
+            lastChapterTitle = CASE WHEN :chapterTitle != '' THEN :chapterTitle ELSE lastChapterTitle END,
             isFinished = CASE WHEN :overallProgress >= 0.995 THEN 1 ELSE isFinished END
         WHERE bookId = :bookId
         """
@@ -147,8 +148,12 @@ interface BookDao {
         chapterIndex: Int,
         charOffset: Int,
         overallProgress: Float,
-        readAt: Long = System.currentTimeMillis()
+        readAt: Long = System.currentTimeMillis(),
+        chapterTitle: String = ""
     )
+
+    @Query("UPDATE books SET coverPath = :coverPath, updatedAt = :updatedAt WHERE bookId = :bookId")
+    suspend fun updateCoverPath(bookId: String, coverPath: String?, updatedAt: Long = System.currentTimeMillis())
 
     @Query("UPDATE books SET lastReadAt = :readAt, updatedAt = :readAt WHERE bookId = :bookId")
     suspend fun touchLastRead(bookId: String, readAt: Long = System.currentTimeMillis())

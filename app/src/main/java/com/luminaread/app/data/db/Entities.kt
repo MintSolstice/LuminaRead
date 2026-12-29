@@ -49,7 +49,8 @@ data class BookEntity(
     val lastCheckedAt: Long = 0L,
     val isInShelf: Boolean = true,
     val customOrder: Int = 0,
-    val cachedChapterCount: Int = 0
+    val cachedChapterCount: Int = 0,
+    val lastChapterTitle: String = ""
 )
 
 @Entity(

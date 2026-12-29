@@ -92,6 +92,14 @@ object SyncEntityTypes {
  * 不依赖本机随机 bookId 或绝对文件路径，保证手机/平板各自导入同一本书也能精准对齐进度与批注。
  */
 object BookFingerprintMatcher {
+    private val TITLE_NOISE_SUFFIX_RE = Regex(
+        """(?:[\(\[（【]\s*(?:精校版?|校对版?|无删减版?|完整版?|修正版?|全本|完结|全集|实体版?|txt|epub|漫画)\s*[\)\]）】]|(?:精校版|无删减|全本|完结版|修正版|\btxt\b|\bepub\b))$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val AUTHOR_NOISE_RE = Regex(
+        """^(?:作者|原著|编著|主编|撰文|著|文|绘)\s*[:：/·\-\s]*|(?:\s*(?:著|编著|原著|作品|出品))$"""
+    )
+
     fun normalizeText(raw: String): String {
         val nfkc = Normalizer.normalize(raw, Normalizer.Form.NFKC)
         return nfkc
@@ -100,26 +108,110 @@ object BookFingerprintMatcher {
             .trim()
     }
 
+    fun cleanTitleForMatch(raw: String): String {
+        var s = Normalizer.normalize(raw, Normalizer.Form.NFKC).trim()
+        repeat(3) {
+            val next = s.replace(TITLE_NOISE_SUFFIX_RE, "").trim()
+            if (next == s || next.isBlank()) return@repeat
+            s = next
+        }
+        return normalizeText(s)
+    }
+
+    fun cleanAuthorForMatch(raw: String): String {
+        val nfkc = Normalizer.normalize(raw, Normalizer.Form.NFKC).trim()
+        val cleaned = nfkc.replace(AUTHOR_NOISE_RE, "").trim()
+        val norm = normalizeText(cleaned)
+        return if (norm in setOf("未知", "佚名", "unknown", "无")) "" else norm
+    }
+
+    fun isComicOrigin(originType: String?): Boolean =
+        originType == "LOCAL_COMIC" || originType == "ONLINE_COMIC"
+
+    fun isOnlineOrigin(originType: String?, onlineBookUrl: String? = null): Boolean =
+        originType == "ONLINE" || originType == "ONLINE_BOOK" || originType == "ONLINE_COMIC" ||
+            !onlineBookUrl.isNullOrBlank()
+
     fun titleAuthorKey(title: String, author: String): String {
         val normTitle = normalizeText(title)
         val normAuthor = normalizeText(author)
         return "$normTitle|$normAuthor"
     }
 
+    fun cleanedTitleAuthorKey(title: String, author: String): String {
+        val t = cleanTitleForMatch(title)
+        val a = cleanAuthorForMatch(author)
+        return "$t|$a"
+    }
+
+    /**
+     * 三级确定性跨设备核对（兼容不同书源、本地/在线混读与空作者书源，严格隔离小说与漫画）：
+     * - L1：syncKey 精确命中；
+     * - L2：去噪后的 `cleanTitle|cleanAuthor` 精确命中（支持同一本书在不同书源、甚至本地与在线之间无缝核对）；
+     * - L3：单边空作者安全匹配（仅当一方作者缺失且同类媒体中清洗书名唯一命中时配对，杜绝重复建书）。
+     */
+    fun findBestLocalMatch(
+        remoteSyncKey: String,
+        remoteTitle: String,
+        remoteAuthor: String,
+        remoteOriginType: String,
+        localBooks: List<BookEntity>
+    ): BookEntity? {
+        if (localBooks.isEmpty()) return null
+        val remoteComic = isComicOrigin(remoteOriginType)
+        val sameMedia = localBooks.filter { isComicOrigin(it.originType) == remoteComic }
+        if (sameMedia.isEmpty()) return null
+
+        // L1: syncKey 精确匹配
+        if (remoteSyncKey.isNotBlank()) {
+            sameMedia.firstOrNull { it.syncKey == remoteSyncKey }?.let { return it }
+        }
+
+        // L2: 规范化书名 + 作者匹配（包含原始 titleAuthorKey 与去噪 cleanedTitleAuthorKey）
+        val rawKey = titleAuthorKey(remoteTitle, remoteAuthor)
+        sameMedia.firstOrNull { titleAuthorKey(it.title, it.author) == rawKey }?.let { return it }
+
+        val remoteCleanTitle = cleanTitleForMatch(remoteTitle)
+        if (remoteCleanTitle.isEmpty()) return null
+        val remoteCleanAuthor = cleanAuthorForMatch(remoteAuthor)
+        if (remoteCleanAuthor.isNotEmpty()) {
+            sameMedia.firstOrNull {
+                cleanTitleForMatch(it.title) == remoteCleanTitle &&
+                    cleanAuthorForMatch(it.author) == remoteCleanAuthor
+            }?.let { return it }
+        }
+
+        // L3: 单边或双边空作者时，若清洗书名在本机同类书籍中唯一命中，则安全核对为同一本书
+        val sameTitleCandidates = sameMedia.filter { cleanTitleForMatch(it.title) == remoteCleanTitle }
+        if (sameTitleCandidates.size == 1) {
+            val only = sameTitleCandidates.first()
+            val localCleanAuthor = cleanAuthorForMatch(only.author)
+            if (remoteCleanAuthor.isEmpty() || localCleanAuthor.isEmpty() ||
+                remoteCleanAuthor.contains(localCleanAuthor) || localCleanAuthor.contains(remoteCleanAuthor)
+            ) {
+                return only
+            }
+        }
+        return null
+    }
+
     fun computeForBook(book: BookEntity): String {
         if (book.syncKey.isNotBlank()) return book.syncKey
-        val isOnline = book.originType == "ONLINE" || book.originType == "ONLINE_BOOK" ||
-            !book.onlineBookUrl.isNullOrBlank()
+        val isOnline = isOnlineOrigin(book.originType, book.onlineBookUrl)
+        val isComic = isComicOrigin(book.originType)
         val normTitle = normalizeText(book.title)
         val normAuthor = normalizeText(book.author)
-        return if (isOnline) {
-            "online:" + sha256Short("$normTitle|$normAuthor")
-        } else {
-            val fileSize = resolveLocalContentSize(book)
-            if (fileSize > 0L) {
-                "local:" + sha256Short("$normTitle|$normAuthor|$fileSize")
-            } else {
-                "local:" + sha256Short("$normTitle|$normAuthor|${book.chapterCount}|${book.totalCharCount}")
+        return when {
+            isOnline && isComic -> "online_comic:" + sha256Short("$normTitle|$normAuthor")
+            isOnline -> "online:" + sha256Short("$normTitle|$normAuthor")
+            else -> {
+                val fileSize = resolveLocalContentSize(book)
+                val prefix = if (isComic) "local_comic:" else "local:"
+                if (fileSize > 0L) {
+                    prefix + sha256Short("$normTitle|$normAuthor|$fileSize")
+                } else {
+                    prefix + sha256Short("$normTitle|$normAuthor|${book.chapterCount}|${book.totalCharCount}")
+                }
             }
         }
     }
@@ -211,7 +303,11 @@ data class SyncedBookRecord(
     val lastReadAt: Long = 0L,
     val updatedAt: Long = 0L,
     val remoteFileName: String? = null,
-    val remoteFileSize: Long = 0L
+    val remoteFileSize: Long = 0L,
+    val coverUrl: String? = null,
+    val remoteCoverName: String? = null,
+    val description: String = "",
+    val currentChapterTitle: String = ""
 )
 
 @Serializable
@@ -289,9 +385,18 @@ data class SyncedSource(
 )
 
 @Serializable
+data class SyncedSourceSubscription(
+    val url: String,
+    val name: String,
+    val autoSync: Boolean = true,
+    val createdAt: Long = 0L
+)
+
+@Serializable
 data class SourcesBundle(
     val updatedAt: Long = 0L,
-    val sources: List<SyncedSource> = emptyList()
+    val sources: List<SyncedSource> = emptyList(),
+    val subscriptions: List<SyncedSourceSubscription> = emptyList()
 )
 
 /**
@@ -642,7 +747,8 @@ data class SyncConflict(
     val remoteChapterIndex: Int,
     val remoteCharOffset: Int,
     val remoteOverallProgress: Float,
-    val remoteUpdatedAt: Long
+    val remoteUpdatedAt: Long,
+    val remoteChapterTitle: String = ""
 )
 
 data class SyncUiState(

@@ -618,23 +618,29 @@ internal class OnlineSearchAndExploreEngine(
         author: String,
         mediaType: Int
     ): Flow<List<OnlineBookItem>> = channelFlow {
-        val cleanTitle = title.trim()
-        val normTitle = cleanTitle.lowercase()
-        val normAuthor = author.trim().lowercase()
+        val rawTitle = title.trim()
+        val searchKeyword = rawTitle
+            .replace(Regex("[《》【】]"), "")
+            .replace(Regex("[\\(\\[（【]\\s*(?:精校版?|校对版?|无删减版?|完整版?|修正版?|全本|完结|全集)\\s*[\\)\\]）】]$"), "")
+            .trim()
+            .ifBlank { rawTitle }
+        val normTitle = com.luminaread.app.core.sync.BookFingerprintMatcher.cleanTitleForMatch(rawTitle)
+        val normAuthor = com.luminaread.app.core.sync.BookFingerprintMatcher.cleanAuthorForMatch(author)
         val collected = mutableListOf<OnlineBookItem>()
         searchBooksStreaming(
-            keyword = cleanTitle,
+            keyword = searchKeyword,
             bookSourceType = mediaType,
             exactMatchOnly = false
         ).collect { snap ->
             val flattened = mutableListOf<OnlineBookItem>()
             for (primary in snap.books) {
-                val matchTitle = primary.name.trim().lowercase()
-                val titleOk = matchTitle == normTitle || matchTitle.contains(normTitle) || normTitle.contains(matchTitle)
+                val matchTitle = com.luminaread.app.core.sync.BookFingerprintMatcher.cleanTitleForMatch(primary.name)
+                val titleOk = matchTitle.isNotEmpty() && normTitle.isNotEmpty() &&
+                    (matchTitle == normTitle || matchTitle.contains(normTitle) || normTitle.contains(matchTitle))
                 if (!titleOk) continue
-                val authorOk = normAuthor.isBlank() || primary.author.isBlank() ||
-                    primary.author.trim().lowercase().contains(normAuthor) ||
-                    normAuthor.contains(primary.author.trim().lowercase())
+                val matchAuthor = com.luminaread.app.core.sync.BookFingerprintMatcher.cleanAuthorForMatch(primary.author)
+                val authorOk = normAuthor.isEmpty() || matchAuthor.isEmpty() ||
+                    matchAuthor.contains(normAuthor) || normAuthor.contains(matchAuthor)
                 if (!authorOk) continue
                 flattened.add(primary.copy(alternateSources = emptyList()))
                 flattened.addAll(primary.alternateSources)

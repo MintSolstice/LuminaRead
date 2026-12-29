@@ -212,7 +212,7 @@ class ReaderViewModel(
             }
 
             when {
-                entity.originType == BookOriginType.ONLINE.name && !entity.onlineBookUrl.isNullOrBlank() -> {
+                entity.originType == BookOriginType.ONLINE.name -> {
                     loadOnlineBook(entity)
                 }
                 entity.originType == BookOriginType.WEB_ARTICLE.name -> {
@@ -268,11 +268,36 @@ class ReaderViewModel(
             chapterCacheDao.getCachedSummaries(entity.bookId)
         }
 
-        val detailResult = withContext(Dispatchers.IO) {
-            services.onlineBookService.getBookDetail(onlineItem)
+        var workingEntity = entity
+        var detailResult = if (onlineItem.sourceUrl.isNotBlank() && onlineItem.bookUrl.isNotBlank()) {
+            withContext(Dispatchers.IO) {
+                services.onlineBookService.getBookDetail(onlineItem)
+            }
+        } else {
+            Result.failure(IllegalStateException("同步书源信息缺失"))
+        }
+
+        // 若原书源缺失/失效且无离线缓存，自动尝试从本机已启用书源静默搜同书无缝兜底续读
+        if (detailResult.isFailure && cachedSummaries.isEmpty()) {
+            val healed = tryAutoHealOnlineSource(entity)
+            if (healed != null) {
+                workingEntity = healed.first
+                activeOnlineItem = healed.second.item
+                detailResult = Result.success(healed.second)
+            }
         }
 
         detailResult.onSuccess { detail ->
+            // 若原书缺封面而书源详情带有高清封面，自动补写入库并同步上云
+            val resolvedCover = workingEntity.coverPath?.takeIf { it.isNotBlank() }
+                ?: detail.item.coverUrl?.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+            if (resolvedCover != workingEntity.coverPath && !resolvedCover.isNullOrBlank()) {
+                workingEntity = workingEntity.copy(coverPath = resolvedCover)
+                withContext(Dispatchers.IO) {
+                    bookDao.updateCoverPath(workingEntity.bookId, resolvedCover)
+                }
+            }
+
             val spine = detail.chapters.map { ch ->
                 ChapterMeta(
                     index = ch.index,
@@ -284,36 +309,55 @@ class ReaderViewModel(
                 )
             }
             val parsed = ParsedBook(
-                bookId = entity.bookId,
-                title = entity.title,
-                author = entity.author,
-                description = entity.description,
-                coverPath = entity.coverPath,
-                rootDir = entity.rootDir,
+                bookId = workingEntity.bookId,
+                title = workingEntity.title,
+                author = workingEntity.author,
+                description = workingEntity.description.ifBlank { detail.item.intro.orEmpty() },
+                coverPath = workingEntity.coverPath,
+                rootDir = workingEntity.rootDir,
                 spine = spine,
-                totalCharCount = entity.totalCharCount,
+                totalCharCount = workingEntity.totalCharCount,
                 originType = BookOriginType.ONLINE
             )
-            val safeChapter = entity.currentChapterIndex.coerceIn(0, (spine.size - 1).coerceAtLeast(0))
+            var safeChapter = workingEntity.currentChapterIndex.coerceIn(0, (spine.size - 1).coerceAtLeast(0))
+            var startOffset = workingEntity.currentCharOffset
+            var crossSourceHint: String? = null
+            // 跨设备/跨书源续读精准对齐：若记录了远端章节标题且当前源同下标章名不匹配，按章名/章号自动对齐
+            val targetTitle = workingEntity.lastChapterTitle.trim()
+            if (targetTitle.isNotBlank() && detail.chapters.isNotEmpty()) {
+                val atIdxTitle = detail.chapters.getOrNull(safeChapter)?.title.orEmpty()
+                val sameTitle = atIdxTitle.isNotBlank() &&
+                    OnlineBookService.normalizeChapterTitle(atIdxTitle) == OnlineBookService.normalizeChapterTitle(targetTitle)
+                if (!sameTitle) {
+                    val matched = OnlineBookService.matchChapterIndex(targetTitle, safeChapter, detail.chapters)
+                    if (matched != safeChapter) {
+                        safeChapter = matched
+                        startOffset = 0
+                        crossSourceHint = "已自动对齐至「${detail.chapters[matched].title}」"
+                    }
+                }
+            }
             _uiState.update {
                 it.copy(
+                    bookEntity = workingEntity,
                     parsedBook = parsed,
                     onlineChapters = detail.chapters,
                     currentChapterIndex = safeChapter,
-                    errorMessage = null
+                    errorMessage = null,
+                    toastMessage = crossSourceHint ?: it.toastMessage
                 )
             }
-            loadChapter(safeChapter, entity.currentCharOffset, isInitial = true)
+            loadChapter(safeChapter, startOffset, isInitial = true)
 
             // 后台无感续接断更章节 & 自动补充备用源（绝不阻塞当前阅读首帧）
-            val currentBookId = entity.bookId
+            val currentBookId = workingEntity.bookId
             viewModelScope.launch(Dispatchers.IO) {
                 runCatching {
                     services.onlineBookService.discoverAndSaveBackupSources(
                         bookId = currentBookId,
-                        title = entity.title,
-                        author = entity.author,
-                        primarySourceUrl = entity.sourceUrl.orEmpty(),
+                        title = workingEntity.title,
+                        author = workingEntity.author,
+                        primarySourceUrl = workingEntity.sourceUrl.orEmpty(),
                         mediaType = 0
                     )
                 }
@@ -376,10 +420,67 @@ class ReaderViewModel(
                 _uiState.update {
                     it.copy(
                         isLoading = false,
-                        errorMessage = "在线目录加载失败：${err.message ?: "请检查书源或网络"}"
+                        errorMessage = "在线目录加载失败：${err.message ?: "请检查书源或点击一键换源"}"
                     )
                 }
             }
+        }
+    }
+
+    /**
+     * 跨设备同步过来的在线书若原书源在本机缺失或失效，静默从本机已启用书源搜同书自动衔接（6 秒限时）。
+     */
+    private suspend fun tryAutoHealOnlineSource(
+        entity: BookEntity
+    ): Pair<BookEntity, com.luminaread.app.core.model.OnlineBookDetail>? = withContext(Dispatchers.IO) {
+        val candidates = mutableListOf<OnlineBookItem>()
+        kotlinx.coroutines.withTimeoutOrNull(6000L) {
+            services.onlineBookService.searchAlternativeSourcesForBook(entity.title, entity.author, mediaType = 0)
+                .collect { list ->
+                    candidates.clear()
+                    candidates.addAll(list)
+                    if (list.size >= 3) throw kotlinx.coroutines.CancellationException("enough")
+                }
+        }
+        val tried = candidates.filter { it.sourceUrl != entity.sourceUrl }.take(3)
+        for (cand in tried) {
+            val det = services.onlineBookService.getBookDetail(cand).getOrNull()
+            if (det != null && det.chapters.isNotEmpty()) {
+                val alignedIdx = OnlineBookService.matchChapterIndex(
+                    entity.lastChapterTitle,
+                    entity.currentChapterIndex,
+                    det.chapters
+                )
+                val updated = entity.copy(
+                    sourceUrl = cand.sourceUrl,
+                    onlineBookUrl = cand.bookUrl,
+                    coverPath = entity.coverPath?.takeIf { it.isNotBlank() } ?: det.item.coverUrl ?: cand.coverUrl,
+                    chapterCount = det.chapters.size,
+                    cachedChapterCount = 0,
+                    currentChapterIndex = alignedIdx,
+                    lastChapterTitle = det.chapters.getOrNull(alignedIdx)?.title.orEmpty().ifBlank { entity.lastChapterTitle },
+                    updatedAt = System.currentTimeMillis()
+                )
+                bookDao.upsert(updated)
+                return@withContext updated to det
+            }
+        }
+        null
+    }
+
+    fun acceptRemoteSyncProgress(
+        remoteChapterIndex: Int,
+        remoteCharOffset: Int,
+        remoteChapterTitle: String
+    ) {
+        val state = _uiState.value
+        val onlineChs = state.onlineChapters
+        if (remoteChapterTitle.isNotBlank() && onlineChs.isNotEmpty()) {
+            val alignedIdx = OnlineBookService.matchChapterIndex(remoteChapterTitle, remoteChapterIndex, onlineChs)
+            val targetOffset = if (alignedIdx == remoteChapterIndex) remoteCharOffset else 0
+            loadChapter(alignedIdx, targetOffset)
+        } else {
+            loadChapter(remoteChapterIndex, remoteCharOffset)
         }
     }
 
@@ -1417,6 +1518,8 @@ class ReaderViewModel(
         lastSavedProgressMs = now
         val state = _uiState.value
         if (state.bookId.isBlank()) return
+        val curTitle = state.currentChapterContent?.title?.takeIf { it.isNotBlank() }
+            ?: state.parsedBook?.spine?.firstOrNull { it.index == state.currentChapterIndex }?.title.orEmpty()
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 bookDao.updateProgress(
@@ -1424,7 +1527,8 @@ class ReaderViewModel(
                     chapterIndex = state.currentChapterIndex,
                     charOffset = state.currentCharOffset,
                     overallProgress = state.overallProgress,
-                    readAt = now
+                    readAt = now,
+                    chapterTitle = curTitle
                 )
             }
         }
@@ -2062,24 +2166,34 @@ class ReaderViewModel(
     }
 
     /**
-     * 在线小说一键换源：拉取新源目录 → 智能按章节名/章节号对齐 → 清理旧缓存并无缝加载目标章。
+     * 在线小说一键换源：拉取新源目录 → 智能按章节名/章节号对齐 → 补齐封面、清理旧缓存并无缝加载目标章。
      */
     suspend fun switchOnlineSource(candidate: OnlineBookItem): Result<String> {
         val entity = _uiState.value.bookEntity ?: return Result.failure(IllegalStateException("当前书籍未就绪"))
-        val curChTitle = _uiState.value.currentChapterContent?.title.orEmpty()
+        val curChTitle = _uiState.value.currentChapterContent?.title?.takeIf { it.isNotBlank() }
+            ?: _uiState.value.parsedBook?.spine?.firstOrNull { it.index == _uiState.value.currentChapterIndex }?.title?.takeIf { it.isNotBlank() }
+            ?: entity.lastChapterTitle
         val curChIdx = _uiState.value.currentChapterIndex
-        return runCatching {
+        _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+        return try {
             val detail = withContext(Dispatchers.IO) {
                 services.onlineBookService.getBookDetail(candidate).getOrThrow()
             }
             if (detail.chapters.isEmpty()) error("新书源目录为空")
             val targetIdx = OnlineBookService.matchChapterIndex(curChTitle, curChIdx, detail.chapters)
+            val targetTitle = detail.chapters.getOrNull(targetIdx)?.title.orEmpty()
+            val resolvedCover = entity.coverPath?.takeIf { it.isNotBlank() }
+                ?: detail.item.coverUrl?.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+                ?: candidate.coverUrl?.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
             val updatedEntity = entity.copy(
                 sourceUrl = candidate.sourceUrl,
                 onlineBookUrl = candidate.bookUrl,
+                coverPath = resolvedCover,
+                description = entity.description.ifBlank { detail.item.intro.orEmpty() },
                 chapterCount = detail.chapters.size,
                 cachedChapterCount = 0,
                 currentChapterIndex = targetIdx,
+                lastChapterTitle = targetTitle.ifBlank { entity.lastChapterTitle },
                 updatedAt = System.currentTimeMillis()
             )
             withContext(Dispatchers.IO) {
@@ -2105,13 +2219,14 @@ class ReaderViewModel(
                 )
             }
             val updatedParsed = _uiState.value.parsedBook?.copy(
+                coverPath = resolvedCover,
                 spine = newSpine,
                 toc = newToc
             ) ?: com.luminaread.app.core.model.ParsedBook(
                 bookId = entity.bookId,
                 title = entity.title,
                 author = entity.author,
-                coverPath = entity.coverPath,
+                coverPath = resolvedCover,
                 rootDir = entity.rootDir,
                 spine = newSpine,
                 toc = newToc,
@@ -2122,11 +2237,24 @@ class ReaderViewModel(
                     bookEntity = updatedEntity,
                     parsedBook = updatedParsed,
                     onlineChapters = detail.chapters,
+                    isLoading = false,
+                    errorMessage = null,
                     toastMessage = "已切换至「${candidate.sourceName}」，对齐至第 ${targetIdx + 1} 章"
                 )
             }
-            loadChapter(targetIdx, 0)
-            "已切换至「${candidate.sourceName}」"
+            loadChapter(targetIdx, 0, isInitial = true)
+            services.syncEngine.scheduleDebouncedPush()
+            Result.success("已切换至「${candidate.sourceName}」")
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    errorMessage = if (it.parsedBook == null) "换源失败：${t.message ?: "请尝试其他书源"}" else it.errorMessage
+                )
+            }
+            Result.failure(t)
         }
     }
 

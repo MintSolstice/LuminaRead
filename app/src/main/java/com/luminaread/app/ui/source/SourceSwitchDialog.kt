@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.luminaread.app.core.model.OnlineBookItem
+import com.luminaread.app.ui.components.LuminaSecondaryButton
 import com.luminaread.app.ui.components.LuminaSubCard
 import com.luminaread.app.ui.glass.LuminaAlertDialog
 import com.luminaread.app.ui.theme.LocalReaderPalette
@@ -46,7 +47,8 @@ fun SourceSwitchDialog(
     currentSourceUrl: String?,
     mediaType: Int, // 0=小说, 2=漫画
     onSelectSource: (OnlineBookItem) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    allowReselectCurrent: Boolean = false
 ) {
     val context = LocalContext.current
     val palette = LocalReaderPalette.current
@@ -98,7 +100,10 @@ fun SourceSwitchDialog(
         },
         text = {
             if (candidates.isEmpty() && !isSearching) {
-                Text("暂未在其他已启用书源找到同名作品", color = palette.textSecondary)
+                Text(
+                    text = "暂未在其他已启用书源找到同名作品，请确认已同步或导入可用书源",
+                    color = palette.textSecondary
+                )
             } else {
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -123,7 +128,7 @@ fun SourceSwitchDialog(
                             selected = isCurrent,
                             modifier = Modifier.fillMaxWidth(),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                            onClick = if (isCurrent) null else ({ onSelectSource(item) })
+                            onClick = if (isCurrent && !allowReselectCurrent) null else ({ onSelectSource(item) })
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -170,7 +175,7 @@ fun SourceSwitchDialog(
         },
         confirmButton = {},
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("关闭", color = palette.textSecondary) }
+            LuminaSecondaryButton(onClick = onDismiss) { Text("关闭") }
         }
     )
 }

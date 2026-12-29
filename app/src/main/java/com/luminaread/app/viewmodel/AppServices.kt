@@ -144,7 +144,8 @@ class AppServices(
             database = container.database,
             prefs = container.readerPreferences,
             epubParser = epubParser,
-            onStatsMutated = { readingTimerController.notifyExternalMutation() }
+            onStatsMutated = { readingTimerController.notifyExternalMutation() },
+            onSourcesMutated = { onlineBookService.clearAllSourceRuleCache() }
         )
     }
 

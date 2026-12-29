@@ -212,6 +212,7 @@ fun ComicReaderScreen(
     var showPreviewExitDialog by remember(bookId) { mutableStateOf(false) }
     var isCachingChapter by remember { mutableStateOf(false) }
     var reloadNonce by remember(bookId) { mutableIntStateOf(0) }
+    var manifestReloadNonce by remember(bookId) { mutableIntStateOf(0) }
     var pendingGoToLastPage by remember(bookId) { mutableStateOf(false) }
     var isComicForeground by remember { mutableStateOf(true) }
     // 滑条拖动目标页通道（确保条漫与翻页模式下拖动底栏滑条都能精准跳页）
@@ -300,20 +301,100 @@ fun ComicReaderScreen(
         }
     }
 
-    // 初始化漫画元数据
-    LaunchedEffect(bookId) {
+    // 初始化漫画元数据（若刚从云端同步过来尚无本地 ComicManifest，自动拉取在线漫画目录重建并跨源对齐话数）
+    LaunchedEffect(bookId, manifestReloadNonce) {
         isLoading = true
         errorMsg = null
-        val entity = withContext(Dispatchers.IO) { bookDao.getById(bookId) }
-        val mf = withContext(Dispatchers.IO) { ComicArchiveParser.loadManifest(context, bookId) }
+        var entity = withContext(Dispatchers.IO) { bookDao.getById(bookId) }
+        var mf = withContext(Dispatchers.IO) { ComicArchiveParser.loadManifest(context, bookId) }
+        val curEntity = entity
+        if (curEntity != null && curEntity.originType == BookOriginType.ONLINE_COMIC.name && (mf == null || mf.chapters.isEmpty())) {
+            val onlineUrl = curEntity.onlineBookUrl.orEmpty()
+            val srcUrl = curEntity.sourceUrl.orEmpty()
+            if (onlineUrl.isNotBlank() && srcUrl.isNotBlank()) {
+                val rebuilt = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val detail = services.onlineBookService.getBookDetail(
+                            com.luminaread.app.core.model.OnlineBookItem(
+                                sourceUrl = srcUrl,
+                                sourceName = "在线漫画源",
+                                bookUrl = onlineUrl,
+                                name = curEntity.title,
+                                author = curEntity.author,
+                                coverUrl = curEntity.coverPath,
+                                bookSourceType = 2
+                            )
+                        ).getOrThrow()
+                        if (detail.chapters.isEmpty()) error("漫画目录为空")
+                        val resolvedCover = curEntity.coverPath?.takeIf { it.isNotBlank() } ?: detail.item.coverUrl
+                        val newMf = ComicManifest(
+                            bookId = bookId,
+                            title = curEntity.title,
+                            author = curEntity.author,
+                            coverPath = resolvedCover,
+                            sourceUrl = srcUrl,
+                            chapters = detail.chapters.mapIndexed { idx, ch ->
+                                com.luminaread.app.core.comic.ComicLocalChapter(
+                                    index = idx,
+                                    title = ch.title,
+                                    onlineChapterUrl = ch.url
+                                )
+                            }
+                        )
+                        ComicArchiveParser.saveManifest(context, newMf)
+                        val alignedIdx = if (curEntity.lastChapterTitle.isNotBlank()) {
+                            com.luminaread.app.core.source.OnlineBookService.matchChapterIndex(
+                                curEntity.lastChapterTitle,
+                                curEntity.currentChapterIndex,
+                                detail.chapters
+                            )
+                        } else {
+                            curEntity.currentChapterIndex.coerceIn(0, detail.chapters.lastIndex)
+                        }
+                        val updatedEnt = curEntity.copy(
+                            coverPath = resolvedCover,
+                            chapterCount = detail.chapters.size,
+                            currentChapterIndex = alignedIdx
+                        )
+                        bookDao.upsert(updatedEnt)
+                        updatedEnt to newMf
+                    }.getOrNull()
+                }
+                if (rebuilt != null) {
+                    entity = rebuilt.first
+                    mf = rebuilt.second
+                }
+            }
+        }
         bookEntity = entity
         manifest = mf
         if (entity == null || mf == null || mf.chapters.isEmpty()) {
-            errorMsg = "未找到漫画目录数据，请重新导入或从书源打开"
+            errorMsg = if (entity?.originType == BookOriginType.ONLINE_COMIC.name) {
+                "在线漫画目录加载失败，请检查书源或点击「换其他源」"
+            } else {
+                "未找到漫画目录数据，请重新导入或从书源打开"
+            }
             isLoading = false
             return@LaunchedEffect
         }
-        currentChapterIndex = entity.currentChapterIndex.coerceIn(0, mf.chapters.lastIndex)
+        var targetChIdx = entity.currentChapterIndex.coerceIn(0, mf.chapters.lastIndex)
+        if (entity.lastChapterTitle.isNotBlank()) {
+            val curTitle = mf.chapters.getOrNull(targetChIdx)?.title.orEmpty()
+            if (curTitle.isBlank() ||
+                com.luminaread.app.core.source.OnlineBookService.normalizeChapterTitle(curTitle) !=
+                com.luminaread.app.core.source.OnlineBookService.normalizeChapterTitle(entity.lastChapterTitle)
+            ) {
+                val asOnline = mf.chapters.mapIndexed { i, c ->
+                    com.luminaread.app.core.model.OnlineChapterItem(i, c.title, c.onlineChapterUrl)
+                }
+                targetChIdx = com.luminaread.app.core.source.OnlineBookService.matchChapterIndex(
+                    entity.lastChapterTitle,
+                    targetChIdx,
+                    asOnline
+                )
+            }
+        }
+        currentChapterIndex = targetChIdx
         currentPageIndex = entity.currentCharOffset.coerceAtLeast(0)
     }
 
@@ -377,7 +458,8 @@ fun ComicReaderScreen(
                 bookId = bookId,
                 chapterIndex = currentChapterIndex,
                 charOffset = currentPageIndex,
-                overallProgress = overall
+                overallProgress = overall,
+                chapterTitle = chapters.getOrNull(currentChapterIndex)?.title.orEmpty()
             )
         }
     }
@@ -508,7 +590,13 @@ fun ComicReaderScreen(
                                 Text(errorMsg.orEmpty(), color = Color.White.copy(alpha = 0.85f))
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     LuminaPrimaryButton(
-                                        onClick = { reloadNonce++ }
+                                        onClick = {
+                                            if (manifest == null || chapters.isEmpty()) {
+                                                manifestReloadNonce++
+                                            } else {
+                                                reloadNonce++
+                                            }
+                                        }
                                     ) {
                                         Icon(Icons.Outlined.Refresh, null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
@@ -1119,11 +1207,12 @@ fun ComicReaderScreen(
                     author = curBook.author,
                     currentSourceUrl = curBook.sourceUrl,
                     mediaType = 2,
+                    allowReselectCurrent = errorMsg != null || manifest == null,
                     onSelectSource = { candidate ->
                         showSwitchSourceDialog = false
                         scope.launch {
                             onShowMessage("正在切换漫画源「${candidate.sourceName}」…")
-                            val curTitle = activeChapter?.title.orEmpty()
+                            val curTitle = activeChapter?.title?.ifBlank { curBook.lastChapterTitle }.orEmpty()
                             val res = withContext(Dispatchers.IO) {
                                 runCatching {
                                     val detail = services.onlineBookService.getBookDetail(candidate).getOrThrow()
@@ -1131,11 +1220,14 @@ fun ComicReaderScreen(
                                     val targetIdx = com.luminaread.app.core.source.OnlineBookService.matchChapterIndex(
                                         curTitle, currentChapterIndex, detail.chapters
                                     )
+                                    val resolvedCover = curBook.coverPath?.takeIf { it.isNotBlank() }
+                                        ?: detail.item.coverUrl
+                                        ?: candidate.coverUrl
                                     val newManifest = com.luminaread.app.core.comic.ComicManifest(
                                         bookId = bookId,
                                         title = curBook.title,
                                         author = curBook.author,
-                                        coverPath = curBook.coverPath ?: candidate.coverUrl,
+                                        coverPath = resolvedCover,
                                         sourceUrl = candidate.sourceUrl,
                                         chapters = detail.chapters.mapIndexed { idx, ch ->
                                             com.luminaread.app.core.comic.ComicLocalChapter(
@@ -1150,9 +1242,11 @@ fun ComicReaderScreen(
                                     val updatedEntity = curBook.copy(
                                         sourceUrl = candidate.sourceUrl,
                                         onlineBookUrl = candidate.bookUrl,
+                                        coverPath = resolvedCover,
                                         chapterCount = detail.chapters.size,
                                         cachedChapterCount = 0,
                                         currentChapterIndex = targetIdx,
+                                        lastChapterTitle = detail.chapters.getOrNull(targetIdx)?.title.orEmpty().ifBlank { curBook.lastChapterTitle },
                                         updatedAt = System.currentTimeMillis()
                                     )
                                     bookDao.upsert(updatedEntity)
@@ -1162,9 +1256,11 @@ fun ComicReaderScreen(
                             res.onSuccess { (mf, ent, idx) ->
                                 manifest = mf
                                 bookEntity = ent
+                                errorMsg = null
                                 currentChapterIndex = idx
                                 currentPageIndex = 0
                                 reloadNonce++
+                                syncEngine.scheduleDebouncedPush()
                                 onShowMessage("已切换至「${candidate.sourceName}」，对齐至第 ${idx + 1} 话")
                             }.onFailure { err ->
                                 onShowMessage("换源失败：${err.message}")

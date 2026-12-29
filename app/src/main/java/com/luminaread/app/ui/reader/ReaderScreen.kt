@@ -963,13 +963,17 @@ fun ReaderScreen(
                                             ) { Text("一键换源继续读") }
                                             com.luminaread.app.ui.components.LuminaSecondaryButton(
                                                 onClick = {
-                                                    viewModel.loadChapter(
-                                                        chapterIndex = state.currentChapterIndex,
-                                                        targetCharOffset = state.currentCharOffset,
-                                                        isInitial = false
-                                                    )
+                                                    if (state.parsedBook == null) {
+                                                        viewModel.openBook(bookId)
+                                                    } else {
+                                                        viewModel.loadChapter(
+                                                            chapterIndex = state.currentChapterIndex,
+                                                            targetCharOffset = state.currentCharOffset,
+                                                            isInitial = false
+                                                        )
+                                                    }
                                                 }
-                                            ) { Text("重试本章") }
+                                            ) { Text(if (state.parsedBook == null) "重试加载" else "重试本章") }
                                         } else {
                                             com.luminaread.app.ui.components.LuminaPrimaryButton(onClick = onBack) {
                                                 Text("返回书架")
@@ -1894,7 +1898,9 @@ fun ReaderScreen(
                     syncEngine = syncEngine,
                     canShow = !showControls && !showSettingsPanel && !showDrawer && aiPanelMode != AiPanelMode.EXPANDED_CHAT,
                     config = config,
-                    onAcceptRemote = { chIdx, offset -> viewModel.loadChapter(chIdx, offset) },
+                    onAcceptRemote = { chIdx, offset, chTitle ->
+                        viewModel.acceptRemoteSyncProgress(chIdx, offset, chTitle)
+                    },
                     modifier = Modifier.padding(bottom = phoneActiveSplitHeightDp + bottomBarInset + 20.dp)
                 )
             }
@@ -2009,15 +2015,16 @@ fun ReaderScreen(
 
     if (showSwitchSourceDialog && switchBook != null) {
         val curBook = switchBook
-        val scopeForSwitch = rememberCoroutineScope()
         SourceSwitchDialog(
             title = curBook.title,
             author = curBook.author,
             currentSourceUrl = curBook.sourceUrl,
             mediaType = 0,
+            allowReselectCurrent = state.errorMessage != null || state.parsedBook == null,
             onSelectSource = { candidate ->
                 showSwitchSourceDialog = false
-                scopeForSwitch.launch {
+                // 必须使用外层持久存活的 uiScope（绝不能在 if 块内创建局部 rememberCoroutineScope，否则关窗即取消协程导致必报换源失败！）
+                uiScope.launch {
                     onShowMessage("正在切换至「${candidate.sourceName}」…")
                     val res = viewModel.switchOnlineSource(candidate)
                     res.onFailure { onShowMessage("换源失败：${it.message}") }

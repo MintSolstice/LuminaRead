@@ -1,12 +1,12 @@
 {
-  "versionName": "3.7.1",
-  "versionCode": 78,
-  "tagName": "v3.7.1",
+  "versionName": "3.8.0",
+  "versionCode": 79,
+  "tagName": "v3.8.0",
   "publishedAt": "2026-12-29",
-  "apkFileName": "LuminaRead-v3.7.1.apk",
-  "apkSizeBytes": 119564367,
-  "apkSha256": "C2DB606233EC566C921C42BAD6E24AC79560457915BC5779542F008E5687D11A",
-  "apkDownloadUrl": "https://github.com/MintSolstice/LuminaRead/releases/download/v3.7.1/LuminaRead-v3.7.1.apk",
-  "htmlUrl": "https://github.com/MintSolstice/LuminaRead/releases/tag/v3.7.1",
-  "releaseNotes": "1. 彻底修复手机底栏四角外露浅色直角方块问题：为 AGSL 液态玻璃解耦架构（GlassTier.CHROME / SHEET）的 Layer 3 内容层补齐硬件圆角裁切（clipToOutline），同时保留外层投影自由柔和发散，并为浅色清透水滴模式的底栏微凹槽背景同步加上圆角胶囊裁剪双保险；\n2. 全站同类问题同步消除：所有悬浮顶栏、阅读器目录/美化/听书/声景/AI 伴读浮层、书源详情与找源侧卡、全书笔记侧卡等 CHROME/SHEET 玻璃容器内部滚动内容与背景均严格贴合大圆角边界，彻底杜绝边角穿帮。"
+  "apkFileName": "LuminaRead-v3.8.0.apk",
+  "apkSizeBytes": 119597135,
+  "apkSha256": "B3BCF8C67787C7814BBE7BF1CBB09A53BBEBA5BF96D823A85740129451B5F5E1",
+  "apkDownloadUrl": "https://github.com/MintSolstice/LuminaRead/releases/download/v3.8.0/LuminaRead-v3.8.0.apk",
+  "htmlUrl": "https://github.com/MintSolstice/LuminaRead/releases/tag/v3.8.0",
+  "releaseNotes": "1. 多端云同步 2.0（封面双轨同步）：在线小说/漫画直接同步真实封面链接，本地 EPUB/漫画/自选封面自动压缩为轻量缩略图上传云端 covers/ 目录并在另一台设备自动还原落盘，彻底解决换设备书本无封面；\n2. 三级跨设备书籍核对与书源优先同步：同步顺序改为「先书源与订阅、后书架与进度」，同步书源墓碑删除并自动清空规则缓存即刻生效；升级去噪三级指纹（屏蔽精校版/无删减/作者前缀、兼容空作者并严格隔离小说与漫画），跨书源、跨本地/在线均可精准核对并合并笔记与统计；\n3. 跨书源章节标题精准续读与自动兜底：新增章节标题持久化与跨设备同步（Room v7→v8 无损迁移），不同书源目录序号错位时按章节标题自动对齐；若远端书源在本机失效，打开阅读器自动尝试匹配本机可用同名书源衔接续读，同步过来的在线漫画也会自动重建目录；\n4. 彻底根治阅读页换源必报失败：修复切换书源弹窗在条件块内创建局部协程作用域导致关窗瞬间取消换源任务的深层 Bug，切源失败/错乱后亦支持重新选择当前源刷新。"
 }

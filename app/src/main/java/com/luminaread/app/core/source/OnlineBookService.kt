@@ -250,6 +250,12 @@ class OnlineBookService(
         }
     }
 
+    fun clearAllSourceRuleCache() {
+        synchronized(ruleCacheLock) {
+            sourceRuleCache.clear()
+        }
+    }
+
     internal suspend fun flushRespondTimes(pending: ConcurrentHashMap<String, Long>, force: Boolean = false) {
         if (pending.isEmpty()) return
         if (!force && pending.size < RESPOND_TIME_FLUSH_BATCH) return

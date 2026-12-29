@@ -660,7 +660,7 @@ private fun SyncItemsToggleCard(
                 color = palette.textSecondary
             )
 
-            SyncSwitchRow("阅读进度", "跨设备自动同步章节与阅读位置", config.syncProgressEnabled) { v ->
+            SyncSwitchRow("阅读进度与书架封面", "同步书架、章节进度与封面，同一本书换不同书源也能精准续读", config.syncProgressEnabled) { v ->
                 if (canInteract()) onUpdateGlobal { it.copy(syncProgressEnabled = v) }
             }
             SyncSwitchRow("书签与划线笔记", "多端自动合并，已删除的不会重新出现", config.syncAnnotationsEnabled) { v ->
@@ -669,7 +669,7 @@ private fun SyncItemsToggleCard(
             SyncSwitchRow("阅读时长统计", "多端自动汇总每日阅读时长", config.syncStatsEnabled) { v ->
                 if (canInteract()) onUpdateGlobal { it.copy(syncStatsEnabled = v) }
             }
-            SyncSwitchRow("书源列表", "同步已导入的书源与启用状态", config.syncSourcesEnabled) { v ->
+            SyncSwitchRow("书源与订阅列表", "优先同步书源规则、启用状态、删源与订阅链接并立即生效", config.syncSourcesEnabled) { v ->
                 if (canInteract()) onUpdateGlobal { it.copy(syncSourcesEnabled = v) }
             }
             SyncSwitchRow("外观与排版设置", "同步主题、字体、玻璃光场与排版偏好（不含密钥）", config.syncAppearanceEnabled) { v ->

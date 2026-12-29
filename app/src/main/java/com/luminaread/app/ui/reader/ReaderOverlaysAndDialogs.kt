@@ -418,7 +418,7 @@ internal fun ReaderSyncConflictBanner(
     syncEngine: SyncEngine,
     canShow: Boolean,
     config: ReaderConfig,
-    onAcceptRemote: (chapterIndex: Int, charOffset: Int) -> Unit,
+    onAcceptRemote: (chapterIndex: Int, charOffset: Int, chapterTitle: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalReaderPalette.current
@@ -436,6 +436,10 @@ internal fun ReaderSyncConflictBanner(
     ) {
         val displayConflict = activeConflict ?: cachedConflictForExit
         displayConflict?.let { conflict ->
+            val conflictHint = conflict.remoteChapterTitle.trim().takeIf { it.isNotEmpty() }?.let { title ->
+                val short = if (title.length > 14) title.take(14) + "…" else title
+                "另一设备读至「$short」"
+            } ?: "另一设备读至第 ${conflict.remoteChapterIndex + 1} 章"
             GlassSurface(tier = GlassTier.PILL) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
@@ -443,9 +447,12 @@ internal fun ReaderSyncConflictBanner(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "另一设备读至第 ${conflict.remoteChapterIndex + 1} 章",
+                        text = conflictHint,
                         style = MaterialTheme.typography.labelLarge,
-                        color = palette.textPrimary
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     Text(
                         text = "同步过去",
@@ -454,7 +461,7 @@ internal fun ReaderSyncConflictBanner(
                         modifier = Modifier
                             .clip(luminaShape(8.dp))
                             .luminaPressable(pressedScale = 0.95f) {
-                                onAcceptRemote(conflict.remoteChapterIndex, conflict.remoteCharOffset)
+                                onAcceptRemote(conflict.remoteChapterIndex, conflict.remoteCharOffset, conflict.remoteChapterTitle)
                                 syncEngine.clearActiveConflict()
                             }
                             .padding(horizontal = 6.dp, vertical = 2.dp)
