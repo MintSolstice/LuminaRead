@@ -343,6 +343,19 @@ class SourceViewModel(
                     totalComic += outcome.comicCount
                     totalSkippedEnc += outcome.skippedEncryptedCount
                     okLinks++
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            val subName = u.substringAfterLast('/').substringBefore('?').ifBlank { "网页嗅探订阅" }
+                            subscriptionDao.upsert(
+                                com.luminaread.app.data.db.SourceSubscriptionEntity(
+                                    url = u,
+                                    name = subName,
+                                    lastImportedCount = outcome.totalCount,
+                                    lastSyncedAt = System.currentTimeMillis()
+                                )
+                            )
+                        }
+                    }
                 }
             }
             if (okLinks > 0) {
@@ -678,6 +691,23 @@ class SourceViewModel(
         }
     }
 
+    suspend fun exportSourcesJson(urls: List<String>): String? {
+        if (urls.isEmpty()) return null
+        return withContext(Dispatchers.IO) {
+            val rules = mutableListOf<String>()
+            val dao = services.container.database.bookSourceDao()
+            urls.distinct().chunked(400).forEach { chunk ->
+                dao.getByUrls(chunk).forEach { entity ->
+                    val raw = entity.ruleJson.trim()
+                    if (raw.startsWith("{") && raw.endsWith("}")) {
+                        rules.add(raw)
+                    }
+                }
+            }
+            if (rules.isEmpty()) null else "[\n" + rules.joinToString(",\n") + "\n]"
+        }
+    }
+
     fun deleteFilteredSources(urls: List<String>) {
         if (urls.isEmpty()) return
         viewModelScope.launch {
@@ -826,35 +856,36 @@ class SourceViewModel(
         }
     }
 
+    private var metaSearchToken: Long = 0L
+
     fun searchMainstreamCatalog() {
         val kw = _uiState.value.searchKeyword.trim()
         if (kw.isEmpty()) return
         metaSearchJob?.cancel()
+        val token = ++metaSearchToken
         val mediaType = _uiState.value.sourceMediaType
-        val newHistory = (listOf(kw) + _uiState.value.searchHistory.filterNot { it == kw }).take(12)
+        recordSearchHistory(kw)
         _uiState.update {
             it.copy(
                 metaSearchMode = 0,
                 isMetaSearching = true,
                 metaSearchHasQueried = true,
-                metaSearchResults = emptyList(),
-                searchHistory = newHistory
+                metaSearchResults = emptyList()
             )
         }
         metaSearchJob = viewModelScope.launch {
             try {
                 services.mainstreamBookstoreService.searchMainstreamCatalogFlow(kw, mediaType).collect { results ->
-                    _uiState.update { cur ->
-                        if (cur.searchKeyword.trim() == kw && cur.sourceMediaType == mediaType) {
-                            cur.copy(metaSearchResults = results)
-                        } else cur
+                    if (metaSearchToken == token) {
+                        _uiState.update { cur ->
+                            if (cur.sourceMediaType == mediaType) cur.copy(metaSearchResults = results) else cur
+                        }
                     }
                 }
             } finally {
-                _uiState.update { cur ->
-                    if (cur.searchKeyword.trim() == kw && cur.sourceMediaType == mediaType) {
-                        cur.copy(isMetaSearching = false)
-                    } else cur
+                // 使用独立递增 token 判定，绝不因用户途中修改输入框 1 个字而致 isMetaSearching 永久卡死转圈
+                if (metaSearchToken == token) {
+                    _uiState.update { it.copy(isMetaSearching = false) }
                 }
             }
         }
@@ -1251,48 +1282,48 @@ class SourceViewModel(
             return
         }
         val cacheKey = "explore|$mediaType|$EXPLORE_ALL_KEY|$page"
-        val cacheLookup = if (!forceRefresh) {
-            services.onlineBookService.exploreCacheStore?.read(cacheKey)
-        } else null
-        if (cacheLookup != null) {
-            val cachedCats = cacheLookup.payload.categories.map { it.toModel() }
-            val cachedGroups = ExploreCategoryNormalizer.buildPrimaryGroups(cachedCats, mediaType)
-            val cachedChannels = cachedGroups.flatMap { it.subChannels }
-            _uiState.update {
-                it.copy(
-                    exploreBooks = cacheLookup.payload.books,
-                    exploreCategories = cachedCats,
-                    explorePrimaryGroups = cachedGroups,
-                    standardChannels = cachedChannels,
-                    activeExploreSourceNames = cacheLookup.payload.activeSourceNames,
-                    selectedExploreCategoryKey = EXPLORE_ALL_KEY,
-                    selectedPrimaryGroupId = EXPLORE_ALL_KEY,
-                    selectedSubChannelId = null,
-                    explorePage = page,
-                    exploreFromCache = true,
-                    isLoadingExplore = !cacheLookup.isFresh
-                )
-            }
-            if (cacheLookup.isFresh && cacheLookup.payload.books.isNotEmpty()) {
-                return
-            }
-        }
-
         exploreJob?.cancel()
-        if (cacheLookup == null) {
-            _uiState.update {
-                it.copy(
-                    isLoadingExplore = true,
-                    exploreFromCache = false,
-                    selectedExploreCategoryKey = EXPLORE_ALL_KEY,
-                    selectedPrimaryGroupId = EXPLORE_ALL_KEY,
-                    selectedSubChannelId = null,
-                    explorePage = page,
-                    exploreBooks = if (page == 1) emptyList() else it.exploreBooks
-                )
-            }
-        }
         exploreJob = viewModelScope.launch {
+            val cacheLookup = if (!forceRefresh) {
+                withContext(Dispatchers.IO) {
+                    services.onlineBookService.exploreCacheStore?.read(cacheKey)
+                }
+            } else null
+            if (cacheLookup != null) {
+                val cachedCats = cacheLookup.payload.categories.map { it.toModel() }
+                val cachedGroups = ExploreCategoryNormalizer.buildPrimaryGroups(cachedCats, mediaType)
+                val cachedChannels = cachedGroups.flatMap { it.subChannels }
+                _uiState.update {
+                    it.copy(
+                        exploreBooks = cacheLookup.payload.books,
+                        exploreCategories = cachedCats,
+                        explorePrimaryGroups = cachedGroups,
+                        standardChannels = cachedChannels,
+                        activeExploreSourceNames = cacheLookup.payload.activeSourceNames,
+                        selectedExploreCategoryKey = EXPLORE_ALL_KEY,
+                        selectedPrimaryGroupId = EXPLORE_ALL_KEY,
+                        selectedSubChannelId = null,
+                        explorePage = page,
+                        exploreFromCache = true,
+                        isLoadingExplore = !cacheLookup.isFresh
+                    )
+                }
+                if (cacheLookup.isFresh && cacheLookup.payload.books.isNotEmpty()) {
+                    return@launch
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isLoadingExplore = true,
+                        exploreFromCache = false,
+                        selectedExploreCategoryKey = EXPLORE_ALL_KEY,
+                        selectedPrimaryGroupId = EXPLORE_ALL_KEY,
+                        selectedSubChannelId = null,
+                        explorePage = page,
+                        exploreBooks = if (page == 1) emptyList() else it.exploreBooks
+                    )
+                }
+            }
             var latestBooks = emptyList<OnlineBookItem>()
             var latestCats = emptyList<ExploreCategory>()
             var latestSources = emptyList<String>()
@@ -1363,23 +1394,25 @@ class SourceViewModel(
         if (stdChannel != null) {
             val mediaType = _uiState.value.sourceMediaType
             val chCacheKey = "std|$mediaType|${stdChannel.id}|$page"
-            val chCached = services.onlineBookService.exploreCacheStore?.read(chCacheKey)
             exploreJob?.cancel()
-            _uiState.update {
-                it.copy(
-                    selectedExploreCategoryKey = categoryKey,
-                    selectedPrimaryGroupId = stdChannel.primaryGroupId.ifBlank { it.selectedPrimaryGroupId },
-                    selectedSubChannelId = stdChannel.id,
-                    isLoadingExplore = chCached == null || !chCached.isFresh,
-                    explorePage = page,
-                    exploreFromCache = chCached != null,
-                    exploreBooks = chCached?.payload?.books ?: emptyList()
-                )
-            }
-            if (chCached != null && chCached.isFresh && chCached.payload.books.isNotEmpty()) {
-                return
-            }
             exploreJob = viewModelScope.launch {
+                val chCached = withContext(Dispatchers.IO) {
+                    services.onlineBookService.exploreCacheStore?.read(chCacheKey)
+                }
+                _uiState.update {
+                    it.copy(
+                        selectedExploreCategoryKey = categoryKey,
+                        selectedPrimaryGroupId = stdChannel.primaryGroupId.ifBlank { it.selectedPrimaryGroupId },
+                        selectedSubChannelId = stdChannel.id,
+                        isLoadingExplore = chCached == null || !chCached.isFresh,
+                        explorePage = page,
+                        exploreFromCache = chCached != null,
+                        exploreBooks = chCached?.payload?.books ?: emptyList()
+                    )
+                }
+                if (chCached != null && chCached.isFresh && chCached.payload.books.isNotEmpty()) {
+                    return@launch
+                }
                 val books = try {
                     withContext(Dispatchers.IO) {
                         services.onlineBookService.fetchStandardChannelBooks(stdChannel, page)
@@ -1457,7 +1490,10 @@ class SourceViewModel(
     fun stopSearch() {
         searchJob?.cancel()
         searchJob = null
-        _uiState.update { it.copy(isSearching = false) }
+        metaSearchJob?.cancel()
+        metaSearchJob = null
+        ++metaSearchToken
+        _uiState.update { it.copy(isSearching = false, isMetaSearching = false) }
     }
 
     fun setSelectedSourceTab(tab: Int) {

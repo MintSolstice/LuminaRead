@@ -1,12 +1,12 @@
 {
-  "versionName": "3.6.0",
-  "versionCode": 76,
-  "tagName": "v3.6.0",
-  "publishedAt": "2026-12-28",
-  "apkFileName": "LuminaRead-v3.6.0.apk",
+  "versionName": "3.7.0",
+  "versionCode": 77,
+  "tagName": "v3.7.0",
+  "publishedAt": "2026-12-29",
+  "apkFileName": "LuminaRead-v3.7.0.apk",
   "apkSizeBytes": 119564367,
-  "apkSha256": "1B86D94E7C1C7036830A048005ABCF33AE179F98AB9A59671E3563DF07FF4B75",
-  "apkDownloadUrl": "https://github.com/MintSolstice/LuminaRead/releases/download/v3.6.0/LuminaRead-v3.6.0.apk",
-  "htmlUrl": "https://github.com/MintSolstice/LuminaRead/releases/tag/v3.6.0",
-  "releaseNotes": "1. 分辨率与像素面积自适配 GPU 渲染管线大治本：将 120Hz 流光呼吸层从 drawBackdrop 节点物理解耦，彻底消灭待机满载重模糊与陀螺仪微抖重录全屏纹理；按单块玻璃真实像素面积连续自适配模糊核与折射预算，天然兼容原生 2.5K/3K 平板、改分辨率设备与折叠屏，手机端 100% 满血零缩水且更省电；\n2. 平板端 4 大专属重构：左侧纵栏切换改为 1:1 纵向推滑并支持按住水滴纵拖、关闭正文横滑防误切；修复阅读器始终隐藏状态栏仍被强行唤出撞车问题；设置页升级为 iPadOS 悬浮液态玻璃分级目录树直达真实面板；书源找源/详情、阅读器美化/目录/听书/声景、全书笔记与漫画侧栏统一升级为清透悬浮圆角侧卡并去除多余手机拖条；\n3. 国内免 VPN 自动更新查版再提速：并发引入低延迟 raw 镜像，发版后数秒内即查即下无缓存滞后。"
+  "apkSha256": "2C54AAD7658281B8C6C26EDB0E46D541EEE8D31B6E4E8F3E6D64AD0E6964883C",
+  "apkDownloadUrl": "https://github.com/MintSolstice/LuminaRead/releases/download/v3.7.0/LuminaRead-v3.7.0.apk",
+  "htmlUrl": "https://github.com/MintSolstice/LuminaRead/releases/tag/v3.7.0",
+  "releaseNotes": "1. 输入体验与精准划词全面根治：底层重构全仓输入法光标同步策略与草稿防抖，彻底解决填写坚果云/网盘邮箱、AI 提示词与搜索框时「每打一字光标前跳/吞字」；选字高亮框与下划线/波浪线彻底与行间距解耦并做光学居中校正，严丝合缝包裹字身不偏下；放大镜同步实时叠绘 1.6x 选区高亮与精确边界竖标，再也不会盲选；\n2. 全功能隐蔽 Bug 深度清理：修复滚动模式单击菜单闪烁秒关、自动阅读息屏/跳速与末页卡住、全站在线书 ID 失配导致缓存漏命中、漫画切话闪旧页与平板双页瞬移、云同步下载云端书误清空笔记与多端外观覆盖、AI 停止生成偷跑 Token、听书/更新通知栏卡死、统计口径与跨日同步偏差等 60+ 项底层隐患；\n3. 全站交互手感与防误触精修：阅读抽屉补齐 Tab 同步、搜目录/搜全书回车与清空、精准偏移二次对齐及删批注确认；书源管理补齐一键导出 JSON（复制/文件）、测速进度条与防误删确认；批注防误关丢草稿、番茄钟防误触清零、手机端 AI 伴读弹键盘高度自适应、微信/QQ 外部直接打开电子书兜底识别。"
 }

@@ -33,29 +33,61 @@ class WebDavStorageDriver(
 
     private val client: OkHttpClient = baseOkHttpClient.cloneForCloudSync()
     private val authHeader: String? =
-        if (username.isNotBlank() || password.isNotBlank()) Credentials.basic(username, password) else null
+        if (username.isNotBlank() || password.isNotBlank()) {
+            Credentials.basic(username.trim(), password, Charsets.UTF_8)
+        } else null
 
     private val normalizedBaseUrl: String = serverUrl.trim().trimEnd('/') + "/"
     private val rootDirPath: String = normalizeRelativePath(remoteDir)
+    private val ensuredDirs = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     override suspend fun testConnection(): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             require(normalizedBaseUrl.startsWith("http://") || normalizedBaseUrl.startsWith("https://")) {
                 "服务器地址须以 http:// 或 https:// 开头"
             }
+            ensuredDirs.clear()
             ensureDir("")
-            list("")
+            verifyDirectoryAccessible("")
             "WebDAV 连接成功（/$rootDirPath）"
+        }
+    }
+
+    private suspend fun verifyDirectoryAccessible(relativeDir: String) = withContext(Dispatchers.IO) {
+        val full = combinePath(relativeDir)
+        val url = buildUrl(full, isDir = true)
+        val propBody = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <d:propfind xmlns:d="DAV:">
+              <d:prop><d:resourcetype/></d:prop>
+            </d:propfind>
+        """.trimIndent().toRequestBody("application/xml; charset=utf-8".toMediaType())
+        val req = Request.Builder()
+            .url(url)
+            .applyAuth()
+            .header("Depth", "0")
+            .method("PROPFIND", propBody)
+            .build()
+        client.newCall(req).execute().use { resp ->
+            when {
+                resp.code == 401 || resp.code == 403 ->
+                    throw IOException("WebDAV 认证失败 (${resp.code})，请检查账号或应用密码")
+                resp.code == 404 ->
+                    throw IOException("远端目录不存在 (404)，请检查服务器地址与目录名")
+                resp.code !in 200..299 ->
+                    throw IOException("WebDAV 目录校验失败 (${resp.code})")
+            }
         }
     }
 
     override suspend fun ensureDir(relativeDir: String) = withContext(Dispatchers.IO) {
         val full = combinePath(relativeDir)
-        if (full.isBlank()) return@withContext
+        if (full.isBlank() || full in ensuredDirs) return@withContext
         val parts = full.split('/').filter { it.isNotBlank() }
         var acc = ""
         for (segment in parts) {
             acc = if (acc.isEmpty()) segment else "$acc/$segment"
+            if (acc in ensuredDirs) continue
             val url = buildUrl(acc, isDir = true)
             val req = Request.Builder()
                 .url(url)
@@ -64,13 +96,11 @@ class WebDavStorageDriver(
                 .build()
             client.newCall(req).execute().use { resp ->
                 when (resp.code) {
-                    in 200..299, 301, 405, 409 -> Unit // 已存在或服务端返回 405 均视为目录可用
+                    in 200..299, 301, 405 -> ensuredDirs.add(acc)
                     401, 403 -> throw IOException("WebDAV 认证失败 (${resp.code})，请检查用户名或应用密码")
-                    else -> {
-                        if (resp.code != 400) {
-                            throw IOException("创建目录失败 (${resp.code}): /$acc")
-                        }
-                    }
+                    409 -> throw IOException("父目录不存在或路径冲突 (409)，请检查服务器地址：/$acc")
+                    429 -> throw IOException("WebDAV 请求过于频繁 (429)，请稍后再试")
+                    else -> throw IOException("创建目录失败 (${resp.code}): /$acc")
                 }
             }
         }
@@ -215,18 +245,16 @@ class WebDavStorageDriver(
             val normDir = normalizeRelativePath(requestRelativeDir)
             val entries = mutableListOf<CloudRemoteEntry>()
 
+            val expectedSelfSuffix = if (normDir.isNotEmpty()) "/$normDir" else ""
             for (i in 0 until responses.length) {
                 val respEl = responses.item(i) as? Element ?: continue
                 val hrefRaw = firstText(respEl, "href")?.trim().orEmpty()
                 if (hrefRaw.isBlank()) continue
+                // 保护路径中的 '+' 号不被 URLDecoder 误解为空格
                 val decodedHref = runCatching {
-                    URLDecoder.decode(hrefRaw, "UTF-8")
+                    URLDecoder.decode(hrefRaw.replace("+", "%2B"), "UTF-8")
                 }.getOrDefault(hrefRaw).trimEnd('/')
 
-                // 第一条通常是目录本身
-                if (i == 0 && (hrefRaw.endsWith('/') || decodedHref.endsWith("/$normDir") && normDir.isNotBlank())) {
-                    continue
-                }
                 val resTypeNodes = findByLocalName(respEl, "resourcetype")
                 val isDir = if (resTypeNodes.length > 0) {
                     val rtEl = resTypeNodes.item(0) as? Element
@@ -235,12 +263,20 @@ class WebDavStorageDriver(
                     hrefRaw.endsWith('/')
                 }
 
+                // 精准跳过目录自身：按路径匹配而非无脑跳过 i == 0 的真实子目录
+                if (isDir) {
+                    val isSelfByPath = expectedSelfSuffix.isNotEmpty() && decodedHref.endsWith(expectedSelfSuffix, ignoreCase = true)
+                    val isRootSelf = i == 0 && normDir.isEmpty() && (hrefRaw.endsWith('/') || decodedHref.count { it == '/' } <= 2)
+                    if (isSelfByPath || isRootSelf) {
+                        continue
+                    }
+                }
+
                 val name = firstText(respEl, "displayname")?.trim()?.takeIf { it.isNotBlank() }
                     ?: decodedHref.substringAfterLast('/')
                 if (name.isBlank()) continue
 
-                // 避免某些服务不以斜杠结尾导致目录自身被列出
-                if (i == 0 && isDir && (normDir.isEmpty() || name.equals(normDir.substringAfterLast('/'), true))) {
+                if (i == 0 && isDir && normDir.isNotEmpty() && name.equals(normDir.substringAfterLast('/'), true)) {
                     continue
                 }
 

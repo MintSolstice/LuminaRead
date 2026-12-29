@@ -244,7 +244,9 @@ fun ReadingStatsScreen(
         highlightDao.observeWithNoteCount().flowOn(Dispatchers.IO)
     }.collectAsStateWithLifecycle(initialValue = 0)
 
-    val rhythmSinceEpochDay = remember { LocalDate.now().minusDays(29).toEpochDay() }
+    val isActiveTab = com.luminaread.app.ui.glass.LocalIsActiveTab.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var rhythmSinceEpochDay by remember { mutableStateOf(LocalDate.now().minusDays(29).toEpochDay()) }
     val defaultRhythmBuckets = remember { aggregateReadingRhythmBuckets(emptyList()) }
     val rhythmBuckets by remember(sessionDao, rhythmSinceEpochDay) {
         sessionDao.observeSince(rhythmSinceEpochDay)
@@ -259,8 +261,22 @@ fun ReadingStatsScreen(
             .flowOn(Dispatchers.IO)
     }.collectAsStateWithLifecycle(initialValue = defaultRhythmBuckets)
 
-    LaunchedEffect(Unit) {
-        viewModel.refresh()
+    // 4 Tab 常驻保活下，每次切回「统计」Tab 或恢复前台自动刷新最新阅读统计与跨日节律窗口
+    LaunchedEffect(isActiveTab) {
+        if (isActiveTab) {
+            rhythmSinceEpochDay = LocalDate.now().minusDays(29).toEpochDay()
+            viewModel.refresh()
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, isActiveTab) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && isActiveTab) {
+                rhythmSinceEpochDay = LocalDate.now().minusDays(29).toEpochDay()
+                viewModel.refresh()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val adaptiveInsets = LocalAdaptiveContentInsets.current
@@ -274,7 +290,7 @@ fun ReadingStatsScreen(
     val metrics = remember(summary, weekMinutes) {
         listOf(
             MetricData("今日阅读", formatMinutes(summary.todayMinutes), "今日专注累计", Icons.Outlined.Schedule),
-            MetricData("本周累计", formatMinutes(weekMinutes), "近 7 日活跃", Icons.AutoMirrored.Outlined.TrendingUp),
+            MetricData("近 7 日累计", formatMinutes(weekMinutes), "近 7 日活跃", Icons.AutoMirrored.Outlined.TrendingUp),
             MetricData("总计阅读", formatMinutes(summary.totalMinutes), "已读完 ${summary.totalBooksFinished} 本", Icons.Outlined.AutoStories),
             MetricData(
                 "平均读速",
@@ -841,6 +857,7 @@ private fun ReadingDurationBarChartCard(
                     .height(172.dp)
                     .pointerInput(days) {
                         detectTapGestures { offset ->
+                            if (days.isEmpty()) return@detectTapGestures
                             val step = size.width.toFloat() / days.size.coerceAtLeast(1)
                             val idx = (offset.x / step).toInt().coerceIn(0, days.lastIndex)
                             selectedIdx = if (selectedIdx == idx) null else idx

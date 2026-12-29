@@ -515,9 +515,10 @@ class RuleAnalyzer(
                 for (p in parents) {
                     if (classes.size == 1) {
                         addAllUnique(p.getElementsByClass(classes[0]))
-                    } else {
+                    } else if (classes.isNotEmpty()) {
                         val css = classes.joinToString("") { ".$it" }
-                        addAllUnique(p.select(css))
+                        val hit = runCatching { p.select(css) }.getOrNull()
+                        if (hit != null) addAllUnique(hit)
                     }
                 }
             }
@@ -525,7 +526,7 @@ class RuleAnalyzer(
                 val id = selectorBody.removePrefix("id.").trim()
                 for (p in parents) {
                     p.getElementById(id)?.let { addAllUnique(listOf(it)) }
-                        ?: addAllUnique(p.select("#$id"))
+                        ?: runCatching { p.select("#$id") }.getOrNull()?.let { addAllUnique(it) }
                 }
             }
             selectorBody.startsWith("tag.") -> {
@@ -672,14 +673,23 @@ class RuleAnalyzer(
             ?: return rawResult ?: if (asList) emptyList<String>() else ""
 
         fun transform(input: String): String {
-            return if (spec.replaceFirstOnly) {
-                if (spec.isReplaceMode) {
-                    regex.replaceFirst(input, spec.replacement)
+            return runCatching {
+                if (spec.replaceFirstOnly) {
+                    if (spec.isReplaceMode) {
+                        regex.replaceFirst(input, spec.replacement)
+                    } else {
+                        regex.find(input)?.value.orEmpty()
+                    }
                 } else {
-                    regex.find(input)?.value.orEmpty()
+                    input.replace(regex, spec.replacement)
                 }
-            } else {
-                input.replace(regex, spec.replacement)
+            }.getOrElse {
+                // 畸形替换模板含无效 $9 或孤立反斜杠时自动降级为字面替换，绝不崩书源
+                val safeRep = Regex.escapeReplacement(spec.replacement)
+                runCatching {
+                    if (spec.replaceFirstOnly) regex.replaceFirst(input, safeRep)
+                    else input.replace(regex, safeRep)
+                }.getOrDefault(input)
             }
         }
 
@@ -904,7 +914,16 @@ class RuleAnalyzer(
                         raw
                     }
                 } else {
-                    base.substringBeforeLast('/') + "/" + raw
+                    val schemeEnd = base.indexOf("://")
+                    val lastSlash = base.lastIndexOf('/')
+                    val basePrefix = if (schemeEnd >= 0 && lastSlash <= schemeEnd + 2) {
+                        base.trimEnd('/')
+                    } else if (lastSlash > 0) {
+                        base.substring(0, lastSlash)
+                    } else {
+                        base.trimEnd('/')
+                    }
+                    "$basePrefix/$raw"
                 }
             }
         }

@@ -32,7 +32,8 @@ class ReadingTimerController(
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val zoneId: ZoneId = ZoneId.systemDefault(),
     private val flushScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-    private val bookExists: suspend (String) -> Boolean = { true }
+    private val bookExists: suspend (String) -> Boolean = { true },
+    private val onSessionPersisted: suspend (bookId: String, durationSeconds: Long, endedAt: Long) -> Unit = { _, _, _ -> }
 ) {
     private val stateLock = Any()
     private val flushMutex = Mutex()
@@ -41,6 +42,11 @@ class ReadingTimerController(
 
     /** 每次有新阅读记录真实落库时递增，供统计页精确判断缓存是否仍新鲜。 */
     val mutationVersion: Long get() = mutationCounter.get()
+
+    /** 云同步/本地备份导入外部 reading_sessions 后通知统计缓存失效。 */
+    fun notifyExternalMutation() {
+        mutationCounter.incrementAndGet()
+    }
 
     private data class PendingSnapshot(
         val bookId: String,
@@ -170,20 +176,28 @@ class ReadingTimerController(
         val activeDeadlineMs = lastInteractionMs + IDLE_TIMEOUT_MS
         val effectiveStart = lastTickMs
         val effectiveEnd = min(nowMs, activeDeadlineMs)
-        lastTickMs = nowMs
 
         if (effectiveEnd <= effectiveStart) {
+            lastTickMs = nowMs
             return
         }
 
         val deltaSeconds = ((effectiveEnd - effectiveStart) / 1000L).toInt()
-        if (deltaSeconds <= 0) return
+        if (deltaSeconds <= 0) {
+            // 仅当已超出活跃窗口时推进时间戳；仍在活跃期内保留亚秒余数避免快速连续翻页丢时长
+            if (nowMs > activeDeadlineMs) {
+                lastTickMs = nowMs
+            }
+            return
+        }
+        // 按整秒推进 lastTickMs，保留不足 1 秒的余数在下次 tick 合并累计
+        lastTickMs = if (nowMs > activeDeadlineMs) nowMs else effectiveStart + deltaSeconds * 1000L
 
         if (pendingBookId == null) {
             pendingBookId = bookId
             pendingStartMs = effectiveStart
         }
-        pendingEndMs = effectiveEnd
+        pendingEndMs = effectiveStart + deltaSeconds * 1000L
         pendingActiveSeconds += deltaSeconds
     }
 
@@ -245,6 +259,7 @@ class ReadingTimerController(
                             pagesTurned = seg.pagesTurned
                         )
                     )
+                    runCatching { onSessionPersisted(snap.bookId, seg.durationSeconds.toLong(), seg.endedAt) }
                     mutationCounter.incrementAndGet()
                 }
             }
@@ -338,6 +353,7 @@ class ReadingTimerController(
         bookAuthors: Map<String, String> = emptyMap(),
         bookCovers: Map<String, String?> = emptyMap(),
         bookProgress: Map<String, Float> = emptyMap(),
+        finishedBookIds: Set<String> = emptySet(),
         remainingCharsForCurrentBook: Long? = null
     ): ReadingStatsSummary {
         val today = Instant.ofEpochMilli(clockMs()).atZone(zoneId).toLocalDate()
@@ -387,7 +403,10 @@ class ReadingTimerController(
             val prev = byBookLastRead[s.bookId] ?: 0L
             if (s.endedAt > prev) byBookLastRead[s.bookId] = s.endedAt
         }
+        val filterToKnownShelf = bookTitles.isNotEmpty()
         val topBooks = byBookSeconds.entries
+            .asSequence()
+            .filter { !filterToKnownShelf || it.key in bookTitles }
             .sortedByDescending { it.value }
             .take(10)
             .map { (bookId, secs) ->
@@ -401,6 +420,7 @@ class ReadingTimerController(
                     lastReadAt = byBookLastRead[bookId] ?: 0L
                 )
             }
+            .toList()
 
         val totalMinutes = (totalSeconds / 60L).toInt()
         // 纯文字平均读速：仅按 charsRead > 0 的文字阅读会话计算分母，避免漫画/听书时长稀释真实读速
@@ -413,7 +433,7 @@ class ReadingTimerController(
             (remainingCharsForCurrentBook / avgCpm).toInt().coerceAtLeast(1)
         } else null
 
-        val finishedCount = bookProgress.values.count { it >= 0.995f }
+        val finishedCount = (bookProgress.filterValues { it >= 0.995f }.keys + finishedBookIds).size
 
         return ReadingStatsSummary(
             todayMinutes = (todaySeconds / 60L).toInt(),

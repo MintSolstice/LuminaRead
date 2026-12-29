@@ -80,92 +80,123 @@ object ComicArchiveParser {
     ): Result<BookEntity> = withContext(Dispatchers.IO) {
         runCatching {
             val baseName = originalFileName?.substringBeforeLast('.')?.trim()?.takeIf { it.isNotBlank() } ?: "未命名漫画"
-            val bookId = "comic_" + shortHash("${sourceUri}_${originalFileName}_${System.currentTimeMillis()}")
-            val bookDir = File(context.filesDir, "books/$bookId").apply { mkdirs() }
-            val archiveFile = File(bookDir, ARCHIVE_FILE)
-
-            context.contentResolver.openInputStream(sourceUri)?.use { input ->
-                FileOutputStream(archiveFile).use { out ->
-                    input.copyTo(out, bufferSize = 64 * 1024)
-                }
-            } ?: error("无法读取漫画压缩包")
-
-            val chapters = mutableListOf<ComicLocalChapter>()
-            var coverPath: String? = null
-
-            ZipFile(archiveFile).use { zip ->
-                val imageEntries = mutableListOf<String>()
-                val entries = zip.entries()
-                while (entries.hasMoreElements()) {
-                    val e = entries.nextElement()
-                    if (!e.isDirectory && isImageName(e.name)) {
-                        imageEntries.add(e.name)
+            val tmpArchive = File(context.cacheDir, "comic_import_${System.nanoTime()}.cbz")
+            var bookDir: File? = null
+            try {
+                context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                    FileOutputStream(tmpArchive).use { out ->
+                        input.copyTo(out, bufferSize = 64 * 1024)
                     }
-                }
-                if (imageEntries.isEmpty()) {
-                    bookDir.deleteRecursively()
-                    error("压缩包内未找到任何图片（支持 JPG/PNG/WEBP）")
-                }
-
-                // 按子文件夹自动拆分话数
-                val grouped = imageEntries.groupBy { path ->
-                    val norm = path.replace('\\', '/').trimStart('/')
-                    if (norm.contains('/')) norm.substringBeforeLast('/') else ""
-                }
-                val sortedGroups = grouped.keys.sortedWith(naturalOrderComparator)
-                sortedGroups.forEachIndexed { chIdx, folder ->
-                    val pages = grouped[folder].orEmpty().sortedWith(naturalOrderComparator)
-                    val title = if (folder.isBlank()) {
-                        if (sortedGroups.size == 1) "全一卷" else "第 ${chIdx + 1} 话"
-                    } else {
-                        folder.substringAfterLast('/')
-                    }
-                    chapters.add(
-                        ComicLocalChapter(
-                            index = chIdx,
-                            title = title,
-                            entryPaths = pages
-                        )
-                    )
+                } ?: error("无法读取漫画压缩包")
+                if (!tmpArchive.exists() || tmpArchive.length() <= 0L) {
+                    error("漫画压缩包为空")
                 }
 
-                // 抽取首张图作为封面
-                val firstEntryName = chapters.firstOrNull()?.entryPaths?.firstOrNull()
-                if (firstEntryName != null) {
-                    val entry = zip.getEntry(firstEntryName)
-                    if (entry != null) {
-                        val ext = firstEntryName.substringAfterLast('.', "jpg").lowercase(Locale.ROOT)
-                        val coverFile = File(bookDir, "cover.$ext")
-                        zip.getInputStream(entry).use { input ->
-                            FileOutputStream(coverFile).use { out -> input.copyTo(out) }
+                // 基于文件名与大小 + 头尾字节生成稳定去重 bookId，重复导入不再生成双胞胎书籍
+                val headSample = tmpArchive.inputStream().use { inp ->
+                    val buf = ByteArray(4096)
+                    val n = inp.read(buf).coerceAtLeast(0)
+                    buf.copyOf(n).joinToString("") { "%02x".format(it) }.take(32)
+                }
+                val bookId = "comic_" + shortHash("${baseName}_${tmpArchive.length()}_$headSample")
+                val targetDir = File(context.filesDir, "books/$bookId")
+                val stagingDir = File(context.filesDir, "books/.staging_${bookId}_${System.nanoTime()}").apply { mkdirs() }
+                bookDir = stagingDir
+                val archiveFile = File(stagingDir, ARCHIVE_FILE)
+                if (!tmpArchive.renameTo(archiveFile)) {
+                    tmpArchive.copyTo(archiveFile, overwrite = true)
+                    tmpArchive.delete()
+                }
+
+                val chapters = mutableListOf<ComicLocalChapter>()
+                var coverPath: String? = null
+
+                ZipFile(archiveFile).use { zip ->
+                    val imageEntries = mutableListOf<String>()
+                    val entries = zip.entries()
+                    while (entries.hasMoreElements()) {
+                        val e = entries.nextElement()
+                        if (!e.isDirectory && isImageName(e.name)) {
+                            imageEntries.add(e.name)
                         }
-                        if (coverFile.length() > 100L) coverPath = coverFile.absolutePath
+                    }
+                    if (imageEntries.isEmpty()) {
+                        error("压缩包内未找到任何图片（支持 JPG/PNG/WEBP）")
+                    }
+
+                    // 按子文件夹自动拆分话数
+                    val grouped = imageEntries.groupBy { path ->
+                        val norm = path.replace('\\', '/').trimStart('/')
+                        if (norm.contains('/')) norm.substringBeforeLast('/') else ""
+                    }
+                    val sortedGroups = grouped.keys.sortedWith(naturalOrderComparator)
+                    sortedGroups.forEachIndexed { chIdx, folder ->
+                        val pages = grouped[folder].orEmpty().sortedWith(naturalOrderComparator)
+                        val title = if (folder.isBlank()) {
+                            if (sortedGroups.size == 1) "全一卷" else "第 ${chIdx + 1} 话"
+                        } else {
+                            folder.substringAfterLast('/')
+                        }
+                        chapters.add(
+                            ComicLocalChapter(
+                                index = chIdx,
+                                title = title,
+                                entryPaths = pages
+                            )
+                        )
+                    }
+
+                    // 抽取首张图作为封面
+                    val firstEntryName = chapters.firstOrNull()?.entryPaths?.firstOrNull()
+                    if (firstEntryName != null) {
+                        val entry = zip.getEntry(firstEntryName)
+                        if (entry != null) {
+                            val ext = firstEntryName.substringAfterLast('.', "jpg").lowercase(Locale.ROOT)
+                            val coverFile = File(stagingDir, "cover.$ext")
+                            zip.getInputStream(entry).use { input ->
+                                FileOutputStream(coverFile).use { out -> input.copyTo(out) }
+                            }
+                            if (coverFile.length() > 100L) coverPath = coverFile.absolutePath
+                        }
                     }
                 }
+
+                if (targetDir.exists()) targetDir.deleteRecursively()
+                if (!stagingDir.renameTo(targetDir)) {
+                    stagingDir.copyRecursively(targetDir, overwrite = true)
+                    stagingDir.deleteRecursively()
+                }
+                bookDir = null
+                val finalCoverPath = coverPath?.replace(stagingDir.absolutePath, targetDir.absolutePath)
+
+                val manifest = ComicManifest(
+                    bookId = bookId,
+                    title = baseName,
+                    author = "本地漫画",
+                    coverPath = finalCoverPath,
+                    archiveFileName = ARCHIVE_FILE,
+                    chapters = chapters
+                )
+                File(targetDir, MANIFEST_FILE).writeText(json.encodeToString(manifest), Charsets.UTF_8)
+
+                val totalPages = chapters.sumOf { it.entryPaths.size }.toLong()
+                BookEntity(
+                    bookId = bookId,
+                    title = baseName,
+                    author = "本地漫画",
+                    coverPath = finalCoverPath,
+                    rootDir = targetDir.absolutePath,
+                    sourceUri = sourceUri.toString(),
+                    originType = BookOriginType.LOCAL_COMIC.name,
+                    chapterCount = chapters.size,
+                    totalCharCount = totalPages
+                )
+            } catch (t: Throwable) {
+                runCatching { bookDir?.deleteRecursively() }
+                throw t
+            } finally {
+                runCatching { if (tmpArchive.exists()) tmpArchive.delete() }
             }
-
-            val manifest = ComicManifest(
-                bookId = bookId,
-                title = baseName,
-                author = "本地漫画",
-                coverPath = coverPath,
-                archiveFileName = ARCHIVE_FILE,
-                chapters = chapters
-            )
-            File(bookDir, MANIFEST_FILE).writeText(json.encodeToString(manifest), Charsets.UTF_8)
-
-            val totalPages = chapters.sumOf { it.entryPaths.size }.toLong()
-            BookEntity(
-                bookId = bookId,
-                title = baseName,
-                author = "本地漫画",
-                coverPath = coverPath,
-                rootDir = bookDir.absolutePath,
-                sourceUri = sourceUri.toString(),
-                originType = BookOriginType.LOCAL_COMIC.name,
-                chapterCount = chapters.size,
-                totalCharCount = totalPages
-            )
         }
     }
 
@@ -210,7 +241,7 @@ object ComicArchiveParser {
                 )
             }
 
-            val bookId = "comic_dir_" + shortHash("${treeUri}_${System.currentTimeMillis()}")
+            val bookId = "comic_dir_" + shortHash(treeUri.toString())
             val bookDir = File(context.filesDir, "books/$bookId").apply { mkdirs() }
             val chapters = mutableListOf<ComicLocalChapter>()
             var coverPath: String? = null

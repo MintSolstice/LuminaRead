@@ -54,15 +54,32 @@ object LocalBackupZipCodec {
         return baos.toByteArray()
     }
 
+    private const val MAX_TOTAL_UNCOMPRESSED_BYTES = 64L * 1024L * 1024L
+
     fun decode(zipBytes: ByteArray): LocalBackupArchive {
+        if (zipBytes.size < 4 || zipBytes[0] != 0x50.toByte() || zipBytes[1] != 0x4B.toByte()) {
+            throw IllegalArgumentException("所选文件不是有效的 LuminaRead 备份压缩包（.zip）")
+        }
         val map = mutableMapOf<String, String>()
+        var totalRead = 0L
+        val buffer = ByteArray(16 * 1024)
         ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
             while (true) {
                 val entry = zis.nextEntry ?: break
                 if (!entry.isDirectory) {
                     val name = entry.name.substringAfterLast('/')
                     if (name.endsWith(".json", ignoreCase = true)) {
-                        map[name] = zis.readBytes().toString(Charsets.UTF_8)
+                        val out = ByteArrayOutputStream()
+                        while (true) {
+                            val n = zis.read(buffer)
+                            if (n <= 0) break
+                            totalRead += n
+                            if (totalRead > MAX_TOTAL_UNCOMPRESSED_BYTES) {
+                                throw IllegalArgumentException("备份文件解压体积超过安全上限（64 MB）")
+                            }
+                            out.write(buffer, 0, n)
+                        }
+                        map[name] = out.toByteArray().toString(Charsets.UTF_8)
                     }
                 }
                 zis.closeEntry()
@@ -70,7 +87,7 @@ object LocalBackupZipCodec {
         }
         val manifest = map[ENTRY_MANIFEST]?.let {
             runCatching { json.decodeFromString<SyncManifest>(it) }.getOrNull()
-        } ?: SyncManifest()
+        }
         val books = map[ENTRY_BOOKS]?.let {
             runCatching { json.decodeFromString<BooksProgressBundle>(it) }.getOrNull()
         }
@@ -92,8 +109,19 @@ object LocalBackupZipCodec {
         val replaceRules = map[ENTRY_REPLACE_RULES]?.let {
             runCatching { json.decodeFromString<ReplaceRulesBundle>(it) }.getOrNull()
         }
+        val hasAnyRecognizedBundle = manifest != null ||
+            books != null ||
+            annotations != null ||
+            stats != null ||
+            sources != null ||
+            appearance != null ||
+            aiHistory != null ||
+            replaceRules != null
+        if (!hasAnyRecognizedBundle) {
+            throw IllegalArgumentException("压缩包内未找到有效的 LuminaRead 备份数据，请确认没有选错文件")
+        }
         return LocalBackupArchive(
-            manifest = manifest,
+            manifest = manifest ?: SyncManifest(),
             books = books,
             annotations = annotations,
             stats = stats,

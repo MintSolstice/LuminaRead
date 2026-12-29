@@ -269,7 +269,7 @@ internal fun TypographyTextAndScreenCard(
             SafeSettingsSlider(
                 label = "自动阅读",
                 value = config.autoReadSpeedWpm.toFloat(),
-                range = 150f..900f,
+                range = 150f..1200f,
                 step = 50f,
                 formatValue = { "${it.roundToInt()} 字/分" },
                 canInteract = canInteract,
@@ -287,7 +287,8 @@ internal fun TypographyTextAndScreenCard(
 internal fun PurifyAndGestureSectionContent(
     config: ReaderConfig,
     canInteract: () -> Boolean,
-    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit
+    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit,
+    onShowMessage: (String) -> Unit = {}
 ) {
     run {
         val palette = LocalReaderPalette.current
@@ -339,7 +340,7 @@ internal fun PurifyAndGestureSectionContent(
         if (showReplaceRulesDialog) {
             ReplaceRulesManagerDialog(
                 onDismiss = { showReplaceRulesDialog = false },
-                onShowMessage = {}
+                onShowMessage = onShowMessage
             )
         }
         if (showTapGridDialog) {
@@ -395,11 +396,18 @@ internal fun ReadingInteractionSectionContent(
                 StatusBarMode.ALWAYS_SHOW -> "书架与阅读器始终显示时间与电量"
             }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                SettingsFieldLabel(title = "点击翻页区域")
+                SettingsFieldLabel(
+                    title = if (config.useCustomTapGrid) "点击翻页区域（当前已启用自定义 9 宫格）" else "点击翻页区域"
+                )
                 GlassSegmentedControl(
                     options = tapZoneOptions,
                     selected = config.tapZoneScheme,
-                    onSelect = { t -> if (canInteract()) onUpdateGlobal { it.copy(tapZoneScheme = t) } }
+                    onSelect = { t ->
+                        if (canInteract()) {
+                            // 切换到预设翻页方案时自动停用自定义 9 宫格，彻底杜绝预设沦为假开关
+                            onUpdateGlobal { it.copy(tapZoneScheme = t, useCustomTapGrid = false) }
+                        }
+                    }
                 )
             }
             MiniSwitch("专注聚光带", config.focusGuideEnabled, canInteract) { v ->

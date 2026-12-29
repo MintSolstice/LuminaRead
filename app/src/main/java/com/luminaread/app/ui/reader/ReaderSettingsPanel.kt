@@ -154,6 +154,8 @@ fun ReaderSettingsPanel(
     customFonts: List<CustomFontEntry>,
     settingsScope: SettingsScope,
     hasBookOverride: Boolean,
+    currentBookId: String? = null,
+    currentBookTitle: String? = null,
     onScopeChange: (SettingsScope) -> Unit,
     onUpdateConfig: (transformGlobal: (ReaderConfig) -> ReaderConfig, transformOverride: (BookReaderOverrides) -> BookReaderOverrides) -> Unit,
     onClearBookOverrides: () -> Unit,
@@ -209,6 +211,8 @@ fun ReaderSettingsPanel(
             customFonts = customFonts,
             settingsScope = settingsScope,
             hasBookOverride = hasBookOverride,
+            currentBookId = currentBookId,
+            currentBookTitle = currentBookTitle,
             topBarInset = topBarInset,
             bottomInset = if (layout.isCompact) bottomInset + extraBottom else 0.dp,
             showDragHandle = layout.isCompact,
@@ -422,6 +426,8 @@ private fun ReaderSettingsBody(
     customFonts: List<CustomFontEntry>,
     settingsScope: SettingsScope,
     hasBookOverride: Boolean,
+    currentBookId: String? = null,
+    currentBookTitle: String? = null,
     topBarInset: androidx.compose.ui.unit.Dp,
     bottomInset: androidx.compose.ui.unit.Dp = 0.dp,
     showDragHandle: Boolean = false,
@@ -648,6 +654,8 @@ private fun ReaderSettingsBody(
                     1 -> TypographyTabContent(
                         config = config,
                         customFonts = customFonts,
+                        currentBookId = currentBookId,
+                        currentBookTitle = currentBookTitle,
                         onUpdateConfig = onUpdateConfig,
                         onImportFont = onImportFont,
                         onRemoveFont = onRemoveFont,
@@ -668,6 +676,8 @@ private fun ThemeTabContent(
     config: ReaderConfig,
     onUpdateConfig: ((ReaderConfig) -> ReaderConfig, (BookReaderOverrides) -> BookReaderOverrides) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val palette = LocalReaderPalette.current
     val semantic = rememberSemanticColors(palette)
     var showCustomEditor by remember { mutableStateOf(config.themeId == ReaderThemes.CUSTOM_THEME_ID) }
@@ -677,11 +687,29 @@ private fun ThemeTabContent(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
-            val uriStr = uri.toString()
-            onUpdateConfig(
-                { it.copy(customBackgroundUri = uriStr) },
-                { it.copy(customBackgroundUri = uriStr) }
-            )
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            scope.launch {
+                val persisted = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching {
+                        val dir = java.io.File(context.filesDir, "wallpapers").apply { mkdirs() }
+                        val outFile = java.io.File(dir, "reader_bg_${System.currentTimeMillis()}.img")
+                        dir.listFiles()?.filter { it.name.startsWith("reader_bg_") }?.forEach { it.delete() }
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            outFile.outputStream().use { output -> input.copyTo(output) }
+                        }
+                        if (outFile.exists() && outFile.length() > 0L) Uri.fromFile(outFile).toString() else uri.toString()
+                    }.getOrDefault(uri.toString())
+                }
+                onUpdateConfig(
+                    { it.copy(customBackgroundUri = persisted) },
+                    { it.copy(customBackgroundUri = persisted) }
+                )
+            }
         }
     }
 
@@ -1044,6 +1072,8 @@ private fun ThemeTabContent(
 private fun TypographyTabContent(
     config: ReaderConfig,
     customFonts: List<CustomFontEntry>,
+    currentBookId: String? = null,
+    currentBookTitle: String? = null,
     onUpdateConfig: ((ReaderConfig) -> ReaderConfig, (BookReaderOverrides) -> BookReaderOverrides) -> Unit,
     onImportFont: (Uri) -> Unit,
     onRemoveFont: (CustomFontEntry) -> Unit,
@@ -1631,10 +1661,12 @@ private fun TypographyTabContent(
         onClick = { showReplaceRulesInReader = true },
         modifier = Modifier.fillMaxWidth()
     ) {
-        Text("管理净化规则库（24 条内置 + 自定义/导入）", style = MaterialTheme.typography.labelLarge)
+        Text("管理净化规则库（内置 + 自定义/导入）", style = MaterialTheme.typography.labelLarge)
     }
     if (showReplaceRulesInReader) {
         com.luminaread.app.ui.settings.ReplaceRulesManagerDialog(
+            currentBookId = currentBookId,
+            currentBookTitle = currentBookTitle,
             onDismiss = { showReplaceRulesInReader = false },
             onShowMessage = onShowMessage
         )

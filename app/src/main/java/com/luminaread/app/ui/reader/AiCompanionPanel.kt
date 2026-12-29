@@ -46,6 +46,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.Send
@@ -76,6 +78,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,6 +93,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -104,6 +108,7 @@ import com.luminaread.app.core.ai.AiQuickAction
 import com.luminaread.app.data.db.AiChatMessageEntity
 import com.luminaread.app.data.prefs.ReaderConfig
 import com.luminaread.app.ui.components.LuminaPrimaryButton
+import com.luminaread.app.ui.components.LuminaSecondaryButton
 import com.luminaread.app.ui.glass.AccentGlazeTokens
 import com.luminaread.app.ui.glass.GlassDockedEdge
 import com.luminaread.app.ui.glass.GlassSurface
@@ -263,7 +268,7 @@ fun AiCompanionPanel(
     val effectiveStreamingReasoning = liveStreamingReasoning.ifEmpty { state.aiStreamingReasoning }
     val effectiveStreamingPhase = liveActiveToolStatus?.takeIf { it.isNotBlank() } ?: state.aiStreamingPhase
 
-    var inputText by remember { mutableStateOf("") }
+    var inputText by rememberSaveable(state.bookId) { mutableStateOf("") }
     var showCompanionMenu by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var showMemoryDialog by remember { mutableStateOf(false) }
@@ -342,15 +347,16 @@ fun AiCompanionPanel(
             title = { Text("清空与「$companionName」的对话？") },
             text = { Text("已转存到本书笔记的内容不受影响，仅清空侧栏聊天记录。") },
             confirmButton = {
-                TextButton(
+                LuminaPrimaryButton(
+                    containerColor = semanticColors.danger,
                     onClick = {
                         showClearConfirm = false
                         onClearHistory()
                     }
-                ) { Text("清空", color = semanticColors.danger) }
+                ) { Text("清空") }
             },
             dismissButton = {
-                TextButton(onClick = { showClearConfirm = false }) { Text("取消", color = palette.textSecondary) }
+                LuminaSecondaryButton(onClick = { showClearConfirm = false }) { Text("取消") }
             }
         )
     }
@@ -366,9 +372,15 @@ fun AiCompanionPanel(
         AccentGlazeTokens.saturated(palette.accent, palette.isDark, config)
     }
 
+    val imeBottomDp = with(density) { WindowInsets.ime.getBottom(density).toDp() }
     val maxHeightPx = with(density) { maxHeightDp.toPx().coerceAtLeast(1f) }
+    val maxAvailablePhoneHeightDp = if (!isWideMode && imeBottomDp > 0.dp) {
+        (maxHeightDp - imeBottomDp - topSafeInset - 12.dp).coerceAtLeast(180.dp)
+    } else {
+        (maxHeightDp * 0.90f).coerceAtLeast(360.dp)
+    }
     val effectivePhoneHeightDp = (maxHeightDp * phoneFractionAnim.value)
-        .coerceIn(110.dp, (maxHeightDp * 0.90f).coerceAtLeast(360.dp))
+        .coerceIn(110.dp, minOf((maxHeightDp * 0.90f).coerceAtLeast(360.dp), maxAvailablePhoneHeightDp))
     val currentTabletWidthDp = tabletWidthAnim.value.dp
     val handleGlowWidth by animateDpAsState(
         targetValue = if (isDraggingTablet) 4.5.dp else 3.5.dp,
@@ -521,7 +533,7 @@ fun AiCompanionPanel(
                     modifier = Modifier
                         .fillMaxSize()
                         .then(if (isWideMode) Modifier.padding(top = topSafeInset) else Modifier)
-                        .padding(bottom = bottomSafeInset)
+                        .padding(bottom = if (isImeVisible) 0.dp else bottomSafeInset)
                 ) {
                     // Phone wide drag area: grabber bar + header (no conflicting clickable on grabber)
                     Column(modifier = Modifier.fillMaxWidth().then(phoneVerticalDragModifier)) {
@@ -613,7 +625,7 @@ fun AiCompanionPanel(
                                         )
                                     }
                                     LuminaDropdownItem(
-                                        text = "模型与形象配置",
+                                        text = "编辑当前模型方案",
                                         leadingIcon = Icons.Outlined.Tune,
                                         onClick = {
                                             showCompanionMenu = false
@@ -1022,6 +1034,21 @@ fun AiCompanionPanel(
                         verticalAlignment = Alignment.Bottom,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        val canSend = inputText.isNotBlank() && !state.aiIsStreaming
+                        val submitDraft = {
+                            if (canSend) {
+                                val msg = inputText
+                                val hasKeyOrLocal = activeProfile != null && (
+                                    activeProfile.apiKey.isNotBlank() ||
+                                        activeProfile.baseUrl.contains("localhost", ignoreCase = true) ||
+                                        activeProfile.baseUrl.contains("127.0.0.1")
+                                    )
+                                if (hasKeyOrLocal) {
+                                    inputText = ""
+                                }
+                                onSendMessage(msg, null)
+                            }
+                        }
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -1048,11 +1075,12 @@ fun AiCompanionPanel(
                                 ),
                                 cursorBrush = SolidColor(palette.accent),
                                 maxLines = 4,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(onSend = { submitDraft() }),
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
 
-                        val canSend = inputText.isNotBlank() && !state.aiIsStreaming
                         Box(
                             modifier = Modifier
                                 .size(38.dp)
@@ -1068,9 +1096,7 @@ fun AiCompanionPanel(
                                     if (state.aiIsStreaming) {
                                         onStopStreaming()
                                     } else {
-                                        val msg = inputText
-                                        inputText = ""
-                                        onSendMessage(msg, null)
+                                        submitDraft()
                                     }
                                 },
                             contentAlignment = Alignment.Center

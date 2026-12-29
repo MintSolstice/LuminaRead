@@ -135,6 +135,13 @@ class SystemLocalTtsEngine(private val context: Context) {
                         cont.resume(Result.failure(IllegalStateException("系统 TTS 朗读出错（错误码 $errorCode）")))
                     }
                 }
+
+                override fun onStop(id: String?, interrupted: Boolean) {
+                    // 外部打断（来电/第三方引擎中断）仅触发 onStop 时及时恢复协程，防止听书永久假死
+                    if (id == utteranceId && cont.isActive) {
+                        cont.resume(Result.failure(kotlinx.coroutines.CancellationException("系统 TTS 朗读已中断")))
+                    }
+                }
             })
 
             val speakStatus = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)

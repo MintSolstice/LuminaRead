@@ -212,6 +212,8 @@ fun ComicReaderScreen(
     var showPreviewExitDialog by remember(bookId) { mutableStateOf(false) }
     var isCachingChapter by remember { mutableStateOf(false) }
     var reloadNonce by remember(bookId) { mutableIntStateOf(0) }
+    var pendingGoToLastPage by remember(bookId) { mutableStateOf(false) }
+    var isComicForeground by remember { mutableStateOf(true) }
     // 滑条拖动目标页通道（确保条漫与翻页模式下拖动底栏滑条都能精准跳页）
     var jumpTargetPage by remember(bookId, currentChapterIndex) { mutableStateOf<Pair<Int, Long>?>(null) }
     // 实时图片真实宽高缓存（用于平板横屏动态识别跨页宽图并独占一屏）
@@ -264,12 +266,16 @@ fun ComicReaderScreen(
         onDispose { onVolumeTurnEnabledChanged(false) }
     }
 
-    // 阅读时长统计与退出云同步
+    // 阅读时长统计（含 5s 前台增量心跳落盘）与退出云同步
     DisposableEffect(lifecycleOwner, bookId) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> timer.onForegroundChanged(true)
+                Lifecycle.Event.ON_RESUME -> {
+                    isComicForeground = true
+                    timer.onForegroundChanged(true)
+                }
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    isComicForeground = false
                     timer.onForegroundChanged(false)
                     syncEngine.scheduleDebouncedPush()
                 }
@@ -280,9 +286,17 @@ fun ComicReaderScreen(
         timer.onBookOpened(bookId)
         timer.onForegroundChanged(true)
         onDispose {
+            isComicForeground = false
             timer.onForegroundChanged(false)
             syncEngine.scheduleDebouncedPush()
             lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+    LaunchedEffect(bookId, isComicForeground) {
+        if (!isComicForeground) return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(5000L)
+            timer.tick()
         }
     }
 
@@ -307,6 +321,8 @@ fun ComicReaderScreen(
     LaunchedEffect(manifest?.bookId, currentChapterIndex, reloadNonce) {
         val mf = manifest ?: return@LaunchedEffect
         val ch = mf.chapters.getOrNull(currentChapterIndex) ?: return@LaunchedEffect
+        // 切话立即清空旧页，防止加载窗口期把旧话页数误写入新话进度
+        pages = emptyList()
         isLoading = true
         errorMsg = null
         val loaded = withContext(Dispatchers.IO) {
@@ -335,9 +351,15 @@ fun ComicReaderScreen(
         }
         loaded.onSuccess { list ->
             pages = list
-            if (currentPageIndex >= list.size) currentPageIndex = 0
+            if (pendingGoToLastPage) {
+                currentPageIndex = list.lastIndex.coerceAtLeast(0)
+                pendingGoToLastPage = false
+            } else if (currentPageIndex >= list.size) {
+                currentPageIndex = 0
+            }
             isLoading = false
         }.onFailure { err ->
+            pendingGoToLastPage = false
             pages = emptyList()
             errorMsg = err.message ?: "加载漫画图片失败"
             isLoading = false
@@ -557,6 +579,7 @@ fun ComicReaderScreen(
                             },
                             onReachPrevChapter = {
                                 if (currentChapterIndex > 0) {
+                                    pendingGoToLastPage = true
                                     currentChapterIndex--
                                     currentPageIndex = 0
                                 } else {
@@ -1128,6 +1151,7 @@ fun ComicReaderScreen(
                                         sourceUrl = candidate.sourceUrl,
                                         onlineBookUrl = candidate.bookUrl,
                                         chapterCount = detail.chapters.size,
+                                        cachedChapterCount = 0,
                                         currentChapterIndex = targetIdx,
                                         updatedAt = System.currentTimeMillis()
                                     )
@@ -1258,6 +1282,14 @@ private fun WebtoonScrollViewer(
                                 offsetX = 0f
                             }
                             event.changes.forEach { it.consume() }
+                        } else if (event.changes.size == 1 && scale > 1.05f) {
+                            // 双击放大后允许单指横向拖拽查看画面两侧（竖滑仍放行给 LazyColumn 滚条漫）
+                            val pan = event.calculatePan()
+                            if (kotlin.math.abs(pan.x) > kotlin.math.abs(pan.y) * 1.15f && kotlin.math.abs(pan.x) > 1.5f) {
+                                val maxPanX = size.width * (scale - 1f) * 0.52f
+                                offsetX = (offsetX + pan.x).coerceIn(-maxPanX, maxPanX)
+                                event.changes.forEach { it.consume() }
+                            }
                         }
                     } while (event.changes.any { it.pressed })
                     if (pinched && scale < 1.06f) {
@@ -1332,9 +1364,22 @@ private fun ComicPagedViewer(
         }.coerceAtLeast(0)
     }
     val pagerState = rememberPagerState(initialPage = initSpreadIdx) { spreads.size.coerceAtLeast(1) }
+    var anchoredPageIdx by remember { mutableIntStateOf(initialPageIndex) }
+
+    // 平板双页动态识别宽图导致 spreads 重组时，精准锚定当前正在阅读的页号，防止画面凭空瞬移跳页
+    LaunchedEffect(spreads) {
+        if (spreads.isEmpty()) return@LaunchedEffect
+        val alignedSpread = spreads.indexOfFirst {
+            it.primaryPage.index == anchoredPageIdx || it.secondaryPage?.index == anchoredPageIdx
+        }
+        if (alignedSpread >= 0 && alignedSpread != pagerState.currentPage) {
+            pagerState.scrollToPage(alignedSpread)
+        }
+    }
 
     LaunchedEffect(jumpTarget, spreads) {
         val targetPage = jumpTarget?.first ?: return@LaunchedEffect
+        anchoredPageIdx = targetPage
         val targetSpread = spreads.indexOfFirst {
             it.primaryPage.index == targetPage || it.secondaryPage?.index == targetPage
         }
@@ -1343,8 +1388,9 @@ private fun ComicPagedViewer(
         }
     }
 
-    LaunchedEffect(pagerState.currentPage, spreads) {
+    LaunchedEffect(pagerState.currentPage) {
         val sp = spreads.getOrNull(pagerState.currentPage) ?: return@LaunchedEffect
+        anchoredPageIdx = sp.primaryPage.index
         onPageChanged(sp.primaryPage.index)
     }
 
@@ -1379,6 +1425,14 @@ private fun ComicPagedViewer(
         var zoomState by remember(spreadIdx) { mutableFloatStateOf(1f) }
         var offsetXState by remember(spreadIdx) { mutableFloatStateOf(0f) }
         var offsetYState by remember(spreadIdx) { mutableFloatStateOf(0f) }
+        LaunchedEffect(pagerState.currentPage) {
+            // 滑出当前页时自动归位缩放态，避免 beyondViewportPageCount 缓存残留放大态
+            if (pagerState.currentPage != spreadIdx && zoomState > 1.01f) {
+                zoomState = 1f
+                offsetXState = 0f
+                offsetYState = 0f
+            }
+        }
         val zoomAnim = remember(spreadIdx) { androidx.compose.animation.core.Animatable(1f) }
         val offsetXAnim = remember(spreadIdx) { androidx.compose.animation.core.Animatable(0f) }
         val offsetYAnim = remember(spreadIdx) { androidx.compose.animation.core.Animatable(0f) }
@@ -1415,6 +1469,11 @@ private fun ComicPagedViewer(
                             animateTransformTo(targetScale, targetX, targetY)
                         },
                         onTap = { tap ->
+                            // 放大浏览细节期间轻点只呼出/隐藏控制栏，绝不误翻走当前页
+                            if (zoomState > 1.05f) {
+                                onToggleControls()
+                                return@detectTapGestures
+                            }
                             val frac = tap.x / size.width.coerceAtLeast(1)
                             when {
                                 frac < 0.30f -> {
@@ -1461,7 +1520,8 @@ private fun ComicPagedViewer(
                                 val maxX = size.width * (clampedScale - 1f) * 0.5f
                                 val maxY = size.height * (clampedScale - 1f) * 0.5f
                                 val curX = offsetXState
-                                val atHorizontalEdge = event.changes.size == 1 && nextScale > 1.05f && (
+                                val atHorizontalEdge = event.changes.size == 1 && nextScale > 1.05f &&
+                                    kotlin.math.abs(pan.x) > kotlin.math.abs(pan.y) * 1.4f && (
                                     (curX >= maxX - 4f && pan.x > 4f) || (curX <= -maxX + 4f && pan.x < -4f)
                                 )
                                 // 放大态滑到画面边缘继续推时，放行给 HorizontalPager 平滑切页

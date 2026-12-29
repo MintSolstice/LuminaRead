@@ -53,6 +53,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -77,12 +78,15 @@ import com.luminaread.app.core.stats.FocusPhase
 import com.luminaread.app.core.stats.ReadingFocusTimer
 import com.luminaread.app.data.prefs.ReaderConfig
 import com.luminaread.app.ui.adaptive.LocalWindowLayoutState
+import com.luminaread.app.ui.components.LuminaPrimaryButton
+import com.luminaread.app.ui.components.LuminaSecondaryButton
 import com.luminaread.app.ui.components.LuminaSwitch
 import com.luminaread.app.ui.components.LuminaThinSlider
 import com.luminaread.app.ui.glass.AccentGlazeTokens
 import com.luminaread.app.ui.glass.GlassDockedEdge
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
+import com.luminaread.app.ui.glass.LuminaAlertDialog
 import com.luminaread.app.ui.glass.LuminaAnimatedExpand
 import com.luminaread.app.ui.glass.LuminaMotion
 import com.luminaread.app.ui.glass.glassCornerRadius
@@ -414,6 +418,14 @@ fun AmbientAndEyeCareDialog(
                                     onCheckedChange = onEyeCareNightOnlyChange
                                 )
                             }
+
+                            LuminaAnimatedExpand(visible = config.eyeCareNightOnly && !palette.isDark && warmthPct > 0) {
+                                Text(
+                                    text = "当前为浅色纸面，切换深色/夜间主题后暖光将自动生效",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = semanticColors.warning
+                                )
+                            }
                         }
 
                         // 2. 精选一键混音预设（玻璃胶囊行）
@@ -597,14 +609,23 @@ fun AmbientAndEyeCareDialog(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Icon(Icons.Outlined.Timer, null, tint = palette.textSecondary, modifier = Modifier.size(16.dp))
-                                Text("定时渐弱", style = MaterialTheme.typography.labelMedium, color = palette.textPrimary)
-                                Spacer(modifier = Modifier.weight(1f))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("定时渐弱", style = MaterialTheme.typography.labelMedium, color = palette.textPrimary)
+                                    ambientState.sleepTimerMinutesRemaining?.let { rem ->
+                                        Text(
+                                            text = "剩余 $rem 分钟",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.accent
+                                        )
+                                    }
+                                }
+                                val rem = ambientState.sleepTimerMinutesRemaining
                                 listOf<Int?>(null, 15, 30, 60).forEach { mins ->
-                                    val sel = if (mins == null) {
-                                        ambientState.sleepTimerMinutesRemaining == null
-                                    } else {
-                                        ambientState.sleepTimerMinutesRemaining != null &&
-                                            ambientState.sleepTimerMinutesRemaining in (mins - 14)..mins
+                                    val sel = when (mins) {
+                                        null -> rem == null
+                                        15 -> rem != null && rem in 1..15
+                                        30 -> rem != null && rem in 16..30
+                                        else -> rem != null && rem > 30
                                     }
                                     Box(
                                         modifier = Modifier
@@ -690,6 +711,28 @@ private fun ReadingFocusPomodoroSection(
         luminaTierShape(GlassTier.PILL, config.cornerRadiusStyle)
     }
     var selectedMinutes by remember { mutableIntStateOf(25) }
+    var pendingResetMinutes by remember { mutableStateOf<Int?>(null) }
+
+    pendingResetMinutes?.let { nextMins ->
+        LuminaAlertDialog(
+            onDismissRequest = { pendingResetMinutes = null },
+            title = { Text("切换为 $nextMins 分钟专注？", color = palette.textPrimary) },
+            text = { Text("当前专注倒计时将被重置并重新开始。", color = palette.textSecondary) },
+            confirmButton = {
+                LuminaPrimaryButton(
+                    onClick = {
+                        selectedMinutes = nextMins
+                        focusTimer.startFocus(nextMins, focusState.linkAmbientAudio)
+                        onShowMessage("已重新开启 $nextMins 分钟专注阅读")
+                        pendingResetMinutes = null
+                    }
+                ) { Text("重新开始") }
+            },
+            dismissButton = {
+                LuminaSecondaryButton(onClick = { pendingResetMinutes = null }) { Text("保持当前") }
+            }
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -796,10 +839,12 @@ private fun ReadingFocusPomodoroSection(
                             }
                         )
                         .luminaPressable(pressedScale = 0.94f) {
-                            selectedMinutes = mins
                             if (focusState.isFocusRunningOrPaused) {
-                                focusTimer.startFocus(mins, focusState.linkAmbientAudio)
-                                onShowMessage("已重新开启 ${mins} 分钟专注阅读")
+                                if (focusState.totalSeconds != mins * 60) {
+                                    pendingResetMinutes = mins
+                                }
+                            } else {
+                                selectedMinutes = mins
                             }
                         }
                         .padding(vertical = 7.dp),

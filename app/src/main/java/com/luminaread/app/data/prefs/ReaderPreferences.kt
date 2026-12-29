@@ -654,7 +654,9 @@ data class ReaderConfig(
     val stylusHoverPreviewEnabled: Boolean = true,
     val stylusSideKeyTurnPage: Boolean = true,
     val lastHighlightColorHex: String = "#F6D365",
-    val lastHighlightStyle: String = "HIGHLIGHT"
+    val lastHighlightStyle: String = "HIGHLIGHT",
+    // v3.7.0 外观配置真实变更时间戳（自动维护，供多端外观同步精准判断新旧，防旧设备覆盖新外观）
+    val appearanceUpdatedAt: Long = 0L
 )
 
 /**
@@ -848,7 +850,15 @@ class ReaderPreferences(private val context: Context) {
             val current = prefs[keyGlobalConfig]?.let {
                 runCatching { json.decodeFromString<ReaderConfig>(it) }.getOrNull()
             }?.let { normalizeV329PureBackground(it) } ?: ReaderConfig(pureBackgroundMigratedV329 = true)
-            val updated = transform(current).copy(pureBackgroundMigratedV329 = true)
+            val rawUpdated = transform(current).copy(pureBackgroundMigratedV329 = true)
+            val appearanceChanged = rawUpdated.appearanceUpdatedAt == current.appearanceUpdatedAt &&
+                com.luminaread.app.core.sync.SyncedAppearance.fromConfig(current, updatedAt = 0L) !=
+                com.luminaread.app.core.sync.SyncedAppearance.fromConfig(rawUpdated, updatedAt = 0L)
+            val updated = if (appearanceChanged) {
+                rawUpdated.copy(appearanceUpdatedAt = System.currentTimeMillis())
+            } else {
+                rawUpdated
+            }
             prefs[keyGlobalConfig] = json.encodeToString(updated)
         }
     }

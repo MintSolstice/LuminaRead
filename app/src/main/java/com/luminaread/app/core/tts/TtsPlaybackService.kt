@@ -60,7 +60,13 @@ class TtsPlaybackService : Service() {
         val action = intent?.action
         when (action) {
             ACTION_PLAY, ACTION_PAUSE, ACTION_NEXT, ACTION_PREV, ACTION_STOP -> {
-                actionCallback?.invoke(action)
+                val cb = actionCallback
+                if (cb == null) {
+                    // 进程被系统回收后的僵尸通知点击：立即自我清理不挂起
+                    stopForegroundAndSelf()
+                    return START_NOT_STICKY
+                }
+                cb.invoke(action)
                 if (action == ACTION_STOP) {
                     stopForegroundAndSelf()
                     return START_NOT_STICKY
@@ -69,13 +75,20 @@ class TtsPlaybackService : Service() {
             ACTION_UPDATE, null -> {
                 val state = latestState
                 val notification = buildNotification(state)
-                runCatching {
-                    val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                    } else {
-                        0
+                if (state.isPlaying) {
+                    runCatching {
+                        val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                        } else {
+                            0
+                        }
+                        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgType)
                     }
-                    ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgType)
+                } else {
+                    // 暂停态剥离前台锁定，允许用户在通知栏自由左滑清除，不再霸屏滑不走
+                    runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH) }
+                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    nm.notify(NOTIFICATION_ID, notification)
                 }
                 updateMediaSession(state)
             }
@@ -95,8 +108,12 @@ class TtsPlaybackService : Service() {
 
     private fun updateFromState(state: TtsPlaybackState) {
         updateMediaSession(state)
+        val notification = buildNotification(state)
+        if (!state.isPlaying) {
+            runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH) }
+        }
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIFICATION_ID, buildNotification(state))
+        nm.notify(NOTIFICATION_ID, notification)
     }
 
     private fun updateMediaSession(state: TtsPlaybackState) {

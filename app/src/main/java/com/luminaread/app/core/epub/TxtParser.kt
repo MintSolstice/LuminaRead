@@ -50,26 +50,43 @@ object TxtParser {
             }
         }
 
-        // 2. 采样前 64KB 进行严格 UTF-8 解码校验
-        val sampleLen = minOf(bytes.size, 65536)
-        val trimmedLen = trimUtf8Tail(bytes, sampleLen)
-        if (isValidUtf8(bytes, trimmedLen)) {
-            return Charsets.UTF_8
-        }
-
-        // 3. 无 BOM UTF-16 启发式探测（大量间隔 0x00 字节）
+        // 2. 先做无 BOM UTF-16 启发式探测（0x00 在 UTF-8 中合法，若后置会把无 BOM UTF-16 误判为满屏 NUL 乱码）
         var evenNulls = 0
         var oddNulls = 0
+        var leWsNulls = 0
+        var beWsNulls = 0
         val checkLen = minOf(bytes.size, 4096)
-        for (i in 0 until checkLen) {
-            if (bytes[i] == 0.toByte()) {
-                if (i % 2 == 0) evenNulls++ else oddNulls++
+        val pairEnd = checkLen - (checkLen % 2)
+        var i = 0
+        while (i < pairEnd) {
+            val b0 = bytes[i].toInt() and 0xFF
+            val b1 = bytes[i + 1].toInt() and 0xFF
+            if (b0 == 0) {
+                evenNulls++
+                if (b1 == 0x09 || b1 == 0x0A || b1 == 0x0D || b1 == 0x20) beWsNulls++
             }
+            if (b1 == 0) {
+                oddNulls++
+                if (b0 == 0x09 || b0 == 0x0A || b0 == 0x0D || b0 == 0x20) leWsNulls++
+            }
+            i += 2
         }
         if (checkLen >= 20) {
             val threshold = checkLen / 8
             if (oddNulls > threshold && evenNulls < oddNulls / 4) return Charsets.UTF_16LE
             if (evenNulls > threshold && oddNulls < evenNulls / 4) return Charsets.UTF_16BE
+            // 纯中文无 BOM UTF-16 仅在空白/换行处稳定出现单侧 (ws, 0x00) 或 (0x00, ws)，且不受 U+4E00("一") 零低字节干扰
+            if (bytes.size % 2 == 0) {
+                if (leWsNulls >= 2 && beWsNulls == 0 && oddNulls > evenNulls) return Charsets.UTF_16LE
+                if (beWsNulls >= 2 && leWsNulls == 0 && evenNulls > oddNulls) return Charsets.UTF_16BE
+            }
+        }
+
+        // 3. 采样前 64KB 进行严格 UTF-8 解码校验（同时拒绝异常 NUL 字节）
+        val sampleLen = minOf(bytes.size, 65536)
+        val trimmedLen = trimUtf8Tail(bytes, sampleLen)
+        if ((evenNulls + oddNulls) <= checkLen / 16 && isValidUtf8(bytes, trimmedLen)) {
+            return Charsets.UTF_8
         }
 
         // 4. 中文 TXT 常见编码兜底：GB18030（超集，兼容 GBK 与 GB2312）
@@ -154,15 +171,15 @@ object TxtParser {
             return splitBySize(normalized, fallbackChunkSize)
         }
 
-        val slices = mutableListOf<TxtChapterSlice>()
+        val rawSlices = mutableListOf<TxtChapterSlice>()
         // 检查首个标题前是否有实质前言/简介内容
         val firstHeadingLine = headingIndices.first()
         if (firstHeadingLine > 0) {
             val preface = lines.subList(0, firstHeadingLine).joinToString("\n").trim()
             if (preface.length >= 20) {
-                slices.add(
+                rawSlices.add(
                     TxtChapterSlice(
-                        index = slices.size,
+                        index = rawSlices.size,
                         title = "前言",
                         content = preface
                     )
@@ -179,17 +196,39 @@ object TxtParser {
             } else {
                 ""
             }
-            // 避免把连续空章节全部丢掉，但保留有内容的章节
-            slices.add(
+            rawSlices.add(
                 TxtChapterSlice(
-                    index = slices.size,
+                    index = rawSlices.size,
                     title = title,
                     content = body
                 )
             )
         }
 
-        // 若正文章节太少且单章极大，兜底再切分
+        // 过滤 TXT 头部目录页导致的连续空章（保留真正有正文的章节，若全空则兜底保留）
+        val nonEmptySlices = rawSlices.filter { it.content.isNotBlank() }
+        val cleanedSlices = if (nonEmptySlices.isNotEmpty()) nonEmptySlices else rawSlices
+
+        // 任意单章超过 50,000 字时按自然段二次拆分，防止巨型单章分页卡顿
+        val maxSingleChapterLen = maxOf(50_000, fallbackChunkSize * 3)
+        val slices = mutableListOf<TxtChapterSlice>()
+        for (sl in cleanedSlices) {
+            if (sl.content.length > maxSingleChapterLen) {
+                val subParts = splitBySize(sl.content, fallbackChunkSize)
+                subParts.forEachIndexed { subIdx, part ->
+                    slices.add(
+                        TxtChapterSlice(
+                            index = slices.size,
+                            title = if (subParts.size == 1) sl.title else "${sl.title} (${subIdx + 1}/${subParts.size})",
+                            content = part.content
+                        )
+                    )
+                }
+            } else {
+                slices.add(sl.copy(index = slices.size))
+            }
+        }
+
         if (slices.size == 1 && slices[0].content.length > fallbackChunkSize * 3) {
             return splitBySize(normalized, fallbackChunkSize)
         }

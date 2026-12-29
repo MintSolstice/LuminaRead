@@ -3,6 +3,7 @@ package com.luminaread.app.core.sync
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import androidx.room.withTransaction
 import com.luminaread.app.BuildConfig
 import com.luminaread.app.core.epub.EpubParser
 import com.luminaread.app.data.db.AiChatMessageEntity
@@ -46,7 +47,8 @@ class SyncEngine(
     private val okHttpClient: OkHttpClient,
     private val database: LuminaDatabase,
     private val prefs: ReaderPreferences,
-    private val epubParser: EpubParser
+    private val epubParser: EpubParser,
+    private val onStatsMutated: () -> Unit = {}
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -199,20 +201,27 @@ class SyncEngine(
                 statsNotes += "书源 ${mergedSources.sources.size}"
             }
 
-            // 6. 外观排版设置（严格脱敏，不含 API Key 与密码）
+            // 6. 外观排版设置（严格脱敏，不含 API Key 与密码；基于真实 appearanceUpdatedAt 精准双向合并）
             if (config.syncAppearanceEnabled) {
                 _state.value = _state.value.copy(statusText = "同步外观设置…")
                 val remoteApp = driver.readBytes(FILE_APPEARANCE)?.let {
                     runCatching { json.decodeFromString<SyncedAppearance>(it.toString(Charsets.UTF_8)) }.getOrNull()
                 }
-                val localApp = SyncedAppearance.fromConfig(prefs.getSnapshot().globalConfig, updatedAt = now)
-                val outApp = if (remoteApp != null && remoteApp.updatedAt > config.syncLastAt && config.syncLastAt == 0L) {
-                    prefs.updateGlobalConfig { remoteApp.applyTo(it) }
-                    remoteApp
-                } else if (remoteApp != null && remoteApp.updatedAt > now) {
-                    prefs.updateGlobalConfig { remoteApp.applyTo(it) }
+                val latestGlobal = prefs.getSnapshot().globalConfig
+                val localStamp = latestGlobal.appearanceUpdatedAt
+                val localApp = SyncedAppearance.fromConfig(
+                    latestGlobal,
+                    updatedAt = if (localStamp > 0L) localStamp else now
+                )
+                val outApp = if (remoteApp != null && remoteApp.updatedAt > localStamp) {
+                    prefs.updateGlobalConfig { cur ->
+                        remoteApp.applyTo(cur).copy(appearanceUpdatedAt = remoteApp.updatedAt)
+                    }
                     remoteApp
                 } else {
+                    if (localStamp == 0L) {
+                        prefs.updateGlobalConfig { it.copy(appearanceUpdatedAt = localApp.updatedAt) }
+                    }
                     localApp
                 }
                 driver.writeBytes(FILE_APPEARANCE, json.encodeToString(outApp).toByteArray(Charsets.UTF_8))
@@ -315,8 +324,19 @@ class SyncEngine(
                     updatedAt = System.currentTimeMillis(),
                     syncKey = book.syncKey
                 )
-                database.bookDao().deleteById(book.bookId)
-                database.bookDao().upsert(entity)
+                // 原子事务迁移子表（书签/划线/阅读记录/AI对话/记忆），避免 deleteById 外键 CASCADE 清空全部云同步数据
+                database.withTransaction {
+                    database.bookDao().upsert(entity)
+                    if (entity.bookId != book.bookId) {
+                        database.bookmarkDao().migrateBookId(book.bookId, entity.bookId)
+                        database.highlightDao().migrateBookId(book.bookId, entity.bookId)
+                        database.readingSessionDao().migrateBookId(book.bookId, entity.bookId)
+                        database.aiChatDao().migrateBookId(book.bookId, entity.bookId)
+                        database.bookAiMemoryDao().migrateBookId(book.bookId, entity.bookId)
+                        database.bookDao().deleteById(book.bookId)
+                    }
+                }
+                onStatsMutated()
                 entity.bookId
             } finally {
                 tmpFile.delete()
@@ -392,14 +412,21 @@ class SyncEngine(
                     .associateBy { "${it.entityType}:${it.entityKey}" }
                 val now = System.currentTimeMillis()
 
-                archive.books?.let {
-                    mergeBooksAndProgress(it.books, tombstoneMap, activeBookId = null, allowCloudPlaceholders = false)
-                }
+                val skippedLocalBooks = archive.books?.let { bundle ->
+                    val beforeIds = database.bookDao().getAll().map { it.syncKey }.toSet()
+                    mergeBooksAndProgress(bundle.books, tombstoneMap, activeBookId = null, allowCloudPlaceholders = false)
+                    val afterIds = database.bookDao().getAll().map { it.syncKey }.toSet()
+                    bundle.books.count { b ->
+                        b.originType != "ONLINE" && b.syncKey !in beforeIds && b.syncKey !in afterIds
+                    }
+                } ?: 0
                 archive.annotations?.let { mergeAnnotations(it, tombstoneMap, now) }
                 archive.stats?.let { mergeStats(it, now) }
                 archive.sources?.let { mergeSources(it, tombstoneMap, now) }
                 archive.appearance?.let { app ->
-                    prefs.updateGlobalConfig { app.applyTo(it) }
+                    prefs.updateGlobalConfig {
+                        app.applyTo(it).copy(appearanceUpdatedAt = app.updatedAt.takeIf { ts -> ts > 0L } ?: now)
+                    }
                 }
                 archive.aiHistory?.let { mergeAiHistory(it, tombstoneMap, now) }
                 archive.replaceRules?.let { bundle ->
@@ -428,7 +455,11 @@ class SyncEngine(
                     }
                 }
 
-                val msg = "已从备份无损恢复外观、书架、笔记、书源与净化规则"
+                val msg = if (skippedLocalBooks > 0) {
+                    "已恢复备份数据（另有 $skippedLocalBooks 本未导入原文件的本地书待导入后自动匹配）"
+                } else {
+                    "已从备份无损恢复外观、书架、笔记、书源与净化规则"
+                }
                 _state.value = _state.value.copy(statusText = msg, lastSyncedAt = now, lastError = null)
                 msg
             }
@@ -508,6 +539,10 @@ class SyncEngine(
         for (local in localBooks) {
             val tomb = tombstones["${SyncEntityTypes.BOOK}:${local.syncKey}"]
             if (tomb != null && tomb.deletedAt > local.updatedAt) {
+                // 另一台设备已删除该书（非当前正在阅读中）→ 同步清理本机记录防删不同步
+                if (activeBookId == null || activeBookId != local.bookId) {
+                    runCatching { bookDao.deleteById(local.bookId) }
+                }
                 continue
             }
             mergedMap[local.syncKey] = local.toSyncedRecord(null, 0L)
@@ -645,12 +680,19 @@ class SyncEngine(
             val origFile = findLocalBookBinary(local) ?: return@map record
             val ext = origFile.extension.lowercase().ifBlank { "epub" }
             val safeName = "${record.syncKey.replace(':', '_')}.$ext"
-            if (!existingRemote.containsKey(safeName)) {
-                runCatching {
+            var uploadedOk = existingRemote.containsKey(safeName)
+            if (!uploadedOk) {
+                uploadedOk = runCatching {
                     driver.writeBytes("$DIR_BOOKS/$safeName", origFile.readBytes())
-                }
+                    true
+                }.getOrDefault(false)
             }
-            record.copy(remoteFileName = safeName, remoteFileSize = origFile.length())
+            // 仅当远端已确认存在或本次上传成功时才写入云端索引，彻底杜绝写假索引致其他端 404
+            if (uploadedOk) {
+                record.copy(remoteFileName = safeName, remoteFileSize = origFile.length())
+            } else {
+                record
+            }
         }
     }
 
@@ -808,6 +850,7 @@ class SyncEngine(
         val booksBySync = database.bookDao().getAll().associateBy { it.syncKey }
         val dao = database.readingSessionDao()
 
+        var insertedAny = false
         if (remote != null) {
             for (rs in remote.sessions) {
                 if (!map.containsKey(rs.entityKey)) {
@@ -825,9 +868,13 @@ class SyncEngine(
                                 pagesTurned = rs.pagesTurned
                             )
                         )
+                        insertedAny = true
                     }
                 }
             }
+        }
+        if (insertedAny) {
+            onStatsMutated()
         }
         return StatsBundle(updatedAt = now, dailyReadingGoalMinutes = goal, sessions = map.values.toList())
     }

@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -26,11 +28,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -137,14 +143,15 @@ fun TextSelectionActionBar(
         val targetWidthDp = minOf(maxWidth - 20.dp, if (actionCount >= 6) 444.dp else 396.dp)
         val isCompactBar = targetWidthDp < 416.dp
         val barWPx = with(density) { targetWidthDp.toPx() }
-        val barHPx = with(density) { (if (isCompactBar) 162.dp else 146.dp).toPx() }
+        val fallbackBarHPx = with(density) { (if (isCompactBar) 162.dp else 146.dp).toPx() }
+        var measuredBarHPx by remember(editingHighlightId, isCompactBar) { mutableFloatStateOf(fallbackBarHPx) }
 
         val placement = SelectionAndStylusPolicy.computeActionBarPlacement(
             bounds = selectionBoundsBox,
             fallbackAnchorX = anchorXPx,
             fallbackAnchorY = anchorYPx,
             barWidthPx = barWPx,
-            barHeightPx = barHPx,
+            barHeightPx = measuredBarHPx,
             containerWidthPx = maxWPx,
             containerHeightPx = maxHPx,
             topSafeInsetPx = statusTopPx,
@@ -171,6 +178,9 @@ fun TextSelectionActionBar(
             modifier = Modifier
                 .offset { offsetAnim.value }
                 .width(targetWidthDp)
+                .onSizeChanged { sz ->
+                    if (sz.height > 0) measuredBarHPx = sz.height.toFloat()
+                }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -442,6 +452,7 @@ private fun ActionPill(
  * 离线中英双词典气泡卡片：
  * 自动避让分屏上下左右边界，完整展示音标/拼音、考纲/柯林斯星级、中英释义、出处与例句。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DictPopupCard(
     word: String,
@@ -458,6 +469,8 @@ fun DictPopupCard(
     val palette = LocalReaderPalette.current
     val semanticColors = rememberSemanticColors(palette)
     val density = LocalDensity.current
+    val statusTopPx = with(density) { WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding().toPx() }
+    val navBottomPx = with(density) { WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding().toPx() }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         // 全屏透明无涟漪点击层：点击卡片外空白区域关闭操作条
@@ -474,16 +487,21 @@ fun DictPopupCard(
         val maxHPx = with(density) { maxHeight.toPx() }
         val cardWidthDp = minOf(maxWidth - 24.dp, 360.dp)
         val cardWPx = with(density) { cardWidthDp.toPx() }
-        val estCardHPx = with(density) { 290.dp.toPx() }
+        val fallbackCardHPx = with(density) { 290.dp.toPx() }
+        var measuredCardHPx by remember { mutableFloatStateOf(fallbackCardHPx) }
         val marginPx = with(density) { 12.dp.toPx() }
+        val safeTopPx = statusTopPx + marginPx
+        val safeBottomLimitPx = (maxHPx - navBottomPx - marginPx).coerceAtLeast(safeTopPx + 120f)
 
         val targetX = (anchorXPx - cardWPx / 2f)
             .coerceIn(marginPx, (maxWPx - cardWPx - marginPx).coerceAtLeast(marginPx))
-        val placeBelow = anchorYPx + estCardHPx + marginPx < maxHPx
+        val placeBelow = anchorYPx + measuredCardHPx + with(density) { 22.dp.toPx() } <= safeBottomLimitPx
         val targetY = if (placeBelow) {
-            (anchorYPx + with(density) { 22.dp.toPx() }).coerceAtMost((maxHPx - estCardHPx - marginPx).coerceAtLeast(marginPx))
+            (anchorYPx + with(density) { 22.dp.toPx() })
+                .coerceIn(safeTopPx, (safeBottomLimitPx - measuredCardHPx).coerceAtLeast(safeTopPx))
         } else {
-            (anchorYPx - estCardHPx - with(density) { 16.dp.toPx() }).coerceAtLeast(marginPx)
+            (anchorYPx - measuredCardHPx - with(density) { 16.dp.toPx() })
+                .coerceIn(safeTopPx, (safeBottomLimitPx - measuredCardHPx).coerceAtLeast(safeTopPx))
         }
 
         GlassSurface(
@@ -492,6 +510,9 @@ fun DictPopupCard(
                 .offset { IntOffset(targetX.roundToInt(), targetY.roundToInt()) }
                 .width(cardWidthDp)
                 .heightIn(min = 120.dp, max = 340.dp)
+                .onSizeChanged { sz ->
+                    if (sz.height > 0) measuredCardHPx = sz.height.toFloat()
+                }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -554,13 +575,19 @@ fun DictPopupCard(
                                 .weight(1f, fill = false)
                                 .verticalScroll(rememberScrollState())
                         ) {
-                            // 音标 / 拼音
-                            val phoneticLine = buildList {
-                                if (!result.phoneticUs.isNullOrBlank()) add("美 /${result.phoneticUs}/")
-                                if (!result.phoneticUk.isNullOrBlank() && result.phoneticUk != result.phoneticUs) {
-                                    add("英 /${result.phoneticUk}/")
-                                }
-                            }.joinToString("   ")
+                            // 音标 / 拼音（区分汉语拼音与英语美英音标，杜绝中文词显示「美 /xué/」）
+                            val isChineseEntry = result.tag in setOf("汉字", "成语", "拼音查字", "汉语词汇") ||
+                                com.luminaread.app.data.dict.DictQueryRouter.containsCjk(result.word)
+                            val phoneticLine = if (isChineseEntry) {
+                                result.phoneticUs?.trim().orEmpty()
+                            } else {
+                                buildList {
+                                    if (!result.phoneticUs.isNullOrBlank()) add("美 /${result.phoneticUs}/")
+                                    if (!result.phoneticUk.isNullOrBlank() && result.phoneticUk != result.phoneticUs) {
+                                        add("英 /${result.phoneticUk}/")
+                                    }
+                                }.joinToString("   ")
+                            }
                             if (phoneticLine.isNotBlank()) {
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
@@ -570,12 +597,12 @@ fun DictPopupCard(
                                 )
                             }
 
-                            // 词性、柯林斯星级、牛津、考纲标签
+                            // 词性、柯林斯星级、牛津、考纲标签（FlowRow 自动换行，按 · 切分且过滤重复徽章）
                             if (result.collins > 0 || result.oxford || !result.tag.isNullOrBlank() || !result.pos.isNullOrBlank()) {
                                 Spacer(modifier = Modifier.height(8.dp))
-                                Row(
+                                FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     if (!result.pos.isNullOrBlank()) {
                                         DictBadge(result.pos, palette.accent, accented = true)
@@ -596,9 +623,20 @@ fun DictPopupCard(
                                         }
                                     }
                                     if (!result.tag.isNullOrBlank()) {
-                                        result.tag.split(" ").filter { it.isNotBlank() }.take(3).forEach { tag ->
-                                            DictBadge(tag.uppercase(), palette.textSecondary, accented = false)
-                                        }
+                                        result.tag
+                                            .split("·", " ")
+                                            .map { it.trim() }
+                                            .filter {
+                                                it.isNotBlank() &&
+                                                    it != "·" &&
+                                                    !(result.oxford && it == "牛津核心") &&
+                                                    !(result.collins > 0 && it.startsWith("柯林斯"))
+                                            }
+                                            .distinct()
+                                            .take(5)
+                                            .forEach { tag ->
+                                                DictBadge(tag.uppercase(), palette.textSecondary, accented = false)
+                                            }
                                     }
                                 }
                             }

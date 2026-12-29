@@ -49,6 +49,7 @@ import java.io.File
 import androidx.compose.ui.graphics.toArgb
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 
 class ReaderViewModel(
     private val appContext: Context,
@@ -483,6 +484,26 @@ class ReaderViewModel(
                         _uiState.update { it.copy(cachedChapterIndices = set) }
                     }
             }
+            // 监听净化规则库变更（在阅读器内开关/增删改/导入规则后 200ms 防抖原地热刷新当前章节）
+            launch {
+                var ruleReloadJob: Job? = null
+                services.replaceRuleRepository.observeAll()
+                    .drop(1)
+                    .flowOn(Dispatchers.IO)
+                    .collect {
+                        if (!_uiState.value.effectiveConfig.textPurifyEnabled) return@collect
+                        ruleReloadJob?.cancel()
+                        ruleReloadJob = launch {
+                            delay(200L)
+                            chapterCache.clear()
+                            services.pageLayoutEngine.clearCache()
+                            val curState = _uiState.value
+                            if (curState.parsedBook != null && activeBookId == bookId) {
+                                loadChapter(curState.currentChapterIndex, readingAnchorCharOffset)
+                            }
+                        }
+                    }
+            }
         }
         aiDelegate.observeForBook(bookId)
     }
@@ -538,7 +559,8 @@ class ReaderViewModel(
         chapterIndex: Int,
         targetCharOffset: Int = 0,
         goToLastPage: Boolean = false,
-        isInitial: Boolean = false
+        isInitial: Boolean = false,
+        searchHighlightQuery: String? = null
     ) {
         val parsed = _uiState.value.parsedBook ?: return
         if (parsed.spine.isEmpty()) {
@@ -570,19 +592,43 @@ class ReaderViewModel(
                 }
                 return@launch
             }
-            val clampedOffset = targetCharOffset.coerceIn(0, content.charCount.coerceAtLeast(0))
+            val rawClamped = targetCharOffset.coerceIn(0, content.charCount.coerceAtLeast(0))
+            // 全书搜索命中跳章时，因净化/繁简转换可能导致原偏移微移，按展示正文二次对齐到距离最近的一次真实命中
+            val clampedOffset = if (!searchHighlightQuery.isNullOrBlank()) {
+                val q = searchHighlightQuery.trim()
+                var bestOffset = rawClamped
+                var bestDist = Int.MAX_VALUE
+                var idx = content.plainText.indexOf(q, ignoreCase = true)
+                while (idx >= 0) {
+                    val d = kotlin.math.abs(idx - rawClamped)
+                    if (d < bestDist) {
+                        bestDist = d
+                        bestOffset = idx
+                    }
+                    idx = content.plainText.indexOf(q, idx + q.length.coerceAtLeast(1), ignoreCase = true)
+                }
+                bestOffset.coerceIn(0, content.charCount.coerceAtLeast(0))
+            } else {
+                rawClamped
+            }
             readingAnchorCharOffset = clampedOffset
             _uiState.update { state ->
-                val updatedScroll = if (state.loadedScrollChapters.any { it.chapterIndex == content.chapterIndex }) {
-                    state.loadedScrollChapters
-                } else {
-                    (state.loadedScrollChapters + content).sortedBy { it.chapterIndex }.takeLast(6)
+                val isContiguousForward = state.loadedScrollChapters.isNotEmpty() &&
+                    content.chapterIndex == (state.loadedScrollChapters.last().chapterIndex + 1)
+                val updatedScroll = when {
+                    state.loadedScrollChapters.any { it.chapterIndex == content.chapterIndex } ->
+                        state.loadedScrollChapters.map { if (it.chapterIndex == content.chapterIndex) content else it }
+                    isContiguousForward ->
+                        (state.loadedScrollChapters + content).takeLast(6)
+                    else ->
+                        listOf(content)
                 }
                 state.copy(
                     currentChapterIndex = safeIdx,
                     currentCharOffset = clampedOffset,
                     currentChapterContent = content,
                     loadedScrollChapters = updatedScroll,
+                    scrollJumpNonce = state.scrollJumpNonce + 1L,
                     isLoading = false,
                     errorMessage = null
                 )
@@ -1551,7 +1597,7 @@ class ReaderViewModel(
         }
         viewModelScope.launch {
             if (existing != null) {
-                bookmarkDao.deleteById(existing.id)
+                deleteBookmark(existing.id)
                 _uiState.update { it.copy(toastMessage = "已移除当前页书签") }
             } else {
                 val chapter = state.currentChapterContent
@@ -1757,6 +1803,13 @@ class ReaderViewModel(
     }
 
     fun deleteHighlight(id: Long) {
+        // 0ms 乐观剔除内存态，彻底消除删除延迟与触控笔橡皮擦 120Hz 重复删库风暴
+        _uiState.update { st ->
+            st.copy(
+                highlights = st.highlights.filterNot { it.id == id },
+                editingHighlightId = if (st.editingHighlightId == id) null else st.editingHighlightId
+            )
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val hl = highlightDao.getById(id)
             if (hl != null) {
@@ -1884,16 +1937,40 @@ class ReaderViewModel(
                 dictError = null
             )
         }
-        // 若正在拖动已有高亮（或刚用触控笔落笔高亮）的水滴手柄微调区间，实时同步落库不留残影
+        // 拖动期间仅乐观刷新内存态，避免 120Hz 跨字时连续高频写 SQLite；松手后由 commitEditingHighlightRangeIfNeeded 一次性落库
         if (activeEditId != null) {
-            viewModelScope.launch {
-                highlightDao.updateRange(
-                    id = activeEditId,
-                    startOffset = range.startOffset,
-                    endOffset = range.endOffset,
-                    selectedText = range.selectedText
+            _uiState.update { st ->
+                st.copy(
+                    highlights = st.highlights.map { hl ->
+                        if (hl.id == activeEditId) {
+                            hl.copy(
+                                startOffset = range.startOffset,
+                                endOffset = range.endOffset,
+                                selectedText = range.selectedText
+                            )
+                        } else {
+                            hl
+                        }
+                    }
                 )
             }
+        }
+    }
+
+    /**
+     * 拖动手柄松手时一次性把微调后的高亮区间持久化落库。
+     */
+    fun commitEditingHighlightRangeIfNeeded() {
+        val state = _uiState.value
+        val activeEditId = state.editingHighlightId ?: return
+        val range = state.selectionRange ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            highlightDao.updateRange(
+                id = activeEditId,
+                startOffset = range.startOffset,
+                endOffset = range.endOffset,
+                selectedText = range.selectedText
+            )
         }
     }
 
@@ -2001,6 +2078,7 @@ class ReaderViewModel(
                 sourceUrl = candidate.sourceUrl,
                 onlineBookUrl = candidate.bookUrl,
                 chapterCount = detail.chapters.size,
+                cachedChapterCount = 0,
                 currentChapterIndex = targetIdx,
                 updatedAt = System.currentTimeMillis()
             )

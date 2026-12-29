@@ -1,6 +1,7 @@
 package com.luminaread.app.ui.reader
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -100,6 +101,8 @@ internal fun ScrolledReaderContent(
     chapters: List<ChapterContent>,
     currentChapterIndex: Int,
     currentCharOffset: Int,
+    scrollJumpNonce: Long = 0L,
+    scrollPageRequest: Pair<Long, Boolean>? = null,
     config: ReaderConfig,
     customFonts: List<CustomFontEntry>,
     highlights: List<HighlightEntity>,
@@ -107,6 +110,7 @@ internal fun ScrolledReaderContent(
     ttsHighlightRange: IntRange? = null,
     ttsTapToJumpEnabled: Boolean = false,
     isAutoReading: Boolean = false,
+    autoReadPaused: Boolean = false,
     onTapCharOffsetForTts: ((Int) -> Unit)? = null,
     marginHorizontalDp: Float,
     onResolveImage: (String) -> File?,
@@ -147,65 +151,81 @@ internal fun ScrolledReaderContent(
         if (shouldLoadMore) onReachEnd()
     }
 
-    // 平坦化章节块并记录章内偏移
+    // 平坦化章节块并严格与 PageLayoutEngine 同步计算章内字符偏移，避免重复标题与翻页/滚动互切高亮错位
     val items = remember(chapters) {
         chapters.flatMap { ch ->
             val out = mutableListOf<ScrollBlockItem>()
             var offset = 0
-            out.add(
-                ScrollBlockItem(
-                    key = "hdr_${ch.chapterIndex}",
-                    chapterIndex = ch.chapterIndex,
-                    charOffset = 0,
-                    block = ChapterBlock.Heading(level = 1, text = ch.title),
-                    chapterTitle = ch.title
+            val alreadyHasLeadingHeading = ch.blocks.firstOrNull() is ChapterBlock.Heading
+            if (!alreadyHasLeadingHeading && ch.title.isNotBlank()) {
+                out.add(
+                    ScrollBlockItem(
+                        key = "hdr_${ch.chapterIndex}",
+                        chapterIndex = ch.chapterIndex,
+                        charOffset = 0,
+                        block = ChapterBlock.Heading(level = 1, text = ch.title),
+                        chapterTitle = ch.title
+                    )
                 )
-            )
+            }
             ch.blocks.forEachIndexed { idx, block ->
-                val len = when (block) {
-                    is ChapterBlock.Paragraph -> block.text.length
-                    is ChapterBlock.Heading -> block.text.length
-                    is ChapterBlock.BlockQuote -> block.text.length
-                    is ChapterBlock.ListItem -> block.text.length
-                    is ChapterBlock.CodeBlock -> block.code.length
+                val advance = when (block) {
+                    is ChapterBlock.Paragraph -> block.text.length + 1
+                    is ChapterBlock.Heading -> block.text.length + 1
+                    is ChapterBlock.BlockQuote -> block.text.length + 1
+                    is ChapterBlock.ListItem -> block.marker.length + 1 + block.text.length + 1
+                    is ChapterBlock.CodeBlock -> block.code.length + 1
                     else -> 0
                 }
                 out.add(ScrollBlockItem("b_${ch.chapterIndex}_$idx", ch.chapterIndex, offset, block))
-                offset += len + 1
+                offset += advance
             }
             out
         }
     }
 
-    var didInitialAnchor by remember { mutableStateOf(false) }
-    LaunchedEffect(items.isNotEmpty()) {
-        if (!didInitialAnchor && items.isNotEmpty()) {
+    var lastHandledJumpNonce by remember { mutableStateOf(-1L) }
+    var isFingerTouching by remember { mutableStateOf(false) }
+    LaunchedEffect(scrollJumpNonce, items, currentChapterIndex, currentCharOffset) {
+        if (items.isNotEmpty() && lastHandledJumpNonce != scrollJumpNonce) {
             val targetIdx = items.indexOfFirst {
                 it.chapterIndex == currentChapterIndex && it.charOffset >= currentCharOffset
             }.takeIf { it >= 0 }
+                ?: items.indexOfLast {
+                    it.chapterIndex == currentChapterIndex && it.charOffset <= currentCharOffset
+                }.takeIf { it >= 0 }
                 ?: items.indexOfFirst { it.chapterIndex == currentChapterIndex }
                 .takeIf { it >= 0 }
                 ?: 0
             listState.scrollToItem(targetIdx)
-            didInitialAnchor = true
+            lastHandledJumpNonce = scrollJumpNonce
         }
     }
 
+    // 滚动模式接入音量键 / 侧键翻屏（按可视区 85% 平滑滚动）
+    LaunchedEffect(scrollPageRequest?.first) {
+        val req = scrollPageRequest ?: return@LaunchedEffect
+        val viewportH = listState.layoutInfo.viewportSize.height.toFloat().coerceAtLeast(320f)
+        val delta = viewportH * 0.85f * if (req.second) 1f else -1f
+        runCatching { listState.animateScrollBy(delta) }
+    }
+
     val latestItems by rememberUpdatedState(items)
-    val latestDidInitialAnchor by rememberUpdatedState(didInitialAnchor)
+    val latestJumpReady by rememberUpdatedState(lastHandledJumpNonce >= 0L)
     val latestOnScrollChapterChanged by rememberUpdatedState(onScrollChapterChanged)
     LaunchedEffect(listState) {
-        snapshotFlow { listState.firstVisibleItemIndex to listState.isScrollInProgress }
+        snapshotFlow { listState.firstVisibleItemIndex }
             .distinctUntilChanged()
-            .collect { (firstVisibleIdx, isScrolling) ->
-                if (!latestDidInitialAnchor || !isScrolling) return@collect
+            .collect { firstVisibleIdx ->
+                if (!latestJumpReady) return@collect
                 val current = latestItems.getOrNull(firstVisibleIdx) ?: return@collect
                 latestOnScrollChapterChanged(current.chapterIndex, current.charOffset)
             }
     }
 
-    // 滚动模式 120Hz 连续像素平滑自动滚屏
+    // 滚动模式 120Hz 连续像素平滑自动滚屏（手指按压/弹窗/切后台自动挂起，松手无缝续滚）
     val densityPx = LocalDensity.current.density
+    val latestAutoReadPaused by rememberUpdatedState(autoReadPaused)
     LaunchedEffect(isAutoReading, config.autoReadSpeedWpm, config.fontSizeSp) {
         if (!isAutoReading) return@LaunchedEffect
         var lastNanos = withFrameNanos { it }
@@ -213,10 +233,13 @@ internal fun ScrolledReaderContent(
             val now = withFrameNanos { it }
             val dtSec = ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
             lastNanos = now
+            if (latestAutoReadPaused || isFingerTouching || listState.isScrollInProgress) {
+                continue
+            }
             // 按阅读速度（150..1200 字/分）换算平滑滚屏像素速率
             val pxPerSec = (config.autoReadSpeedWpm.coerceIn(150, 1200) / 360f) * 34f * densityPx
             val delta = pxPerSec * dtSec
-            if (delta > 0.01f && !listState.isScrollInProgress) {
+            if (delta > 0.01f) {
                 runCatching {
                     listState.dispatchRawDelta(delta)
                 }
@@ -248,6 +271,14 @@ internal fun ScrolledReaderContent(
                     strength = config.paperTextureIntensity,
                     isDark = palette.isDark
                 )
+            }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                        isFingerTouching = ev.changes.any { it.pressed }
+                    }
+                }
             }
             .pointerInput(Unit) {
                 detectTapGestures(onTap = { onCenterTap() })
@@ -360,9 +391,10 @@ internal fun ScrolledReaderContent(
                         val rects = mutableListOf<android.graphics.RectF>()
                         for (ln in startLine..endLine) {
                             val ls = if (ln == startLine) s else tl.getLineStart(ln)
-                            val le = if (ln == endLine) e else tl.getLineEnd(ln, visibleEnd = true)
+                            val lineVisibleEnd = tl.getLineEnd(ln, visibleEnd = true)
+                            val le = if (ln == endLine) e else lineVisibleEnd
                             val bStart = tl.getHorizontalPosition(ls, usePrimaryDirection = true)
-                            val bEnd = if (ln == endLine && le < fullText.length) {
+                            val bEnd = if (ln == endLine && le < lineVisibleEnd) {
                                 tl.getHorizontalPosition(le, usePrimaryDirection = true)
                             } else {
                                 tl.getLineRight(ln)
@@ -461,11 +493,13 @@ internal fun ScrolledReaderContent(
                                         } else null
 
                                         var done = false
+                                        var upChange: androidx.compose.ui.input.pointer.PointerInputChange? = null
                                         while (!done) {
                                             val ev = awaitPointerEvent()
                                             val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
                                             if (!ch.pressed) {
                                                 done = true
+                                                upChange = ch
                                                 if (draggingSelect || stylusSelecting || stylusErasing) ch.consume()
                                                 break
                                             }
@@ -549,6 +583,8 @@ internal fun ScrolledReaderContent(
                                             continue
                                         }
                                         if (!moved) {
+                                            // 消费抬起事件，彻底杜绝冒泡至外层 LazyColumn 再次触发 onCenterTap() 造成菜单闪烁秒关
+                                            upChange?.consume()
                                             if (ttsTapToJumpEnabled && onTapCharOffsetForTts != null) {
                                                 onTapCharOffsetForTts(item.charOffset + downIdx)
                                             } else if (latestSelection == null && onTapExistingHighlight != null) {

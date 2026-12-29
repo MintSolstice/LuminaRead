@@ -712,7 +712,28 @@ private fun SettingsCategoryPane(
     val isCompact = LocalWindowLayoutState.current.isCompact
 
     val wallpaperPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) onUpdateGlobal { it.copy(appWallpaperUri = uri.toString()) }
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            scope.launch {
+                val persisted = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val dir = File(context.filesDir, "wallpapers").apply { mkdirs() }
+                        val outFile = File(dir, "app_wallpaper_${System.currentTimeMillis()}.img")
+                        dir.listFiles()?.filter { it.name.startsWith("app_wallpaper_") }?.forEach { it.delete() }
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            outFile.outputStream().use { output -> input.copyTo(output) }
+                        }
+                        if (outFile.exists() && outFile.length() > 0L) android.net.Uri.fromFile(outFile).toString() else uri.toString()
+                    }.getOrDefault(uri.toString())
+                }
+                onUpdateGlobal { it.copy(appWallpaperUri = persisted) }
+            }
+        }
     }
     val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onImportFont(uri)
@@ -1335,7 +1356,8 @@ private fun SettingsCategoryPane(
                                     PurifyAndGestureSectionContent(
                                         config = config,
                                         canInteract = canInteract,
-                                        onUpdateGlobal = onUpdateGlobal
+                                        onUpdateGlobal = onUpdateGlobal,
+                                        onShowMessage = onShowMessage
                                     )
                                 }
                             }
@@ -1506,7 +1528,18 @@ private fun SettingsCategoryPane(
                                     onClearCache = {
                                         scope.launch {
                                             withContext(Dispatchers.IO) {
-                                                context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+                                                // 通过 Coil 官方接口安全清理封面缓存，避免硬删目录破坏 DiskLruCache journal
+                                                runCatching { coil3.SingletonImageLoader.get(context).diskCache?.clear() }
+                                                val keepTts = ttsManager.state.value.isPlaying
+                                                context.cacheDir.listFiles()?.forEach { f ->
+                                                    val skip = f.name == "coil_covers" ||
+                                                        (keepTts && f.name == "tts") ||
+                                                        f.name == "cloud_import" ||
+                                                        f.name.startsWith("import_")
+                                                    if (!skip) {
+                                                        runCatching { f.deleteRecursively() }
+                                                    }
+                                                }
                                                 File(context.filesDir, "books").listFiles()?.forEach { dir ->
                                                     File(dir, "comic_cache").deleteRecursively()
                                                 }

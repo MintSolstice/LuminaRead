@@ -14,6 +14,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -131,6 +132,38 @@ class GlobalDownloadManager(
 
     fun cancel() {
         cancelAll()
+    }
+
+    /**
+     * 删书时立即取消该书正在进行或排队中的下载任务，杜绝删后继续写入孤儿缓存文件。
+     */
+    fun cancelBook(bookId: String) {
+        if (bookId.isBlank()) return
+        var cancelCurrent = false
+        val remaining = synchronized(queueLock) {
+            pendingQueue.removeAll { it.bookId == bookId }
+            if (activeTask?.bookId == bookId) {
+                cancelCurrent = true
+                activeTask = null
+            }
+            snapshotQueueLocked()
+        }
+        if (lastFailedRetry?.book?.bookId == bookId) {
+            lastFailedRetry = null
+        }
+        if (cancelCurrent) {
+            workerJob?.cancel()
+            workerJob = null
+            if (remaining.isEmpty()) {
+                DownloadForegroundService.stop(appContext)
+                _state.value = GlobalDownloadState()
+            } else {
+                _state.value = GlobalDownloadState(queuedCount = remaining.size, queuedItems = remaining)
+                ensureWorkerRunning()
+            }
+        } else {
+            _state.update { it.copy(queuedCount = remaining.size, queuedItems = remaining) }
+        }
     }
 
     fun cancelAll() {
@@ -606,6 +639,10 @@ class GlobalDownloadManager(
         var okCount = 0
         var failCount = 0
         selected.forEachIndexed { idx, ch ->
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if (!runCatching { bookDao.exists(book.bookId) }.getOrDefault(false)) {
+                throw CancellationException("书籍已从书架移除，停止缓存")
+            }
             val url = ch.onlineChapterUrl
             if (!url.isNullOrBlank()) {
                 _state.update { it.copy(current = idx, chapterTitle = ch.title) }
@@ -621,23 +658,36 @@ class GlobalDownloadManager(
                     val chDir = File(appContext.filesDir, "books/${book.bookId}/comic_cache/ch_${ch.index}").apply { mkdirs() }
                     var savedPages = 0
                     imgs.forEachIndexed { pageIdx, pageImg ->
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
                         val outFile = File(chDir, String.format(java.util.Locale.US, "%04d.img", pageIdx))
                         if (!task.forceOverwrite && outFile.isFile && outFile.length() >= 128L) {
                             savedPages++
                         } else {
-                            runCatching {
+                            try {
                                 val req = okhttp3.Request.Builder().url(pageImg.uriOrUrl).apply {
                                     pageImg.headers.forEach { (k, v) -> header(k, v) }
                                 }.get().build()
-                                dlClient.newCall(req).execute().use { resp ->
-                                    if (resp.isSuccessful) {
-                                        val bytes = resp.body.bytes()
-                                        if (bytes.size >= 128) {
-                                            outFile.writeBytes(bytes)
-                                            savedPages++
+                                val call = dlClient.newCall(req)
+                                val cancelHandle = kotlinx.coroutines.currentCoroutineContext()[Job]?.invokeOnCompletion { err ->
+                                    if (err != null) call.cancel()
+                                }
+                                try {
+                                    call.execute().use { resp ->
+                                        if (resp.isSuccessful) {
+                                            val bytes = resp.body.bytes()
+                                            if (bytes.size >= 128) {
+                                                outFile.writeBytes(bytes)
+                                                savedPages++
+                                            }
                                         }
                                     }
+                                } finally {
+                                    cancelHandle?.dispose()
                                 }
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Throwable) {
+                                // 单张图失败记为漏页，不中断整话其余图片
                             }
                         }
                     }

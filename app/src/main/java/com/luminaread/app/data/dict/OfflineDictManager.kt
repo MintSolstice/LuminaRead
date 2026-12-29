@@ -62,23 +62,46 @@ class OfflineDictManager(private val context: Context) : OfflineDictApi {
                     minSizeBytes = 1_000_000L
                 )
 
-                synchronized(dbLock) {
-                    if (ecdictDb?.isOpen != true) {
-                        ecdictDb = SQLiteDatabase.openDatabase(
-                            ecdictFile.absolutePath,
-                            null,
-                            SQLiteDatabase.OPEN_READONLY
-                        )
-                    }
-                    if (hanziDb?.isOpen != true) {
-                        hanziDb = SQLiteDatabase.openDatabase(
-                            hanziFile.absolutePath,
-                            null,
-                            SQLiteDatabase.OPEN_READONLY
-                        )
-                    }
-                    ready = true
+                try {
+                    openDatabasesLocked()
+                } catch (e: android.database.sqlite.SQLiteException) {
+                    // 检测到磁盘 .db 损坏或被截断：释放句柄、删除坏库并自动重解自愈一次
+                    close()
+                    runCatching { ecdictFile.delete() }
+                    runCatching { hanziFile.delete() }
+                    extractAssetIfNeeded(ecdictFile, "dict/ecdict.db", "dict/ecdict.db.gz", 1_000_000L, forceReextract = true)
+                    extractAssetIfNeeded(hanziFile, "dict/hanzi_dict.db", "dict/hanzi_dict.db.gz", 1_000_000L, forceReextract = true)
+                    openDatabasesLocked()
                 }
+            }
+        }
+    }
+
+    private fun openDatabasesLocked() {
+        synchronized(dbLock) {
+            try {
+                if (ecdictDb?.isOpen != true) {
+                    ecdictDb = SQLiteDatabase.openDatabase(
+                        ecdictFile.absolutePath,
+                        null,
+                        SQLiteDatabase.OPEN_READONLY
+                    )
+                }
+                if (hanziDb?.isOpen != true) {
+                    hanziDb = SQLiteDatabase.openDatabase(
+                        hanziFile.absolutePath,
+                        null,
+                        SQLiteDatabase.OPEN_READONLY
+                    )
+                }
+                ready = true
+            } catch (t: Throwable) {
+                runCatching { ecdictDb?.close() }
+                runCatching { hanziDb?.close() }
+                ecdictDb = null
+                hanziDb = null
+                ready = false
+                throw t
             }
         }
     }
@@ -150,9 +173,10 @@ class OfflineDictManager(private val context: Context) : OfflineDictApi {
         targetFile: File,
         plainAssetPath: String,
         gzAssetPath: String,
-        minSizeBytes: Long
+        minSizeBytes: Long,
+        forceReextract: Boolean = false
     ) {
-        if (targetFile.exists() && targetFile.length() >= minSizeBytes) return
+        if (!forceReextract && targetFile.exists() && targetFile.length() >= minSizeBytes) return
         val tmpFile = File(dictDir, "${targetFile.name}.${System.nanoTime()}.tmp")
         val input: InputStream = try {
             BufferedInputStream(appCtx.assets.open(plainAssetPath), 65536)

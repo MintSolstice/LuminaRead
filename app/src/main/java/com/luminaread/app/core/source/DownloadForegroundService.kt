@@ -62,6 +62,11 @@ class DownloadForegroundService : Service() {
         return START_NOT_STICKY
     }
 
+    override fun onDestroy() {
+        stopForegroundCompat()
+        super.onDestroy()
+    }
+
     private fun stopForegroundCompat() {
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -181,10 +186,8 @@ class DownloadForegroundService : Service() {
 
         fun stop(context: Context) {
             lastPushMs = 0L
-            val intent = Intent(context, DownloadForegroundService::class.java).apply {
-                action = ACTION_STOP
-            }
-            runCatching { context.startService(intent) }
+            // 使用 stopService 避免 Android 8-14 后台 startService 限制与 ForegroundServiceDidNotStartInTimeException
+            runCatching { context.stopService(Intent(context, DownloadForegroundService::class.java)) }
         }
     }
 }

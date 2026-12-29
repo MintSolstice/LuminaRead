@@ -30,6 +30,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -64,6 +67,7 @@ import com.luminaread.app.ui.theme.LocalReaderPalette
 import com.luminaread.app.ui.theme.rememberSemanticColors
 import com.luminaread.app.viewmodel.AppServices
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -156,6 +160,72 @@ private fun CloudProviderConfigCard(
     var showPassword by remember { mutableStateOf(false) }
     var showGuide by remember { mutableStateOf(false) }
     var showCustomAppKey by remember { mutableStateOf(false) }
+
+    // 本地即时输入草稿，彻底消除绑定异步 DataStore + trim() 导致的光标前跳与吞字
+    var baiduAppKeyDraft by remember { mutableStateOf(config.baiduCustomAppKey) }
+    var webDavUrlDraft by remember { mutableStateOf(config.webDavUrl) }
+    var webDavUserDraft by remember { mutableStateOf(config.webDavUsername) }
+    var webDavPassDraft by remember { mutableStateOf(config.webDavPassword) }
+    var webDavDirDraft by remember { mutableStateOf(config.webDavRemoteDir) }
+    var anySyncFieldFocused by remember { mutableStateOf(false) }
+
+    LaunchedEffect(
+        config.baiduCustomAppKey,
+        config.webDavUrl,
+        config.webDavUsername,
+        config.webDavPassword,
+        config.webDavRemoteDir,
+        anySyncFieldFocused
+    ) {
+        if (!anySyncFieldFocused) {
+            if (baiduAppKeyDraft.trim() != config.baiduCustomAppKey) baiduAppKeyDraft = config.baiduCustomAppKey
+            if (webDavUrlDraft.trim() != config.webDavUrl) webDavUrlDraft = config.webDavUrl
+            if (webDavUserDraft.trim() != config.webDavUsername) webDavUserDraft = config.webDavUsername
+            if (webDavPassDraft != config.webDavPassword) webDavPassDraft = config.webDavPassword
+            if (webDavDirDraft.trim() != config.webDavRemoteDir) webDavDirDraft = config.webDavRemoteDir
+        }
+    }
+
+    fun buildConfigWithDrafts(base: ReaderConfig = config): ReaderConfig = base.copy(
+        baiduCustomAppKey = baiduAppKeyDraft.trim(),
+        webDavUrl = webDavUrlDraft.trim(),
+        webDavUsername = webDavUserDraft.trim(),
+        webDavPassword = webDavPassDraft,
+        webDavRemoteDir = webDavDirDraft.trim()
+    )
+
+    fun flushDraftsToPrefs() {
+        val trimmedKey = baiduAppKeyDraft.trim()
+        val trimmedUrl = webDavUrlDraft.trim()
+        val trimmedUser = webDavUserDraft.trim()
+        val rawPass = webDavPassDraft
+        val trimmedDir = webDavDirDraft.trim()
+        if (trimmedKey != config.baiduCustomAppKey ||
+            trimmedUrl != config.webDavUrl ||
+            trimmedUser != config.webDavUsername ||
+            rawPass != config.webDavPassword ||
+            trimmedDir != config.webDavRemoteDir
+        ) {
+            onUpdateGlobal {
+                it.copy(
+                    baiduCustomAppKey = trimmedKey,
+                    webDavUrl = trimmedUrl,
+                    webDavUsername = trimmedUser,
+                    webDavPassword = rawPass,
+                    webDavRemoteDir = trimmedDir
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(baiduAppKeyDraft, webDavUrlDraft, webDavUserDraft, webDavPassDraft, webDavDirDraft) {
+        delay(320L)
+        flushDraftsToPrefs()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { flushDraftsToPrefs() }
+    }
 
     val lastTimeFmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
 
@@ -273,7 +343,8 @@ private fun CloudProviderConfigCard(
                         LuminaPrimaryButton(
                             onClick = {
                                 if (!canInteract()) return@LuminaPrimaryButton
-                                val res = baiduAuth.startBrowserAuth(config.baiduCustomAppKey)
+                                flushDraftsToPrefs()
+                                val res = baiduAuth.startBrowserAuth(baiduAppKeyDraft.trim())
                                 res.onFailure { onShowMessage(it.message ?: "启动授权失败") }
                             },
                             enabled = !authState.isWaitingForBrowser,
@@ -294,7 +365,16 @@ private fun CloudProviderConfigCard(
                                 )
                             }
                         }
-                        if (hasToken) {
+                        if (authState.isWaitingForBrowser) {
+                            LuminaSecondaryButton(
+                                onClick = {
+                                    baiduAuth.cancelPendingAuth()
+                                    onShowMessage("已取消等待授权")
+                                }
+                            ) {
+                                Text("取消", style = MaterialTheme.typography.labelLarge)
+                            }
+                        } else if (hasToken) {
                             LuminaSecondaryButton(
                                 onClick = {
                                     if (!canInteract()) return@LuminaSecondaryButton
@@ -312,11 +392,16 @@ private fun CloudProviderConfigCard(
                     val builtInMissing = BuildConfig.BAIDU_APP_KEY.isBlank()
                     if (builtInMissing || showCustomAppKey) {
                         LuminaTextField(
-                            value = config.baiduCustomAppKey,
-                            onValueChange = { v -> onUpdateGlobal { it.copy(baiduCustomAppKey = v.trim()) } },
+                            value = baiduAppKeyDraft,
+                            onValueChange = { baiduAppKeyDraft = it },
                             label = "自定义百度 AppKey（可选）",
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { st ->
+                                    anySyncFieldFocused = st.isFocused
+                                    if (!st.isFocused) flushDraftsToPrefs()
+                                }
                         )
                     } else {
                         Text(
@@ -350,10 +435,12 @@ private fun CloudProviderConfigCard(
                             selected = activePreset,
                             onSelect = { preset ->
                                 if (canInteract()) {
+                                    val nextUrl = if (preset.defaultUrl.isNotBlank()) preset.defaultUrl else webDavUrlDraft.trim()
+                                    webDavUrlDraft = nextUrl
                                     onUpdateGlobal {
                                         it.copy(
                                             webDavPreset = preset.name,
-                                            webDavUrl = if (preset.defaultUrl.isNotBlank()) preset.defaultUrl else it.webDavUrl
+                                            webDavUrl = nextUrl
                                         )
                                     }
                                 }
@@ -396,22 +483,32 @@ private fun CloudProviderConfigCard(
                     }
 
                     LuminaTextField(
-                        value = config.webDavUrl,
-                        onValueChange = { v -> onUpdateGlobal { it.copy(webDavUrl = v.trim()) } },
+                        value = webDavUrlDraft,
+                        onValueChange = { webDavUrlDraft = it },
                         label = "服务器地址",
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { st ->
+                                anySyncFieldFocused = st.isFocused
+                                if (!st.isFocused) flushDraftsToPrefs()
+                            }
                     )
                     LuminaTextField(
-                        value = config.webDavUsername,
-                        onValueChange = { v -> onUpdateGlobal { it.copy(webDavUsername = v.trim()) } },
+                        value = webDavUserDraft,
+                        onValueChange = { webDavUserDraft = it },
                         label = "用户名 / 邮箱",
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { st ->
+                                anySyncFieldFocused = st.isFocused
+                                if (!st.isFocused) flushDraftsToPrefs()
+                            }
                     )
                     LuminaTextField(
-                        value = config.webDavPassword,
-                        onValueChange = { v -> onUpdateGlobal { it.copy(webDavPassword = v) } },
+                        value = webDavPassDraft,
+                        onValueChange = { webDavPassDraft = it },
                         label = "应用密码",
                         singleLine = true,
                         visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
@@ -420,14 +517,24 @@ private fun CloudProviderConfigCard(
                                 Text(if (showPassword) "隐藏" else "显示", style = MaterialTheme.typography.labelSmall)
                             }
                         },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { st ->
+                                anySyncFieldFocused = st.isFocused
+                                if (!st.isFocused) flushDraftsToPrefs()
+                            }
                     )
                     LuminaTextField(
-                        value = config.webDavRemoteDir,
-                        onValueChange = { v -> onUpdateGlobal { it.copy(webDavRemoteDir = v.trim()) } },
+                        value = webDavDirDraft,
+                        onValueChange = { webDavDirDraft = it },
                         label = "云端目录名（默认 LuminaRead）",
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { st ->
+                                anySyncFieldFocused = st.isFocused
+                                if (!st.isFocused) flushDraftsToPrefs()
+                            }
                     )
                 }
             }
@@ -448,10 +555,12 @@ private fun CloudProviderConfigCard(
                     LuminaSecondaryButton(
                         onClick = {
                             if (!canInteract()) return@LuminaSecondaryButton
+                            flushDraftsToPrefs()
+                            val effective = buildConfigWithDrafts(config)
                             isTesting = true
                             testResultMsg = null
                             scope.launch {
-                                val res = syncEngine.testConnection(config)
+                                val res = syncEngine.testConnection(effective)
                                 isTesting = false
                                 res.fold(
                                     onSuccess = {
@@ -477,7 +586,10 @@ private fun CloudProviderConfigCard(
                     LuminaPrimaryButton(
                         onClick = {
                             if (!canInteract()) return@LuminaPrimaryButton
+                            flushDraftsToPrefs()
                             scope.launch {
+                                // 先确保最新草稿已落盘，再触发同步读取
+                                services.container.readerPreferences.updateGlobalConfig { buildConfigWithDrafts(it) }
                                 val res = syncEngine.syncNow(activeBookId = null, silent = false)
                                 res.fold(
                                     onSuccess = { onShowMessage(it) },

@@ -155,43 +155,6 @@ private enum class DragAxis {
     STYLUS_ERASE
 }
 
-private enum class TapAction {
-    PREV,
-    CENTER,
-    NEXT
-}
-
-private fun resolveTapAction(relX: Float, scheme: TapZoneScheme): TapAction = when (scheme) {
-    TapZoneScheme.STANDARD_THREE_COL -> when {
-        relX < 0.30f -> TapAction.PREV
-        relX > 0.70f -> TapAction.NEXT
-        else -> TapAction.CENTER
-    }
-
-    TapZoneScheme.LEFT_HAND -> when {
-        relX < 0.36f -> TapAction.NEXT
-        relX > 0.72f -> TapAction.PREV
-        else -> TapAction.CENTER
-    }
-
-    TapZoneScheme.RIGHT_HAND -> when {
-        relX < 0.24f -> TapAction.PREV
-        relX > 0.56f -> TapAction.NEXT
-        else -> TapAction.CENTER
-    }
-
-    TapZoneScheme.EDGE_ONLY -> when {
-        relX < 0.16f -> TapAction.PREV
-        relX > 0.84f -> TapAction.NEXT
-        else -> TapAction.CENTER
-    }
-
-    TapZoneScheme.ALL_NEXT -> when {
-        relX in 0.36f..0.64f -> TapAction.CENTER
-        else -> TapAction.NEXT
-    }
-}
-
 /**
  * 120Hz 零颤抖原生翻页画布（v0.5.0 性能优化）：
  * - 原地复用 Bitmap + `bmpRenderVersion` 强制同帧刷新，解决改主题/纸纹不重绘；
@@ -215,6 +178,7 @@ fun PageTurnCanvas(
     highlights: List<PageHighlightOverlay> = emptyList(),
     selection: TextSelectionRange? = null,
     focusGuideEnabled: Boolean = false,
+    isAutoReading: Boolean = false,
     autoReadProgressProvider: (() -> Float)? = null,
     ttsHighlightRange: IntRange? = null,
     onPinchFontScale: ((scaleFactor: Float) -> Unit)? = null,
@@ -286,8 +250,10 @@ fun PageTurnCanvas(
     var isForward by remember { mutableStateOf(true) }
     var touchY by remember { mutableFloatStateOf(-1f) }
     var guideCenterY by remember { mutableFloatStateOf(0.46f) }
-    // 手指拖选放大镜焦点 & 触控笔悬停准星（仅在 DrawScope 读取，0 组合重组）
+    // 手指拖选放大镜焦点 & 当前拖拽边界（0=起点左缘，1=终点右缘，-1=长按自由划选）& 触控笔悬停准星（仅 DrawScope 读取，0 重组）
     var loupeFocusPos by remember { mutableStateOf<Offset?>(null) }
+    var loupeActiveEnd by remember { mutableIntStateOf(-1) }
+    val loupeMappedRect = remember { android.graphics.RectF() }
     var stylusHoverPos by remember { mutableStateOf<Offset?>(null) }
     var isStylusLiveHighlight by remember { mutableStateOf(false) }
     val stylusStateHolder = remember {
@@ -353,7 +319,7 @@ fun PageTurnCanvas(
     val latestOnCenter by rememberUpdatedState(onCenterTap)
     val latestOnTapZoneAction by rememberUpdatedState(onTapZoneAction)
     val latestOnAutoReadSpeedDelta by rememberUpdatedState(onAutoReadSpeedDelta)
-    val latestAutoReadActive by rememberUpdatedState(autoReadProgressProvider != null)
+    val latestAutoReadActive by rememberUpdatedState(isAutoReading || autoReadProgressProvider != null)
     val latestOnLongPress by rememberUpdatedState(onLongPressWord)
     val latestOnInteraction by rememberUpdatedState(onInteraction)
 
@@ -1025,6 +991,7 @@ fun PageTurnCanvas(
                         var selectAnchorOffset = -1
                         var lastSelectionHitOffset = -1
                         var lastSelectionPos = downPos
+                        var handleGrabDeltaY = 0f
                         var accumDx = 0f
                         var accumDy = 0f
                         var dragOriginDx = 0f
@@ -1052,15 +1019,27 @@ fun PageTurnCanvas(
                                     axis = DragAxis.HANDLE_START
                                     selectAnchorOffset = activeSel.endOffset
                                     lastSelectionHitOffset = activeSel.startOffset
+                                    val firstRect = activeGeom.rects.firstOrNull()
+                                    val lineCenterY = firstRect?.centerY() ?: (downPos.y + 16f * latestSpec.density)
+                                    handleGrabDeltaY = (lineCenterY - downPos.y).coerceIn(-36f * latestSpec.density, 36f * latestSpec.density)
                                     latestOnSelectionDraggingChanged?.invoke(true)
-                                    if (isTouchDown) loupeFocusPos = Offset(downPos.x, downPos.y + 16f * latestSpec.density)
+                                    if (isTouchDown) {
+                                        loupeActiveEnd = 0
+                                        loupeFocusPos = Offset(firstRect?.left ?: downPos.x, lineCenterY)
+                                    }
                                 }
                                 distEnd <= handleRadiusPx -> {
                                     axis = DragAxis.HANDLE_END
                                     selectAnchorOffset = activeSel.startOffset
                                     lastSelectionHitOffset = activeSel.endOffset
+                                    val lastRect = activeGeom.rects.lastOrNull()
+                                    val lineCenterY = lastRect?.centerY() ?: (downPos.y - 16f * latestSpec.density)
+                                    handleGrabDeltaY = (lineCenterY - downPos.y).coerceIn(-36f * latestSpec.density, 36f * latestSpec.density)
                                     latestOnSelectionDraggingChanged?.invoke(true)
-                                    if (isTouchDown) loupeFocusPos = Offset(downPos.x, downPos.y - 16f * latestSpec.density)
+                                    if (isTouchDown) {
+                                        loupeActiveEnd = 1
+                                        loupeFocusPos = Offset(lastRect?.right ?: downPos.x, lineCenterY)
+                                    }
                                 }
                             }
                         }
@@ -1092,6 +1071,7 @@ fun PageTurnCanvas(
                                     longPressTriggered = true
                                     axis = DragAxis.SELECT_DRAG
                                     latestOnSelectionDraggingChanged?.invoke(true)
+                                    loupeActiveEnd = 1
                                     loupeFocusPos = downPos
                                     if (latestSpec.config.hapticsEnabled) {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1164,7 +1144,7 @@ fun PageTurnCanvas(
                                 continue
                             }
 
-                            // 拖动首尾错位水滴手柄 / 手指长按后直接跨行划选（含无缝反向越界、放大镜与跨字微震）
+                            // 拖动首尾错位水滴手柄 / 手指长按后直接跨行划选（含真实抓点补偿、无缝反向翻转、放大镜高亮与跨字微震）
                             if (axis == DragAxis.HANDLE_START || axis == DragAxis.HANDLE_END || axis == DragAxis.SELECT_DRAG) {
                                 val ch = event.changes.firstOrNull { it.id == pointerId } ?: break
                                 if (!ch.pressed) {
@@ -1176,27 +1156,37 @@ fun PageTurnCanvas(
                                 val eng = latestLayoutEngine
                                 val cb = latestOnSelectionRangeChanged
                                 if (eng != null && cb != null && selectAnchorOffset >= 0) {
-                                    // 左起上水滴向下补偿 16dp、右止下水滴向上补偿 16dp，贴近真实字符中线
                                     val adjY = when (axis) {
-                                        DragAxis.HANDLE_START -> ch.position.y + 16f * latestSpec.density
-                                        DragAxis.HANDLE_END -> ch.position.y - 16f * latestSpec.density
+                                        DragAxis.HANDLE_START, DragAxis.HANDLE_END -> ch.position.y + handleGrabDeltaY
                                         else -> ch.position.y
+                                    }
+                                    val hitOff = eng.hitTestCharOffset(latestCurrent, ch.position.x, adjY, latestSpec)
+                                    if (hitOff != null && hitOff != selectAnchorOffset) {
+                                        // 检测起终点反向跨越：自动切换活跃边界与手柄角色，避免补偿反向跳行
+                                        val nowDraggingStart = hitOff < selectAnchorOffset
+                                        if (axis == DragAxis.HANDLE_START && !nowDraggingStart) {
+                                            axis = DragAxis.HANDLE_END
+                                        } else if (axis == DragAxis.HANDLE_END && nowDraggingStart) {
+                                            axis = DragAxis.HANDLE_START
+                                        }
+                                        if (isTouchDown) {
+                                            loupeActiveEnd = if (nowDraggingStart) 0 else 1
+                                        }
+                                        if (hitOff != lastSelectionHitOffset) {
+                                            lastSelectionHitOffset = hitOff
+                                            lastSelectionPos = Offset(ch.position.x, adjY)
+                                            if (latestSpec.config.hapticsEnabled) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                            if ((axis == DragAxis.HANDLE_START || axis == DragAxis.HANDLE_END) && latestOnSelectionHandleAdjusted != null) {
+                                                latestOnSelectionHandleAdjusted?.invoke(selectAnchorOffset, hitOff, ch.position.x, adjY)
+                                            } else {
+                                                cb(selectAnchorOffset, hitOff, ch.position.x, adjY)
+                                            }
+                                        }
                                     }
                                     if (isTouchDown) {
                                         loupeFocusPos = Offset(ch.position.x, adjY)
-                                    }
-                                    val hitOff = eng.hitTestCharOffset(latestCurrent, ch.position.x, adjY, latestSpec)
-                                    if (hitOff != null && hitOff != selectAnchorOffset && hitOff != lastSelectionHitOffset) {
-                                        lastSelectionHitOffset = hitOff
-                                        lastSelectionPos = Offset(ch.position.x, adjY)
-                                        if (latestSpec.config.hapticsEnabled) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        }
-                                        if ((axis == DragAxis.HANDLE_START || axis == DragAxis.HANDLE_END) && latestOnSelectionHandleAdjusted != null) {
-                                            latestOnSelectionHandleAdjusted?.invoke(selectAnchorOffset, hitOff, ch.position.x, adjY)
-                                        } else {
-                                            cb(selectAnchorOffset, hitOff, ch.position.x, adjY)
-                                        }
                                     }
                                 }
                                 continue
@@ -1351,6 +1341,7 @@ fun PageTurnCanvas(
 
                         longPressJob?.cancel()
                         loupeFocusPos = null
+                        loupeActiveEnd = -1
                         if (isStylusDown || isEraserDown) {
                             stylusStateHolder.isDown = false
                             stylusStateHolder.lastUptimeMs = android.os.SystemClock.uptimeMillis()
@@ -1696,33 +1687,50 @@ fun PageTurnCanvas(
                 nativeCanvas.drawCircle(hoverPos.x, hoverPos.y, coreR, selHandlePaint)
             }
 
-            // 手指拖选 / 拖动水滴时的 1.6x 液态玻璃局部放大镜（直接零开销裁剪 currBmp，彻底防手指挡字）
+            // 手指拖选 / 拖动水滴时的 1.6x 液态玻璃局部放大镜（同步叠绘实时选区高亮 + 精确边界竖标，一眼看清选中位置）
             val focus = loupeFocusPos
             if (focus != null && visualProgress < 0.005f && !cBmp.isRecycled) {
                 val zoom = 1.6f
-                val loupeW = 132f * spec.density
-                val loupeH = 52f * spec.density
+                val loupeW = 156f * spec.density
+                val loupeH = 58f * spec.density
                 val loupeR = loupeH * 0.5f
                 val margin = 10f * spec.density
-                val lx = (focus.x - loupeW * 0.5f).coerceIn(margin, (size.width - loupeW - margin).coerceAtLeast(margin))
-                val aboveY = focus.y - loupeH - 48f * spec.density
+
+                // 放大镜采样中心优先吸附当前拖拽的真实选区端点（左起边界或右止边界），防文字与准星错半格
+                val activeEdgePoint: Pair<Float, Float>? = geom?.rects?.takeIf { it.isNotEmpty() }?.let { rects ->
+                    when (loupeActiveEnd) {
+                        0 -> rects.first().let { it.left to it.centerY() }
+                        1 -> rects.last().let { it.right to it.centerY() }
+                        else -> null
+                    }
+                }
+                val sampleFocusX = activeEdgePoint?.first ?: focus.x
+                val sampleFocusY = activeEdgePoint?.second ?: focus.y
+
+                val lx = (sampleFocusX - loupeW * 0.5f).coerceIn(margin, (size.width - loupeW - margin).coerceAtLeast(margin))
+                val aboveY = focus.y - loupeH - 52f * spec.density
                 val ly = if (aboveY >= margin) {
                     aboveY
                 } else {
-                    (focus.y + 42f * spec.density).coerceAtMost((size.height - loupeH - margin).coerceAtLeast(margin))
+                    (focus.y + 44f * spec.density).coerceAtMost((size.height - loupeH - margin).coerceAtLeast(margin))
                 }
                 loupeDstRect.set(lx, ly, lx + loupeW, ly + loupeH)
 
                 val sampleHalfW = (loupeW / (2f * zoom)).roundToInt().coerceAtLeast(8)
                 val sampleHalfH = (loupeH / (2f * zoom)).roundToInt().coerceAtLeast(8)
-                val cx = focus.x.roundToInt().coerceIn(sampleHalfW, (cBmp.width - sampleHalfW).coerceAtLeast(sampleHalfW))
-                val cy = focus.y.roundToInt().coerceIn(sampleHalfH, (cBmp.height - sampleHalfH).coerceAtLeast(sampleHalfH))
+                val cx = sampleFocusX.roundToInt().coerceIn(sampleHalfW, (cBmp.width - sampleHalfW).coerceAtLeast(sampleHalfW))
+                val cy = sampleFocusY.roundToInt().coerceIn(sampleHalfH, (cBmp.height - sampleHalfH).coerceAtLeast(sampleHalfH))
                 loupeSrcRect.set(
                     (cx - sampleHalfW).coerceAtLeast(0),
                     (cy - sampleHalfH).coerceAtLeast(0),
                     (cx + sampleHalfW).coerceAtMost(cBmp.width),
                     (cy + sampleHalfH).coerceAtMost(cBmp.height)
                 )
+
+                val srcW = loupeSrcRect.width().toFloat().coerceAtLeast(1f)
+                val srcH = loupeSrcRect.height().toFloat().coerceAtLeast(1f)
+                val mapScaleX = loupeDstRect.width() / srcW
+                val mapScaleY = loupeDstRect.height() / srcH
 
                 // 外柔影层
                 loupeShadowPaint.color = android.graphics.Color.argb(if (isDarkBg) 96 else 44, 0, 0, 0)
@@ -1736,22 +1744,67 @@ fun PageTurnCanvas(
                     loupeShadowPaint
                 )
 
-                // 裁剪并 1.6x 渲染局部书页 + 中心精准定位竖线
+                // 裁剪并 1.6x 渲染局部书页 + 等比映射的实时选区高亮 + 精确边界定位竖标
                 nativeCanvas.save()
                 loupeClipPath.reset()
                 loupeClipPath.addRoundRect(loupeDstRect, loupeR, loupeR, android.graphics.Path.Direction.CW)
                 nativeCanvas.clipPath(loupeClipPath)
                 nativeCanvas.drawColor(spec.backgroundColor)
                 nativeCanvas.drawBitmap(cBmp, loupeSrcRect, loupeDstRect, null)
-                val reticleX = loupeDstRect.centerX()
-                selHandlePaint.color = (spec.accentColor and 0x00FFFFFF) or (196 shl 24)
-                nativeCanvas.drawRect(
-                    reticleX - 0.9f * spec.density,
-                    loupeDstRect.top + 8f * spec.density,
-                    reticleX + 0.9f * spec.density,
-                    loupeDstRect.bottom - 8f * spec.density,
+
+                // 同步叠绘 1.6x 选区高亮块，让用户在放大镜内一眼看清选中范围
+                if (geom != null && geom.rects.isNotEmpty()) {
+                    selOverlayPaint.style = android.graphics.Paint.Style.FILL
+                    val loupeSelAlpha = if (isDarkBg) 118 else 92
+                    selOverlayPaint.color = (spec.accentColor and 0x00FFFFFF) or (loupeSelAlpha shl 24)
+                    val mappedR = 4.2f * spec.density * zoom
+                    for (rect in geom.rects) {
+                        if (rect.right < loupeSrcRect.left || rect.left > loupeSrcRect.right ||
+                            rect.bottom < loupeSrcRect.top || rect.top > loupeSrcRect.bottom
+                        ) {
+                            continue
+                        }
+                        loupeMappedRect.set(
+                            loupeDstRect.left + (rect.left - loupeSrcRect.left) * mapScaleX,
+                            loupeDstRect.top + (rect.top - loupeSrcRect.top) * mapScaleY,
+                            loupeDstRect.left + (rect.right - loupeSrcRect.left) * mapScaleX,
+                            loupeDstRect.top + (rect.bottom - loupeSrcRect.top) * mapScaleY
+                        )
+                        nativeCanvas.drawRoundRect(loupeMappedRect, mappedR, mappedR, selOverlayPaint)
+                    }
+                }
+
+                // 精确仿射映射边界竖标（即使手指贴近屏幕最左/最右边缘也零偏移，直指真实字符分界）
+                val reticleX = (loupeDstRect.left + (sampleFocusX - loupeSrcRect.left) * mapScaleX)
+                    .coerceIn(loupeDstRect.left + 6f * spec.density, loupeDstRect.right - 6f * spec.density)
+                val activeRect = geom?.rects?.takeIf { it.isNotEmpty() }?.let { rects ->
+                    when (loupeActiveEnd) {
+                        0 -> rects.first()
+                        1 -> rects.last()
+                        else -> null
+                    }
+                }
+                val stemTop = activeRect?.let {
+                    (loupeDstRect.top + (it.top - loupeSrcRect.top) * mapScaleY).coerceIn(loupeDstRect.top + 6f * spec.density, loupeDstRect.bottom - 14f * spec.density)
+                } ?: (loupeDstRect.top + 8f * spec.density)
+                val stemBottom = activeRect?.let {
+                    (loupeDstRect.top + (it.bottom - loupeSrcRect.top) * mapScaleY).coerceIn(stemTop + 8f * spec.density, loupeDstRect.bottom - 6f * spec.density)
+                } ?: (loupeDstRect.bottom - 8f * spec.density)
+                val stemHalfW = 1.15f * spec.density
+                selHandlePaint.color = (spec.accentColor and 0x00FFFFFF) or (235 shl 24)
+                nativeCanvas.drawRoundRect(
+                    reticleX - stemHalfW,
+                    stemTop,
+                    reticleX + stemHalfW,
+                    stemBottom,
+                    stemHalfW,
+                    stemHalfW,
                     selHandlePaint
                 )
+                // 在当前活跃边界端（左起顶部 / 右止底部）加一枚精致定位小圆帽，清晰标示选区起止方向
+                val capR = 3.2f * spec.density
+                val capY = if (loupeActiveEnd == 0) stemTop else stemBottom
+                nativeCanvas.drawCircle(reticleX, capY, capR, selHandlePaint)
                 nativeCanvas.restore()
 
                 // 液态玻璃亮边描框

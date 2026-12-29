@@ -819,9 +819,15 @@ class PageLayoutEngine {
             mLayout.getOffsetForHorizontal(line, adjX).coerceIn(0, hitRun.text.length - 1)
         } else {
             val layout = buildRunLayout(hitRun, col.widthPx, spec)
-            val lineY = (localY - hitRun.topPx).coerceIn(0f, max(0f, layout.height - 1f))
+            val topShift = if (hitRun.isCode) 7f * spec.density else 0f
+            val leftShift = when {
+                hitRun.isQuote -> 14f * spec.density
+                hitRun.isCode -> 10f * spec.density
+                else -> 0f
+            }
+            val lineY = (localY - hitRun.topPx - topShift).coerceIn(0f, max(0f, layout.height - 1f))
             val line = layout.getLineForVertical(lineY.roundToInt())
-            layout.getOffsetForHorizontal(line, colLocalX).coerceIn(0, hitRun.text.length - 1)
+            layout.getOffsetForHorizontal(line, (colLocalX - leftShift).coerceAtLeast(0f)).coerceIn(0, hitRun.text.length - 1)
         }
 
         val (start, end) = expandWordBoundary(hitRun.text, rawIdx)
@@ -874,9 +880,15 @@ class PageLayoutEngine {
             mLayout.getOffsetForHorizontal(line, adjX).coerceIn(0, hitRun.text.length)
         } else {
             val layout = buildRunLayout(hitRun, col.widthPx, spec)
-            val lineY = (localY - hitRun.topPx).coerceIn(0f, max(0f, layout.height - 1f))
+            val topShift = if (hitRun.isCode) 7f * spec.density else 0f
+            val leftShift = when {
+                hitRun.isQuote -> 14f * spec.density
+                hitRun.isCode -> 10f * spec.density
+                else -> 0f
+            }
+            val lineY = (localY - hitRun.topPx - topShift).coerceIn(0f, max(0f, layout.height - 1f))
             val line = layout.getLineForVertical(lineY.roundToInt())
-            layout.getOffsetForHorizontal(line, colLocalX).coerceIn(0, hitRun.text.length)
+            layout.getOffsetForHorizontal(line, (colLocalX - leftShift).coerceAtLeast(0f)).coerceIn(0, hitRun.text.length)
         }
         return hitRun.charOffsetInChapter + rawIdx
     }
@@ -921,28 +933,51 @@ class PageLayoutEngine {
                         val lineS = if (line == startLine) localS else mLayout.getLineStart(line)
                         val lineE = if (line == endLine) localE else mLayout.getLineEnd(line)
                         val x1 = mLayout.getPrimaryHorizontal(lineS)
-                        val x2 = if (line == endLine) mLayout.getPrimaryHorizontal(lineE) else mLayout.getLineRight(line)
+                        val x2 = if (line == endLine && lineE < mLayout.getLineEnd(line)) {
+                            mLayout.getPrimaryHorizontal(lineE)
+                        } else {
+                            mLayout.getLineRight(line)
+                        }
                         val left = drawLeft + min(x1, x2)
                         val right = drawLeft + max(x1, x2).coerceAtLeast(min(x1, x2) + 4f)
-                        val lineTop = drawTop + mLayout.getLineTop(line)
+                        val glyphTop = drawTop + mLayout.getLineGlyphTop(line)
+                        val glyphBottom = drawTop + mLayout.getLineGlyphBottom(line)
                         val lineBottom = drawTop + mLayout.getLineBottom(line)
-                        val (tightTop, tightBottom) = EditorialOverlayGeometry.computeWatercolorBounds(lineTop, lineBottom, spec.density)
+                        val (tightTop, tightBottom) = EditorialOverlayGeometry.computeSelectionBounds(
+                            glyphTop = glyphTop,
+                            glyphBottom = glyphBottom,
+                            lineBottom = lineBottom,
+                            density = spec.density
+                        )
                         rects.add(RectF(left, tightTop, right, tightBottom))
                     }
                 } else {
                     val layout = buildRunLayout(run, col.widthPx, spec)
                     val startLine = layout.getLineForOffset(localS)
                     val endLine = layout.getLineForOffset(max(localS, localE - 1))
+                    val fm = layout.paint.fontMetrics
                     for (line in startLine..endLine) {
                         val lineS = if (line == startLine) localS else layout.getLineStart(line)
                         val lineE = if (line == endLine) localE else layout.getLineEnd(line)
                         val x1 = layout.getPrimaryHorizontal(lineS)
-                        val x2 = if (line == endLine) layout.getPrimaryHorizontal(lineE) else layout.getLineRight(line)
+                        val x2 = if (line == endLine && lineE < layout.getLineEnd(line)) {
+                            layout.getPrimaryHorizontal(lineE)
+                        } else {
+                            layout.getLineRight(line)
+                        }
                         val left = drawLeft + min(x1, x2)
                         val right = drawLeft + max(x1, x2).coerceAtLeast(min(x1, x2) + 4f)
                         val lineTop = drawTop + layout.getLineTop(line).toFloat()
                         val lineBottom = drawTop + layout.getLineBottom(line).toFloat()
-                        val (tightTop, tightBottom) = EditorialOverlayGeometry.computeWatercolorBounds(lineTop, lineBottom, spec.density)
+                        val baseline = drawTop + layout.getLineBaseline(line).toFloat()
+                        val glyphTop = (baseline + fm.ascent).coerceAtLeast(lineTop)
+                        val glyphBottom = (baseline + fm.descent).coerceIn(glyphTop + 2f, lineBottom)
+                        val (tightTop, tightBottom) = EditorialOverlayGeometry.computeSelectionBounds(
+                            glyphTop = glyphTop,
+                            glyphBottom = glyphBottom,
+                            lineBottom = lineBottom,
+                            density = spec.density
+                        )
                         rects.add(RectF(left, tightTop, right, tightBottom))
                     }
                 }

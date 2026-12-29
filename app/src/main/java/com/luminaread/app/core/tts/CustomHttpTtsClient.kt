@@ -20,8 +20,14 @@ import java.util.Locale
  * dynamic headers, and streaming audio download to `cacheDir/tts/`.
  */
 class CustomHttpTtsClient(
-    private val okHttpClient: OkHttpClient
+    baseOkHttpClient: OkHttpClient
 ) {
+    // 派生专用 45 秒超时客户端，防止 CosyVoice2 / Qwen3-TTS 等大模型 TTS 长句触发全局 14s callTimeout 超时失败
+    private val okHttpClient: OkHttpClient = baseOkHttpClient.newBuilder()
+        .callTimeout(45, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(45, java.util.concurrent.TimeUnit.SECONDS)
+        .writeTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
     suspend fun synthesizeToFile(
         text: String,
         profile: CustomTtsProfile,
@@ -122,17 +128,20 @@ class CustomHttpTtsClient(
             val encodedText = URLEncoder.encode(text, StandardCharsets.UTF_8.name())
             val isJsonTemplate = template.trimStart().startsWith("{")
             val escapedText = if (isJsonTemplate) escapeJsonString(text) else text
+            val safeVoice = if (isJsonTemplate) escapeJsonString(profile.voice) else profile.voice
+            val safeModel = if (isJsonTemplate) escapeJsonString(profile.model) else profile.model
+            val safeApiKey = if (isJsonTemplate) escapeJsonString(profile.apiKey) else profile.apiKey
             val speedStr = String.format(Locale.US, "%.2f", rate.coerceIn(0.5f, 2.0f))
             val pitchStr = String.format(Locale.US, "%.2f", pitch.coerceIn(0.5f, 1.8f))
 
             return template
                 .replace("{{urlEncodedText}}", encodedText)
                 .replace("{{text}}", escapedText)
-                .replace("{{voice}}", profile.voice)
-                .replace("{{model}}", profile.model)
+                .replace("{{voice}}", safeVoice)
+                .replace("{{model}}", safeModel)
                 .replace("{{speed}}", speedStr)
                 .replace("{{pitch}}", pitchStr)
-                .replace("{{apiKey}}", profile.apiKey)
+                .replace("{{apiKey}}", safeApiKey)
         }
 
         private fun escapeJsonString(raw: String): String = buildString(raw.length + 8) {

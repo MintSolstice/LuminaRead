@@ -555,7 +555,8 @@ class OnlineBookService(
 
         if (method == "POST") {
             val rawBody = bodyTemplate?.let { applyUrlPlaceholders(it, encodedKey, page) }.orEmpty()
-            val contentType = extraHeaders["Content-Type"] ?: sourceHeaders["Content-Type"]
+            val contentType = extraHeaders.entries.firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }?.value
+                ?: sourceHeaders.entries.firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }?.value
             val reqBody = when {
                 rawBody.trimStart().startsWith("{") ->
                     rawBody.toRequestBody("application/json; charset=${requestCharset.name()}".toMediaType())
@@ -760,8 +761,8 @@ class OnlineBookService(
 
     internal fun computeOnlineBookId(book: OnlineBookItem): String {
         val digest = MessageDigest.getInstance("SHA-1")
-            .digest("${book.sourceUrl}|${book.bookUrl}".toByteArray(StandardCharsets.UTF_8))
-        val hex = digest.joinToString("") { "%02x".format(it) }.take(16)
+            .digest("${book.sourceUrl}::${book.bookUrl}".toByteArray(StandardCharsets.UTF_8))
+        val hex = digest.take(8).joinToString("") { "%02x".format(it) }
         return "online_$hex"
     }
 
@@ -1065,22 +1066,25 @@ class OnlineBookService(
             if (newChapters.isEmpty()) return 0
             val cleanTarget = normalizeChapterTitle(targetTitle)
             if (cleanTarget.isNotEmpty()) {
-                val exactIdx = newChapters.indexOfFirst { normalizeChapterTitle(it.title) == cleanTarget }
+                val exactIdx = newChapters.indexOfFirst { !it.isVolume && normalizeChapterTitle(it.title) == cleanTarget }
                 if (exactIdx >= 0) return exactIdx
             }
             val targetNum = extractChapterNumber(targetTitle)
             if (targetNum != null) {
-                val numIdx = newChapters.indexOfFirst { extractChapterNumber(it.title) == targetNum }
+                val numIdx = newChapters.indexOfFirst { !it.isVolume && extractChapterNumber(it.title) == targetNum }
                 if (numIdx >= 0) return numIdx
             }
             if (cleanTarget.length >= 2) {
                 val fuzzyIdx = newChapters.indexOfFirst {
+                    if (it.isVolume) return@indexOfFirst false
                     val c = normalizeChapterTitle(it.title)
                     c.isNotEmpty() && (c.contains(cleanTarget) || cleanTarget.contains(c))
                 }
                 if (fuzzyIdx >= 0) return fuzzyIdx
             }
-            return fallbackIndex.coerceIn(0, newChapters.lastIndex)
+            val clamped = fallbackIndex.coerceIn(0, newChapters.lastIndex)
+            if (!newChapters[clamped].isVolume) return clamped
+            return newChapters.indexOfFirst { !it.isVolume }.takeIf { it >= 0 } ?: clamped
         }
 
         internal fun normalizeChapterTitle(raw: String): String =
@@ -1088,10 +1092,56 @@ class OnlineBookService(
                 .replace(Regex("[\\s\\p{Punct}第章回话节卷：:·—_\\-]+"), "")
                 .trim()
 
-        private fun extractChapterNumber(raw: String): Int? {
-            val m = Regex("""第\s*(\d+)\s*[章回话节]""").find(raw)
+        internal fun extractChapterNumber(raw: String): Int? {
+            val arabic = Regex("""第\s*(\d+)\s*[章回话节]""").find(raw)
                 ?: Regex("""^\s*(\d+)\s*[.、:：\s]""").find(raw)
-            return m?.groupValues?.getOrNull(1)?.toIntOrNull()
+            arabic?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+            val zhMatch = Regex("""第\s*([零〇一二两三四五六七八九十百千万]+)\s*[章回话节]""").find(raw)
+                ?: return null
+            return parseChineseChapterNumber(zhMatch.groupValues[1])
+        }
+
+        internal fun parseChineseChapterNumber(token: String): Int? {
+            if (token.isBlank()) return null
+            val digitMap = mapOf(
+                '零' to 0, '〇' to 0, '一' to 1, '二' to 2, '两' to 2,
+                '三' to 3, '四' to 4, '五' to 5, '六' to 6, '七' to 7, '八' to 8, '九' to 9
+            )
+            // 纯位序数字（如 一二三）
+            if (token.all { it in digitMap }) {
+                var acc = 0
+                for (ch in token) acc = acc * 10 + (digitMap[ch] ?: 0)
+                return acc.takeIf { it > 0 }
+            }
+            var total = 0
+            var section = 0
+            var number = 0
+            for (ch in token) {
+                val d = digitMap[ch]
+                if (d != null) {
+                    number = d
+                } else {
+                    val unit = when (ch) {
+                        '十' -> 10
+                        '百' -> 100
+                        '千' -> 1000
+                        '万' -> 10000
+                        else -> return null
+                    }
+                    if (unit == 10000) {
+                        section = (section + number) * unit
+                        total += section
+                        section = 0
+                        number = 0
+                    } else {
+                        val mult = if (number == 0 && unit == 10) 1 else number
+                        section += mult * unit
+                        number = 0
+                    }
+                }
+            }
+            val result = total + section + number
+            return result.takeIf { it > 0 }
         }
 
         /**

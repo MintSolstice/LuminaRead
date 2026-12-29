@@ -110,6 +110,12 @@ class BookshelfViewModel(
             .distinct()
             .sorted()
 
+        // 当用户删空/移空当前筛选分组时自动回退至全部，彻底消除「假空书架」卡死
+        val effectiveGroup = criteria.group?.takeIf { it in groups }
+        if (criteria.group != null && effectiveGroup == null) {
+            _selectedGroup.value = null
+        }
+
         val hero = books.filter { it.lastReadAt > 0L }.maxByOrNull { it.lastReadAt }
             ?: books.firstOrNull()
 
@@ -128,7 +134,7 @@ class BookshelfViewModel(
                 ShelfFilter.ONLINE -> book.originType == BookOriginType.ONLINE.name || book.originType == BookOriginType.WEB_ARTICLE.name
                 ShelfFilter.COMIC -> isComic
             }
-            val matchGroup = criteria.group == null || book.groupName == criteria.group
+            val matchGroup = effectiveGroup == null || book.groupName == effectiveGroup
             val matchQuery = q.isEmpty() ||
                 book.title.lowercase().contains(q) ||
                 book.author.lowercase().contains(q)
@@ -160,7 +166,7 @@ class BookshelfViewModel(
             recentHeroBook = hero,
             customGroups = groups,
             selectedFilter = criteria.filter,
-            selectedGroup = criteria.group,
+            selectedGroup = effectiveGroup,
             selectedSort = criteria.sort,
             searchQuery = criteria.query,
             isGridView = criteria.isGridView,
@@ -243,6 +249,7 @@ class BookshelfViewModel(
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 books.forEach { book ->
+                    services.globalDownloadManager.cancelBook(book.bookId)
                     val syncKey = book.syncKey.ifBlank {
                         com.luminaread.app.core.sync.BookFingerprintMatcher.computeForBook(book)
                     }
@@ -283,6 +290,10 @@ class BookshelfViewModel(
 
     private suspend fun cleanupBookArtifacts(bookId: String) {
         services.epubParser.deleteBookFiles(bookId)
+        val comicPageCache = File(appContext.cacheDir, "comic_pages/$bookId")
+        if (comicPageCache.exists()) {
+            runCatching { comicPageCache.deleteRecursively() }
+        }
         val epubsDir = File(appContext.filesDir, "epubs")
         if (epubsDir.isDirectory) {
             epubsDir.listFiles()?.filter { it.name.contains(bookId) }?.forEach { it.delete() }
@@ -443,18 +454,28 @@ class BookshelfViewModel(
             if (files.isEmpty()) {
                 _isImporting.value = false
                 _importStatusText.value = null
-                _toastMessage.value = "文件夹中未找到 EPUB 或 TXT 书籍"
+                _toastMessage.value = "文件夹中未找到 EPUB、TXT 或 CBZ 漫画书籍"
                 return@launch
             }
             var successCount = 0
             files.forEachIndexed { idx, (fileUri, fileName) ->
                 _importStatusText.value = "正在导入 (${idx + 1}/${files.size})：$fileName"
-                val result = withContext(Dispatchers.IO) {
-                    services.epubParser.importLocalBook(fileUri.toString(), fileName)
-                }
-                result.onSuccess { parsed ->
-                    persistParsedBook(parsed, fileUri.toString())
-                    successCount++
+                if (com.luminaread.app.core.comic.ComicArchiveParser.isComicFileName(fileName)) {
+                    val comicRes = com.luminaread.app.core.comic.ComicArchiveParser.importComicArchive(
+                        appContext, fileUri, fileName
+                    )
+                    comicRes.onSuccess { entity ->
+                        withContext(Dispatchers.IO) { bookDao.upsert(entity) }
+                        successCount++
+                    }
+                } else {
+                    val result = withContext(Dispatchers.IO) {
+                        services.epubParser.importLocalBook(fileUri.toString(), fileName)
+                    }
+                    result.onSuccess { parsed ->
+                        persistParsedBook(parsed, fileUri.toString())
+                        successCount++
+                    }
                 }
             }
             _isImporting.value = false
@@ -465,12 +486,18 @@ class BookshelfViewModel(
 
     private suspend fun persistParsedBook(parsed: ParsedBook, sourceUri: String) {
         val existing = bookDao.getById(parsed.bookId)
+        if (existing != null) {
+            // 重导同名本地书时清理旧解析章节缓存，并将当前章索引安全钳制到新目录范围防越界
+            chapterCacheDao.deleteForBook(parsed.bookId)
+        }
+        val maxChIdx = (parsed.spine.size - 1).coerceAtLeast(0)
         val entity = existing?.copy(
             title = parsed.title.ifBlank { existing.title },
             author = parsed.author.ifBlank { existing.author },
             coverPath = parsed.coverPath ?: existing.coverPath,
             rootDir = parsed.rootDir,
             chapterCount = parsed.spine.size,
+            currentChapterIndex = existing.currentChapterIndex.coerceIn(0, maxChIdx),
             totalCharCount = parsed.totalCharCount,
             updatedAt = System.currentTimeMillis()
         ) ?: BookEntity(
@@ -534,6 +561,7 @@ class BookshelfViewModel(
     fun deleteBook(book: BookEntity) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
+                services.globalDownloadManager.cancelBook(book.bookId)
                 val syncKey = book.syncKey.ifBlank {
                     com.luminaread.app.core.sync.BookFingerprintMatcher.computeForBook(book)
                 }
@@ -557,7 +585,15 @@ class BookshelfViewModel(
                     appContext.contentResolver.openInputStream(imageUri)?.use { input ->
                         dest.outputStream().use { output -> input.copyTo(output) }
                     } ?: return@runCatching null
-                    dest.takeIf { it.length() > 100L }?.absolutePath
+                    if (dest.length() > 100L) {
+                        // 清理该书历史自定义封面图，防止 covers 目录孤儿图片堆积
+                        dir.listFiles()?.filter { it.name.startsWith("${book.bookId}_") && it.absolutePath != dest.absolutePath }
+                            ?.forEach { runCatching { it.delete() } }
+                        dest.absolutePath
+                    } else {
+                        runCatching { dest.delete() }
+                        null
+                    }
                 }.getOrNull()
             }
             if (savedPath != null) {
@@ -573,6 +609,13 @@ class BookshelfViewModel(
 
     fun resetBookCover(book: BookEntity) {
         viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val coversDir = File(appContext.filesDir, "covers")
+                if (coversDir.isDirectory) {
+                    coversDir.listFiles()?.filter { it.name.startsWith("${book.bookId}_") }
+                        ?.forEach { runCatching { it.delete() } }
+                }
+            }
             com.luminaread.app.ui.theme.CoverPaletteExtractor.invalidateCover(book.coverPath)
             bookDao.update(book.copy(coverPath = null, updatedAt = System.currentTimeMillis()))
             _toastMessage.value = "已恢复默认装帧"
@@ -629,11 +672,11 @@ class BookshelfViewModel(
                                 res.onSuccess { chapters ->
                                     val newCount = chapters.size
                                     val delta = (newCount - book.chapterCount).coerceAtLeast(0)
-                                    val totalUnread = book.unreadNewChapters + delta
-                                    bookDao.updateOnlineUpdateInfo(
+                                    // 原子累加未读新增章节数，防止追更期间用户进书清零的小红点被旧快照复活
+                                    bookDao.incrementOnlineUpdateInfo(
                                         bookId = book.bookId,
                                         chapterCount = maxOf(book.chapterCount, newCount),
-                                        unreadNewChapters = totalUnread,
+                                        delta = delta,
                                         lastCheckedAt = now,
                                         updatedAt = if (delta > 0) now else book.updatedAt
                                     )
@@ -757,8 +800,17 @@ class BookshelfViewModel(
             )
         )
         val now = System.currentTimeMillis()
+        val existingBook = bookDao.getById(bookId)
         bookDao.upsert(
-            BookEntity(
+            existingBook?.copy(
+                title = article.title.ifBlank { existingBook.title },
+                author = article.siteName.ifBlank { existingBook.author },
+                chapterCount = chapters.size,
+                totalCharCount = article.plainText.length.toLong(),
+                currentChapterIndex = targetChapter.index,
+                lastReadAt = now,
+                updatedAt = now
+            ) ?: BookEntity(
                 bookId = bookId,
                 title = article.title,
                 author = article.siteName.ifBlank { "网页阅读" },
@@ -806,7 +858,12 @@ class BookshelfViewModel(
                             queue.add(docId)
                         } else {
                             val lower = name.lowercase()
-                            if (lower.endsWith(".epub") || lower.endsWith(".txt") || mime == "application/epub+zip") {
+                            if (lower.endsWith(".epub") ||
+                                lower.endsWith(".txt") ||
+                                lower.endsWith(".cbz") ||
+                                lower.endsWith(".zip") ||
+                                mime == "application/epub+zip"
+                            ) {
                                 val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
                                 results.add(docUri to name)
                             }

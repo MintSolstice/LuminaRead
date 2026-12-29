@@ -524,16 +524,24 @@ class AppUpdateManager(
                             body.byteStream().use { input ->
                                 FileOutputStream(tmpFile, isAppendResume).use { output ->
                                     val buf = ByteArray(32 * 1024)
+                                    val headerBuf = ByteArray(4)
+                                    var headerFilled = if (startOffset >= 4L) 4 else startOffset.toInt()
                                     var headerChecked = startOffset >= 4L
                                     while (true) {
                                         currentCoroutineContext().ensureActive()
                                         val n = input.read(buf)
                                         if (n <= 0) break
-                                        if (!headerChecked && n >= 4) {
-                                            if (buf[0] != 0x50.toByte() || buf[1] != 0x4B.toByte()) {
-                                                throw IOException("$routeLabel 返回了非 APK 文件流")
+                                        // 累计文件前 4 字节后再检验 ZIP/APK 魔数 (PK\x03\x04)，根治首包 TCP 拆包 <4 字节误杀正常下载流
+                                        if (!headerChecked) {
+                                            val need = (4 - headerFilled).coerceAtMost(n)
+                                            System.arraycopy(buf, 0, headerBuf, headerFilled, need)
+                                            headerFilled += need
+                                            if (headerFilled >= 4) {
+                                                if (headerBuf[0] != 0x50.toByte() || headerBuf[1] != 0x4B.toByte()) {
+                                                    throw IOException("$routeLabel 返回了非 APK 文件流")
+                                                }
+                                                headerChecked = true
                                             }
-                                            headerChecked = true
                                         }
                                         output.write(buf, 0, n)
                                         downloaded += n
@@ -751,8 +759,19 @@ class AppUpdateManager(
         }
     }
 
-    private fun notifyDownloadReady(release: AppReleaseInfo, apkFile: File) {
-        if (!hasNotificationPermission()) return
+    private suspend fun isPushNotificationEnabled(): Boolean =
+        runCatching {
+            (appContext.applicationContext as? com.luminaread.app.LuminaApp)
+                ?.container
+                ?.readerPreferences
+                ?.getSnapshot()
+                ?.globalConfig
+                ?.updatePushNotificationEnabled
+                ?: true
+        }.getOrDefault(true)
+
+    private suspend fun notifyDownloadReady(release: AppReleaseInfo, apkFile: File) {
+        if (!isPushNotificationEnabled() || !hasNotificationPermission()) return
         ensureAlertChannel()
 
         val clickPending = if (canRequestPackageInstalls()) {
@@ -790,8 +809,8 @@ class AppUpdateManager(
         }
     }
 
-    private fun notifyDownloadFailed(release: AppReleaseInfo, message: String, useMirrorFallback: Boolean) {
-        if (!hasNotificationPermission()) return
+    private suspend fun notifyDownloadFailed(release: AppReleaseInfo, message: String, useMirrorFallback: Boolean) {
+        if (!isPushNotificationEnabled() || !hasNotificationPermission()) return
         ensureAlertChannel()
         val retryIntent = AppUpdateDownloadService.buildStartFromNotificationIntent(
             context = appContext,
@@ -850,7 +869,7 @@ class AppUpdateManager(
         findCachedApk(release)?.let { cached ->
             _downloadState.value = UpdateDownloadState.Ready(release, cached)
             if (alreadyInService) AppUpdateDownloadService.stop(appContext)
-            notifyDownloadReady(release, cached)
+            bgScope.launch { notifyDownloadReady(release, cached) }
             return
         }
 

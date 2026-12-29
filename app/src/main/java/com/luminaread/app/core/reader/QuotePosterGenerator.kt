@@ -155,53 +155,66 @@ object QuotePosterGenerator {
 
         val palette = resolveStylePalette(style, mood, accentColor)
 
-        val quotePaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-            this.typeface = baseTypeface
-            textSize = quoteTextSize
-            color = palette.text
-        }
-        val quoteLayout = ChineseTypesetter.layoutWithPaint(
-            text = cleanQuote,
-            paint = quotePaint,
-            widthPx = contentWidth,
-            lineSpacingMult = 1.68f,
-            align = BlockAlign.JUSTIFY,
-            indentPx = 0f,
-            justify = cleanQuote.length > 24
-        )
-
-        val notePaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-            this.typeface = Typeface.SANS_SERIF
-            textSize = (26f * input.fontScale.multiplier).coerceIn(22f, 32f)
-            color = palette.secondary
-        }
-        val noteLayout = if (cleanNote.isNotEmpty()) {
-            ChineseTypesetter.layoutWithPaint(
-                text = cleanNote,
-                paint = notePaint,
-                widthPx = (contentWidth - 52).coerceAtLeast(200),
-                lineSpacingMult = 1.52f,
-                align = BlockAlign.START,
-                indentPx = 0f,
-                justify = false
-            )
-        } else null
-
+        val maxAllowedH = if (input.aspectRatio == QuotePosterAspectRatio.STORY_9_16) 2800 else 2600
         val topSectionH = when {
             isPolaroid -> 165f
             isMagazine -> 205f
             isAtmosphere -> 160f
             else -> 190f
         }
-        val noteSectionH = if (noteLayout != null) noteLayout.heightPx + 82f else 0f
         val footerSectionH = if (isPolaroid) 256f else 220f
         val bottomPad = when {
             isPolaroid -> 108f
             isAtmosphere -> 110f
             else -> 96f
         }
-        val estimatedContentH = (outerPad + topSectionH + quoteLayout.heightPx + noteSectionH + footerSectionH + bottomPad)
-            .roundToInt()
+
+        // 若长金句 + 批注在大字号下超过画布上限，自动平滑降档字号重排，保证底部书封与落款 100% 完整不裁切
+        var curQuoteSize = quoteTextSize
+        var curNoteSize = (26f * input.fontScale.multiplier).coerceIn(22f, 32f)
+        val quotePaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+            this.typeface = baseTypeface
+            textSize = curQuoteSize
+            color = palette.text
+        }
+        val notePaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+            this.typeface = Typeface.SANS_SERIF
+            textSize = curNoteSize
+            color = palette.secondary
+        }
+        lateinit var quoteLayout: ChineseTypesetter.MicroTypesetLayout
+        var noteLayout: ChineseTypesetter.MicroTypesetLayout? = null
+        var estimatedContentH = 0
+        for (attempt in 0 until 6) {
+            quotePaint.textSize = curQuoteSize
+            notePaint.textSize = curNoteSize
+            quoteLayout = ChineseTypesetter.layoutWithPaint(
+                text = cleanQuote,
+                paint = quotePaint,
+                widthPx = contentWidth,
+                lineSpacingMult = 1.68f,
+                align = BlockAlign.JUSTIFY,
+                indentPx = 0f,
+                justify = cleanQuote.length > 24
+            )
+            noteLayout = if (cleanNote.isNotEmpty()) {
+                ChineseTypesetter.layoutWithPaint(
+                    text = cleanNote,
+                    paint = notePaint,
+                    widthPx = (contentWidth - 52).coerceAtLeast(200),
+                    lineSpacingMult = 1.52f,
+                    align = BlockAlign.START,
+                    indentPx = 0f,
+                    justify = false
+                )
+            } else null
+            val noteSectionH = if (noteLayout != null) noteLayout.heightPx + 82f else 0f
+            estimatedContentH = (outerPad + topSectionH + quoteLayout.heightPx + noteSectionH + footerSectionH + bottomPad)
+                .roundToInt()
+            if (estimatedContentH <= maxAllowedH || curQuoteSize <= 21f) break
+            curQuoteSize = (curQuoteSize * 0.88f).coerceAtLeast(21f)
+            curNoteSize = (curNoteSize * 0.90f).coerceAtLeast(18f)
+        }
 
         val (finalW, totalHeight) = resolvePosterDimensions(
             widthPx = POSTER_WIDTH,

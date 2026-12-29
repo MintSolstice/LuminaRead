@@ -67,16 +67,28 @@ class OpenAiCompatibleClient(
             tools = tools
         )
 
-        val reqBuilder = Request.Builder()
-            .url(url)
-            .header("Accept", "text/event-stream")
-            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
-        val key = profile.apiKey.trim()
-        if (key.isNotEmpty()) {
-            reqBuilder.header("Authorization", "Bearer $key")
+        val req = runCatching {
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .header("Accept", "text/event-stream")
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            val key = profile.apiKey.trim()
+            if (key.isNotEmpty()) {
+                reqBuilder.header("Authorization", "Bearer $key")
+            }
+            reqBuilder.build()
+        }.getOrElse { err ->
+            close(IllegalArgumentException("Base URL 格式有误：${err.message ?: url}"))
+            return@callbackFlow
         }
 
-        val call = streamClient.newCall(reqBuilder.build())
+        val call = streamClient.newCall(req)
+        // 关键：在 call.execute() 阻塞前注册协程取消钩子，点「停止」立即中断底层 Socket/SSE 绝不偷跑 Token
+        val cancelHandle = coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { err ->
+            if (err != null && !call.isCanceled()) {
+                call.cancel()
+            }
+        }
         var closed = false
 
         try {
@@ -129,6 +141,8 @@ class OpenAiCompatibleClient(
             } else if (!closed) {
                 close()
             }
+        } finally {
+            cancelHandle?.dispose()
         }
 
         awaitClose {
@@ -171,11 +185,13 @@ class OpenAiCompatibleClient(
             val model = profile.model.trim()
             require(model.isNotBlank()) { "请先填写模型名称" }
 
+            val mode = AiProfileCodec.parseThinkingMode(profile.thinkingMode)
+            val testMaxTokens = if (mode == AiThinkingMode.ENABLED) 256 else 64
             val payload = buildChatPayloadJson(
                 profile = profile,
                 messages = listOf(AiRequestMessage(role = "user", content = "回复OK")),
                 stream = false,
-                maxTokensOverride = 16
+                maxTokensOverride = testMaxTokens
             )
 
             val reqBuilder = Request.Builder()
@@ -258,10 +274,13 @@ class OpenAiCompatibleClient(
                     val cleanTemp = kotlin.math.round(profile.temperature.coerceIn(0f, 2f) * 100.0) / 100.0
                     put("temperature", cleanTemp)
                 }
-                when (mode) {
-                    AiThinkingMode.ENABLED -> put("thinking", buildJsonObject { put("type", "enabled") })
-                    AiThinkingMode.DISABLED -> put("thinking", buildJsonObject { put("type", "disabled") })
-                    AiThinkingMode.AUTO -> Unit
+                val supportsThinkingField = supportsProviderThinkingObject(profile)
+                if (supportsThinkingField) {
+                    when (mode) {
+                        AiThinkingMode.ENABLED -> put("thinking", buildJsonObject { put("type", "enabled") })
+                        AiThinkingMode.DISABLED -> put("thinking", buildJsonObject { put("type", "disabled") })
+                        AiThinkingMode.AUTO -> Unit
+                    }
                 }
                 if (tools != null && tools.isNotEmpty()) {
                     put("tools", tools)
@@ -312,27 +331,55 @@ class OpenAiCompatibleClient(
             }.toString()
         }
 
+        private fun supportsProviderThinkingObject(profile: AiProviderProfile): Boolean {
+            val url = profile.baseUrl.lowercase()
+            val model = profile.model.lowercase()
+            return url.contains("deepseek.com") ||
+                url.contains("volces.com") ||
+                url.contains("dashscope.aliyuncs.com") ||
+                url.contains("siliconflow") ||
+                url.contains("bigmodel.cn") ||
+                model.contains("deepseek") ||
+                model.contains("doubao") ||
+                model.contains("glm-") ||
+                model.contains("qwen3")
+        }
+
         fun normalizeChatCompletionsUrl(baseUrl: String): String {
-            val trimmed = baseUrl.trim().trimEnd('/')
-            if (trimmed.isEmpty()) return ""
-            return if (trimmed.endsWith("/chat/completions", ignoreCase = true)) {
-                trimmed
-            } else {
-                "$trimmed/chat/completions"
+            val raw = baseUrl.trim()
+            if (raw.isEmpty()) return ""
+            if (!raw.startsWith("http://", ignoreCase = true) && !raw.startsWith("https://", ignoreCase = true)) {
+                return ""
             }
+            val qIdx = raw.indexOf('?')
+            val pathPart = (if (qIdx >= 0) raw.substring(0, qIdx) else raw).trimEnd('/')
+            val queryPart = if (qIdx >= 0) raw.substring(qIdx) else ""
+            val resolvedPath = if (pathPart.endsWith("/chat/completions", ignoreCase = true)) {
+                pathPart
+            } else {
+                "$pathPart/chat/completions"
+            }
+            return resolvedPath + queryPart
         }
 
         fun normalizeModelsUrl(baseUrl: String): String {
-            var trimmed = baseUrl.trim().trimEnd('/')
-            if (trimmed.isEmpty()) return ""
-            if (trimmed.endsWith("/chat/completions", ignoreCase = true)) {
-                trimmed = trimmed.dropLast("/chat/completions".length).trimEnd('/')
+            val raw = baseUrl.trim()
+            if (raw.isEmpty()) return ""
+            if (!raw.startsWith("http://", ignoreCase = true) && !raw.startsWith("https://", ignoreCase = true)) {
+                return ""
             }
-            return if (trimmed.endsWith("/models", ignoreCase = true)) {
-                trimmed
+            val qIdx = raw.indexOf('?')
+            var pathPart = (if (qIdx >= 0) raw.substring(0, qIdx) else raw).trimEnd('/')
+            val queryPart = if (qIdx >= 0) raw.substring(qIdx) else ""
+            if (pathPart.endsWith("/chat/completions", ignoreCase = true)) {
+                pathPart = pathPart.dropLast("/chat/completions".length).trimEnd('/')
+            }
+            val resolvedPath = if (pathPart.endsWith("/models", ignoreCase = true)) {
+                pathPart
             } else {
-                "$trimmed/models"
+                "$pathPart/models"
             }
+            return resolvedPath + queryPart
         }
 
         fun parseSseDelta(rawJson: String): AiStreamDelta? {

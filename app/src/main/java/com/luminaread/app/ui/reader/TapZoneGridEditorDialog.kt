@@ -273,16 +273,38 @@ fun TapZoneGridEditorDialog(
                         }
                     }
                 }
+                val hasMenuCell = grid.any { it == TapZoneAction.TOGGLE_MENU }
+                if (!hasMenuCell) {
+                    Text(
+                        text = "请至少保留 1 格「呼出菜单」，否则阅读时将无法打开设置面板",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = com.luminaread.app.ui.theme.rememberSemanticColors(palette).danger
+                    )
+                }
             }
         },
         confirmButton = {
-            com.luminaread.app.ui.components.LuminaPrimaryButton(onClick = {
-                onApply(true, TapZoneGridCodec.encode(grid))
-                onDismiss()
-            }) { Text("保存并启用") }
+            val hasMenuCell = grid.any { it == TapZoneAction.TOGGLE_MENU }
+            com.luminaread.app.ui.components.LuminaPrimaryButton(
+                enabled = hasMenuCell,
+                onClick = {
+                    if (hasMenuCell) {
+                        onApply(true, TapZoneGridCodec.encode(grid))
+                        onDismiss()
+                    }
+                }
+            ) { Text("保存并启用") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (config.useCustomTapGrid) {
+                    TextButton(onClick = {
+                        onApply(false, config.customTapGridJson)
+                        onDismiss()
+                    }) { Text("改回预设") }
+                }
+                TextButton(onClick = onDismiss) { Text("取消") }
+            }
         }
     )
 }

@@ -27,9 +27,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
@@ -42,6 +45,7 @@ import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -63,6 +67,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -510,6 +515,17 @@ internal fun BookshelfWebArticleDialog(
                     onValueChange = { webUrlText = it },
                     placeholder = "https://...",
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = {
+                        if (webUrlText.isNotBlank()) onConfirm(webUrlText)
+                    }),
+                    trailingIcon = if (webUrlText.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { webUrlText = "" }, modifier = Modifier.size(26.dp)) {
+                                Icon(Icons.Outlined.Close, "清空", tint = palette.textSecondary, modifier = Modifier.size(15.dp))
+                            }
+                        }
+                    } else null,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -588,22 +604,41 @@ internal fun BookshelfDialogsHost(
                         LuminaSwitch(checked = forceOverwrite, onCheckedChange = { forceOverwrite = it })
                     }
                     OfflineCacheScope.entries.forEach { sc ->
-                        val label = if (isComic && sc == OfflineCacheScope.NEXT_50) {
-                            "后 10 话"
-                        } else sc.label
-                        LuminaPrimaryButton(
-                            onClick = {
-                                onDismissOfflineCache()
-                                services.globalDownloadManager.startOfflineCacheForBook(
-                                    book = book,
-                                    cacheScope = sc,
-                                    forceOverwrite = forceOverwrite,
-                                    onMessage = onShowMessage
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("离线缓存 · $label")
+                        val label = when {
+                            isComic && sc == OfflineCacheScope.NEXT_50 -> "后 10 话"
+                            isComic -> sc.label.replace("章", "话")
+                            else -> sc.label
+                        }
+                        if (sc == OfflineCacheScope.NEXT_50) {
+                            LuminaPrimaryButton(
+                                onClick = {
+                                    onDismissOfflineCache()
+                                    services.globalDownloadManager.startOfflineCacheForBook(
+                                        book = book,
+                                        cacheScope = sc,
+                                        forceOverwrite = forceOverwrite,
+                                        onMessage = onShowMessage
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("离线缓存 · $label（推荐）")
+                            }
+                        } else {
+                            LuminaSecondaryButton(
+                                onClick = {
+                                    onDismissOfflineCache()
+                                    services.globalDownloadManager.startOfflineCacheForBook(
+                                        book = book,
+                                        cacheScope = sc,
+                                        forceOverwrite = forceOverwrite,
+                                        onMessage = onShowMessage
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("离线缓存 · $label")
+                            }
                         }
                     }
                     if (!isComic) {
@@ -677,6 +712,19 @@ internal fun BookshelfDialogsHost(
                         label = "目标分组名称",
                         placeholder = "输入分组名称",
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = {
+                            viewModel.batchMoveGroup(selectedBookIds, batchGroupText)
+                            onDismissBatchGroup()
+                            onExitOrganizeMode()
+                        }),
+                        trailingIcon = if (batchGroupText.isNotEmpty()) {
+                            {
+                                IconButton(onClick = { batchGroupText = "" }, modifier = Modifier.size(26.dp)) {
+                                    Icon(Icons.Outlined.Close, "清空", tint = palette.textSecondary, modifier = Modifier.size(15.dp))
+                                }
+                            }
+                        } else null,
                         modifier = Modifier.fillMaxWidth()
                     )
                     if (customGroups.isNotEmpty()) {
@@ -752,6 +800,18 @@ internal fun BookshelfDialogsHost(
                         label = "分组名称",
                         placeholder = "输入分组名称",
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = {
+                            viewModel.updateBookGroup(book, text)
+                            onDismissGroupEdit()
+                        }),
+                        trailingIcon = if (text.isNotEmpty()) {
+                            {
+                                IconButton(onClick = { text = "" }, modifier = Modifier.size(26.dp)) {
+                                    Icon(Icons.Outlined.Close, "清空", tint = palette.textSecondary, modifier = Modifier.size(15.dp))
+                                }
+                            }
+                        } else null,
                         modifier = Modifier.fillMaxWidth()
                     )
                     if (customGroups.isNotEmpty()) {
@@ -853,6 +913,9 @@ internal fun BookshelfDialogsHost(
                     )
                     LuminaSecondaryButton(
                         onClick = {
+                            if (editTitle.isNotBlank() && (editTitle.trim() != book.title || editAuthor.trim() != book.author)) {
+                                viewModel.updateBookMetadata(book, editTitle, editAuthor)
+                            }
                             onDismissMetadataEdit()
                             onPickCoverForBook(book)
                         },
@@ -872,8 +935,8 @@ internal fun BookshelfDialogsHost(
                 ) { Text("保存") }
             },
             dismissButton = {
-                TextButton(onClick = onDismissMetadataEdit) {
-                    Text("取消", color = palette.textSecondary)
+                LuminaSecondaryButton(onClick = onDismissMetadataEdit) {
+                    Text("取消")
                 }
             }
         )
@@ -955,7 +1018,12 @@ private fun SheetActionRow(
 private fun InfoLine(label: String, value: String) {
     val palette = LocalReaderPalette.current
     Row(modifier = Modifier.fillMaxWidth()) {
-        Text("$label：", style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary, modifier = Modifier.width(56.dp))
+        Text(
+            text = "$label：",
+            style = MaterialTheme.typography.bodyMedium,
+            color = palette.textSecondary,
+            modifier = Modifier.widthIn(min = 76.dp)
+        )
         Text(value, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
     }
 }

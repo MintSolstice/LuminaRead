@@ -28,7 +28,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -118,6 +117,9 @@ fun TtsEdgeConfigSection(
     val activeAccent = remember(palette.accent, palette.isDark) {
         readableAccentOnGlass(palette.accent, palette.isDark)
     }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { onPreviewKeyChange(null) }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
@@ -188,15 +190,18 @@ fun TtsEdgeConfigSection(
                                     if (!canInteract()) return@PreviewVoiceIconButton
                                     scope.launch {
                                         onPreviewKeyChange(pKey)
-                                        val res = ttsManager.previewEdgeVoice(
-                                            voice = preset.narrationVoice,
-                                            rate = config.ttsSpeechRate,
-                                            pitch = config.ttsPitch,
-                                            highQuality = config.ttsEdgeHighQuality,
-                                            sampleText = "夜色渐深，故事就此展开。"
-                                        )
-                                        onPreviewKeyChange(null)
-                                        res.onFailure { onShowMessage("试听失败：${it.message}") }
+                                        try {
+                                            val res = ttsManager.previewEdgeVoice(
+                                                voice = preset.narrationVoice,
+                                                rate = config.ttsSpeechRate,
+                                                pitch = config.ttsPitch,
+                                                highQuality = config.ttsEdgeHighQuality,
+                                                sampleText = "夜色渐深，故事就此展开。"
+                                            )
+                                            res.onFailure { onShowMessage("试听失败：${it.message}") }
+                                        } finally {
+                                            onPreviewKeyChange(null)
+                                        }
                                     }
                                 }
                             )
@@ -337,14 +342,17 @@ fun TtsEdgeConfigSection(
                                                     if (!canInteract()) return@PreviewVoiceIconButton
                                                     scope.launch {
                                                         onPreviewKeyChange(pKey)
-                                                        val res = ttsManager.previewEdgeVoice(
-                                                            voice = preset.shortName,
-                                                            rate = config.ttsSpeechRate,
-                                                            pitch = config.ttsPitch,
-                                                            highQuality = config.ttsEdgeHighQuality
-                                                        )
-                                                        onPreviewKeyChange(null)
-                                                        res.onFailure { onShowMessage("试听失败：${it.message}") }
+                                                        try {
+                                                            val res = ttsManager.previewEdgeVoice(
+                                                                voice = preset.shortName,
+                                                                rate = config.ttsSpeechRate,
+                                                                pitch = config.ttsPitch,
+                                                                highQuality = config.ttsEdgeHighQuality
+                                                            )
+                                                            res.onFailure { onShowMessage("试听失败：${it.message}") }
+                                                        } finally {
+                                                            onPreviewKeyChange(null)
+                                                        }
                                                     }
                                                 }
                                             )
@@ -657,10 +665,11 @@ fun TtsCustomProfileDialogs(
             onDismissRequest = onDismissImport,
             title = { Text("导入 Legado HttpTTS JSON", color = palette.textPrimary) },
             text = {
-                OutlinedTextField(
+                com.luminaread.app.ui.components.LuminaTextField(
                     value = jsonInput,
                     onValueChange = { jsonInput = it },
-                    placeholder = { Text("[{ \"name\": ..., \"url\": ... }]") },
+                    placeholder = "[{ \"name\": ..., \"url\": ... }]",
+                    singleLine = false,
                     minLines = 5,
                     maxLines = 10,
                     modifier = Modifier.fillMaxWidth()
@@ -764,18 +773,59 @@ private fun AddCustomTtsDialog(
     var apiKey by remember(template?.id) { mutableStateOf("") }
     var model by remember(template?.id) { mutableStateOf(template?.defaultModel ?: "tts-1") }
     var voice by remember(template?.id) { mutableStateOf(template?.defaultVoice ?: "alloy") }
+    var showApiKey by remember { mutableStateOf(false) }
 
     LuminaAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(template?.title ?: "新增 OpenAI 兼容接口", color = palette.textPrimary) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(name, { name = it }, label = { Text("名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(endpoint, { endpoint = it }, label = { Text("接口 URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(apiKey, { apiKey = it }, label = { Text("API Key") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                com.luminaread.app.ui.components.LuminaTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = "名称",
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                com.luminaread.app.ui.components.LuminaTextField(
+                    value = endpoint,
+                    onValueChange = { endpoint = it },
+                    label = "接口 URL",
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                com.luminaread.app.ui.components.LuminaTextField(
+                    value = apiKey,
+                    onValueChange = { apiKey = it },
+                    label = "API Key",
+                    singleLine = true,
+                    visualTransformation = if (showApiKey) {
+                        androidx.compose.ui.text.input.VisualTransformation.None
+                    } else {
+                        androidx.compose.ui.text.input.PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        TextButton(onClick = { showApiKey = !showApiKey }) {
+                            Text(if (showApiKey) "隐藏" else "显示", style = MaterialTheme.typography.labelSmall)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(model, { model = it }, label = { Text("模型") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(voice, { voice = it }, label = { Text("音色") }, singleLine = true, modifier = Modifier.weight(1f))
+                    com.luminaread.app.ui.components.LuminaTextField(
+                        value = model,
+                        onValueChange = { model = it },
+                        label = "模型",
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    com.luminaread.app.ui.components.LuminaTextField(
+                        value = voice,
+                        onValueChange = { voice = it },
+                        label = "音色",
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
                 if (!template?.voiceHints.isNullOrBlank()) {
                     Text(

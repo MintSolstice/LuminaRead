@@ -76,6 +76,8 @@ class AppUpdateDownloadService : Service() {
                         alreadyInService = true
                     )
                 } else {
+                    // Android 8+ 由 PendingIntent.getForegroundService 拉起时必须先 promoteForeground 再退出，防止 ForegroundServiceDidNotStartInTimeException
+                    promoteForeground(buildProgressNotification(this, "LuminaRead 更新", "正在结束任务…", 0))
                     isServiceForegroundRunning = false
                     stopForegroundCompat()
                     stopSelf()
@@ -95,6 +97,7 @@ class AppUpdateDownloadService : Service() {
 
     override fun onDestroy() {
         isServiceForegroundRunning = false
+        stopForegroundCompat()
         super.onDestroy()
     }
 
@@ -251,11 +254,9 @@ class AppUpdateDownloadService : Service() {
                 val nm = context.getSystemService(NotificationManager::class.java)
                 nm?.cancel(NOTIFICATION_ID_PROGRESS)
             }
+            // 使用 stopService 替代 startService(ACTION_STOP)，彻底根治 Android 12+ 后台限制导致下载完成通知永久卡死
             runCatching {
-                val intent = Intent(context, AppUpdateDownloadService::class.java).apply {
-                    action = ACTION_STOP
-                }
-                context.startService(intent)
+                context.stopService(Intent(context, AppUpdateDownloadService::class.java))
             }
         }
 

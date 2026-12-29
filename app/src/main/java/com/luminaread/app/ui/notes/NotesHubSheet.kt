@@ -44,6 +44,7 @@ import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.FormatQuote
 import androidx.compose.material.icons.outlined.Image
@@ -149,16 +150,18 @@ fun NotesHubSheet(
     var posterEntry by remember { mutableStateOf<NoteHubEntry?>(null) }
 
     // 仅在抽屉开启时订阅数据库流，退场动画期间保留末帧数据避免闪烁空白
+    var editingNoteEntry by remember { mutableStateOf<NoteHubEntry?>(null) }
+    var deletingNoteEntry by remember { mutableStateOf<NoteHubEntry?>(null) }
     LaunchedEffect(visible) {
         if (!visible) return@LaunchedEffect
-        val extraBookCache = mutableMapOf<String, BookEntity?>()
         combine(
             db.highlightDao().observeAllOrdered(),
             db.bookDao().observeAll()
         ) { highlights, shelfBooks ->
             val bookMap = shelfBooks.associateBy { it.bookId }
+            val extraLookup = mutableMapOf<String, BookEntity?>()
             highlights.map { hl ->
-                val book = bookMap[hl.bookId] ?: extraBookCache.getOrPut(hl.bookId) {
+                val book = bookMap[hl.bookId] ?: extraLookup.getOrPut(hl.bookId) {
                     db.bookDao().getById(hl.bookId)
                 }
                 NoteHubEntry(
@@ -266,19 +269,34 @@ fun NotesHubSheet(
             onShowMessage("当前没有可分享的书摘")
         } else {
             scope.launch {
-                val md = withContext(Dispatchers.Default) {
-                    NotesHubAggregator.exportMultiBookMarkdown(target)
+                val res = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val md = NotesHubAggregator.exportMultiBookMarkdown(target)
+                        val shareDir = java.io.File(context.cacheDir, "shared_notes").apply { mkdirs() }
+                        val outFile = java.io.File(shareDir, "LuminaRead_Notes.md")
+                        outFile.writeText(md, Charsets.UTF_8)
+                        androidx.core.content.FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            outFile
+                        )
+                    }
                 }
-                val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_SUBJECT, "LuminaRead 读书笔记与金句合集")
-                    putExtra(Intent.EXTRA_TEXT, md)
+                res.onSuccess { fileUri ->
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/markdown"
+                        putExtra(Intent.EXTRA_SUBJECT, "LuminaRead 读书笔记与金句合集")
+                        putExtra(Intent.EXTRA_STREAM, fileUri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    val chooser = Intent.createChooser(intent, "分享 Markdown 读书笔记文件").apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    runCatching { context.startActivity(chooser) }
+                        .onFailure { onShowMessage("分享失败：${it.message}") }
+                }.onFailure { err ->
+                    onShowMessage("生成笔记文件失败：${err.message}")
                 }
-                val chooser = Intent.createChooser(intent, "分享 Markdown 读书笔记").apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                runCatching { context.startActivity(chooser) }
-                    .onFailure { onShowMessage("分享失败：${it.message}") }
             }
         }
     }
@@ -747,6 +765,8 @@ fun NotesHubSheet(
                                     entry = entry,
                                     onJumpToOrigin = { onJumpToNote(entry) },
                                     onGeneratePoster = { posterEntry = entry },
+                                    onEditNote = { editingNoteEntry = entry },
+                                    onDelete = { deletingNoteEntry = entry },
                                     onCopy = {
                                         copyToClipboard(
                                             context,
@@ -790,6 +810,96 @@ fun NotesHubSheet(
             typeface = posterTypeface,
             onMessage = onShowMessage,
             onDismiss = { posterEntry = null }
+        )
+    }
+
+    // 编辑批注弹窗
+    val activeEdit = editingNoteEntry
+    if (activeEdit != null) {
+        var noteDraft by remember(activeEdit.highlight.id) { mutableStateOf(activeEdit.highlight.note) }
+        com.luminaread.app.ui.glass.LuminaAlertDialog(
+            onDismissRequest = { editingNoteEntry = null },
+            title = { Text("编辑想法批注", color = palette.textPrimary) },
+            text = {
+                com.luminaread.app.ui.components.LuminaTextField(
+                    value = noteDraft,
+                    onValueChange = { noteDraft = it },
+                    placeholder = "写下此刻的阅读想法…",
+                    singleLine = false,
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                com.luminaread.app.ui.components.LuminaPrimaryButton(
+                    onClick = {
+                        val hl = activeEdit.highlight
+                        scope.launch(Dispatchers.IO) {
+                            db.highlightDao().updateAnnotation(
+                                id = hl.id,
+                                note = noteDraft.trim(),
+                                colorHex = hl.colorHex,
+                                style = hl.style
+                            )
+                        }
+                        editingNoteEntry = null
+                        onShowMessage("已保存批注")
+                    }
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { editingNoteEntry = null }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+
+    // 删除确认弹窗（同步记录云同步墓碑，防止删后复活）
+    val activeDelete = deletingNoteEntry
+    if (activeDelete != null) {
+        com.luminaread.app.ui.glass.LuminaAlertDialog(
+            onDismissRequest = { deletingNoteEntry = null },
+            title = { Text("删除这条书摘？", color = palette.textPrimary) },
+            text = {
+                Text(
+                    text = "删除后将同时移除对应的原文高亮与想法批注。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary
+                )
+            },
+            confirmButton = {
+                com.luminaread.app.ui.components.LuminaPrimaryButton(
+                    containerColor = com.luminaread.app.ui.theme.rememberSemanticColors(palette).danger,
+                    onClick = {
+                        val hl = activeDelete.highlight
+                        val services = AppServices.get(context)
+                        scope.launch(Dispatchers.IO) {
+                            val book = db.bookDao().getById(hl.bookId)
+                            val syncKey = book?.syncKey?.takeIf { it.isNotBlank() }
+                                ?: book?.let { com.luminaread.app.core.sync.BookFingerprintMatcher.computeForBook(it) }
+                            if (!syncKey.isNullOrBlank()) {
+                                val entityKey = com.luminaread.app.core.sync.BookFingerprintMatcher.highlightKey(
+                                    syncKey, hl.chapterIndex, hl.startOffset, hl.endOffset, hl.selectedText
+                                )
+                                services.syncEngine.recordDeletionTombstone(
+                                    com.luminaread.app.core.sync.SyncEntityTypes.HIGHLIGHT,
+                                    entityKey
+                                )
+                            }
+                            db.highlightDao().deleteById(hl.id)
+                        }
+                        deletingNoteEntry = null
+                        onShowMessage("已删除书摘")
+                    }
+                ) { Text("删除") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { deletingNoteEntry = null }) {
+                    Text("取消")
+                }
+            }
         )
     }
 }
@@ -874,6 +984,8 @@ private fun NoteHubTimelineCard(
     entry: NoteHubEntry,
     onJumpToOrigin: () -> Unit,
     onGeneratePoster: () -> Unit,
+    onEditNote: () -> Unit,
+    onDelete: () -> Unit,
     onCopy: () -> Unit
 ) {
     val palette = LocalReaderPalette.current
@@ -993,30 +1105,43 @@ private fun NoteHubTimelineCard(
                 }
             }
 
-            // 底部轻量操作栏：回跳原文 / 生成海报 / 复制
+            // 底部轻量操作栏：回跳原文 / 海报 / 批注 / 复制 / 删除
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 NoteCardActionChip(
                     icon = Icons.AutoMirrored.Outlined.MenuBook,
-                    label = "回跳原文",
+                    label = "回跳",
                     tint = palette.accent,
                     onClick = onJumpToOrigin
                 )
                 NoteCardActionChip(
+                    icon = Icons.Outlined.EditNote,
+                    label = if (hl.note.isBlank()) "批注" else "改批注",
+                    tint = palette.textPrimary,
+                    onClick = onEditNote
+                )
+                NoteCardActionChip(
                     icon = Icons.Outlined.Image,
-                    label = "生成海报",
+                    label = "海报",
                     tint = palette.textPrimary,
                     onClick = onGeneratePoster
                 )
-                Spacer(modifier = Modifier.weight(1f))
                 NoteCardActionChip(
                     icon = Icons.Outlined.ContentCopy,
                     label = "复制",
                     tint = palette.textSecondary,
                     onClick = onCopy
+                )
+                NoteCardActionChip(
+                    icon = Icons.Outlined.DeleteOutline,
+                    label = "删除",
+                    tint = com.luminaread.app.ui.theme.rememberSemanticColors(palette).danger,
+                    onClick = onDelete
                 )
             }
         }

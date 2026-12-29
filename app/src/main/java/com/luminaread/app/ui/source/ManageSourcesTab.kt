@@ -20,7 +20,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
@@ -49,6 +51,8 @@ import androidx.compose.ui.unit.dp
 import com.luminaread.app.core.model.BookSourceSummary
 import com.luminaread.app.data.db.SourceSubscriptionEntity
 import com.luminaread.app.ui.components.LuminaPrimaryButton
+import com.luminaread.app.ui.components.LuminaProgressBar
+import com.luminaread.app.ui.components.LuminaSecondaryButton
 import com.luminaread.app.ui.components.LuminaSubCard
 import com.luminaread.app.ui.components.LuminaSwitch
 import com.luminaread.app.ui.glass.GlassPill
@@ -93,6 +97,8 @@ internal fun ManageSourcesTab(
     onReclassifyAll: () -> Unit,
     onSetFilteredEnabled: (List<String>, Boolean) -> Unit,
     onDeleteFiltered: (List<String>) -> Unit,
+    onCopyExportSources: (List<String>) -> Unit = {},
+    onExportSourcesToFile: (List<String>) -> Unit = {},
     onToggleEnabled: (BookSourceSummary) -> Unit,
     onToggleType: (BookSourceSummary) -> Unit,
     onTest: (BookSourceSummary) -> Unit,
@@ -103,6 +109,58 @@ internal fun ManageSourcesTab(
     val bottomClearance = LocalBottomBarClearance.current
     val semanticColors = rememberSemanticColors(palette)
     var showBatchMenu by remember { mutableStateOf(false) }
+    var pendingBatchDeleteUrls by remember { mutableStateOf<List<String>?>(null) }
+    var pendingDeleteSource by remember { mutableStateOf<BookSourceSummary?>(null) }
+
+    pendingBatchDeleteUrls?.let { urlsToDelete ->
+        LuminaAlertDialog(
+            onDismissRequest = { pendingBatchDeleteUrls = null },
+            title = { Text("批量删除 ${urlsToDelete.size} 个书源？", color = palette.textPrimary) },
+            text = {
+                Text(
+                    text = "将永久删除当前列表中的 ${urlsToDelete.size} 个${if (isComicMode) "漫画" else "小说"}源并同步记录删除状态，建议先导出 JSON 备份。",
+                    color = palette.textSecondary
+                )
+            },
+            confirmButton = {
+                LuminaPrimaryButton(
+                    containerColor = semanticColors.danger,
+                    onClick = {
+                        onDeleteFiltered(urlsToDelete)
+                        pendingBatchDeleteUrls = null
+                    }
+                ) { Text("确认删除") }
+            },
+            dismissButton = {
+                LuminaSecondaryButton(onClick = { pendingBatchDeleteUrls = null }) { Text("取消") }
+            }
+        )
+    }
+
+    pendingDeleteSource?.let { srcToDelete ->
+        LuminaAlertDialog(
+            onDismissRequest = { pendingDeleteSource = null },
+            title = { Text("删除书源「${srcToDelete.bookSourceName}」？", color = palette.textPrimary) },
+            text = {
+                Text(
+                    text = "删除后不再参与搜书与发现，已加入书架的书籍可通过「换源」继续阅读。",
+                    color = palette.textSecondary
+                )
+            },
+            confirmButton = {
+                LuminaPrimaryButton(
+                    containerColor = semanticColors.danger,
+                    onClick = {
+                        onDelete(srcToDelete)
+                        pendingDeleteSource = null
+                    }
+                ) { Text("删除") }
+            },
+            dismissButton = {
+                LuminaSecondaryButton(onClick = { pendingDeleteSource = null }) { Text("取消") }
+            }
+        )
+    }
 
     // 拆分复合分组标签（如 "💯【稳定】; ❕【发现】"）并统计数量，避免大量碎片分组
     val groupCounts = remember(sources) {
@@ -298,6 +356,25 @@ internal fun ManageSourcesTab(
                             }
                         )
                         HorizontalDivider(color = palette.divider.copy(alpha = 0.6f))
+                        if (urls.isNotEmpty()) {
+                            LuminaDropdownItem(
+                                text = "复制当前列表 JSON (${urls.size})",
+                                leadingIcon = Icons.Outlined.ContentCopy,
+                                onClick = {
+                                    showBatchMenu = false
+                                    onCopyExportSources(urls)
+                                }
+                            )
+                            LuminaDropdownItem(
+                                text = "导出当前列表到文件 (${urls.size})",
+                                leadingIcon = Icons.Outlined.FileDownload,
+                                onClick = {
+                                    showBatchMenu = false
+                                    onExportSourcesToFile(urls)
+                                }
+                            )
+                            HorizontalDivider(color = palette.divider.copy(alpha = 0.6f))
+                        }
                         LuminaDropdownItem(
                             text = "启用当前列表 (${urls.size})",
                             onClick = {
@@ -315,13 +392,25 @@ internal fun ManageSourcesTab(
                         LuminaDropdownItem(
                             text = "删除当前列表 (${urls.size})",
                             leadingIcon = Icons.Outlined.DeleteOutline,
+                            destructive = true,
                             onClick = {
                                 showBatchMenu = false
-                                onDeleteFiltered(urls)
+                                if (urls.isNotEmpty()) {
+                                    pendingBatchDeleteUrls = urls
+                                }
                             }
                         )
                     }
                 }
+            }
+            if (isBatchTesting && batchTestTotal > 0) {
+                LuminaProgressBar(
+                    progress = { batchTestDone.toFloat() / batchTestTotal.coerceAtLeast(1).toFloat() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = startPadding, end = endPadding, bottom = 6.dp)
+                        .height(3.dp)
+                )
             }
         }
 
@@ -351,14 +440,28 @@ internal fun ManageSourcesTab(
 
         if (filtered.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    text = when {
-                        sources.isEmpty() && isComicMode -> "暂无漫画源，点击右上角「导入漫画源」添加"
-                        sources.isEmpty() -> "暂无小说源，点击右上角「导入书源」添加"
-                        else -> "当前筛选条件下没有匹配的源"
-                    },
-                    color = palette.textSecondary
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(horizontal = 24.dp)
+                ) {
+                    Text(
+                        text = when {
+                            sources.isEmpty() && isComicMode -> "暂无漫画源，点击右上角「导入漫画源」添加"
+                            sources.isEmpty() -> "暂无小说源，点击右上角「导入书源」添加"
+                            else -> "当前筛选条件下没有匹配的源"
+                        },
+                        color = palette.textSecondary
+                    )
+                    if (sources.isNotEmpty() && (searchQuery.isNotBlank() || selectedGroup != null)) {
+                        LuminaSecondaryButton(
+                            onClick = {
+                                onSearchQueryChange("")
+                                onSelectGroup(null)
+                            }
+                        ) { Text("清空筛选条件") }
+                    }
+                }
             }
         } else {
             LazyColumn(
@@ -384,7 +487,7 @@ internal fun ManageSourcesTab(
                         onToggleType = onToggleType,
                         onTest = onTest,
                         onDiagnose = onDiagnose,
-                        onDelete = onDelete
+                        onDelete = { pendingDeleteSource = it }
                     )
                 }
                 if (disabledList.isNotEmpty()) {
@@ -418,7 +521,7 @@ internal fun ManageSourcesTab(
                             onToggleType = onToggleType,
                             onTest = onTest,
                             onDiagnose = onDiagnose,
-                            onDelete = onDelete
+                            onDelete = { pendingDeleteSource = it }
                         )
                     }
                 }
@@ -541,25 +644,44 @@ private fun SourceManageCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(
-                        onClick = { onDiagnose(src) },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(badgeShape)
+                            .background(palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.10f))
+                            .luminaPressable(pressedScale = 0.94f) { onDiagnose(src) }
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text("诊断", color = palette.accent)
+                        Text("诊断", style = MaterialTheme.typography.labelMedium, color = palette.accent)
                     }
-                    TextButton(
-                        onClick = { onTest(src) },
-                        enabled = !isTesting,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    Row(
+                        modifier = Modifier
+                            .clip(badgeShape)
+                            .background(palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.50f else 0.68f))
+                            .luminaPressable(enabled = !isTesting, pressedScale = 0.94f) { onTest(src) }
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Outlined.Speed, null, modifier = Modifier.size(16.dp))
+                        Icon(
+                            Icons.Outlined.Speed,
+                            null,
+                            tint = if (isTesting) palette.textSecondary.copy(alpha = 0.5f) else palette.textPrimary,
+                            modifier = Modifier.size(14.dp)
+                        )
                         Spacer(modifier = Modifier.width(3.dp))
-                        Text("测试")
+                        Text(
+                            "测试",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isTesting) palette.textSecondary.copy(alpha = 0.5f) else palette.textPrimary
+                        )
                     }
                     IconButton(
                         onClick = { onDelete(src) },
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size(32.dp)
                     ) {
                         Icon(
                             Icons.Outlined.DeleteOutline,
@@ -586,8 +708,28 @@ internal fun SourceSubscriptionsDialog(
     onDismiss: () -> Unit
 ) {
     val palette = LocalReaderPalette.current
-    val bottomClearance = LocalBottomBarClearance.current
     val semanticColors = rememberSemanticColors(palette)
+    var pendingDeleteSub by remember { mutableStateOf<SourceSubscriptionEntity?>(null) }
+
+    pendingDeleteSub?.let { sub ->
+        LuminaAlertDialog(
+            onDismissRequest = { pendingDeleteSub = null },
+            title = { Text("删除订阅「${sub.name}」？", color = palette.textPrimary) },
+            text = { Text("仅移除该订阅记录，不会删除已导入的书源。", color = palette.textSecondary) },
+            confirmButton = {
+                LuminaPrimaryButton(
+                    containerColor = semanticColors.danger,
+                    onClick = {
+                        onDelete(sub.url)
+                        pendingDeleteSub = null
+                    }
+                ) { Text("删除") }
+            },
+            dismissButton = {
+                LuminaSecondaryButton(onClick = { pendingDeleteSub = null }) { Text("取消") }
+            }
+        )
+    }
     LuminaAlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -687,7 +829,7 @@ internal fun SourceSubscriptionsDialog(
                                                 Text("同步", color = palette.accent)
                                             }
                                             IconButton(
-                                                onClick = { onDelete(sub.url) },
+                                                onClick = { pendingDeleteSub = sub },
                                                 modifier = Modifier.size(30.dp)
                                             ) {
                                                 Icon(
@@ -710,7 +852,7 @@ internal fun SourceSubscriptionsDialog(
             LuminaPrimaryButton(onClick = onAddNew) { Text("新增订阅") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("关闭") }
+            LuminaSecondaryButton(onClick = onDismiss) { Text("关闭") }
         }
     )
 }

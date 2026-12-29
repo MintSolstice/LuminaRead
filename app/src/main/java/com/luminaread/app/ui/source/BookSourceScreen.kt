@@ -1,5 +1,6 @@
 package com.luminaread.app.ui.source
 
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -166,11 +167,32 @@ fun BookSourceScreen(
     var showJsonDialog by remember { mutableStateOf(false) }
     var showWebArticleDialog by remember { mutableStateOf(false) }
     var showSubscriptionsDialog by remember { mutableStateOf(false) }
+    var pendingExportSourcesJson by remember { mutableStateOf<String?>(null) }
 
     val jsonFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) viewModel.importSourcesFromFileUri(uri)
+    }
+
+    val exportSourcesFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri: Uri? ->
+        val payload = pendingExportSourcesJson
+        pendingExportSourcesJson = null
+        if (uri != null && !payload.isNullOrBlank()) {
+            scope.launch {
+                val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.use { os ->
+                            os.write(payload.toByteArray(Charsets.UTF_8))
+                        } ?: error("无法打开写入目标")
+                    }
+                }
+                res.onSuccess { onShowMessage("已导出书源 JSON 文件") }
+                    .onFailure { onShowMessage("导出失败：${it.message}") }
+            }
+        }
     }
 
     LaunchedEffect(state.toastMessage) {
@@ -438,7 +460,11 @@ fun BookSourceScreen(
                                         val cm = context.getSystemService(ClipboardManager::class.java)
                                         val clip = cm?.primaryClip?.takeIf { it.itemCount > 0 }
                                             ?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
-                                        if (clip.startsWith("http://") || clip.startsWith("https://")) {
+                                        if (clip.startsWith("http://", ignoreCase = true) ||
+                                            clip.startsWith("https://", ignoreCase = true) ||
+                                            clip.startsWith("yuedu://", ignoreCase = true) ||
+                                            clip.startsWith("legado://", ignoreCase = true)
+                                        ) {
                                             viewModel.importSourcesFromUrl(clip)
                                         } else if (clip.isNotBlank()) {
                                             viewModel.importSourcesFromJson(clip)
@@ -802,6 +828,30 @@ fun BookSourceScreen(
                         onReclassifyAll = viewModel::reclassifyAllSources,
                         onSetFilteredEnabled = viewModel::setFilteredSourcesEnabled,
                         onDeleteFiltered = viewModel::deleteFilteredSources,
+                        onCopyExportSources = { urls ->
+                            scope.launch {
+                                val json = viewModel.exportSourcesJson(urls)
+                                if (!json.isNullOrBlank()) {
+                                    val cm = context.getSystemService(ClipboardManager::class.java)
+                                    cm?.setPrimaryClip(ClipData.newPlainText("LuminaRead Sources", json))
+                                    onShowMessage("已复制 ${urls.size} 个书源 JSON 到剪贴板")
+                                } else {
+                                    onShowMessage("当前没有可导出的书源")
+                                }
+                            }
+                        },
+                        onExportSourcesToFile = { urls ->
+                            scope.launch {
+                                val json = viewModel.exportSourcesJson(urls)
+                                if (!json.isNullOrBlank()) {
+                                    pendingExportSourcesJson = json
+                                    val prefix = if (isComicMode) "LuminaRead-漫画源" else "LuminaRead-小说源"
+                                    exportSourcesFileLauncher.launch("$prefix-${urls.size}.json")
+                                } else {
+                                    onShowMessage("当前没有可导出的书源")
+                                }
+                            }
+                        },
                         onToggleEnabled = viewModel::toggleSourceEnabled,
                         onToggleType = viewModel::toggleSourceType,
                         onTest = { viewModel.testSource(it) },
@@ -868,7 +918,7 @@ fun BookSourceScreen(
         // 主流风向榜作品流式三维对齐 & 真可看验货找源同窗口液态玻璃抽屉（打开某源详情时暂隐保留结果，返回详情后无缝恢复）
         val matchingBook = state.matchingRankBook
         RankBookSourceMatcherSheet(
-            visible = matchingBook != null && state.selectedBookDetail == null,
+            visible = matchingBook != null && state.selectedBookDetail == null && selectedTab != 2,
             book = matchingBook,
             snapshot = state.rankMatchSnapshot,
             isMatching = state.isMatchingRankBook,

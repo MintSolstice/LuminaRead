@@ -71,7 +71,9 @@ class BaiduNetdiskAuthManager(
         cancelPendingAuth()
 
         return runCatching {
-            val server = ServerSocket(LOOPBACK_PORT, 4, InetAddress.getByName("127.0.0.1")).apply {
+            val server = ServerSocket().apply {
+                reuseAddress = true
+                bind(java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), LOOPBACK_PORT), 4)
                 soTimeout = 180_000
             }
             activeServer = server
@@ -139,8 +141,16 @@ class BaiduNetdiskAuthManager(
                 }
 
                 socket.use { s ->
+                    s.soTimeout = 5_000
                     val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
                     val requestLine = reader.readLine().orEmpty()
+                    // 完整消耗掉浏览器发送的 HTTP 请求头至空行再回写并关连接，杜绝内核 TCP RST 引发浏览器回传失败
+                    var headerCount = 0
+                    while (headerCount < 64) {
+                        val line = runCatching { reader.readLine() }.getOrNull() ?: break
+                        if (line.isEmpty()) break
+                        headerCount++
+                    }
                     val target = requestLine.split(' ').getOrNull(1).orEmpty()
 
                     when {
@@ -203,6 +213,9 @@ class BaiduNetdiskAuthManager(
             if (activeServer === server) {
                 activeServer = null
             }
+            if (_state.value.isWaitingForBrowser) {
+                _state.value = _state.value.copy(isWaitingForBrowser = false)
+            }
         }
     }
 
@@ -232,7 +245,9 @@ class BaiduNetdiskAuthManager(
             .associate { pair ->
                 val k = pair.substringBefore('=')
                 val v = pair.substringAfter('=')
-                URLDecoder.decode(k, "UTF-8") to URLDecoder.decode(v, "UTF-8")
+                val dk = runCatching { URLDecoder.decode(k, "UTF-8") }.getOrDefault(k)
+                val dv = runCatching { URLDecoder.decode(v, "UTF-8") }.getOrDefault(v)
+                dk to dv
             }
 
     private fun sendHtml(out: java.io.OutputStream, html: String) {

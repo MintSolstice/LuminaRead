@@ -201,12 +201,29 @@ fun TtsControlSheet(
         AccentGlazeTokens.saturated(palette.accent, palette.isDark, config)
     }
 
+    val safeBottomInset = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
     val panelBody: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = 18.dp, end = 18.dp, top = topBarInset + 14.dp, bottom = 14.dp)
+                .padding(
+                    start = 18.dp,
+                    end = 18.dp,
+                    top = if (layout.isExpanded) topBarInset + 14.dp else 10.dp,
+                    bottom = if (layout.isExpanded) 14.dp else safeBottomInset + 14.dp
+                )
         ) {
+            if (!layout.isExpanded) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .padding(bottom = 10.dp)
+                        .width(38.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(palette.textSecondary.copy(alpha = 0.28f))
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -421,12 +438,13 @@ fun TtsControlSheet(
                         ) {
                             Text(
                                 text = "当前页",
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelSmall,
                                 color = palette.accent,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
                                     .align(Alignment.Center)
-                                    .padding(vertical = 7.dp)
+                                    .padding(horizontal = 4.dp, vertical = 7.dp)
                             )
                         }
                         GlassPill(
@@ -437,12 +455,13 @@ fun TtsControlSheet(
                         ) {
                             Text(
                                 text = "章开头",
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelSmall,
                                 color = palette.textPrimary,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
                                     .align(Alignment.Center)
-                                    .padding(vertical = 7.dp)
+                                    .padding(horizontal = 4.dp, vertical = 7.dp)
                             )
                         }
                         if (onEnterTapPickMode != null) {
@@ -454,12 +473,13 @@ fun TtsControlSheet(
                             ) {
                                 Text(
                                     text = "点文选句",
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = palette.accent,
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier
                                         .align(Alignment.Center)
-                                        .padding(vertical = 7.dp)
+                                        .padding(horizontal = 4.dp, vertical = 7.dp)
                                 )
                             }
                         }
@@ -471,14 +491,15 @@ fun TtsControlSheet(
                         ) {
                             Text(
                                 text = if (showSentencePicker) "收起" else "列表选句",
-                                style = MaterialTheme.typography.labelMedium.copy(
+                                style = MaterialTheme.typography.labelSmall.copy(
                                     fontWeight = if (showSentencePicker) FontWeight.SemiBold else FontWeight.Normal
                                 ),
                                 color = if (showSentencePicker) LocalContentColor.current else palette.textPrimary,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
                                     .align(Alignment.Center)
-                                    .padding(vertical = 7.dp)
+                                    .padding(horizontal = 4.dp, vertical = 7.dp)
                             )
                         }
                     }
@@ -601,15 +622,15 @@ fun TtsControlSheet(
                                     .onFailure { onShowMessage("试听失败：${it.message}") }
                             }
                         },
-                        onSelectProfile = { id -> onUpdateGlobalConfig { it.copy(ttsActiveCustomProfileId = id) } },
+                        onSelectProfile = { id -> applyConfig(config.copy(ttsActiveCustomProfileId = id)) },
                         onDeleteProfile = { id ->
                             val updated = customProfiles.filterNot { it.id == id }
-                            onUpdateGlobalConfig {
-                                it.copy(
+                            applyConfig(
+                                config.copy(
                                     ttsCustomProfilesJson = encodeCustomTtsProfiles(updated),
                                     ttsActiveCustomProfileId = updated.firstOrNull()?.id.orEmpty()
                                 )
-                            }
+                            )
                         },
                         onOpenAddDialog = { tpl ->
                             pendingPresetTemplate = tpl
@@ -626,11 +647,31 @@ fun TtsControlSheet(
                     onApplyConfig = applyConfig
                 )
 
-                // 定时关闭
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                // 定时关闭（完整覆盖倒计时区间 + 标题行直显剩余分钟，绝不倒数 1 分钟就全部灭灯）
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Icon(Icons.Outlined.Timer, null, tint = palette.textSecondary, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("定时关闭", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
+                    Text(
+                        text = "定时关闭",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    val timerHint = when {
+                        ttsState.sleepAfterChapter -> "本章结束自动停"
+                        ttsState.sleepTimerMinutesRemaining != null -> "剩余 ${ttsState.sleepTimerMinutesRemaining} 分钟"
+                        else -> ""
+                    }
+                    if (timerHint.isNotEmpty()) {
+                        Text(
+                            text = timerHint,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = palette.accent
+                        )
+                    }
                 }
                 val timers = listOf(
                     Triple(null, false, "关闭"),
@@ -639,10 +680,13 @@ fun TtsControlSheet(
                     Triple(60, false, "60 分"),
                     Triple(null, true, "本章结束")
                 )
+                val remMins = ttsState.sleepTimerMinutesRemaining
                 val selectedTimerKey = when {
                     ttsState.sleepAfterChapter -> "after_ch"
-                    ttsState.sleepTimerMinutesRemaining != null -> "m:${ttsState.sleepTimerMinutesRemaining}"
-                    else -> "off"
+                    remMins == null -> "off"
+                    remMins <= 15 -> "m:15"
+                    remMins <= 30 -> "m:30"
+                    else -> "m:60"
                 }
                 GlassSlidingPillRow(
                     options = timers.map { (mins, afterCh, label) ->
@@ -711,7 +755,6 @@ fun TtsControlSheet(
                     WindowInsets.displayCutout.asPaddingValues().calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr)
                 )
             } else 0.dp
-            val safeBottomInset = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
             GlassSurface(
                 tier = GlassTier.SHEET,
                 dockedEdge = if (layout.isExpanded) null else GlassDockedEdge.BOTTOM,

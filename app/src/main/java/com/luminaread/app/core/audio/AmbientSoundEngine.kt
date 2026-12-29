@@ -106,7 +106,30 @@ class AmbientSoundEngine(context: Context? = null) {
     private var targetDuckFactor = 1.0f
 
     @Volatile
+    private var focusFadeFactor = 1.0f
+
+    @Volatile
+    private var audioFocusDuckFactor = 1.0f
+
+    @Volatile
     private var timerFadeFactor = 1.0f
+
+    private var noisyReceiver: android.content.BroadcastReceiver? = null
+    private var audioFocusRequest: android.media.AudioFocusRequest? = null
+    private val audioFocusListener = android.media.AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            android.media.AudioManager.AUDIOFOCUS_LOSS,
+            android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                if (running) stop()
+            }
+            android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                audioFocusDuckFactor = 0.25f
+            }
+            android.media.AudioManager.AUDIOFOCUS_GAIN -> {
+                audioFocusDuckFactor = 1.0f
+            }
+        }
+    }
 
     @Volatile
     private var running = false
@@ -192,6 +215,13 @@ class AmbientSoundEngine(context: Context? = null) {
         }
     }
 
+    /**
+     * 专注番茄钟柔和淡出调制因子（0..1），与用户 masterVolume 彻底解耦，绝不篡改用户音量。
+     */
+    fun setFocusFadeFactor(factor: Float) {
+        focusFadeFactor = factor.coerceIn(0f, 1f)
+    }
+
     fun setSleepTimer(minutes: Int?) {
         sleepTimerJob?.cancel()
         sleepTimerJob = null
@@ -199,6 +229,14 @@ class AmbientSoundEngine(context: Context? = null) {
         if (minutes == null || minutes <= 0) {
             _state.update { it.copy(sleepTimerMinutesRemaining = null) }
             return
+        }
+        // 暂停态点击定时关闭时自动开启播放，杜绝“定了个永不触发的假定时器”
+        if (!running) {
+            if (_state.value.volumes.isEmpty()) {
+                applyPreset(AmbientPresets.all.first())
+            } else {
+                startInternal()
+            }
         }
         _state.update { it.copy(sleepTimerMinutesRemaining = minutes) }
         sleepTimerJob = scope.launch {
@@ -228,9 +266,77 @@ class AmbientSoundEngine(context: Context? = null) {
         sleepTimerJob?.cancel()
         sleepTimerJob = null
         timerFadeFactor = 1.0f
+        focusFadeFactor = 1.0f
+        audioFocusDuckFactor = 1.0f
+        unregisterSystemAudioHooks()
         renderJob?.cancel()
         renderJob = null
         _state.update { it.copy(isPlaying = false, sleepTimerMinutesRemaining = null) }
+    }
+
+    private fun registerSystemAudioHooks() {
+        val ctx = appContext ?: return
+        runCatching {
+            if (noisyReceiver == null) {
+                val rcv = object : android.content.BroadcastReceiver() {
+                    override fun onReceive(context: Context?, intent: android.content.Intent?) {
+                        if (intent?.action == android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY && running) {
+                            stop()
+                        }
+                    }
+                }
+                val filter = android.content.IntentFilter(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    ctx.registerReceiver(rcv, filter, Context.RECEIVER_NOT_EXPORTED)
+                } else {
+                    @Suppress("DEPRECATION")
+                    ctx.registerReceiver(rcv, filter)
+                }
+                noisyReceiver = rcv
+            }
+        }
+        runCatching {
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                val req = android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    .setWillPauseWhenDucked(false)
+                    .setOnAudioFocusChangeListener(audioFocusListener)
+                    .build()
+                audioFocusRequest = req
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(
+                    audioFocusListener,
+                    android.media.AudioManager.STREAM_MUSIC,
+                    android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                )
+            }
+        }
+    }
+
+    private fun unregisterSystemAudioHooks() {
+        val ctx = appContext ?: return
+        noisyReceiver?.let { rcv ->
+            runCatching { ctx.unregisterReceiver(rcv) }
+            noisyReceiver = null
+        }
+        runCatching {
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+                audioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(audioFocusListener)
+            }
+        }
     }
 
     fun encodeCurrentMixJson(): String = encodeVolumesJson(_state.value.volumes)
@@ -239,10 +345,14 @@ class AmbientSoundEngine(context: Context? = null) {
         if (running) return
         running = true
         timerFadeFactor = 1.0f
+        focusFadeFactor = 1.0f
+        audioFocusDuckFactor = 1.0f
+        registerSystemAudioHooks()
         _state.update { it.copy(isPlaying = true) }
 
         renderJob?.cancel()
-        renderJob = scope.launch {
+        lateinit var currentJob: Job
+        currentJob = scope.launch {
             val sampleRate = SAMPLE_RATE
             val minBuf = AudioTrack.getMinBufferSize(
                 sampleRate,
@@ -290,7 +400,7 @@ class AmbientSoundEngine(context: Context? = null) {
                 track.play()
                 while (isActive && running) {
                     val vols = targetVolumes
-                    val desiredGain = (targetMasterVolume * targetDuckFactor * timerFadeFactor).coerceIn(0f, 1f)
+                    val desiredGain = (targetMasterVolume * targetDuckFactor * timerFadeFactor * focusFadeFactor * audioFocusDuckFactor).coerceIn(0f, 1f)
                     mixL.fill(0f)
                     mixR.fill(0f)
                     dspVolumes.fill(0f)
@@ -366,11 +476,15 @@ class AmbientSoundEngine(context: Context? = null) {
                 runCatching { track.flush() }
                 runCatching { track.stop() }
                 runCatching { track.release() }
-                if (!running) {
+                // 无论正常停止还是 AudioTrack.write < 0 异常跳出，只要仍是当前渲染任务均无条件复位运行态
+                if (renderJob === currentJob || !running) {
+                    running = false
+                    unregisterSystemAudioHooks()
                     _state.update { it.copy(isPlaying = false) }
                 }
             }
         }
+        renderJob = currentJob
     }
 
     companion object {

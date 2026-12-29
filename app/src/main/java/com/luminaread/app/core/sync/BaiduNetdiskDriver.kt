@@ -141,7 +141,11 @@ class BaiduNetdiskDriver(
             listArr[0].jsonObject["dlink"]?.jsonPrimitive?.content
         } ?: return@withContext null
 
-        val downloadUrl = if (dlink.contains("access_token=")) dlink else "$dlink&access_token=${enc(accessToken)}"
+        val downloadUrl = when {
+            dlink.contains("access_token=") -> dlink
+            dlink.contains('?') -> "$dlink&access_token=${enc(accessToken)}"
+            else -> "$dlink?access_token=${enc(accessToken)}"
+        }
         val dlReq = Request.Builder()
             .url(downloadUrl)
             .header("User-Agent", BAIDU_UA)
@@ -202,6 +206,16 @@ class BaiduNetdiskDriver(
                 Request.Builder().url(uploadUrl).header("User-Agent", BAIDU_UA).post(mpBody).build()
             ).execute().use { resp ->
                 if (!resp.isSuccessful) throw IOException("百度网盘分片上传失败 (${resp.code})")
+                val bodyText = runCatching { resp.body.string() }.getOrDefault("")
+                if (bodyText.startsWith("{")) {
+                    val obj = runCatching { json.parseToJsonElement(bodyText).jsonObject }.getOrNull()
+                    val errno = obj?.get("errno")?.jsonPrimitive?.intOrNull
+                        ?: obj?.get("error_code")?.jsonPrimitive?.intOrNull
+                        ?: 0
+                    if (errno != 0) {
+                        throw handleErrno(errno, obj?.get("error_msg")?.jsonPrimitive?.content ?: obj?.get("errmsg")?.jsonPrimitive?.content)
+                    }
+                }
             }
         }
 
@@ -229,14 +243,23 @@ class BaiduNetdiskDriver(
         checkTokenValid()
         val remotePath = fullBaiduPath(relativePath)
         val url = "https://pan.baidu.com/rest/2.0/xpan/filemanager?opera=delete&access_token=${enc(accessToken)}"
+        val escapedPath = remotePath.replace("\\", "\\\\").replace("\"", "\\\"")
         val body = FormBody.Builder()
             .add("async", "0")
-            .add("filelist", "[\"$remotePath\"]")
+            .add("filelist", "[\"$escapedPath\"]")
             .build()
         client.newCall(
             Request.Builder().url(url).header("User-Agent", BAIDU_UA).post(body).build()
         ).execute().use { resp ->
             if (!resp.isSuccessful) throw IOException("百度网盘删除文件失败 (${resp.code})")
+            val bodyText = runCatching { resp.body.string() }.getOrDefault("")
+            if (bodyText.startsWith("{")) {
+                val obj = runCatching { json.parseToJsonElement(bodyText).jsonObject }.getOrNull()
+                val errno = obj?.get("errno")?.jsonPrimitive?.intOrNull ?: 0
+                if (errno != 0 && errno != -9) {
+                    throw handleErrno(errno, obj?.get("errmsg")?.jsonPrimitive?.content)
+                }
+            }
         }
     }
 

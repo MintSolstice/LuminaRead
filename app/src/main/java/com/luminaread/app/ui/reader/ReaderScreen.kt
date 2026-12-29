@@ -321,6 +321,9 @@ fun ReaderScreen(
     DisposableEffect(Unit) {
         onDispose {
             ambientEngine.stop()
+            if (focusTimer.state.value.phase == com.luminaread.app.core.stats.FocusPhase.FOCUSING) {
+                focusTimer.togglePause()
+            }
         }
     }
 
@@ -406,6 +409,10 @@ fun ReaderScreen(
         !showSettingsPanel &&
         !showDrawer &&
         !showSwitchSourceDialog &&
+        !showNoteDialog &&
+        quoteCardText == null &&
+        !showDownloadScopeDialog &&
+        !showPreviewExitDialog &&
         quickPurifySeedText == null &&
         !state.showDictPopup &&
         !isFocusEyeBreakVisible &&
@@ -435,8 +442,13 @@ fun ReaderScreen(
 
     var externalTurnSeq by remember { mutableStateOf(0L) }
     var externalTurnRequest by remember { mutableStateOf<Pair<Long, Boolean>?>(null) }
+    var scrollPageRequest by remember { mutableStateOf<Pair<Long, Boolean>?>(null) }
+    var isActivityResumed by remember { mutableStateOf(true) }
     val requestAnimatedTurn: (Boolean) -> Unit = { forward ->
-        if (config.readingMode == ReadingMode.PAGINATED &&
+        if (config.readingMode == ReadingMode.SCROLLED) {
+            externalTurnSeq += 1L
+            scrollPageRequest = externalTurnSeq to forward
+        } else if (config.readingMode == ReadingMode.PAGINATED &&
             !config.eInkFastMode &&
             config.pageTurnEffect != com.luminaread.app.data.prefs.PageTurnEffect.NONE
         ) {
@@ -481,10 +493,12 @@ fun ReaderScreen(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
+                    isActivityResumed = true
                     viewModel.onForegroundChanged(true)
                     focusTimer.syncNow()
                 }
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    isActivityResumed = false
                     viewModel.onForegroundChanged(false)
                     syncEngine.scheduleDebouncedPush()
                 }
@@ -512,16 +526,16 @@ fun ReaderScreen(
             }
     }
 
-    // 递归构建下一章连续听书回调，修复此前仅能自动连播一章的问题
+    // 递归构建下一章连续听书回调，末章或超载失败时优雅暂停并释放通知栏状态
     fun buildNextChapterCallback(curChapterIndex: Int): () -> Unit = {
         val last = (viewModel.uiState.value.parsedBook?.spine?.size ?: 1) - 1
         if (curChapterIndex < last) {
             val nextIdx = curChapterIndex + 1
             viewModel.loadChapter(nextIdx, 0)
             uiScope.launch {
-                // 等待目标章节加载完成（最多 ~2.4s）
+                // 等待目标章节加载完成（最多 ~3.6s）
                 var waited = 0
-                while (waited < 24 && viewModel.uiState.value.currentChapterContent?.chapterIndex != nextIdx) {
+                while (waited < 36 && viewModel.uiState.value.currentChapterContent?.chapterIndex != nextIdx) {
                     delay(100L)
                     waited++
                 }
@@ -538,8 +552,14 @@ fun ReaderScreen(
                         config = curState.effectiveConfig,
                         onRequestNextChapter = buildNextChapterCallback(nextIdx)
                     )
+                } else {
+                    ttsManager.pause()
+                    onShowMessage("下一章加载超时，听书已暂停")
                 }
             }
+        } else {
+            ttsManager.pause()
+            onShowMessage("已朗读至全书末尾")
         }
     }
 
@@ -572,9 +592,9 @@ fun ReaderScreen(
         if (barMs > 0L) delay(barMs + 25L)
         onOverlayVisibilityChanged(overlayVisible)
     }
-    LaunchedEffect(config.keepScreenOn, config.brightnessOverride) {
+    LaunchedEffect(config.keepScreenOn, isAutoReading, config.brightnessOverride) {
         val window = activity?.window ?: return@LaunchedEffect
-        if (config.keepScreenOn) {
+        if (config.keepScreenOn || isAutoReading) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -596,7 +616,25 @@ fun ReaderScreen(
         }
     }
 
-    // 120Hz 真帧同步自动阅读循环：用 withFrameNanos 替代 delay(50L)，0 重组平滑推进
+    val autoReadPaused = !isActivityResumed ||
+        showControls ||
+        showSettingsPanel ||
+        showDrawer ||
+        showTtsSheet ||
+        showAmbientDialog ||
+        showNoteDialog ||
+        showSwitchSourceDialog ||
+        showDownloadScopeDialog ||
+        showPreviewExitDialog ||
+        quoteCardText != null ||
+        state.selectionRange != null ||
+        isDraggingSelection ||
+        state.showDictPopup ||
+        isFocusEyeBreakVisible ||
+        aiPanelMode == AiPanelMode.EXPANDED_CHAT
+    val latestAutoReadPaused = rememberUpdatedState(autoReadPaused)
+
+    // 120Hz 真帧同步自动阅读循环：增量 dtNanos 累加，切后台/弹浮层/划词自动挂起不误翻，末页自动停止
     LaunchedEffect(
         isAutoReading,
         config.autoReadSpeedWpm,
@@ -609,6 +647,15 @@ fun ReaderScreen(
             return@LaunchedEffect
         }
         val currPage = state.pages.getOrNull(state.currentPageIndex)
+        val hasNextPage = state.currentPageIndex < state.pages.lastIndex ||
+            state.nextChapterFirstPage != null ||
+            state.currentChapterIndex < ((state.parsedBook?.spine?.size ?: 1) - 1)
+        if (!hasNextPage) {
+            isAutoReading = false
+            autoReadProgressState.floatValue = 0f
+            onShowMessage("已自动阅读至全书末尾")
+            return@LaunchedEffect
+        }
         val charCount = if (currPage != null) {
             (currPage.endCharOffset - currPage.startCharOffset).coerceAtLeast(80)
         } else {
@@ -617,10 +664,17 @@ fun ReaderScreen(
         val wpm = config.autoReadSpeedWpm.coerceIn(150, 1200)
         val durationNanos = ((charCount.toFloat() / wpm) * 60_000f).coerceIn(1800f, 60_000f) * 1_000_000f
         autoReadProgressState.floatValue = 0f
-        val startNanos = withFrameNanos { it }
+        var elapsedNanos = 0f
+        var lastNanos = withFrameNanos { it }
         while (isAutoReading) {
             val nowNanos = withFrameNanos { it }
-            val progress = ((nowNanos - startNanos) / durationNanos).coerceIn(0f, 1f)
+            val dtNanos = (nowNanos - lastNanos).coerceIn(0L, 100_000_000L).toFloat()
+            lastNanos = nowNanos
+            if (latestAutoReadPaused.value) {
+                continue
+            }
+            elapsedNanos += dtNanos
+            val progress = (elapsedNanos / durationNanos).coerceIn(0f, 1f)
             autoReadProgressState.floatValue = progress
             if (progress >= 1f) break
         }
@@ -936,6 +990,8 @@ fun ReaderScreen(
                                 chapters = state.loadedScrollChapters.ifEmpty { listOfNotNull(state.currentChapterContent) },
                                 currentChapterIndex = state.currentChapterIndex,
                                 currentCharOffset = state.currentCharOffset,
+                                scrollJumpNonce = state.scrollJumpNonce,
+                                scrollPageRequest = scrollPageRequest,
                                 config = config,
                                 customFonts = state.prefsState.customFonts,
                                 highlights = state.highlights,
@@ -943,6 +999,7 @@ fun ReaderScreen(
                                 ttsHighlightRange = activeTtsRange,
                                 ttsTapToJumpEnabled = tapTextForTtsActive,
                                 isAutoReading = isAutoReading,
+                                autoReadPaused = autoReadPaused,
                                 onTapCharOffsetForTts = { charOffset ->
                                     startTtsFrom(charOffset, null)
                                     ttsPickSentenceMode = false
@@ -1010,6 +1067,7 @@ fun ReaderScreen(
                                     highlights = currentPageHighlights,
                                     selection = state.selectionRange,
                                     focusGuideEnabled = config.focusGuideEnabled,
+                                    isAutoReading = isAutoReading,
                                     autoReadProgressProvider = autoReadProgressProvider,
                                     ttsHighlightRange = activeTtsRange,
                                     onPinchFontScale = { scale ->
@@ -1070,7 +1128,12 @@ fun ReaderScreen(
                                     onSelectionHandleAdjusted = { s, e, ax, ay ->
                                         viewModel.updateSelectionOffsets(s, e, ax, ay, preserveEditingHighlight = true)
                                     },
-                                    onSelectionDraggingChanged = { dragging -> isDraggingSelection = dragging },
+                                    onSelectionDraggingChanged = { dragging ->
+                                        isDraggingSelection = dragging
+                                        if (!dragging) {
+                                            viewModel.commitEditingHighlightRangeIfNeeded()
+                                        }
+                                    },
                                     onClearSelection = { viewModel.clearSelection() },
                                     onStylusCommitHighlight = { s, e, ax, ay ->
                                         val ch = state.currentChapterContent
@@ -1497,6 +1560,8 @@ fun ReaderScreen(
                 customFonts = state.prefsState.customFonts,
                 settingsScope = state.settingsScope,
                 hasBookOverride = state.hasBookOverride,
+                currentBookId = state.bookId,
+                currentBookTitle = state.bookEntity?.title,
                 onScopeChange = viewModel::setSettingsScope,
                 onUpdateConfig = viewModel::updateConfig,
                 onClearBookOverrides = viewModel::clearBookOverrides,
@@ -1520,6 +1585,18 @@ fun ReaderScreen(
                         )
                     }
                     viewModel.loadChapter(chIdx, offset)
+                    showDrawer = false
+                },
+                onJumpToSearchHit = { chIdx, offset, query ->
+                    val farJump = chIdx != state.currentChapterIndex || abs(offset - state.currentCharOffset) > 400
+                    if (farJump && jumpBackTarget == null) {
+                        jumpBackTarget = JumpBackAnchor(
+                            chapterIndex = state.currentChapterIndex,
+                            charOffset = state.currentCharOffset,
+                            chapterTitle = state.currentChapterContent?.title.orEmpty()
+                        )
+                    }
+                    viewModel.loadChapter(chIdx, offset, searchHighlightQuery = query)
                     showDrawer = false
                 },
                 onDeleteBookmark = viewModel::deleteBookmark,
@@ -1981,6 +2058,7 @@ fun ReaderScreen(
             initialStyle = editingNoteHighlight?.style ?: config.lastHighlightStyle,
             initialColorHex = editingNoteHighlight?.colorHex ?: config.lastHighlightColorHex,
             initialNote = editingNoteHighlight?.note.orEmpty(),
+            isEditingExisting = editingNoteHighlight != null,
             onSave = { colorHex, noteText ->
                 if (editingNoteHighlight != null) {
                     viewModel.updateEditingHighlight(editingNoteHighlight.id, colorHex, editingNoteHighlight.style, noteText)

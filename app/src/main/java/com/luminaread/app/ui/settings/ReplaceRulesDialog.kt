@@ -496,12 +496,25 @@ private fun ReplaceRuleEditorDialog(
     var scopeContent by remember(initial) { mutableStateOf(initial.scopeContent) }
     var testInput by remember { mutableStateOf("天才一秒记住本站地址 www.example.com\n“你好。”张三说。") }
 
-    val testPreview = remember(testInput, pattern, replacement, isRegex) {
-        if (pattern.isEmpty()) testInput
-        else TextPurifierAndFormatter.applySingleRule(
-            testInput,
-            initial.copy(pattern = pattern, replacement = replacement, isRegex = isRegex)
-        )
+    val regexError = remember(pattern, isRegex) {
+        if (!isRegex || pattern.isEmpty()) null
+        else runCatching {
+            Regex(pattern, setOf(RegexOption.MULTILINE))
+            null
+        }.getOrElse { it.message?.substringBefore('\n') ?: "正则表达式语法有误" }
+    }
+    var testPreview by remember(testInput) { mutableStateOf(testInput) }
+    LaunchedEffect(testInput, pattern, replacement, isRegex, regexError) {
+        if (pattern.isEmpty() || regexError != null) {
+            testPreview = testInput
+        } else {
+            testPreview = withContext(Dispatchers.Default) {
+                TextPurifierAndFormatter.applySingleRule(
+                    testInput,
+                    initial.copy(pattern = pattern, replacement = replacement, isRegex = isRegex)
+                )
+            }
+        }
     }
 
     LuminaAlertDialog(
@@ -537,6 +550,13 @@ private fun ReplaceRuleEditorDialog(
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (regexError != null) {
+                    Text(
+                        text = "正则语法错误：$regexError",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = rememberSemanticColors(palette).danger
+                    )
+                }
                 LuminaTextField(
                     value = replacement,
                     onValueChange = { replacement = it },
@@ -609,7 +629,7 @@ private fun ReplaceRuleEditorDialog(
         },
         confirmButton = {
             LuminaPrimaryButton(
-                enabled = pattern.isNotEmpty(),
+                enabled = pattern.isNotEmpty() && regexError == null,
                 onClick = {
                     onSave(
                         initial.copy(

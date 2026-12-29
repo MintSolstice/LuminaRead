@@ -59,7 +59,10 @@ class AppServices(
         ReadingTimerController(
             sessionDao = container.database.readingSessionDao(),
             clockMs = System::currentTimeMillis,
-            bookExists = { id -> container.database.bookDao().exists(id) }
+            bookExists = { id -> container.database.bookDao().exists(id) },
+            onSessionPersisted = { bookId, deltaSec, endedAt ->
+                container.database.bookDao().addReadSeconds(bookId, deltaSec, endedAt)
+            }
         )
     }
 
@@ -88,19 +91,14 @@ class AppServices(
 
     private val focusAmbientScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var focusAmbientFadeJob: Job? = null
-    @Volatile
-    private var savedAmbientMasterVolume: Float? = null
 
-    // 严格懒加载：阅读专注番茄钟 + 20-20-20 护眼闭环（与沉浸声景无缝联动）
+    // 严格懒加载：阅读专注番茄钟 + 20-20-20 护眼闭环（与沉浸声景无缝联动，独立调制淡出因子绝不篡改用户音量）
     val readingFocusTimer: ReadingFocusTimer by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         ReadingFocusTimer(
             onStartLinkedAmbient = {
                 focusAmbientFadeJob?.cancel()
                 focusAmbientFadeJob = null
-                savedAmbientMasterVolume?.let { restored ->
-                    ambientSoundEngine.setMasterVolume(restored)
-                    savedAmbientMasterVolume = null
-                }
+                ambientSoundEngine.setFocusFadeFactor(1.0f)
                 if (!ambientSoundEngine.state.value.isPlaying) {
                     ambientSoundEngine.togglePlayPause()
                 }
@@ -108,21 +106,18 @@ class AppServices(
             onFadeOutLinkedAmbient = {
                 if (!ambientSoundEngine.state.value.isPlaying) return@ReadingFocusTimer
                 focusAmbientFadeJob?.cancel()
-                val originalVolume = savedAmbientMasterVolume ?: ambientSoundEngine.state.value.masterVolume
-                savedAmbientMasterVolume = originalVolume
                 focusAmbientFadeJob = focusAmbientScope.launch {
                     val steps = 6
                     for (i in 1..steps) {
                         if (!isActive || !ambientSoundEngine.state.value.isPlaying) break
                         val factor = 1f - (i.toFloat() / steps.toFloat())
-                        ambientSoundEngine.setMasterVolume((originalVolume * factor).coerceAtLeast(0.05f))
+                        ambientSoundEngine.setFocusFadeFactor(factor.coerceAtLeast(0.05f))
                         delay(280L)
                     }
                     if (isActive && ambientSoundEngine.state.value.isPlaying) {
                         ambientSoundEngine.stop()
                     }
-                    ambientSoundEngine.setMasterVolume(originalVolume)
-                    savedAmbientMasterVolume = null
+                    ambientSoundEngine.setFocusFadeFactor(1.0f)
                 }
             }
         )
@@ -148,7 +143,8 @@ class AppServices(
             okHttpClient = container.okHttpClient,
             database = container.database,
             prefs = container.readerPreferences,
-            epubParser = epubParser
+            epubParser = epubParser,
+            onStatsMutated = { readingTimerController.notifyExternalMutation() }
         )
     }
 

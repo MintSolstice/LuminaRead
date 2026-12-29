@@ -78,6 +78,7 @@ class StatsViewModel(
                     bookFingerprint = 31L * bookFingerprint + b.title.hashCode()
                     bookFingerprint = 31L * bookFingerprint + (b.coverPath?.hashCode() ?: 0)
                     bookFingerprint = 31L * bookFingerprint + (b.overallProgress * 1000f).toInt()
+                    bookFingerprint = 31L * bookFingerprint + (if (b.isFinished) 1L else 0L)
                     bookFingerprint = 31L * bookFingerprint + b.lastReadAt
                 }
                 val nextSig = "$timerVer|$bookFingerprint|$todayEpoch"
@@ -89,11 +90,13 @@ class StatsViewModel(
                 val authorMap = books.associate { it.bookId to it.author }
                 val coverMap = books.associate { it.bookId to it.coverPath }
                 val progressMap = books.associate { it.bookId to it.overallProgress }
+                val finishedIds = books.filter { it.isFinished }.map { it.bookId }.toSet()
                 val rawSummary = services.readingTimerController.getStatsSummary(
                     bookTitles = titleMap,
                     bookAuthors = authorMap,
                     bookCovers = coverMap,
-                    bookProgress = progressMap
+                    bookProgress = progressMap,
+                    finishedBookIds = finishedIds
                 )
                 val cleanTopBooks = rawSummary.topBooks.mapNotNull { item ->
                     val book = bookMap[item.bookId] ?: return@mapNotNull null
@@ -110,7 +113,12 @@ class StatsViewModel(
                 }
                 val finalSummary = rawSummary.copy(topBooks = cleanTopBooks)
                 val today = LocalDate.now()
-                val weekMins = finalSummary.weeklyDailyMinutes.takeLast(7).sumOf { it.durationMinutes }
+                // 直接汇总近 7 日总秒数再折算分钟，避免单日不足 1 分钟截断导致“总计有分钟、近 7 日为 0”
+                val recent7DaySeconds = services.container.database.readingSessionDao()
+                    .getSince(today.minusDays(6).toEpochDay())
+                    .sumOf { it.durationSeconds.toLong() }
+                val weekMins = (recent7DaySeconds / 60L).toInt()
+                    .coerceAtLeast(finalSummary.weeklyDailyMinutes.takeLast(7).sumOf { it.durationMinutes })
                 val days30 = buildPaddedDailyReadingStats(finalSummary, today, 30)
                 val days112 = buildPaddedDailyReadingStats(finalSummary, today, 112)
                 lastFreshSignature = nextSig

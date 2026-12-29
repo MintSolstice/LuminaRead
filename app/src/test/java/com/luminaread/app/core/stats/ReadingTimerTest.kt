@@ -66,6 +66,15 @@ class ReadingTimerTest {
         override suspend fun getTotalCharsForBook(bookId: String): Long = synchronized(inserted) {
             inserted.filter { it.bookId == bookId }.sumOf { it.charsRead.toLong() }
         }
+
+        override suspend fun migrateBookId(oldBookId: String, newBookId: String) = synchronized(inserted) {
+            for (i in inserted.indices) {
+                if (inserted[i].bookId == oldBookId) {
+                    inserted[i] = inserted[i].copy(bookId = newBookId)
+                }
+            }
+            flow.value = inserted.toList()
+        }
     }
 
     @Test

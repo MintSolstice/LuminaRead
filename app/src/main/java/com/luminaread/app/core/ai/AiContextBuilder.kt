@@ -200,7 +200,19 @@ object AiContextBuilder {
         val cleanChapter = chapterTitle.trim().ifBlank { "当前章节" }
         val cleanQuote = quoteText.trim()
         val safeTurns = maxHistoryTurns.coerceIn(1, 16)
-        val trimmedHistory = historyMessages.takeLast(safeTurns * 2)
+        // 按倒序对历史消息施加总字符预算（6000 字，单条上限 1400 字），防止长回复历史挤爆上下文报 HTTP 400
+        val rawHistory = historyMessages.takeLast(safeTurns * 2)
+        val trimmedHistory = ArrayList<AiRequestMessage>(rawHistory.size)
+        var historyBudget = 6000
+        for (idx in rawHistory.lastIndex downTo 0) {
+            val msg = rawHistory[idx]
+            if (historyBudget <= 120) break
+            val cap = minOf(1400, historyBudget)
+            val clipped = if (msg.content.length > cap) msg.content.take(cap) + "…" else msg.content
+            trimmedHistory.add(msg.copy(content = clipped))
+            historyBudget -= clipped.length
+        }
+        trimmedHistory.reverse()
 
         val systemBuilder = StringBuilder()
         systemBuilder.append(persona.resolvePrompt(customSystemPrompt))

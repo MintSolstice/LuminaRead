@@ -102,22 +102,40 @@ class EpubParser(private val context: Context) : EpubParserApi {
 
                     val bookId = generateBookId(tempFile, resolvedName)
                     val destDir = getBookDir(bookId)
-                    if (destDir.exists()) {
-                        destDir.deleteRecursively()
-                    }
-                    destDir.mkdirs()
-
-                    val isTxt = lowerName.endsWith(".txt") || (!lowerName.endsWith(".epub") && !looksLikeZip(tempFile))
-                    val parsed = if (isTxt) {
-                        importTxtFile(tempFile, destDir, bookId, resolvedName).getOrThrow()
-                    } else {
-                        if (!looksLikeZip(tempFile)) {
-                            throw IllegalArgumentException("文件不是有效的 EPUB 压缩包（可能已损坏或扩展名有误）")
+                    // 先在独立暂存目录完成解析，成功后再原子替换目标目录，彻底杜绝重导坏文件毁掉书架原书
+                    val stagingDir = File(destDir.parentFile, ".staging_${bookId}_${System.nanoTime()}").apply { mkdirs() }
+                    try {
+                        val isTxt = lowerName.endsWith(".txt") || (!lowerName.endsWith(".epub") && !looksLikeZip(tempFile))
+                        val stagedParsed = if (isTxt) {
+                            importTxtFile(tempFile, stagingDir, bookId, resolvedName).getOrThrow()
+                        } else {
+                            if (!looksLikeZip(tempFile)) {
+                                throw IllegalArgumentException("文件不是有效的 EPUB 压缩包（可能已损坏或扩展名有误）")
+                            }
+                            extractAndParseEpub(tempFile, stagingDir, bookId, BookOriginType.LOCAL_EPUB).getOrThrow()
                         }
-                        extractAndParseEpub(tempFile, destDir, bookId, BookOriginType.LOCAL_EPUB).getOrThrow()
+                        if (destDir.exists()) {
+                            destDir.deleteRecursively()
+                        }
+                        if (!stagingDir.renameTo(destDir)) {
+                            stagingDir.copyRecursively(destDir, overwrite = true)
+                            stagingDir.deleteRecursively()
+                        }
+                        val stagedPrefix = stagingDir.absolutePath
+                        val destPrefix = destDir.absolutePath
+                        val finalParsed = stagedParsed.copy(
+                            rootDir = destPrefix,
+                            coverPath = stagedParsed.coverPath?.replace(stagedPrefix, destPrefix),
+                            spine = stagedParsed.spine.map { ch ->
+                                ch.copy(filePath = ch.filePath.replace(stagedPrefix, destPrefix))
+                            }
+                        )
+                        saveBookMetadata(destDir, finalParsed)
+                        finalParsed
+                    } catch (t: Throwable) {
+                        runCatching { stagingDir.deleteRecursively() }
+                        throw t
                     }
-                    saveBookMetadata(destDir, parsed)
-                    parsed
                 } finally {
                     tempFile.delete()
                 }
@@ -916,7 +934,7 @@ class EpubParser(private val context: Context) : EpubParserApi {
                                 "div", "section", "article", "main", "header", "footer", "aside", "nav" -> {
                                     val hasBlockChildren = child.children().any { c ->
                                         c.localTag() in BLOCK_TAGS
-                                    }
+                                    } || child.selectFirst("img, image, svg") != null
                                     if (hasBlockChildren) {
                                         processContainer(child)
                                     } else {
@@ -958,10 +976,18 @@ class EpubParser(private val context: Context) : EpubParserApi {
                 }
             } else blocks
 
-            val finalTitle = fallbackTitle.takeIf { it.isNotBlank() && !it.matches(Regex("""第\d+章""")) }
-                ?: detectedHeadingTitle
-                ?: docTitle
-                ?: fallbackTitle.ifBlank { "第${chapterIndex + 1}章" }
+            // 尊重有实质内容的 EPUB 目录标题，仅在目录标题为空或纯数字占位（如「第1章」）时采用正文 h1/docTitle
+            val trimmedFallback = fallbackTitle.trim()
+            val isGenericPlaceholder = trimmedFallback.isEmpty() ||
+                trimmedFallback.matches(Regex("^(?:第\\s*\\d+\\s*[章回节]|chapter\\s*\\d+)$", RegexOption.IGNORE_CASE))
+            val headingTitle = detectedHeadingTitle
+            val finalTitle = when {
+                !isGenericPlaceholder -> trimmedFallback
+                !headingTitle.isNullOrBlank() -> headingTitle
+                !docTitle.isNullOrBlank() -> docTitle
+                trimmedFallback.isNotEmpty() -> trimmedFallback
+                else -> "第${chapterIndex + 1}章"
+            }
 
             return ChapterContent(
                 chapterIndex = chapterIndex,

@@ -96,7 +96,9 @@ object ChineseTypesetter {
         val baselineY: Float,
         val contentRightPx: Float,
         val glyphs: List<MicroGlyph>,
-        val isParagraphEnd: Boolean
+        val isParagraphEnd: Boolean,
+        val glyphTopPx: Float = topPx,
+        val glyphBottomPx: Float = bottomPx
     )
 
     data class MicroTypesetLayout(
@@ -109,6 +111,8 @@ object ChineseTypesetter {
 
         fun getLineTop(line: Int): Float = lines.getOrNull(line)?.topPx ?: 0f
         fun getLineBottom(line: Int): Float = lines.getOrNull(line)?.bottomPx ?: heightPx
+        fun getLineGlyphTop(line: Int): Float = lines.getOrNull(line)?.glyphTopPx ?: getLineTop(line)
+        fun getLineGlyphBottom(line: Int): Float = lines.getOrNull(line)?.glyphBottomPx ?: getLineBottom(line)
         fun getLineStart(line: Int): Int = lines.getOrNull(line)?.startOffset ?: text.length
         fun getLineEnd(line: Int): Int = lines.getOrNull(line)?.endOffset ?: text.length
         fun getLineRight(line: Int): Float = lines.getOrNull(line)?.contentRightPx ?: 0f
@@ -155,7 +159,7 @@ object ChineseTypesetter {
             for (g in line.glyphs) {
                 val mid = g.x + g.visualWidth * 0.5f
                 if (x < mid) return g.startOffset
-                if (x <= g.x + g.visualWidth) return g.startOffset
+                if (x <= g.x + g.visualWidth) return g.endOffset
             }
             return line.endOffset
         }
@@ -362,7 +366,9 @@ object ChineseTypesetter {
                     baselineY = baselineY,
                     contentRightPx = contentRight,
                     glyphs = positioned,
-                    isParagraphEnd = isParaEnd
+                    isParagraphEnd = isParaEnd,
+                    glyphTopPx = top,
+                    glyphBottomPx = (top + baseLineH).coerceAtMost(bottom)
                 )
             )
             cursorY = bottom

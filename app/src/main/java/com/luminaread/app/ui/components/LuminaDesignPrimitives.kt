@@ -1,5 +1,6 @@
 package com.luminaread.app.ui.components
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -26,7 +27,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,8 +40,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -295,8 +300,41 @@ fun LuminaSecondaryButton(
 }
 
 /**
+ * 纯函数策略：判定 [LuminaTextField] 在收到外部重组 `externalValue` 时是否应覆写当前本地编辑态。
+ * 彻底根治绑定异步 DataStore Flow 时因落盘延迟回流旧快照导致的「每打一字光标前跳/吞字」问题。
+ */
+internal object LuminaTextFieldSyncPolicy {
+    const val STALE_ECHO_WINDOW_MS = 450L
+
+    fun shouldAcceptExternalValue(
+        externalValue: String,
+        localText: String,
+        lastObservedExternal: String,
+        recentEmittedValues: Collection<String>,
+        isFocused: Boolean,
+        elapsedSinceLocalEditMs: Long
+    ): Boolean {
+        if (externalValue == localText) return false
+        if (!isFocused) return true
+        // 聚焦输入期间，如果外部回流的仍是修改前旧值、刚发出的中间态快照、或仅被外部 .trim() 剥去首尾空白的同一文本，
+        // 说明异步写入尚未追平或发生了空白裁剪回弹，禁止倒流覆写光标
+        val withinEchoWindow = elapsedSinceLocalEditMs in 0L..STALE_ECHO_WINDOW_MS
+        if (withinEchoWindow && (
+                externalValue == lastObservedExternal ||
+                    externalValue in recentEmittedValues ||
+                    externalValue == localText.trim()
+                )
+        ) {
+            return false
+        }
+        return true
+    }
+}
+
+/**
  * 苹果极简风玻璃凹槽输入框（替代生硬 Material 3 `OutlinedTextField`）：
  * - 动态跟随全局圆角风格 [luminaShape]；
+ * - 内置本地即时 `TextFieldValue` 光标保活与异步回流防护，打字永不跳光标、不打断中文拼音 IME；
  * - 柔和内凹底色，聚焦时平滑亮起 `palette.accent` 细描边；
  * - 统一主文字、占位符与光标色彩，兼顾纯纸面/墨水屏对比度。
  */
@@ -323,6 +361,37 @@ fun LuminaTextField(
     val config = LocalLuminaConfig.current
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
+
+    val syncTracker = remember {
+        object {
+            var lastObservedExternal: String = value
+            var lastLocalEditUptimeMs: Long = -10_000L
+            val recentEmitted = ArrayDeque<String>(12)
+        }
+    }
+    var textFieldValueState by remember {
+        mutableStateOf(TextFieldValue(text = value, selection = TextRange(value.length)))
+    }
+
+    val nowUptime = SystemClock.uptimeMillis()
+    val elapsedSinceEdit = nowUptime - syncTracker.lastLocalEditUptimeMs
+    if (value == textFieldValueState.text) {
+        syncTracker.lastObservedExternal = value
+    } else if (LuminaTextFieldSyncPolicy.shouldAcceptExternalValue(
+            externalValue = value,
+            localText = textFieldValueState.text,
+            lastObservedExternal = syncTracker.lastObservedExternal,
+            recentEmittedValues = syncTracker.recentEmitted,
+            isFocused = isFocused,
+            elapsedSinceLocalEditMs = elapsedSinceEdit
+        )
+    ) {
+        val clampedCursor = textFieldValueState.selection.end.coerceIn(0, value.length)
+        val nextSelection = if (isFocused) TextRange(clampedCursor) else TextRange(value.length)
+        textFieldValueState = TextFieldValue(text = value, selection = nextSelection)
+        syncTracker.lastObservedExternal = value
+        syncTracker.recentEmitted.clear()
+    }
 
     val cornerDp = glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle).coerceAtMost(14.dp)
     val resolvedShape = shape ?: remember(cornerDp) { luminaShape(cornerDp) }
@@ -379,8 +448,19 @@ fun LuminaTextField(
         }
 
         BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
+            value = textFieldValueState,
+            onValueChange = { nextTfv ->
+                val prevText = textFieldValueState.text
+                textFieldValueState = nextTfv
+                if (nextTfv.text != prevText) {
+                    syncTracker.lastLocalEditUptimeMs = SystemClock.uptimeMillis()
+                    if (syncTracker.recentEmitted.size >= 12) {
+                        syncTracker.recentEmitted.removeFirst()
+                    }
+                    syncTracker.recentEmitted.addLast(nextTfv.text)
+                    onValueChange(nextTfv.text)
+                }
+            },
             enabled = enabled,
             singleLine = singleLine,
             minLines = effectiveMinLines,
@@ -423,7 +503,7 @@ fun LuminaTextField(
                         modifier = Modifier.weight(1f),
                         contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart
                     ) {
-                        if (value.isEmpty() && placeholder.isNotEmpty()) {
+                        if (textFieldValueState.text.isEmpty() && placeholder.isNotEmpty()) {
                             Text(
                                 text = placeholder,
                                 style = textStyle,

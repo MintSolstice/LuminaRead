@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.WindowManager
+import kotlinx.coroutines.flow.first
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -326,12 +327,27 @@ class MainActivity : ComponentActivity() {
             }
             LaunchedEffect(openUpdateRequested, availableRelease) {
                 if (openUpdateRequested) {
-                    pendingOpenUpdateDialog.value = false
                     if (availableRelease != null) {
+                        pendingOpenUpdateDialog.value = false
                         showUpdateDialog = true
                     } else {
-                        navigateToTab(LuminaTab.SETTINGS)
-                        savedSettingsCategoryName = "SYSTEM"
+                        // 冷启动通知栏拉起时先主动检测一次，避免 availableRelease 尚未就绪就吞掉弹窗意图
+                        val cfg = app.container.readerPreferences.getSnapshot().globalConfig
+                        val res = services.appUpdateManager.checkLatestRelease(
+                            lastCheckedAt = cfg.updateLastCheckedAt,
+                            ignoredVersion = "",
+                            useMirrorFallback = cfg.updateUseMirrorFallback,
+                            force = true,
+                            respectCooldown = false
+                        )
+                        pendingOpenUpdateDialog.value = false
+                        if (res is UpdateCheckResult.UpdateAvailable) {
+                            availableRelease = res.release
+                            showUpdateDialog = true
+                        } else {
+                            navigateToTab(LuminaTab.SETTINGS)
+                            savedSettingsCategoryName = "SYSTEM"
+                        }
                     }
                 }
             }
@@ -520,17 +536,27 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        // 启动静默清理超 7 天且无书签/高亮/AI记录的临时试读书，检查新版与自动同步
+                        // 启动静默清理超 7 天且无书签/高亮/AI记录的临时试读书（同步清理磁盘与封面防孤儿堆积），检查新版与自动同步
+                        var lastAutoSyncUptimeMs by remember { mutableStateOf(0L) }
                         LaunchedEffect(Unit) {
                             withContext(Dispatchers.IO) {
                                 runCatching {
-                                    app.container.database.bookDao().deleteStalePreviewBooks(
-                                        System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000L
-                                    )
+                                    val cutoff = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000L
+                                    val staleIds = app.container.database.bookDao().getStalePreviewBookIds(cutoff)
+                                    val coversDir = java.io.File(filesDir, "covers")
+                                    staleIds.forEach { staleId ->
+                                        runCatching { services.epubParser.deleteBookFiles(staleId) }
+                                        runCatching { java.io.File(cacheDir, "comic_pages/$staleId").deleteRecursively() }
+                                        if (coversDir.isDirectory) {
+                                            coversDir.listFiles()?.filter { it.name.startsWith("${staleId}_") }?.forEach { it.delete() }
+                                        }
+                                    }
+                                    app.container.database.bookDao().deleteStalePreviewBooks(cutoff)
                                 }
                             }
                             val cfg = app.container.readerPreferences.getSnapshot().globalConfig
                             if (cfg.syncAutoEnabled && SyncProviderType.parse(cfg.syncProvider) != SyncProviderType.NONE) {
+                                lastAutoSyncUptimeMs = android.os.SystemClock.uptimeMillis()
                                 scope.launch {
                                     services.syncEngine.syncNow(activeBookId = null, silent = true)
                                 }
@@ -558,6 +584,17 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                 }
+                            }
+                        }
+
+                        // 回到书架或进书阅读时按 30 秒冷却自动无感拉取，同时激活阅读中跨章进度冲突温和提示
+                        LaunchedEffect(openingBookId) {
+                            val nowUp = android.os.SystemClock.uptimeMillis()
+                            if (nowUp - lastAutoSyncUptimeMs < 30_000L) return@LaunchedEffect
+                            val cfg = app.container.readerPreferences.getSnapshot().globalConfig
+                            if (cfg.syncAutoEnabled && SyncProviderType.parse(cfg.syncProvider) != SyncProviderType.NONE) {
+                                lastAutoSyncUptimeMs = nowUp
+                                services.syncEngine.syncNow(activeBookId = openingBookId, silent = true)
                             }
                         }
 
@@ -662,17 +699,22 @@ class MainActivity : ComponentActivity() {
                                         LaunchedEffect(bookId, pendingNoteJump) {
                                             val target = pendingNoteJump ?: return@LaunchedEffect
                                             if (target.first != bookId) return@LaunchedEffect
-                                            val cur = readerVm.uiState.value
-                                            if (cur.bookId == bookId && cur.parsedBook != null && !cur.isLoading) {
-                                                if (cur.currentChapterIndex != target.second || cur.currentCharOffset != target.third) {
-                                                    readerVm.loadChapter(
-                                                        chapterIndex = target.second,
-                                                        targetCharOffset = target.third,
-                                                        isInitial = false
-                                                    )
-                                                }
+                                            // 等待新开书籍完成加载后再精准跳转，根治冷开书回跳书摘被提前清零丢失的问题
+                                            val readyState = kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+                                                readerVm.uiState.first { it.bookId == bookId && it.parsedBook != null && !it.isLoading }
                                             }
-                                            pendingNoteJump = null
+                                            if (readyState != null &&
+                                                (readyState.currentChapterIndex != target.second || readyState.currentCharOffset != target.third)
+                                            ) {
+                                                readerVm.loadChapter(
+                                                    chapterIndex = target.second,
+                                                    targetCharOffset = target.third,
+                                                    isInitial = false
+                                                )
+                                            }
+                                            if (pendingNoteJump == target) {
+                                                pendingNoteJump = null
+                                            }
                                         }
                                         ReaderScreen(
                                             bookId = bookId,

@@ -91,7 +91,10 @@ object EnglishLemmatizer {
     )
 
     fun normalizeLookupWord(raw: String): String {
-        var word = raw.trim().trim('"', '\'', '“', '”', '‘', '’', '.', ',', ';', ':', '!', '?', '(', ')', '[', ']')
+        var word = raw.trim().trim(
+            '"', '\'', '“', '”', '‘', '’', '.', ',', ';', ':', '!', '?', '(', ')', '[', ']',
+            '。', '，', '、', '；', '：', '！', '？', '（', '）', '【', '】', '《', '》', '「', '」', '『', '』', '…', '—'
+        )
         if (word.endsWith("'s", ignoreCase = true) || word.endsWith("’s", ignoreCase = true)) {
             word = word.dropLast(2)
         }
@@ -255,7 +258,9 @@ object DictQueryRouter {
         if (q.isEmpty()) return DictQueryType.EMPTY
         if (containsCjk(q)) {
             val cjkOnly = q.filter { isCjkChar(it) }
-            return if (cjkOnly.length == 1 && q.length == 1) {
+            // 带引号/句号等标点的单汉字（如「学」、学。）也应精确路由到 SINGLE_CJK
+            val hasAsciiLetter = q.any { it in 'a'..'z' || it in 'A'..'Z' }
+            return if (cjkOnly.length == 1 && !hasAsciiLetter) {
                 DictQueryType.SINGLE_CJK
             } else {
                 DictQueryType.MULTI_CJK
@@ -266,6 +271,10 @@ object DictQueryRouter {
         }
         if (ASCII_WORD_RE.matches(q) || q.any { it in 'a'..'z' || it in 'A'..'Z' }) {
             return DictQueryType.ENGLISH
+        }
+        // 纯标点符号（无汉字也无英文字母数字）直接归为空查询，避免无意义 SQL 检索
+        if (q.none { it.isLetterOrDigit() }) {
+            return DictQueryType.EMPTY
         }
         return DictQueryType.MULTI_CJK
     }

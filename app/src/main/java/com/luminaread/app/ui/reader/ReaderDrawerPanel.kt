@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -42,6 +43,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bookmark
 import androidx.compose.material.icons.outlined.Close
@@ -80,6 +83,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -93,6 +97,7 @@ import com.luminaread.app.data.db.HighlightEntity
 import com.luminaread.app.data.prefs.ReaderConfig
 import com.luminaread.app.ui.adaptive.LocalWindowLayoutState
 import com.luminaread.app.ui.components.LuminaPrimaryButton
+import com.luminaread.app.ui.components.LuminaSecondaryButton
 import com.luminaread.app.ui.components.LuminaSubCard
 import com.luminaread.app.ui.components.LuminaTextField
 import com.luminaread.app.ui.glass.AccentGlazeTokens
@@ -101,6 +106,7 @@ import com.luminaread.app.ui.glass.GlassDockedEdge
 import com.luminaread.app.ui.glass.GlassSurface
 import com.luminaread.app.ui.glass.GlassTier
 import com.luminaread.app.ui.glass.LocalLuminaConfig
+import com.luminaread.app.ui.glass.LuminaAlertDialog
 import com.luminaread.app.ui.glass.LuminaMotion
 import com.luminaread.app.ui.glass.glassCornerRadius
 import com.luminaread.app.ui.glass.luminaCapsuleShape
@@ -124,6 +130,7 @@ internal fun ReaderDrawerPanel(
     initialTab: Int,
     state: ReaderUiState,
     onJumpToChapter: (chapterIndex: Int, charOffset: Int) -> Unit,
+    onJumpToSearchHit: ((chapterIndex: Int, charOffset: Int, query: String) -> Unit)? = null,
     onDeleteBookmark: (Long) -> Unit,
     onDeleteHighlight: (Long) -> Unit,
     onSearchInBook: (String) -> Unit,
@@ -133,10 +140,41 @@ internal fun ReaderDrawerPanel(
 ) {
     val layout = LocalWindowLayoutState.current
     val palette = LocalReaderPalette.current
+    val semanticColors = rememberSemanticColors(palette)
     val drawerConfig = state.effectiveConfig
-    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
+    var selectedTab by remember { mutableIntStateOf(initialTab) }
+    LaunchedEffect(visible, initialTab) {
+        if (visible) selectedTab = initialTab
+    }
     var searchText by remember { mutableStateOf("") }
+    var lastSubmittedQuery by remember { mutableStateOf<String?>(null) }
+    var pendingDeleteHighlight by remember { mutableStateOf<HighlightEntity?>(null) }
     val tabOptions = remember { listOf("目录", "书签", "批注", "搜索").mapIndexed { idx, label -> idx to label } }
+
+    pendingDeleteHighlight?.let { targetHl ->
+        LuminaAlertDialog(
+            onDismissRequest = { pendingDeleteHighlight = null },
+            title = { Text("删除这条批注？", color = palette.textPrimary) },
+            text = {
+                Text(
+                    text = "笔记内容「${targetHl.note.take(40)}」删除后无法恢复。",
+                    color = palette.textSecondary
+                )
+            },
+            confirmButton = {
+                LuminaPrimaryButton(
+                    containerColor = semanticColors.danger,
+                    onClick = {
+                        onDeleteHighlight(targetHl.id)
+                        pendingDeleteHighlight = null
+                    }
+                ) { Text("删除") }
+            },
+            dismissButton = {
+                LuminaSecondaryButton(onClick = { pendingDeleteHighlight = null }) { Text("取消") }
+            }
+        )
+    }
 
     val rawTopInset = com.luminaread.app.ui.glass.resolveReaderOverlayTopInsetDp(
         statusBarMode = drawerConfig.statusBarMode,
@@ -319,7 +357,13 @@ internal fun ReaderDrawerPanel(
                                                             Text("笔记：${hl.note}", style = MaterialTheme.typography.labelMedium, color = palette.accent)
                                                         }
                                                     }
-                                                    IconButton(onClick = { onDeleteHighlight(hl.id) }) {
+                                                    IconButton(onClick = {
+                                                        if (hl.note.isNotBlank()) {
+                                                            pendingDeleteHighlight = hl
+                                                        } else {
+                                                            onDeleteHighlight(hl.id)
+                                                        }
+                                                    }) {
                                                         Icon(Icons.Outlined.DeleteOutline, "删除", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
                                                     }
                                                 }
@@ -331,17 +375,45 @@ internal fun ReaderDrawerPanel(
                         }
 
                         3 -> {
+                            val triggerSearch = {
+                                val trimmed = searchText.trim()
+                                lastSubmittedQuery = trimmed.takeIf { it.isNotEmpty() }
+                                onSearchInBook(searchText)
+                            }
                             Column(modifier = Modifier.weight(1f).padding(14.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     LuminaTextField(
                                         value = searchText,
-                                        onValueChange = { searchText = it },
+                                        onValueChange = {
+                                            searchText = it
+                                            if (it.isBlank()) {
+                                                lastSubmittedQuery = null
+                                                onSearchInBook("")
+                                            }
+                                        },
                                         placeholder = "输入关键词全书检索...",
                                         singleLine = true,
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                        keyboardActions = KeyboardActions(onSearch = { triggerSearch() }),
+                                        trailingIcon = if (searchText.isNotEmpty()) {
+                                            {
+                                                IconButton(
+                                                    onClick = {
+                                                        searchText = ""
+                                                        lastSubmittedQuery = null
+                                                        onSearchInBook("")
+                                                    },
+                                                    modifier = Modifier.size(26.dp)
+                                                ) {
+                                                    Icon(Icons.Outlined.Close, "清空", tint = palette.textSecondary, modifier = Modifier.size(15.dp))
+                                                }
+                                            }
+                                        } else null,
                                         modifier = Modifier.weight(1f)
                                     )
                                     LuminaPrimaryButton(
-                                        onClick = { onSearchInBook(searchText) },
+                                        enabled = searchText.isNotBlank(),
+                                        onClick = triggerSearch,
                                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 9.dp),
                                         modifier = Modifier.height(42.dp)
                                     ) {
@@ -353,7 +425,39 @@ internal fun ReaderDrawerPanel(
                                     Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
                                         CircularProgressIndicator(color = palette.accent)
                                     }
+                                } else if (state.searchHits.isEmpty()) {
+                                    val isOnline = state.bookEntity?.originType == BookOriginType.ONLINE.name
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 18.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = if (lastSubmittedQuery != null) {
+                                                    "未找到包含「$lastSubmittedQuery」的内容"
+                                                } else {
+                                                    "输入人名、地名或台词快速定位"
+                                                },
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = palette.textSecondary
+                                            )
+                                            if (isOnline) {
+                                                Text(
+                                                    text = "在线书籍仅检索已缓存的 ${state.cachedChapterIndices.size} 章",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = palette.textSecondary.copy(alpha = 0.78f)
+                                                )
+                                            }
+                                        }
+                                    }
                                 } else {
+                                    val activeQuery = lastSubmittedQuery.orEmpty().ifBlank { searchText.trim() }
                                     LazyColumn(modifier = Modifier.weight(1f)) {
                                         items(
                                             items = state.searchHits,
@@ -363,7 +467,13 @@ internal fun ReaderDrawerPanel(
                                             Column(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .luminaPressable(pressedScale = 0.99f) { onJumpToChapter(hit.chapterIndex, hit.charOffset) }
+                                                    .luminaPressable(pressedScale = 0.99f) {
+                                                        if (onJumpToSearchHit != null && activeQuery.isNotEmpty()) {
+                                                            onJumpToSearchHit(hit.chapterIndex, hit.charOffset, activeQuery)
+                                                        } else {
+                                                            onJumpToChapter(hit.chapterIndex, hit.charOffset)
+                                                        }
+                                                    }
                                                     .padding(vertical = 10.dp)
                                             ) {
                                                 Text(hit.chapterTitle, style = MaterialTheme.typography.labelMedium, color = palette.accent)
@@ -505,6 +615,7 @@ internal fun ReaderDrawerPanel(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
+                            .imePadding()
                             .padding(bottom = bottomInset)
                     ) {
                         Box(
@@ -675,6 +786,17 @@ private fun CollapsibleTocTabContent(
                 placeholder = "搜目录...",
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodySmall,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                trailingIcon = if (filterQuery.isNotEmpty()) {
+                    {
+                        IconButton(
+                            onClick = { filterQuery = "" },
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(Icons.Outlined.Close, "清空", tint = palette.textSecondary, modifier = Modifier.size(14.dp))
+                        }
+                    }
+                } else null,
                 modifier = Modifier.weight(1f)
             )
             if (allParentKeys.isNotEmpty()) {
@@ -794,7 +916,7 @@ private fun CollapsibleTocTabContent(
 
         HorizontalDivider(color = palette.divider.copy(alpha = 0.55f))
 
-        if (onlyAnnotated && rows.isEmpty()) {
+        if (rows.isEmpty()) {
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -802,11 +924,28 @@ private fun CollapsibleTocTabContent(
                     .padding(24.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = "暂无带书签或批注的章节，长按正文划词或添加书签后可在此筛选",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.textSecondary
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = when {
+                            q.isNotEmpty() -> "没有匹配「${filterQuery.trim()}」的章节"
+                            onlyAnnotated -> "暂无带书签或批注的章节，长按正文划词或添加书签后可在此筛选"
+                            else -> "暂无目录条目"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary
+                    )
+                    if (q.isNotEmpty() || onlyAnnotated) {
+                        LuminaSecondaryButton(
+                            onClick = {
+                                filterQuery = ""
+                                onlyAnnotated = false
+                            }
+                        ) { Text("清除筛选") }
+                    }
+                }
             }
         } else {
             LazyColumn(

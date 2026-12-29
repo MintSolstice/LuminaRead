@@ -767,12 +767,17 @@ class PageCanvasRenderer(
             val lineS = if (line == startLine) start else layout.getLineStart(line)
             val lineE = if (line == endLine) end else layout.getLineEnd(line)
             val x1 = layout.getPrimaryHorizontal(lineS)
-            val x2 = if (line == endLine) layout.getPrimaryHorizontal(lineE) else layout.getLineRight(line)
+            val x2 = if (line == endLine && lineE < layout.getLineEnd(line)) {
+                layout.getPrimaryHorizontal(lineE)
+            } else {
+                layout.getLineRight(line)
+            }
             val left = min(x1, x2)
             val right = max(x1, x2).coerceAtLeast(left + 4f)
-            val top = layout.getLineTop(line)
-            val bottom = layout.getLineBottom(line)
-            drawStyledOverlaySegment(canvas, left, right, top, bottom, colorInt, style, density)
+            val glyphTop = layout.getLineGlyphTop(line)
+            val glyphBottom = layout.getLineGlyphBottom(line)
+            val lineBottom = layout.getLineBottom(line)
+            drawStyledOverlaySegment(canvas, left, right, glyphTop, glyphBottom, lineBottom, colorInt, style, density)
         }
     }
 
@@ -787,31 +792,40 @@ class PageCanvasRenderer(
     ) {
         val startLine = layout.getLineForOffset(start)
         val endLine = layout.getLineForOffset(max(start, end - 1))
+        val fm = layout.paint.fontMetrics
 
         for (line in startLine..endLine) {
             val lineS = if (line == startLine) start else layout.getLineStart(line)
             val lineE = if (line == endLine) end else layout.getLineEnd(line)
             val x1 = layout.getPrimaryHorizontal(lineS)
-            val x2 = if (line == endLine) layout.getPrimaryHorizontal(lineE) else layout.getLineRight(line)
+            val x2 = if (line == endLine && lineE < layout.getLineEnd(line)) {
+                layout.getPrimaryHorizontal(lineE)
+            } else {
+                layout.getLineRight(line)
+            }
             val left = min(x1, x2)
             val right = max(x1, x2).coerceAtLeast(left + 4f)
-            val top = layout.getLineTop(line).toFloat()
-            val bottom = layout.getLineBottom(line).toFloat()
-            drawStyledOverlaySegment(canvas, left, right, top, bottom, colorInt, style, density)
+            val lineTop = layout.getLineTop(line).toFloat()
+            val lineBottom = layout.getLineBottom(line).toFloat()
+            val baseline = layout.getLineBaseline(line).toFloat()
+            val glyphTop = (baseline + fm.ascent).coerceAtLeast(lineTop)
+            val glyphBottom = (baseline + fm.descent).coerceIn(glyphTop + 2f, lineBottom)
+            drawStyledOverlaySegment(canvas, left, right, glyphTop, glyphBottom, lineBottom, colorInt, style, density)
         }
     }
 
     /**
-     * 统一绘制单行标注叠层：
-     * - `WAVY`：平滑二次贝塞尔正弦波浪线；
-     * - `UNDERLINE`：圆头出版级细下划线；
-     * - `HIGHLIGHT`：水彩笔轻柔压边（仅覆盖字身 ~72% 高度，竖直居中微收圆角，绝不糊行）。
+     * 统一绘制单行标注叠层（严格锚定真实字身边界 [glyphTop, glyphBottom]，与行间距解耦）：
+     * - `WAVY`：平滑二次贝塞尔正弦波浪线（紧贴字底下方 1.5dp，绝不悬空掉到下一行）；
+     * - `UNDERLINE`：圆头出版级细下划线（紧贴字底下方 1.4dp）；
+     * - `HIGHLIGHT`：水彩笔轻柔压边（围绕字身居中覆盖 ~72% 高度，无论行距多大都不偏下）。
      */
     private fun drawStyledOverlaySegment(
         canvas: Canvas,
         left: Float,
         right: Float,
-        lineTop: Float,
+        glyphTop: Float,
+        glyphBottom: Float,
         lineBottom: Float,
         colorInt: Int,
         style: String,
@@ -819,7 +833,7 @@ class PageCanvasRenderer(
     ) {
         when {
             style.equals("WAVY", ignoreCase = true) -> {
-                val baseY = lineBottom - 2.2f * density
+                val baseY = EditorialOverlayGeometry.computeUnderlineY(glyphBottom, lineBottom, density, isWavy = true)
                 val segments = EditorialOverlayGeometry.buildWavyQuadSegments(left, right, baseY, density)
                 if (segments.isEmpty()) return
                 wavyPath.reset()
@@ -836,7 +850,7 @@ class PageCanvasRenderer(
             }
 
             style.equals("UNDERLINE", ignoreCase = true) -> {
-                val y = lineBottom - 2f * density
+                val y = EditorialOverlayGeometry.computeUnderlineY(glyphBottom, lineBottom, density, isWavy = false)
                 highlightPaint.style = Paint.Style.STROKE
                 highlightPaint.strokeCap = Paint.Cap.ROUND
                 highlightPaint.strokeWidth = max(1.5f, 1.75f * density)
@@ -845,7 +859,7 @@ class PageCanvasRenderer(
             }
 
             else -> {
-                val (barTop, barBottom) = EditorialOverlayGeometry.computeWatercolorBounds(lineTop, lineBottom, density)
+                val (barTop, barBottom) = EditorialOverlayGeometry.computeWatercolorBounds(glyphTop, glyphBottom, density)
                 val barHeight = (barBottom - barTop).coerceAtLeast(2f)
                 val radius = min(4.5f * density, barHeight * 0.30f)
                 val padX = 1.1f * density
@@ -2072,20 +2086,56 @@ internal object EditorialOverlayGeometry {
     private const val WATERCOLOR_HEIGHT_RATIO = 0.72f
 
     /**
-     * 水彩笔柔和荧光条纵向边界：覆盖字身约 72% 高度，竖直居中略贴近字心，避免行间荧光粘连成团。
+     * 实时选字高亮框纵向边界（严格围绕真实字身 [glyphTop, glyphBottom] 视觉居中，完全与行间距解耦）：
+     * - 汉字字形在 FontMetrics (ascent..descent) 中视觉中心略高于几何中点约 2%，微校正后上下留白对称；
+     * - 无论行距是 1.2x、1.7x 还是 2.4x，无论是否段落末行，选字框均像素级居中包裹文字，绝不偏下。
      */
-    fun computeWatercolorBounds(
-        lineTop: Float,
+    fun computeSelectionBounds(
+        glyphTop: Float,
+        glyphBottom: Float,
         lineBottom: Float,
         density: Float
     ): Pair<Float, Float> {
-        val safeBottom = max(lineTop + 2f, lineBottom)
-        val lineH = safeBottom - lineTop
-        val barH = (lineH * WATERCOLOR_HEIGHT_RATIO).coerceAtLeast(min(lineH, max(2f, 2f * density)))
-        val spare = (lineH - barH).coerceAtLeast(0f)
-        val top = lineTop + spare * 0.54f
+        val safeGlyphBottom = max(glyphTop + 2f, glyphBottom)
+        val glyphH = safeGlyphBottom - glyphTop
+        val pad = min(1.4f * density, glyphH * 0.06f)
+        // 补偿中文字体底部 descender 留白，使视觉中线严格对齐汉字几何中心
+        val opticalShiftUp = glyphH * 0.025f
+        val top = glyphTop - pad - opticalShiftUp
+        val bottom = (safeGlyphBottom + pad - opticalShiftUp).coerceAtMost(max(safeGlyphBottom, lineBottom - 0.5f * density))
+        return top to max(top + 2f, bottom)
+    }
+
+    /**
+     * 水彩笔柔和荧光条纵向边界：基于真实字身 [glyphTop, glyphBottom] 覆盖约 72% 高度，竖直居中紧贴字心，不随行距下坠。
+     */
+    fun computeWatercolorBounds(
+        glyphTop: Float,
+        glyphBottom: Float,
+        density: Float
+    ): Pair<Float, Float> {
+        val safeBottom = max(glyphTop + 2f, glyphBottom)
+        val glyphH = safeBottom - glyphTop
+        val barH = (glyphH * WATERCOLOR_HEIGHT_RATIO).coerceAtLeast(min(glyphH, max(2f, 2f * density)))
+        val spare = (glyphH - barH).coerceAtLeast(0f)
+        // 46% 偏上微校补偿 descender，让荧光带严格居中抱住汉字字身
+        val top = glyphTop + spare * 0.46f
         val bottom = (top + barH).coerceAtMost(safeBottom)
         return top to bottom
+    }
+
+    /**
+     * 下划线 / 波浪线基准 Y 坐标：紧贴真实字身下方 1.4dp~1.7dp，同时不超过整行底界（防止压到下一行字头）。
+     */
+    fun computeUnderlineY(
+        glyphBottom: Float,
+        lineBottom: Float,
+        density: Float,
+        isWavy: Boolean
+    ): Float {
+        val offset = (if (isWavy) 1.7f else 1.4f) * density
+        val maxSafeY = max(glyphBottom, lineBottom - (if (isWavy) 2.2f else 1.2f) * density)
+        return min(glyphBottom + offset, maxSafeY)
     }
 
     /**

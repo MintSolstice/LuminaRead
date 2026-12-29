@@ -51,6 +51,18 @@ interface BookDao {
 
     @Query(
         """
+        SELECT bookId FROM books
+        WHERE isInShelf = 0
+          AND updatedAt < :cutoffMs
+          AND NOT EXISTS (SELECT 1 FROM bookmarks WHERE bookmarks.bookId = books.bookId)
+          AND NOT EXISTS (SELECT 1 FROM highlights WHERE highlights.bookId = books.bookId)
+          AND NOT EXISTS (SELECT 1 FROM ai_chat_messages WHERE ai_chat_messages.bookId = books.bookId)
+        """
+    )
+    suspend fun getStalePreviewBookIds(cutoffMs: Long): List<String>
+
+    @Query(
+        """
         DELETE FROM books
         WHERE isInShelf = 0
           AND updatedAt < :cutoffMs
@@ -60,6 +72,18 @@ interface BookDao {
         """
     )
     suspend fun deleteStalePreviewBooks(cutoffMs: Long)
+
+    @Query(
+        "UPDATE books SET chapterCount = :chapterCount, unreadNewChapters = unreadNewChapters + :delta, " +
+            "lastCheckedAt = :lastCheckedAt, updatedAt = :updatedAt WHERE bookId = :bookId"
+    )
+    suspend fun incrementOnlineUpdateInfo(
+        bookId: String,
+        chapterCount: Int,
+        delta: Int,
+        lastCheckedAt: Long,
+        updatedAt: Long
+    )
 
     @Query(
         "UPDATE books SET chapterCount = :chapterCount, unreadNewChapters = :unreadNewChapters, " +
@@ -82,10 +106,10 @@ interface BookDao {
     @Query("UPDATE books SET syncKey = :syncKey WHERE bookId = :bookId")
     suspend fun updateSyncKey(bookId: String, syncKey: String)
 
-    @Query("SELECT * FROM books WHERE groupName = :groupName ORDER BY isPinned DESC, lastReadAt DESC, addedAt DESC")
+    @Query("SELECT * FROM books WHERE isInShelf = 1 AND groupName = :groupName ORDER BY isPinned DESC, lastReadAt DESC, addedAt DESC")
     fun observeByGroup(groupName: String): Flow<List<BookEntity>>
 
-    @Query("SELECT DISTINCT groupName FROM books ORDER BY groupName ASC")
+    @Query("SELECT DISTINCT groupName FROM books WHERE isInShelf = 1 ORDER BY groupName ASC")
     fun observeGroups(): Flow<List<String>>
 
     @Query("SELECT * FROM books WHERE bookId = :bookId LIMIT 1")
@@ -275,6 +299,9 @@ interface BookmarkDao {
 
     @Query("DELETE FROM bookmarks WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Query("UPDATE bookmarks SET bookId = :newBookId WHERE bookId = :oldBookId")
+    suspend fun migrateBookId(oldBookId: String, newBookId: String)
 }
 
 @Dao
@@ -341,6 +368,9 @@ interface HighlightDao {
 
     @Query("DELETE FROM highlights WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Query("UPDATE highlights SET bookId = :newBookId WHERE bookId = :oldBookId")
+    suspend fun migrateBookId(oldBookId: String, newBookId: String)
 }
 
 @Dao
@@ -380,6 +410,9 @@ interface ReadingSessionDao {
 
     @Query("SELECT COALESCE(SUM(charsRead), 0) FROM reading_sessions WHERE bookId = :bookId")
     suspend fun getTotalCharsForBook(bookId: String): Long
+
+    @Query("UPDATE reading_sessions SET bookId = :newBookId WHERE bookId = :oldBookId")
+    suspend fun migrateBookId(oldBookId: String, newBookId: String)
 }
 
 @Dao
@@ -509,6 +542,9 @@ interface AiChatDao {
 
     @Query("SELECT * FROM ai_chat_messages ORDER BY createdAt ASC, id ASC")
     suspend fun getAll(): List<AiChatMessageEntity>
+
+    @Query("UPDATE ai_chat_messages SET bookId = :newBookId WHERE bookId = :oldBookId")
+    suspend fun migrateBookId(oldBookId: String, newBookId: String)
 }
 
 @Dao
@@ -635,4 +671,7 @@ interface BookAiMemoryDao {
 
     @Query("DELETE FROM book_ai_memories WHERE bookId = :bookId")
     suspend fun deleteForBook(bookId: String)
+
+    @Query("UPDATE book_ai_memories SET bookId = :newBookId WHERE bookId = :oldBookId")
+    suspend fun migrateBookId(oldBookId: String, newBookId: String)
 }

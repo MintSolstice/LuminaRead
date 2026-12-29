@@ -2,6 +2,7 @@ package com.luminaread.app.ui.source
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -85,9 +86,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -144,6 +147,33 @@ internal fun LuminaSingleLineSearchBar(
     val palette = LocalReaderPalette.current
     val config = com.luminaread.app.ui.glass.LocalLuminaConfig.current
     var focused by remember { mutableStateOf(false) }
+    val syncTracker = remember {
+        object {
+            var lastObservedExternal: String = value
+            var lastLocalEditUptimeMs: Long = -10_000L
+            val recentEmitted = ArrayDeque<String>(12)
+        }
+    }
+    var tfvState by remember {
+        mutableStateOf(TextFieldValue(text = value, selection = TextRange(value.length)))
+    }
+    val nowUptime = SystemClock.uptimeMillis()
+    if (value == tfvState.text) {
+        syncTracker.lastObservedExternal = value
+    } else if (com.luminaread.app.ui.components.LuminaTextFieldSyncPolicy.shouldAcceptExternalValue(
+            externalValue = value,
+            localText = tfvState.text,
+            lastObservedExternal = syncTracker.lastObservedExternal,
+            recentEmittedValues = syncTracker.recentEmitted,
+            isFocused = focused,
+            elapsedSinceLocalEditMs = nowUptime - syncTracker.lastLocalEditUptimeMs
+        )
+    ) {
+        val clampedCursor = tfvState.selection.end.coerceIn(0, value.length)
+        tfvState = TextFieldValue(text = value, selection = if (focused) TextRange(clampedCursor) else TextRange(value.length))
+        syncTracker.lastObservedExternal = value
+        syncTracker.recentEmitted.clear()
+    }
     val shape = remember(cornerRadius) { luminaShape(cornerRadius) }
     val actionChipShape = remember { luminaCapsuleShape() }
     val trackStyle = remember(
@@ -197,7 +227,7 @@ internal fun LuminaSingleLineSearchBar(
             modifier = Modifier.weight(1f),
             contentAlignment = Alignment.CenterStart
         ) {
-            if (value.isEmpty()) {
+            if (tfvState.text.isEmpty()) {
                 Text(
                     text = placeholder,
                     style = MaterialTheme.typography.bodyMedium,
@@ -208,8 +238,27 @@ internal fun LuminaSingleLineSearchBar(
                 )
             }
             BasicTextField(
-                value = value,
-                onValueChange = { next -> onValueChange(next.replace("\n", " ").replace("\r", "")) },
+                value = tfvState,
+                onValueChange = { next ->
+                    val cleaned = next.text.replace("\n", " ").replace("\r", "")
+                    val adjusted = if (cleaned == next.text) next else next.copy(
+                        text = cleaned,
+                        selection = TextRange(
+                            next.selection.start.coerceIn(0, cleaned.length),
+                            next.selection.end.coerceIn(0, cleaned.length)
+                        )
+                    )
+                    val prevText = tfvState.text
+                    tfvState = adjusted
+                    if (adjusted.text != prevText) {
+                        syncTracker.lastLocalEditUptimeMs = SystemClock.uptimeMillis()
+                        if (syncTracker.recentEmitted.size >= 12) {
+                            syncTracker.recentEmitted.removeFirst()
+                        }
+                        syncTracker.recentEmitted.addLast(adjusted.text)
+                        onValueChange(adjusted.text)
+                    }
+                },
                 singleLine = true,
                 maxLines = 1,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = palette.textPrimary),
@@ -224,9 +273,14 @@ internal fun LuminaSingleLineSearchBar(
                     .onFocusChanged { focused = it.isFocused }
             )
         }
-        if (value.isNotEmpty()) {
+        if (tfvState.text.isNotEmpty()) {
             IconButton(
-                onClick = { onValueChange("") },
+                onClick = {
+                    tfvState = TextFieldValue(text = "", selection = TextRange.Zero)
+                    syncTracker.lastObservedExternal = ""
+                    syncTracker.recentEmitted.clear()
+                    onValueChange("")
+                },
                 modifier = Modifier.size(26.dp)
             ) {
                 Icon(
@@ -237,7 +291,7 @@ internal fun LuminaSingleLineSearchBar(
                 )
             }
         }
-        if (showSearchActionChip && value.isNotBlank() && onSearchAction != null) {
+        if (showSearchActionChip && tfvState.text.isNotBlank() && onSearchAction != null) {
             Spacer(modifier = Modifier.width(2.dp))
             Box(
                 modifier = Modifier

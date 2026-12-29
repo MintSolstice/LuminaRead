@@ -369,7 +369,12 @@ class TtsPlaybackManager(
         }
         val playRes = withContext(Dispatchers.Main.immediate) {
             runCatching {
-                stopActiveAudio()
+                // 若正在听书，先平滑 pause() 再试听，防止仅强杀 MediaPlayer 却把 playbackJob 挂死导致音画状态撕裂
+                if (_state.value.isPlaying) {
+                    pause()
+                } else {
+                    stopActiveAudio()
+                }
                 playSingleFileAndAwait(sampleFile)
             }
         }
@@ -393,7 +398,12 @@ class TtsPlaybackManager(
         }
         val playRes = withContext(Dispatchers.Main.immediate) {
             runCatching {
-                stopActiveAudio()
+                // 若正在听书，先平滑 pause() 再试听，防止仅强杀 MediaPlayer 却把 playbackJob 挂死导致音画状态撕裂
+                if (_state.value.isPlaying) {
+                    pause()
+                } else {
+                    stopActiveAudio()
+                }
                 playSingleFileAndAwait(sampleFile)
             }
         }

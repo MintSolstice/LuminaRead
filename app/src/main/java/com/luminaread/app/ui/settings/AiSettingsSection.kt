@@ -43,6 +43,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -711,20 +712,20 @@ fun AiCompanionSettingsContent(
                     ) {
                         LuminaTextField(
                             value = nameDraft,
-                            onValueChange = { if (it.length <= 12) nameDraft = it },
-                            label = "伴读昵称",
+                            onValueChange = { nameDraft = it },
+                            label = if (nameDraft.trim().length > 12) "伴读昵称（保存时取前 12 字）" else "伴读昵称",
                             placeholder = "例如 Lumina / 阿离",
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
                         LuminaPrimaryButton(
                             onClick = {
-                                val trimmed = nameDraft.trim().ifBlank { "Lumina" }
+                                val trimmed = nameDraft.trim().take(12).ifBlank { "Lumina" }
                                 nameDraft = trimmed
                                 onUpdateGlobal { it.copy(aiCompanionName = trimmed) }
                                 onShowMessage("已更新伴读昵称为「$trimmed」")
                             },
-                            enabled = nameDraft.trim().ifBlank { "Lumina" } != config.aiCompanionName,
+                            enabled = nameDraft.trim().take(12).ifBlank { "Lumina" } != config.aiCompanionName,
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
                             modifier = Modifier.height(42.dp)
                         ) {
@@ -932,11 +933,21 @@ fun AiCompanionSettingsContent(
                 }
 
                 LuminaAnimatedExpand(visible = currentPersona == AiPersona.CUSTOM) {
+                    var promptDraft by remember { mutableStateOf(config.aiCustomSystemPrompt) }
+                    LaunchedEffect(config.aiCustomSystemPrompt) {
+                        if (config.aiCustomSystemPrompt != promptDraft) {
+                            promptDraft = config.aiCustomSystemPrompt
+                        }
+                    }
+                    LaunchedEffect(promptDraft) {
+                        kotlinx.coroutines.delay(400L)
+                        if (promptDraft != config.aiCustomSystemPrompt) {
+                            onUpdateGlobal { it.copy(aiCustomSystemPrompt = promptDraft) }
+                        }
+                    }
                     LuminaTextField(
-                        value = config.aiCustomSystemPrompt,
-                        onValueChange = { next ->
-                            onUpdateGlobal { it.copy(aiCustomSystemPrompt = next) }
-                        },
+                        value = promptDraft,
+                        onValueChange = { promptDraft = it },
                         label = "自定义系统提示词",
                         placeholder = "例如：你是一位幽默的玄幻老书虫，帮我用通俗方式解读剧情和境界设定。",
                         singleLine = false,
@@ -1012,6 +1023,7 @@ fun AiCompanionSettingsContent(
 
                 HorizontalDivider(color = palette.divider)
 
+                val recallOverriddenByAgent = currentScope == AiContextScope.AGENT_BOOK
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -1020,18 +1032,23 @@ fun AiCompanionSettingsContent(
                         Text(
                             text = "本地前文回忆",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = palette.textPrimary
+                            color = if (recallOverriddenByAgent) palette.textSecondary else palette.textPrimary
                         )
                         Text(
-                            text = "自动检索已读短摘录",
+                            text = if (recallOverriddenByAgent) {
+                                "全书检索模式已由自主工具替代；切至单页/单章/近3章时生效"
+                            } else {
+                                "自动检索已读短摘录"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.textSecondary
                         )
                     }
                     LuminaSwitch(
-                        checked = config.aiLocalRecallEnabled,
+                        checked = config.aiLocalRecallEnabled && !recallOverriddenByAgent,
+                        enabled = !recallOverriddenByAgent,
                         onCheckedChange = { checked ->
-                            if (canInteract()) {
+                            if (!recallOverriddenByAgent && canInteract()) {
                                 onUpdateGlobal { it.copy(aiLocalRecallEnabled = checked) }
                             }
                         }

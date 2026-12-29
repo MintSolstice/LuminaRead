@@ -202,34 +202,9 @@ internal class ReaderAiDelegate(
     fun stopAiStreaming() {
         val activeJob = aiStreamJob
         aiStreamJob = null
-        val partialContent = _aiStreamingTextFlow.value.ifEmpty { _uiState.value.aiStreamingContent }
-        val partialReasoning = _aiStreamingReasoningFlow.value.ifEmpty { _uiState.value.aiStreamingReasoning }
-        val partialTraces = _uiState.value.aiStreamingToolTraces
-        val state = _uiState.value
+        // 仅取消流式协程并立即更新 UI，部分回复统一在 sendAiMessage 的 CancellationException 分支单点落库，彻底杜绝双写竞态并保留 quoteText
         activeJob?.cancel()
         clearStreamingFlows()
-        if (state.aiIsStreaming && partialContent.isNotBlank()) {
-            val activeProfile = AiProfileCodec.resolveActiveProfile(
-                AiProfileCodec.decodeProfiles(state.effectiveConfig.aiProfilesJson),
-                state.effectiveConfig.aiActiveProfileId
-            )
-            scope.launch(Dispatchers.IO) {
-                aiChatDao.insert(
-                    AiChatMessageEntity(
-                        bookId = state.bookId,
-                        topicId = state.aiCurrentTopicId,
-                        role = "assistant",
-                        content = partialContent.trim(),
-                        reasoning = partialReasoning.trim(),
-                        chapterIndex = state.currentChapterIndex,
-                        chapterTitle = state.currentChapterContent?.title.orEmpty(),
-                        charOffset = state.currentCharOffset,
-                        modelLabel = activeProfile?.model.orEmpty(),
-                        toolTraceJson = AiToolTraceCodec.encode(partialTraces)
-                    )
-                )
-            }
-        }
         _uiState.update {
             it.copy(
                 aiIsStreaming = false,
@@ -562,6 +537,8 @@ internal class ReaderAiDelegate(
                         }
 
                         val fallbackResultPack = StringBuilder()
+                        val existingToolChars = conversation.filter { it.role == "tool" }.sumOf { it.content.length }
+                        var remainingToolBudget = (16_000 - existingToolChars).coerceAtLeast(1_200)
                         for (call in calls) {
                             _aiStreamingTextFlow.value = ""
                             _aiActiveToolStatusFlow.value = "正在${AiBookToolbox.displayToolName(call.name)}…"
@@ -570,18 +547,24 @@ internal class ReaderAiDelegate(
                             _uiState.update {
                                 it.copy(aiStreamingToolTraces = collectedTraces.toList())
                             }
+                            val boundedOutput = if (res.outputText.length > remainingToolBudget) {
+                                res.outputText.take(remainingToolBudget) + "\n…（已按上下文预算截断）"
+                            } else {
+                                res.outputText
+                            }
+                            remainingToolBudget = (remainingToolBudget - boundedOutput.length).coerceAtLeast(400)
                             if (!useFallbackProtocol) {
                                 conversation.add(
                                     AiRequestMessage(
                                         role = "tool",
-                                        content = res.outputText,
+                                        content = boundedOutput,
                                         toolCallId = call.id,
                                         toolName = call.name
                                     )
                                 )
                             } else {
                                 fallbackResultPack.append("<tool_result name=\"").append(call.name).append("\">\n")
-                                    .append(res.outputText).append("\n</tool_result>\n\n")
+                                    .append(boundedOutput).append("\n</tool_result>\n\n")
                             }
                         }
                         if (useFallbackProtocol) {
@@ -649,6 +632,26 @@ internal class ReaderAiDelegate(
                     _uiState.update { it.copy(aiError = "模型返回为空，请检查模型名或重试") }
                 }
             } catch (ce: CancellationException) {
+                val partial = contentBuf.toString().trim()
+                if (partial.isNotEmpty()) {
+                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                        aiChatDao.insert(
+                            AiChatMessageEntity(
+                                bookId = bookId,
+                                topicId = topicId,
+                                role = "assistant",
+                                content = partial,
+                                reasoning = reasoningBuf.toString().trim(),
+                                quoteText = quoteText,
+                                chapterIndex = chIndex,
+                                chapterTitle = chTitle,
+                                charOffset = charOffset,
+                                modelLabel = profile.model,
+                                toolTraceJson = AiToolTraceCodec.encode(collectedTraces)
+                            )
+                        )
+                    }
+                }
                 throw ce
             } catch (t: Throwable) {
                 val partial = contentBuf.toString().trim()
@@ -1223,6 +1226,22 @@ internal class ReaderAiDelegate(
 
     fun deleteAiMessage(id: Long) {
         scope.launch(Dispatchers.IO) {
+            val allForBook = _uiState.value.aiMessages
+            val target = allForBook.firstOrNull { it.id == id }
+            if (target != null) {
+                val book = services.container.database.bookDao().getById(target.bookId)
+                val syncKey = book?.syncKey?.takeIf { it.isNotBlank() }
+                    ?: book?.let { com.luminaread.app.core.sync.BookFingerprintMatcher.computeForBook(it) }
+                if (!syncKey.isNullOrBlank()) {
+                    val entityKey = com.luminaread.app.core.sync.BookFingerprintMatcher.aiMessageKey(
+                        syncKey, target.topicId, target.role, target.createdAt, target.content
+                    )
+                    services.syncEngine.recordDeletionTombstone(
+                        com.luminaread.app.core.sync.SyncEntityTypes.AI_MESSAGE,
+                        entityKey
+                    )
+                }
+            }
             aiChatDao.deleteById(id)
         }
     }
@@ -1232,6 +1251,21 @@ internal class ReaderAiDelegate(
         val bookId = _uiState.value.bookId
         if (bookId.isBlank()) return
         scope.launch(Dispatchers.IO) {
+            val existing = aiChatDao.getForBook(bookId)
+            val book = services.container.database.bookDao().getById(bookId)
+            val syncKey = book?.syncKey?.takeIf { it.isNotBlank() }
+                ?: book?.let { com.luminaread.app.core.sync.BookFingerprintMatcher.computeForBook(it) }
+            if (!syncKey.isNullOrBlank()) {
+                existing.forEach { msg ->
+                    val entityKey = com.luminaread.app.core.sync.BookFingerprintMatcher.aiMessageKey(
+                        syncKey, msg.topicId, msg.role, msg.createdAt, msg.content
+                    )
+                    services.syncEngine.recordDeletionTombstone(
+                        com.luminaread.app.core.sync.SyncEntityTypes.AI_MESSAGE,
+                        entityKey
+                    )
+                }
+            }
             aiChatDao.deleteForBook(bookId)
         }
         _uiState.update {

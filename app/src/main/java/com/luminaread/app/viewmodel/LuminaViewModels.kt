@@ -126,6 +126,7 @@ data class ReaderUiState(
     val currentCharOffset: Int = 0,
     val currentChapterContent: ChapterContent? = null,
     val loadedScrollChapters: List<ChapterContent> = emptyList(),
+    val scrollJumpNonce: Long = 0L,
     val pages: List<PageModel> = emptyList(),
     val activeLayoutSpec: LayoutSpec? = null,
     val recentBooks: List<BookEntity> = emptyList(),

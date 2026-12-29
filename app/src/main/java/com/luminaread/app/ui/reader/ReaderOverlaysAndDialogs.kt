@@ -78,6 +78,7 @@ import com.luminaread.app.data.prefs.ReaderConfig
 import com.luminaread.app.ui.components.LuminaSubCard
 import com.luminaread.app.ui.components.LuminaPrimaryButton
 import com.luminaread.app.ui.components.LuminaProgressBar
+import com.luminaread.app.ui.components.LuminaSecondaryButton
 import com.luminaread.app.ui.components.LuminaSwitch
 import com.luminaread.app.ui.components.LuminaTextField
 import com.luminaread.app.ui.glass.AccentGlazeTokens
@@ -94,6 +95,7 @@ import com.luminaread.app.ui.glass.luminaTierShape
 import com.luminaread.app.ui.settings.AiProfileEditorDialog
 import com.luminaread.app.ui.theme.LocalReaderPalette
 import com.luminaread.app.ui.theme.ReaderThemes
+import com.luminaread.app.ui.theme.rememberSemanticColors
 import com.luminaread.app.viewmodel.AppServices
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -191,7 +193,7 @@ internal fun ReaderTtsMiniCapsule(
     val ttsState by ttsManager.state.collectAsStateWithLifecycle()
 
     AnimatedVisibility(
-        visible = (ttsState.isPlaying || ttsState.isSynthesizing) && canShow,
+        visible = (ttsState.isPlaying || ttsState.isSynthesizing || ttsState.bookId != null) && canShow,
         enter = LuminaMotion.pillEnter(config),
         exit = LuminaMotion.pillExit(config),
         modifier = modifier
@@ -201,31 +203,34 @@ internal fun ReaderTtsMiniCapsule(
             modifier = Modifier.luminaPressable(onClick = onOpenTtsSheet)
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Outlined.Headphones, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                Icon(Icons.Outlined.Headphones, null, tint = palette.accent, modifier = Modifier.size(17.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = when {
                         ttsState.isPlaying && config.ttsMultiRoleEnabled -> ttsState.currentRole.label
                         ttsState.isPlaying -> "听书中"
-                        else -> "缓冲中"
+                        ttsState.isSynthesizing -> "缓冲中"
+                        else -> "已暂停"
                     },
                     style = MaterialTheme.typography.labelMedium,
                     color = palette.textPrimary
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                TextButton(
-                    onClick = { onToggleTapToJump(!config.ttsTapToJumpEnabled) },
-                    contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp),
+                Box(
                     modifier = Modifier
-                        .height(26.dp)
                         .clip(luminaShape(8.dp))
                         .background(
                             if (config.ttsTapToJumpEnabled) palette.accent.copy(alpha = 0.16f)
-                            else Color.Transparent
+                            else palette.surfaceVariant.copy(alpha = 0.42f)
                         )
+                        .luminaPressable(pressedScale = 0.94f) {
+                            onToggleTapToJump(!config.ttsTapToJumpEnabled)
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = "点句",
@@ -233,6 +238,7 @@ internal fun ReaderTtsMiniCapsule(
                         color = if (config.ttsTapToJumpEnabled) palette.accent else palette.textSecondary
                     )
                 }
+                Spacer(modifier = Modifier.width(2.dp))
                 IconButton(
                     onClick = {
                         if (ttsState.isPlaying) ttsManager.pause() else ttsManager.resume()
@@ -244,6 +250,20 @@ internal fun ReaderTtsMiniCapsule(
                         contentDescription = "播放/暂停",
                         tint = palette.accent,
                         modifier = Modifier.size(18.dp)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .luminaPressable(pressedScale = 0.90f) { ttsManager.stop() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "停止听书",
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(15.dp)
                     )
                 }
             }
@@ -263,6 +283,8 @@ internal fun ReaderAutoReadFloatingCapsule(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalReaderPalette.current
+    val canDecrease = config.autoReadSpeedWpm > 150
+    val canIncrease = config.autoReadSpeedWpm < 1200
     AnimatedVisibility(
         visible = visible,
         enter = LuminaMotion.pillEnter(config),
@@ -271,16 +293,51 @@ internal fun ReaderAutoReadFloatingCapsule(
     ) {
         GlassSurface(tier = GlassTier.PILL) {
             Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                TextButton(onClick = { onAdjustSpeed(-60) }) { Text("－", color = palette.textPrimary) }
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(
+                            palette.surfaceVariant.copy(
+                                alpha = if (canDecrease) (if (palette.isDark) 0.56f else 0.72f) else 0.25f
+                            )
+                        )
+                        .luminaPressable(enabled = canDecrease, pressedScale = 0.90f) { onAdjustSpeed(-60) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "－",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (canDecrease) palette.textPrimary else palette.textSecondary.copy(alpha = 0.4f)
+                    )
+                }
                 Text(
                     text = "${config.autoReadSpeedWpm} 字/分",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = palette.accent
                 )
-                TextButton(onClick = { onAdjustSpeed(60) }) { Text("＋", color = palette.textPrimary) }
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(
+                            palette.surfaceVariant.copy(
+                                alpha = if (canIncrease) (if (palette.isDark) 0.56f else 0.72f) else 0.25f
+                            )
+                        )
+                        .luminaPressable(enabled = canIncrease, pressedScale = 0.90f) { onAdjustSpeed(60) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "＋",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (canIncrease) palette.textPrimary else palette.textSecondary.copy(alpha = 0.4f)
+                    )
+                }
                 IconButton(onClick = onStopAutoRead, modifier = Modifier.size(32.dp)) {
                     Icon(Icons.Outlined.PauseCircle, "暂停自动阅读", tint = palette.accent, modifier = Modifier.size(20.dp))
                 }
@@ -325,21 +382,27 @@ internal fun ReaderJumpBackCapsule(
                 }
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                    modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(Icons.AutoMirrored.Outlined.Undo, null, tint = palette.accent, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(undoLabel, style = MaterialTheme.typography.labelLarge, color = palette.accent, maxLines = 1)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = "关闭",
-                        tint = palette.textSecondary,
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Box(
                         modifier = Modifier
-                            .size(15.dp)
-                            .luminaPressable(pressedScale = 0.9f, onClick = onDismiss)
-                    )
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .luminaPressable(pressedScale = 0.88f, onClick = onDismiss),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "关闭",
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
                 }
             }
         }
@@ -849,7 +912,7 @@ internal fun ReaderPreviewExitDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onExitDirectly) {
+            LuminaSecondaryButton(onClick = onExitDirectly) {
                 Text("不加入直接退出")
             }
         }
@@ -892,22 +955,39 @@ internal fun ReaderDownloadScopeDialog(
                     )
                 }
                 OfflineCacheScope.entries.forEach { sc ->
-                    LuminaPrimaryButton(
-                        onClick = {
-                            onDismiss()
-                            AppServices.get(context).globalDownloadManager.startOfflineCacheForBook(
-                                book = book,
-                                cacheScope = sc,
-                                forceOverwrite = forceOverwrite,
-                                onMessage = onShowMessage
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("离线缓存 · ${sc.label}")
+                    if (sc == OfflineCacheScope.NEXT_50) {
+                        LuminaPrimaryButton(
+                            onClick = {
+                                onDismiss()
+                                AppServices.get(context).globalDownloadManager.startOfflineCacheForBook(
+                                    book = book,
+                                    cacheScope = sc,
+                                    forceOverwrite = forceOverwrite,
+                                    onMessage = onShowMessage
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("离线缓存 · ${sc.label}（推荐）")
+                        }
+                    } else {
+                        LuminaSecondaryButton(
+                            onClick = {
+                                onDismiss()
+                                AppServices.get(context).globalDownloadManager.startOfflineCacheForBook(
+                                    book = book,
+                                    cacheScope = sc,
+                                    forceOverwrite = forceOverwrite,
+                                    onMessage = onShowMessage
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("离线缓存 · ${sc.label}")
+                        }
                     }
                 }
-                TextButton(
+                LuminaSecondaryButton(
                     onClick = {
                         onDismiss()
                         AppServices.get(context).globalDownloadManager.startEpubDownloadForShelfBook(
@@ -923,7 +1003,7 @@ internal fun ReaderDownloadScopeDialog(
         },
         confirmButton = {},
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            LuminaSecondaryButton(onClick = onDismiss) { Text("取消") }
         }
     )
 }
@@ -969,20 +1049,50 @@ internal fun ReaderNoteEditorDialog(
     initialStyle: String = "HIGHLIGHT",
     initialColorHex: String = ReaderThemes.HighlightColors.first().second,
     initialNote: String = "",
+    isEditingExisting: Boolean = initialNote.isNotBlank(),
     onSaveWithStyle: ((colorHex: String, noteText: String, style: String) -> Unit)? = null
 ) {
     val palette = LocalReaderPalette.current
+    val semantic = rememberSemanticColors(palette)
     val config = LocalLuminaConfig.current
     var noteText by remember(selection, initialNote) { mutableStateOf(initialNote) }
     var selectedColor by remember(selection, initialColorHex) {
         mutableStateOf(initialColorHex.ifBlank { ReaderThemes.HighlightColors.first().second })
     }
     var selectedStyle by remember(selection, initialStyle) { mutableStateOf(initialStyle.ifBlank { "HIGHLIGHT" }) }
+    var showDiscardConfirm by remember { mutableStateOf(false) }
     val capsuleShape = remember { luminaCapsuleShape() }
+    val requestClose = {
+        if (noteText.trim() != initialNote.trim()) {
+            showDiscardConfirm = true
+        } else {
+            onDismiss()
+        }
+    }
+
+    if (showDiscardConfirm) {
+        LuminaAlertDialog(
+            onDismissRequest = { showDiscardConfirm = false },
+            title = { Text("放弃未保存的批注？", color = palette.textPrimary) },
+            text = { Text("当前输入的阅读感想尚未保存，离开后内容将不会保留。", color = palette.textSecondary) },
+            confirmButton = {
+                LuminaPrimaryButton(
+                    containerColor = semantic.danger,
+                    onClick = {
+                        showDiscardConfirm = false
+                        onDismiss()
+                    }
+                ) { Text("放弃") }
+            },
+            dismissButton = {
+                LuminaSecondaryButton(onClick = { showDiscardConfirm = false }) { Text("继续编辑") }
+            }
+        )
+    }
 
     LuminaAlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (initialNote.isNotBlank()) "编辑高亮与批注" else "添加高亮与批注", color = palette.textPrimary) },
+        onDismissRequest = requestClose,
+        title = { Text(if (isEditingExisting) "编辑高亮与批注" else "添加高亮与批注", color = palette.textPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 val activeFill = remember(selectedColor, palette.isDark) {
@@ -1107,7 +1217,7 @@ internal fun ReaderNoteEditorDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            LuminaSecondaryButton(onClick = requestClose) { Text("取消") }
         }
     )
 }
