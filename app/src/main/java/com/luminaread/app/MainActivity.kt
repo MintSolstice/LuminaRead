@@ -2282,6 +2282,9 @@ private fun MainAdaptiveGlassShell(
                 }
                 if (isCompact) {
                     val bottomNavInset = 6.dp
+                    val bottomChromeShape = remember(config.cornerRadiusStyle) {
+                        com.luminaread.app.ui.glass.luminaTierShape(GlassTier.CHROME, config.cornerRadiusStyle)
+                    }
                     val bottomSliderShape = remember(config.cornerRadiusStyle) {
                         luminaShape((glassCornerRadius(GlassTier.CHROME, config.cornerRadiusStyle) - bottomNavInset).coerceAtLeast(8.dp))
                     }
@@ -2494,7 +2497,7 @@ private fun MainAdaptiveGlassShell(
                                     .fillMaxWidth()
                                     .then(
                                         if (lightNavWellAlpha > 0f) {
-                                            Modifier.background(Color(0xFF0F172A).copy(alpha = lightNavWellAlpha))
+                                            Modifier.background(Color(0xFF0F172A).copy(alpha = lightNavWellAlpha), bottomChromeShape)
                                         } else {
                                             Modifier
                                         }

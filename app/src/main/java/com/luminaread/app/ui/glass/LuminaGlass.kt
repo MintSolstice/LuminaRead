@@ -2267,6 +2267,7 @@ fun GlassSurface(
         // 彻底斩断 breathShift 每帧绑架底层 blur + lens 重算的 30fps GPU 死循环（0 视觉缩水、待机重模糊清零）。
         key(effectiveShape) {
             Box(
+                propagateMinConstraints = true,
                 modifier = modifier
                     .onGloballyPositioned { coords ->
                         if (isActiveTab) {
@@ -2522,13 +2523,18 @@ fun GlassSurface(
                     )
                 }
 
-                // Layer 3：锐利内容层 + 嵌套玻璃护栏（文字/图标 100% 浮于流光之上永不发糊）
-                CompositionLocalProvider(
-                    LocalLuminaBackdrop provides null,
-                    LocalLuminaHazeState provides null,
-                    LocalInsideGlassContainer provides (insideGlassContainer || providesInsideGlass)
+                // Layer 3：锐利内容层（按 effectiveShape 硬件圆角裁切，根治底栏凹槽背景/抽屉滚动内容冲出圆角露出直角方块；
+                // 外层 Box 保持不裁切以保留 Layer 1 外投影，外层 propagateMinConstraints=true 确保本层与外层严格同尺寸）
+                Box(
+                    modifier = Modifier.clip(effectiveShape)
                 ) {
-                    content()
+                    CompositionLocalProvider(
+                        LocalLuminaBackdrop provides null,
+                        LocalLuminaHazeState provides null,
+                        LocalInsideGlassContainer provides (insideGlassContainer || providesInsideGlass)
+                    ) {
+                        content()
+                    }
                 }
             }
         }

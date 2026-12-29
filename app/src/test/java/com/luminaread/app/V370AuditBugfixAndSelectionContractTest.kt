@@ -269,4 +269,29 @@ class V370AuditBugfixAndSelectionContractTest {
         assertEquals("theme_default", def.accentPresetId)
         assertEquals(com.luminaread.app.data.prefs.BackdropTextureStyle.DIFFUSED_MIST, def.backdropTextureStyle)
     }
+
+    @Test
+    fun agslGlassSurfaceClipsContentLayerAndPreservesOuterShadow() {
+        val candidates = listOf(
+            java.io.File("src/main/java/com/luminaread/app/ui/glass/LuminaGlass.kt"),
+            java.io.File("app/src/main/java/com/luminaread/app/ui/glass/LuminaGlass.kt")
+        )
+        val glassFile = candidates.firstOrNull { it.isFile }
+        assertTrue("应找到 LuminaGlass.kt 源码文件", glassFile != null)
+        val src = glassFile!!.readText(Charsets.UTF_8)
+        val markerIdx = src.indexOf("// Layer 3：锐利内容层")
+        assertTrue("应存在 AGSL GlassSurface Layer 3 标记", markerIdx >= 0)
+        val window = src.substring(markerIdx, minOf(src.length, markerIdx + 420))
+        assertTrue(
+            "AGSL GlassSurface Layer 3 内容层必须按 effectiveShape 圆角裁切，防止内部背景/滚动内容从四角穿帮",
+            window.contains("Modifier.clip(effectiveShape)")
+        )
+        val keyIdx = src.lastIndexOf("key(effectiveShape)", markerIdx)
+        assertTrue("应存在外层 key(effectiveShape) 容器", keyIdx >= 0)
+        val outerWindow = src.substring(keyIdx, minOf(src.length, keyIdx + 180))
+        assertTrue(
+            "AGSL GlassSurface 外层 Box 必须启用 propagateMinConstraints = true 以保证 Layer 3 尺寸与外层一致",
+            outerWindow.contains("propagateMinConstraints = true")
+        )
+    }
 }
