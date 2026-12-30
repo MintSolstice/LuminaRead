@@ -231,7 +231,9 @@ class CloudFontDownloadManager(
 
     private fun describeRoute(url: String): String = when {
         url.contains("edgeone.gh-proxy.org") -> "EdgeOne 加速"
+        url.contains("gh-proxy.org") -> "GH-Proxy 镜像"
         url.contains("gh-proxy.com") -> "GH-Proxy 加速"
+        url.contains("ghproxy.net") -> "GHProxy 加速"
         url.contains("hk.gh-proxy.org") -> "香港节点加速"
         else -> "GitHub 直连"
     }

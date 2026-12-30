@@ -348,6 +348,7 @@ fun PageTurnCanvas(
         spec.config.softenImagesInDarkMode,
         spec.config.showClock,
         spec.config.showBattery,
+        if (spec.config.showBattery) (batteryPercent ?: -1) else -1,
         spec.config.showProgress,
         spec.config.showRemainingChapterPages,
         spec.config.showOverallBookProgress,
@@ -368,6 +369,9 @@ fun PageTurnCanvas(
         h = 31 * h + spec.config.softenImagesInDarkMode.hashCode()
         h = 31 * h + spec.config.showClock.hashCode()
         h = 31 * h + spec.config.showBattery.hashCode()
+        if (spec.config.showBattery) {
+            h = 31 * h + (batteryPercent ?: -1)
+        }
         h = 31 * h + spec.config.showProgress.hashCode()
         h = 31 * h + spec.config.showRemainingChapterPages.hashCode()
         h = 31 * h + spec.config.showOverallBookProgress.hashCode()
@@ -381,10 +385,9 @@ fun PageTurnCanvas(
         h
     }
 
-    // 选区走独立轻量叠层绘制（零 16MB 位图重绘）；电量变化仅刷新当前页，绝不连带重绘前后缓存页
-    val styleHash = remember(neighborStyleHash, batteryPercent, ttsHighlightRange) {
+    // 选区走独立轻量叠层绘制（零 16MB 位图重绘）；电量已纳入 neighborStyleHash 防止翻页晋升位图沿用旧电量
+    val styleHash = remember(neighborStyleHash, ttsHighlightRange) {
         var h = neighborStyleHash
-        h = 31 * h + (batteryPercent ?: -1)
         h = 31 * h + (ttsHighlightRange?.hashCode() ?: 0)
         h
     }

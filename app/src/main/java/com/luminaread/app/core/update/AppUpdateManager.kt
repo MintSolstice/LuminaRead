@@ -21,24 +21,29 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -46,6 +51,8 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 data class AppReleaseInfo(
     val versionName: String,
@@ -128,9 +135,9 @@ class AppUpdateManager(
     baseOkHttpClient: OkHttpClient
 ) {
     private val checkClient = baseOkHttpClient.newBuilder()
-        .callTimeout(14, TimeUnit.SECONDS)
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(9, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
         .build()
 
     private val downloadClient = baseOkHttpClient.newBuilder()
@@ -190,30 +197,54 @@ class AppUpdateManager(
 
         val manifestUrls = buildManifestCandidateUrls(githubRepo, useMirrorFallback)
         val apiUrl = "https://api.github.com/repos/$githubRepo/releases/latest"
-        val apiUrls = buildCandidateUrls(apiUrl, useMirrorFallback)
+        val apiUrls = buildApiCandidateUrls(apiUrl, useMirrorFallback)
 
-        // 快车道优先：3 家国内静态 CDN 并发竞速读取 latest-release.json（通常 0.8~2.2s 必通），
-        // 若已发现新版则立即返回并取消慢速 GitHub API 分支，绝不被慢节点拖累总耗时！
-        val outcome = coroutineScope {
-            val apiTask = async {
-                kotlinx.coroutines.withTimeoutOrNull(8_000L) {
-                    fetchGitHubApiConcurrent(apiUrls, BuildConfig.VERSION_NAME)
-                } ?: InternalCheckCandidate.Failed("接口线路超时")
+        // 流式先胜竞速（彻底摒弃 awaitAll 木桶效应）：
+        // - 开启国内镜像时，第一梯队仅跑健康国内免梯节点，直连 GitHub 仅在 3.2s 无有效结果或全镜失败后补刀；
+        // - 任意线路先拿到带完整校验码的新版立即胜出并 call.cancel() 掐断其余慢/卡死连接；
+        // - 绝不因某条被墙线路超时而丢弃已经成功的快线路结果。
+        val primaryRoutes = buildList {
+            manifestUrls.filterNot { isDirectGitHubHost(it) }
+                .forEach { add(CheckRoute(it, isManifest = true)) }
+            apiUrls.filterNot { isDirectGitHubHost(it) }
+                .forEach { add(CheckRoute(it, isManifest = false)) }
+        }
+        val directRoutes = buildList {
+            manifestUrls.filter { isDirectGitHubHost(it) }
+                .forEach { add(CheckRoute(it, isManifest = true)) }
+            apiUrls.filter { isDirectGitHubHost(it) }
+                .forEach { add(CheckRoute(it, isManifest = false)) }
+        }
+
+        val outcome = if (useMirrorFallback && primaryRoutes.isNotEmpty()) {
+            raceCheckRoutesStreaming(
+                primaryRoutes = primaryRoutes,
+                fallbackRoutes = directRoutes,
+                overallTimeoutMs = 9_500L,
+                upToDateGraceMs = 1_800L,
+                shaEnrichGraceMs = 350L,
+                fallbackTriggerDelayMs = 3_200L
+            ) { route ->
+                if (route.isManifest) {
+                    fetchManifestCandidate(route.url, BuildConfig.VERSION_NAME)
+                } else {
+                    fetchSingleGitHubApi(route.url, BuildConfig.VERSION_NAME)
+                }
             }
-            val manifestResults = kotlinx.coroutines.withTimeoutOrNull(6_500L) {
-                manifestUrls.map { url ->
-                    async { fetchManifestCandidate(url, BuildConfig.VERSION_NAME) }
-                }.awaitAll()
-            }.orEmpty()
-
-            val manifestBest = pickBestCheckCandidate(manifestResults)
-            if (manifestBest is InternalCheckCandidate.Found) {
-                apiTask.cancel()
-                manifestBest
-            } else {
-                // 仅当静态 CDN 返回 UpToDate（防刚发版短暂 CDN 缓存）或失败时，再短暂等待 API 竞速兜底
-                val apiResult = apiTask.await()
-                pickBestCheckCandidate(manifestResults + apiResult)
+        } else {
+            raceCheckRoutesStreaming(
+                primaryRoutes = directRoutes.ifEmpty { primaryRoutes },
+                fallbackRoutes = emptyList(),
+                overallTimeoutMs = 9_500L,
+                upToDateGraceMs = 1_500L,
+                shaEnrichGraceMs = 350L,
+                fallbackTriggerDelayMs = 0L
+            ) { route ->
+                if (route.isManifest) {
+                    fetchManifestCandidate(route.url, BuildConfig.VERSION_NAME)
+                } else {
+                    fetchSingleGitHubApi(route.url, BuildConfig.VERSION_NAME)
+                }
             }
         }
 
@@ -240,42 +271,47 @@ class AppUpdateManager(
         }
     }
 
-    private sealed class InternalCheckCandidate {
+    internal data class CheckRoute(
+        val url: String,
+        val isManifest: Boolean
+    )
+
+    internal sealed class InternalCheckCandidate {
         data class Found(val release: AppReleaseInfo) : InternalCheckCandidate()
         data object UpToDate : InternalCheckCandidate()
         data class Failed(val message: String) : InternalCheckCandidate()
     }
 
-    private fun pickBestCheckCandidate(results: List<InternalCheckCandidate>): InternalCheckCandidate {
-        val found = results.filterIsInstance<InternalCheckCandidate.Found>()
-        if (found.isNotEmpty()) {
-            // 优先版本号最高者；同版本优先带 SHA-256 校验码与完整体积的清单
-            val best = found.maxWithOrNull(
-                Comparator { a, b ->
-                    val cmpVer = when {
-                        SemverComparator.isNewer(a.release.tagName, b.release.versionName) -> 1
-                        SemverComparator.isNewer(b.release.tagName, a.release.versionName) -> -1
-                        else -> 0
-                    }
-                    if (cmpVer != 0) cmpVer
-                    else {
-                        val scoreA = (if (a.release.apkSha256.isNotBlank()) 2 else 0) + (if (a.release.apkSizeBytes > 0L) 1 else 0)
-                        val scoreB = (if (b.release.apkSha256.isNotBlank()) 2 else 0) + (if (b.release.apkSizeBytes > 0L) 1 else 0)
-                        scoreA.compareTo(scoreB)
+    private suspend fun executeCancellableGet(request: Request): Pair<Int, String> =
+        suspendCancellableCoroutine { cont ->
+            val call = checkClient.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) {
+                        cont.resumeWithException(e)
                     }
                 }
-            )
-            if (best != null) return best
-        }
-        if (results.any { it is InternalCheckCandidate.UpToDate }) {
-            return InternalCheckCandidate.UpToDate
-        }
-        val firstErr = results.filterIsInstance<InternalCheckCandidate.Failed>()
-            .firstOrNull { it.message.isNotBlank() }?.message
-        return InternalCheckCandidate.Failed(firstErr ?: "国内加速线路暂不可达，请稍后重试")
-    }
 
-    private fun fetchManifestCandidate(url: String, currentVersion: String): InternalCheckCandidate {
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        response.use { resp ->
+                            val code = resp.code
+                            val body = if (resp.isSuccessful) resp.body.string() else ""
+                            if (cont.isActive) {
+                                cont.resume(code to body)
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        if (cont.isActive) {
+                            cont.resumeWithException(t)
+                        }
+                    }
+                }
+            })
+        }
+
+    private suspend fun fetchManifestCandidate(url: String, currentVersion: String): InternalCheckCandidate {
         return try {
             val req = Request.Builder()
                 .url(url)
@@ -283,16 +319,14 @@ class AppUpdateManager(
                 .header("User-Agent", "LuminaRead/${BuildConfig.VERSION_NAME}")
                 .get()
                 .build()
-            checkClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    return InternalCheckCandidate.Failed("线路返回 HTTP ${resp.code}")
-                }
-                val body = resp.body.string()
-                when (val parsed = parseManifestResult(body, currentVersion)) {
-                    is ManifestParseOutcome.Newer -> InternalCheckCandidate.Found(parsed.release)
-                    ManifestParseOutcome.UpToDate -> InternalCheckCandidate.UpToDate
-                    ManifestParseOutcome.Invalid -> InternalCheckCandidate.Failed("清单格式无效")
-                }
+            val (code, body) = executeCancellableGet(req)
+            if (code !in 200..299) {
+                return InternalCheckCandidate.Failed("线路返回 HTTP $code")
+            }
+            when (val parsed = parseManifestResult(body, currentVersion)) {
+                is ManifestParseOutcome.Newer -> InternalCheckCandidate.Found(parsed.release)
+                ManifestParseOutcome.UpToDate -> InternalCheckCandidate.UpToDate
+                ManifestParseOutcome.Invalid -> InternalCheckCandidate.Failed("清单格式无效")
             }
         } catch (c: CancellationException) {
             throw c
@@ -301,24 +335,7 @@ class AppUpdateManager(
         }
     }
 
-    private suspend fun fetchGitHubApiConcurrent(urls: List<String>, currentVersion: String): InternalCheckCandidate =
-        coroutineScope {
-            if (urls.isEmpty()) return@coroutineScope InternalCheckCandidate.Failed("无可用线路")
-            val results = urls.take(4).map { url ->
-                async { fetchSingleGitHubApi(url, currentVersion) }
-            }.awaitAll()
-            val best = pickBestCheckCandidate(results)
-            if (best is InternalCheckCandidate.Found || best is InternalCheckCandidate.UpToDate) {
-                return@coroutineScope best
-            }
-            // 前 4 条全军覆没时再补查剩余直连/备选节点
-            val rest = urls.drop(4).map { url ->
-                async { fetchSingleGitHubApi(url, currentVersion) }
-            }.awaitAll()
-            pickBestCheckCandidate(results + rest)
-        }
-
-    private fun fetchSingleGitHubApi(url: String, currentVersion: String): InternalCheckCandidate {
+    private suspend fun fetchSingleGitHubApi(url: String, currentVersion: String): InternalCheckCandidate {
         return try {
             val req = Request.Builder()
                 .url(url)
@@ -326,20 +343,18 @@ class AppUpdateManager(
                 .header("User-Agent", "LuminaRead/${BuildConfig.VERSION_NAME}")
                 .get()
                 .build()
-            checkClient.newCall(req).execute().use { resp ->
-                if (resp.code == 404) {
-                    return InternalCheckCandidate.UpToDate
-                }
-                if (!resp.isSuccessful) {
-                    return InternalCheckCandidate.Failed("接口返回 HTTP ${resp.code}")
-                }
-                val body = resp.body.string()
-                val release = parseLatestReleaseJson(body, currentVersion)
-                when {
-                    release != null -> InternalCheckCandidate.Found(release)
-                    body.contains("\"tag_name\"") -> InternalCheckCandidate.UpToDate
-                    else -> InternalCheckCandidate.Failed("镜像返回非预期内容")
-                }
+            val (code, body) = executeCancellableGet(req)
+            if (code == 404) {
+                return InternalCheckCandidate.UpToDate
+            }
+            if (code !in 200..299) {
+                return InternalCheckCandidate.Failed("接口返回 HTTP $code")
+            }
+            val release = parseLatestReleaseJson(body, currentVersion)
+            when {
+                release != null -> InternalCheckCandidate.Found(release)
+                body.contains("\"tag_name\"") -> InternalCheckCandidate.UpToDate
+                else -> InternalCheckCandidate.Failed("镜像返回非预期内容")
             }
         } catch (c: CancellationException) {
             throw c
@@ -1017,29 +1032,222 @@ class AppUpdateManager(
         )
 
         /**
-         * 2026 晚高峰无 VPN 实测全通且支持 HTTP 206 断点续传的 5 家多家族国内镜像（不同域名家族，避免单家族封锁全军覆没）。
+         * 2026 实测健康的 5 家多家族国内免梯加速镜像（支持 raw / Releases 下载与 HTTP 206 断点续传）。
          */
         val DOMESTIC_GH_MIRRORS: List<String> = listOf(
             "https://edgeone.gh-proxy.org/",
-            "https://gh.nxnow.top/",
-            "https://ghproxy.net/",
+            "https://gh-proxy.org/",
             "https://gh-proxy.com/",
+            "https://ghproxy.net/",
             "https://hk.gh-proxy.org/"
         )
+
+        /**
+         * 实测稳定代理 `api.github.com` 的国内镜像子集（排除对 API 返回 403 的节点）。
+         */
+        val DOMESTIC_GH_API_MIRRORS: List<String> = listOf(
+            "https://gh-proxy.com/",
+            "https://gh-proxy.org/",
+            "https://edgeone.gh-proxy.org/",
+            "https://hk.gh-proxy.org/"
+        )
+
+        internal fun isDirectGitHubHost(url: String): Boolean =
+            url.startsWith("https://raw.githubusercontent.com/") ||
+                url.startsWith("https://api.github.com/") ||
+                url.startsWith("https://github.com/")
 
         fun buildManifestCandidateUrls(githubRepo: String, useMirrorFallback: Boolean): List<String> {
             val repo = githubRepo.trim().trim('/')
             if (repo.isBlank() || !repo.contains('/')) return emptyList()
             val rawUrl = "https://raw.githubusercontent.com/$repo/main/latest-release.json"
             return if (useMirrorFallback) {
-                // 低延迟 raw 镜像（发版 10 秒内即刷新，无 jsDelivr 边缘缓存滞后）+ 3 家静态 CDN 并发竞速
+                // 低延迟 raw 镜像（发版即刷新，无 CDN 缓存滞后）+ 3 家静态 CDN，直连仅放尾部作第二梯队兜底
                 listOf(
                     "https://gh-proxy.com/$rawUrl",
-                    "https://edgeone.gh-proxy.org/$rawUrl"
+                    "https://gh-proxy.org/$rawUrl",
+                    "https://edgeone.gh-proxy.org/$rawUrl",
+                    "https://ghproxy.net/$rawUrl",
+                    "https://hk.gh-proxy.org/$rawUrl"
                 ) + DOMESTIC_MANIFEST_CDN_TEMPLATES.map { String.format(Locale.US, it, repo) } + rawUrl
             } else {
                 listOf(rawUrl)
             }
+        }
+
+        fun buildApiCandidateUrls(apiUrl: String, useMirrorFallback: Boolean): List<String> {
+            val clean = apiUrl.trim()
+            if (clean.isEmpty()) return emptyList()
+            return if (useMirrorFallback && clean.startsWith("https://api.github.com/")) {
+                DOMESTIC_GH_API_MIRRORS.map { it + clean } + clean
+            } else {
+                listOf(clean)
+            }
+        }
+
+        internal fun pickBetterFound(
+            current: InternalCheckCandidate.Found?,
+            incoming: InternalCheckCandidate.Found
+        ): InternalCheckCandidate.Found {
+            if (current == null) return incoming
+            val cmpVer = when {
+                SemverComparator.isNewer(incoming.release.tagName, current.release.versionName) -> 1
+                SemverComparator.isNewer(current.release.tagName, incoming.release.versionName) -> -1
+                else -> 0
+            }
+            if (cmpVer != 0) return if (cmpVer > 0) incoming else current
+            val curScore = (if (current.release.apkSha256.isNotBlank()) 2 else 0) +
+                (if (current.release.apkSizeBytes > 0L) 1 else 0)
+            val incScore = (if (incoming.release.apkSha256.isNotBlank()) 2 else 0) +
+                (if (incoming.release.apkSizeBytes > 0L) 1 else 0)
+            return if (incScore > curScore) incoming else current
+        }
+
+        /**
+         * 流式先胜并发竞速引擎（根治 awaitAll 木桶效应）：
+         * - 每条线路结果通过 Channel 即到即处理，绝不等待被墙/卡死线路；
+         * - 第一条返回带 SHA-256 的新版立即胜出并取消所有剩余请求；
+         * - 若仅收到无 SHA-256 的 API 新版，最多等待 [shaEnrichGraceMs] 补齐校验码即刻返回；
+         * - 若旧 CDN 先返回 UpToDate，记录状态并最多再给其他新鲜线路留 [upToDateGraceMs] 追平窗口，绝不误报超时；
+         * - 若存在 [fallbackRoutes]（如直连 GitHub），仅在所有主线路失败或超过 [fallbackTriggerDelayMs] 仍无有效结果时启动。
+         */
+        internal suspend fun <T> raceCheckRoutesStreaming(
+            primaryRoutes: List<T>,
+            fallbackRoutes: List<T> = emptyList(),
+            overallTimeoutMs: Long = 9_500L,
+            upToDateGraceMs: Long = 1_800L,
+            shaEnrichGraceMs: Long = 350L,
+            fallbackTriggerDelayMs: Long = 3_200L,
+            fetcher: suspend (T) -> InternalCheckCandidate
+        ): InternalCheckCandidate = coroutineScope {
+            if (primaryRoutes.isEmpty() && fallbackRoutes.isEmpty()) {
+                return@coroutineScope InternalCheckCandidate.Failed("无可用线路")
+            }
+
+            val channel = Channel<InternalCheckCandidate>(Channel.UNLIMITED)
+            val raceJob = SupervisorJob(coroutineContext[Job])
+            val raceScope = CoroutineScope(coroutineContext + raceJob)
+
+            var launchedCount = 0
+            var fallbackLaunched = false
+            val launchRoute: (T) -> Unit = { route ->
+                launchedCount++
+                raceScope.launch {
+                    val result = try {
+                        fetcher(route)
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (t: Throwable) {
+                        InternalCheckCandidate.Failed(summarizeNetworkError(t))
+                    }
+                    channel.trySend(result)
+                }
+            }
+
+            primaryRoutes.forEach(launchRoute)
+            if (primaryRoutes.isEmpty() && fallbackRoutes.isNotEmpty()) {
+                fallbackLaunched = true
+                fallbackRoutes.forEach(launchRoute)
+            }
+
+            val startedAt = System.nanoTime() / 1_000_000L
+            val overallDeadline = startedAt + overallTimeoutMs
+            val fallbackTriggerAt = startedAt + fallbackTriggerDelayMs
+            var completedCount = 0
+            var bestFound: InternalCheckCandidate.Found? = null
+            var shaWaitDeadline: Long? = null
+            var sawUpToDate = false
+            var upToDateDeadline: Long? = null
+            val errors = mutableListOf<String>()
+
+            try {
+                while (true) {
+                    val now = System.nanoTime() / 1_000_000L
+
+                    // 所有主线路都失败时，立即拉起直连兜底梯队
+                    if (!fallbackLaunched && fallbackRoutes.isNotEmpty() &&
+                        bestFound == null && !sawUpToDate &&
+                        (completedCount >= launchedCount || now >= fallbackTriggerAt)
+                    ) {
+                        fallbackLaunched = true
+                        fallbackRoutes.forEach(launchRoute)
+                    }
+
+                    if (completedCount >= launchedCount) break
+
+                    var nextDeadline = overallDeadline
+                    shaWaitDeadline?.let { if (it < nextDeadline) nextDeadline = it }
+                    upToDateDeadline?.let { if (it < nextDeadline) nextDeadline = it }
+                    if (!fallbackLaunched && fallbackRoutes.isNotEmpty() &&
+                        bestFound == null && !sawUpToDate && fallbackTriggerAt < nextDeadline
+                    ) {
+                        nextDeadline = fallbackTriggerAt
+                    }
+
+                    val waitMs = nextDeadline - now
+                    if (waitMs <= 0L) {
+                        if (!fallbackLaunched && fallbackRoutes.isNotEmpty() &&
+                            bestFound == null && !sawUpToDate && now < overallDeadline
+                        ) {
+                            fallbackLaunched = true
+                            fallbackRoutes.forEach(launchRoute)
+                            continue
+                        }
+                        break
+                    }
+
+                    val incoming = withTimeoutOrNull(waitMs) { channel.receive() }
+                    if (incoming == null) {
+                        // 如果仅是触发直连兜底时间到了，继续循环启动兜底
+                        val afterWait = System.nanoTime() / 1_000_000L
+                        if (!fallbackLaunched && fallbackRoutes.isNotEmpty() &&
+                            bestFound == null && !sawUpToDate &&
+                            afterWait >= fallbackTriggerAt && afterWait < overallDeadline
+                        ) {
+                            fallbackLaunched = true
+                            fallbackRoutes.forEach(launchRoute)
+                            continue
+                        }
+                        break
+                    }
+
+                    completedCount++
+                    when (incoming) {
+                        is InternalCheckCandidate.Found -> {
+                            bestFound = pickBetterFound(bestFound, incoming)
+                            if (bestFound!!.release.apkSha256.isNotBlank()) {
+                                // 已有带完整 SHA-256 的新版清单，立刻胜出并掐断所有慢线路
+                                break
+                            }
+                            if (shaWaitDeadline == null) {
+                                shaWaitDeadline = (System.nanoTime() / 1_000_000L) + shaEnrichGraceMs
+                            }
+                        }
+                        InternalCheckCandidate.UpToDate -> {
+                            if (!sawUpToDate) {
+                                sawUpToDate = true
+                                upToDateDeadline = (System.nanoTime() / 1_000_000L) + upToDateGraceMs
+                            }
+                        }
+                        is InternalCheckCandidate.Failed -> {
+                            if (incoming.message.isNotBlank()) {
+                                errors += incoming.message
+                            }
+                        }
+                    }
+                }
+            } finally {
+                raceJob.cancel()
+                channel.close()
+            }
+
+            bestFound
+                ?: if (sawUpToDate) InternalCheckCandidate.UpToDate
+                else InternalCheckCandidate.Failed(
+                    errors.firstOrNull { !it.contains("超时") }
+                        ?: errors.firstOrNull()
+                        ?: "国内加速线路暂不可达，请稍后重试"
+                )
         }
 
         /**
@@ -1069,9 +1277,9 @@ class AppUpdateManager(
 
         fun extractRouteLabel(url: String): String = when {
             url.contains("edgeone.gh-proxy.org") -> "EdgeOne 加速"
-            url.contains("gh.nxnow.top") -> "NXNow 加速"
-            url.contains("ghproxy.net") -> "GHProxy 加速"
+            url.contains("gh-proxy.org") -> "GH-Proxy 镜像"
             url.contains("gh-proxy.com") -> "GH-Proxy 加速"
+            url.contains("ghproxy.net") -> "GHProxy 加速"
             url.contains("hk.gh-proxy.org") -> "香港加速节点"
             url.contains("gcore.jsdelivr.net") -> "Gcore CDN"
             url.contains("cdn.jsdmirror.com") -> "国内 JSDMirror"

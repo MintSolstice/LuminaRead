@@ -85,6 +85,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -2277,26 +2278,61 @@ private fun ReaderImageLightboxOverlay(
     }
 }
 
+internal fun extractBatteryPercentFromIntent(intent: Intent?): Int? {
+    val lv = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+    val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+    if (lv < 0 || scale <= 0) return null
+    return ((lv * 100) / scale).coerceIn(0, 100)
+}
+
+private fun readLiveBatteryPercent(appContext: Context): Int? {
+    val sticky = runCatching {
+        appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+    }.getOrNull()
+    val fromSticky = extractBatteryPercentFromIntent(sticky)
+    if (fromSticky != null) return fromSticky
+    val bm = appContext.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+    val prop = runCatching {
+        bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+    }.getOrNull()
+    return prop?.takeIf { it in 0..100 }
+}
+
 @Composable
 private fun rememberBatteryPercent(context: Context): Int? {
-    var level by remember { mutableStateOf<Int?>(null) }
-    DisposableEffect(context) {
+    val appContext = remember(context) { context.applicationContext }
+    var level by remember(appContext) { mutableStateOf(readLiveBatteryPercent(appContext)) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(appContext, lifecycleOwner) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
-                val lv = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-                val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
-                if (lv >= 0 && scale > 0) {
-                    level = (lv * 100f / scale).roundToInt()
+                val pct = extractBatteryPercentFromIntent(intent) ?: readLiveBatteryPercent(appContext)
+                if (pct != null && pct != level) {
+                    level = pct
                 }
             }
         }
-        val sticky = context.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        sticky?.let {
-            val lv = it.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
-            val scale = it.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
-            if (lv >= 0 && scale > 0) level = (lv * 100f / scale).roundToInt()
+        val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+        val sticky = runCatching {
+            ContextCompat.registerReceiver(appContext, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        }.getOrNull()
+        val initial = extractBatteryPercentFromIntent(sticky) ?: readLiveBatteryPercent(appContext)
+        if (initial != null && initial != level) {
+            level = initial
         }
-        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START || event == Lifecycle.Event.ON_RESUME) {
+                val fresh = readLiveBatteryPercent(appContext)
+                if (fresh != null && fresh != level) {
+                    level = fresh
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+            runCatching { appContext.unregisterReceiver(receiver) }
+        }
     }
     return level
 }

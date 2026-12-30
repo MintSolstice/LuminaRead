@@ -170,5 +170,21 @@ class V390FullAuditAndSyncContractTest {
 
         val appServicesSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/viewmodel/AppServices.kt").readText()
         assertTrue("AppServices must own app-level cross-chapter TTS continuation", appServicesSrc.contains("fun startTtsWithAppContinuation"))
+
+        // v3.9.1 契约：翻页相邻位图缓存必须把电量纳入 neighborStyleHash，防止翻页晋升位图沿用旧电量
+        val pageTurnSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/core/reader/PageTurnCanvas.kt").readText()
+        val neighborHashBlock = pageTurnSrc.substringAfter("val neighborStyleHash = remember(")
+            .substringBefore("val styleHash = remember(")
+        assertTrue(
+            "neighborStyleHash must include batteryPercent so promoted page bitmaps always refresh on battery drop",
+            neighborHashBlock.contains("batteryPercent")
+        )
+
+        val readerScreenSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/reader/ReaderScreen.kt").readText()
+        assertTrue("rememberBatteryPercent must refresh on ON_RESUME", readerScreenSrc.contains("BATTERY_PROPERTY_CAPACITY") && readerScreenSrc.contains("Lifecycle.Event.ON_RESUME"))
+
+        val updateSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/core/update/AppUpdateManager.kt").readText()
+        assertFalse("AppUpdateManager must not use awaitAll() that lets one hung route discard fast winners", updateSrc.contains(".awaitAll()"))
+        assertTrue("AppUpdateManager must use streaming first-winner race", updateSrc.contains("fun <T> raceCheckRoutesStreaming"))
     }
 }

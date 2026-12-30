@@ -1,12 +1,12 @@
 {
-  "versionName": "3.9.0",
-  "versionCode": 80,
-  "tagName": "v3.9.0",
+  "versionName": "3.9.1",
+  "versionCode": 81,
+  "tagName": "v3.9.1",
   "publishedAt": "2026-12-30",
-  "apkFileName": "LuminaRead-v3.9.0.apk",
+  "apkFileName": "LuminaRead-v3.9.1.apk",
   "apkSizeBytes": 54805837,
-  "apkSha256": "DF8DCA452684A0EC2210905566041069C37A487119173E8814CBA8F2E5D4454E",
-  "apkDownloadUrl": "https://github.com/MintSolstice/LuminaRead/releases/download/v3.9.0/LuminaRead-v3.9.0.apk",
-  "htmlUrl": "https://github.com/MintSolstice/LuminaRead/releases/tag/v3.9.0",
-  "releaseNotes": "1. 多端云同步 3.0 全面修复：根治打开旧书反向覆盖平板最新进度的核心 Bug，支持退书即时静默上传、回到前台自动拉取，以及翻页前的无缝自动追平与翻页后的双向横幅提示（同步覆盖小说与漫画）；补齐 .cbz 漫画云端还原、本地书文件保留与 Room v9 无损迁移（删书不再误清历史统计与热力图）；\n2. 安装包大幅瘦身 54%（114.06 MB → 52.27 MB）：内置霞鹜文楷常规体，其余 8 款精选字体按需免梯云端下载并做 SHA-256 完整性校验，清理冗余重复词库；\n3. AI 伴读悬浮球重构：改为 40dp 紧凑圆球并重构全屏自由拖动、贴边半隐避让与防误触侧滑区，新增 API Key 校验、出错一键重试与直达配置入口；\n4. 视觉质感与 120Hz 流畅度打磨：提升书架封面清晰度（320×448）与柔和淡入，升级液态玻璃下拉追更胶囊、书城玻璃骨架屏、大目录异步展开与进度条防抖；全站瘦身冗余说明文字，界面更利落克制；\n5. 阅读与书源体验细修：清理缓存独立隔离已离线漫画并统一缓存协议；补齐图文双指缩放灯箱、长脚注点击展开、EPUB 锚点定位、滚动阅读进度与切章续读、跨界面后台听书浮条、下载队列弹窗与最近试读找回。"
+  "apkSha256": "7542F33B21BD10976C4D2A6E03F23BF0D449B89D54AF54F64CD3CDCEBA0B7584",
+  "apkDownloadUrl": "https://github.com/MintSolstice/LuminaRead/releases/download/v3.9.1/LuminaRead-v3.9.1.apk",
+  "htmlUrl": "https://github.com/MintSolstice/LuminaRead/releases/tag/v3.9.1",
+  "releaseNotes": "1. 根治国内无梯检查更新「接口线路超时」：彻底废弃会因单条被墙直连拖死全组结果的 awaitAll() 逻辑，重写为流式先胜竞速引擎（Channel + OkHttp call.cancel() 即时断连），任意国内镜像拿到新版立即 0.3~1 秒返回，旧 CDN 命中最新时自动留出 1.8 秒追平窗绝不误报超时；刷新健康国内镜像池并将直连 GitHub 隔离为兜底梯队，同时惠及按需字体下载；\n2. 根治阅读页电量显示不准与停滞：将当前电量纳入翻页预渲染缓存键 neighborStyleHash，彻底修复翻页晋升位图锁死旧电量不刷新的 Bug；电量监听升级为首帧同步读取、匹配系统状态栏的整数换算、切回前台/亮屏即时重同步与 BatteryManager 硬件容量兜底。"
 }
