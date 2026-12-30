@@ -599,7 +599,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        // 切回前台 (ON_RESUME) 12 秒冷却自动拉取云端最新进度，解决后台挂起手机收不到平板新进度问题
+                        // 切回前台 (ON_RESUME) 12 秒冷却自动拉取云端最新进度（阅读中走轻量进度快车道，书架走全量差分）
                         val mainLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
                         val latestOpeningBookId by androidx.compose.runtime.rememberUpdatedState(openingBookId)
                         androidx.compose.runtime.DisposableEffect(mainLifecycleOwner) {
@@ -611,7 +611,11 @@ class MainActivity : ComponentActivity() {
                                         val cfg = app.container.readerPreferences.getSnapshot().globalConfig
                                         if (cfg.syncAutoEnabled && SyncProviderType.parse(cfg.syncProvider) != SyncProviderType.NONE) {
                                             lastAutoSyncUptimeMs = android.os.SystemClock.uptimeMillis()
-                                            services.syncEngine.syncNow(activeBookId = latestOpeningBookId, silent = true)
+                                            if (latestOpeningBookId != null) {
+                                                services.syncEngine.syncProgressFast(activeBookId = latestOpeningBookId, silent = true)
+                                            } else {
+                                                services.syncEngine.syncNow(activeBookId = null, silent = true)
+                                            }
                                         }
                                     }
                                 }
@@ -620,14 +624,19 @@ class MainActivity : ComponentActivity() {
                             onDispose { mainLifecycleOwner.lifecycle.removeObserver(observer) }
                         }
 
-                        // 回到书架或进书阅读时按 10 秒冷却自动无感拉取，同时激活阅读中无感跟进/温和提示
+                        // 进书阅读时立即走轻量快速进度通道（仅 2~4 请求、绝不被书架启动 10 秒冷却拦住）；回书架维持 10 秒冷却防频刷
                         LaunchedEffect(openingBookId) {
                             val nowUp = android.os.SystemClock.uptimeMillis()
-                            if (nowUp - lastAutoSyncUptimeMs < 10_000L) return@LaunchedEffect
                             val cfg = app.container.readerPreferences.getSnapshot().globalConfig
-                            if (cfg.syncAutoEnabled && SyncProviderType.parse(cfg.syncProvider) != SyncProviderType.NONE) {
+                            if (!cfg.syncAutoEnabled || SyncProviderType.parse(cfg.syncProvider) == SyncProviderType.NONE) {
+                                return@LaunchedEffect
+                            }
+                            if (openingBookId != null) {
                                 lastAutoSyncUptimeMs = nowUp
-                                services.syncEngine.syncNow(activeBookId = openingBookId, silent = true)
+                                services.syncEngine.syncProgressFast(activeBookId = openingBookId, silent = true)
+                            } else if (nowUp - lastAutoSyncUptimeMs >= 10_000L) {
+                                lastAutoSyncUptimeMs = nowUp
+                                services.syncEngine.syncNow(activeBookId = null, silent = true)
                             }
                         }
 
@@ -2278,8 +2287,9 @@ private fun MainAdaptiveGlassShell(
                                     } else {
                                         val p = visual.progress.coerceIn(0f, 1f)
                                         val dir = visual.direction
-                                        // 仅在真正滑出屏幕外（≥98%）时提前停止绘制屏外顶栏，零视觉损失并砍掉尾段双模糊重叠；全程 alpha = 1f 零曝光跳变
-                                        if (fromIdx >= 0 && p < 0.98f) {
+                                        // 顶栏滑至屏幕边缘外（>=92%，含 16dp 外边距与大圆角已仅剩极窄边角）即停止绘制屏外顶栏，
+                                        // 避免首尾极窄条触发零碎 Scratch RenderTarget 分配与双模糊重叠；全程 alpha = 1f 零曝光跳变
+                                        if (fromIdx >= 0 && p < 0.92f) {
                                             placeables[fromIdx].placeWithLayer(0, 0) {
                                                 if (verticalChromeSlide) {
                                                     translationX = 0f
@@ -2291,7 +2301,7 @@ private fun MainAdaptiveGlassShell(
                                                 alpha = 1f
                                             }
                                         }
-                                        if (toIdx >= 0 && toIdx != fromIdx && p > 0.02f) {
+                                        if (toIdx >= 0 && toIdx != fromIdx && p > 0.08f) {
                                             placeables[toIdx].placeWithLayer(0, 0) {
                                                 if (verticalChromeSlide) {
                                                     translationX = 0f
@@ -2506,6 +2516,7 @@ private fun MainAdaptiveGlassShell(
 
                         GlassSurface(
                             tier = GlassTier.CHROME,
+                            preferDepthEffect = true,
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .padding(
@@ -2627,30 +2638,8 @@ private fun MainAdaptiveGlassShell(
                                                 val p = dragAnim.pressProgress
                                                 if (p > 0.015f) Highlight.Default.copy(alpha = p) else null
                                             },
-                                            shadow = {
-                                                val p = dragAnim.pressProgress
-                                                if (p > 0.015f) {
-                                                    // 恒定阴影半径 + 仅动画 alpha，复用单一离屏阴影 RT，杜绝按压期暴涨 Scratch RenderTarget
-                                                    Shadow(
-                                                        radius = 8.dp,
-                                                        color = if (palette.isDark) Color.Black.copy(alpha = 0.30f * p) else Color(0xFF0F172A).copy(alpha = 0.14f * p)
-                                                    )
-                                                } else {
-                                                    null
-                                                }
-                                            },
-                                            innerShadow = {
-                                                val p = dragAnim.pressProgress
-                                                if (p > 0.015f) {
-                                                    InnerShadow(
-                                                        radius = 7.dp,
-                                                        color = Color.White.copy(alpha = if (palette.isDark) 0.24f else 0.56f),
-                                                        alpha = p
-                                                    )
-                                                } else {
-                                                    null
-                                                }
-                                            },
+                                            shadow = { null },
+                                            innerShadow = { null },
                                             layerBlock = {
                                                 alpha = dragAnim.pressProgress
                                                 scaleX = dragAnim.scaleX
@@ -2663,7 +2652,28 @@ private fun MainAdaptiveGlassShell(
                                                 val p = dragAnim.pressProgress
                                                 if (p > 0.015f) {
                                                     drawRect(
-                                                        color = if (palette.isDark) Color.White.copy(alpha = 0.06f * p) else Color.White.copy(alpha = 0.14f * p)
+                                                        color = if (palette.isDark) Color.White.copy(alpha = 0.09f * p) else Color.White.copy(alpha = 0.20f * p)
+                                                    )
+                                                    // 零离屏 RT 双层矢量水滴内壁高光环（顶部承天光 + 底部微冷折射收边）
+                                                    val r = (size.height * 0.5f).coerceAtMost(28.dp.toPx())
+                                                    val strokePx = 1.15.dp.toPx()
+                                                    val half = strokePx * 0.5f
+                                                    drawRoundRect(
+                                                        brush = Brush.verticalGradient(
+                                                            0.0f to Color.White.copy(alpha = (if (palette.isDark) 0.36f else 0.72f) * p),
+                                                            0.48f to Color.Transparent,
+                                                            1.0f to (if (palette.isDark) Color.White.copy(alpha = 0.14f * p) else Color(0xFF0F172A).copy(alpha = 0.14f * p))
+                                                        ),
+                                                        topLeft = Offset(half, half),
+                                                        size = androidx.compose.ui.geometry.Size(
+                                                            (size.width - strokePx).coerceAtLeast(1f),
+                                                            (size.height - strokePx).coerceAtLeast(1f)
+                                                        ),
+                                                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(
+                                                            (r - half).coerceAtLeast(0f),
+                                                            (r - half).coerceAtLeast(0f)
+                                                        ),
+                                                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokePx)
                                                     )
                                                 }
                                             }
@@ -2727,6 +2737,7 @@ private fun MainAdaptiveGlassShell(
                     GlassSurface(
                         tier = GlassTier.CARD,
                         backdrop = null,
+                        useSoftOuterShadow = true,
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .padding(

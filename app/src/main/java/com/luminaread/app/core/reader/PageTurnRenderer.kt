@@ -1661,11 +1661,11 @@ class PageTurnRenderer {
             }
         }
 
-        // 3. 弧面柱状光照（同步按 halfPageShadowWeight 平滑归零于中线，零分配）
+        // 3. 弧面真纸亚光光照（同步按 halfPageShadowWeight 平滑归零于中线，收敛塑料高光，呈现平板双栏真书手感）
         val pageLeft = min(midX, outerEdgeX)
         val pageRight = max(midX, outerEdgeX)
         val cylShader = if (isDark) unitCylinderDarkShader else unitCylinderLightShader
-        val cylAlpha = (halfPageShadowWeight * 195f).toInt().coerceIn(0, 205)
+        val cylAlpha = (halfPageShadowWeight * 112f).toInt().coerceIn(0, 120)
         val gStartX = if (isRightHalf) pageLeft else pageRight
         val gEndX = if (isRightHalf) pageRight else pageLeft
         creasePaint.style = Paint.Style.FILL
@@ -1928,35 +1928,36 @@ class PageTurnRenderer {
         val env = smoothStep(0f, 0.14f, t) * smoothStep(0f, 0.11f, 1f - t)
         val bell = sin(t * PI).toFloat()
 
-        // 指尖跟随折线几何：捏角时斜角更自然，捏中段时自动过渡为优雅竖直卷页
-        val baseFoldX = width * (1f - t * 1.14f)
-        val maxTilt = width * 0.34f
-        val tilt = maxTilt * verticalBias * bell * (0.28f + 0.72f * env)
+        // 指尖跟随折线几何：自然书页掀翻（大幅收敛粗卷筒感与夸张弧度，保持真实薄纸利落掀翻）
+        val baseFoldX = width * (1f - t * 1.10f)
+        val maxTilt = width * 0.24f
+        val tilt = maxTilt * verticalBias * bell * (0.24f + 0.76f * env)
 
-        val topFoldX = (baseFoldX - tilt).coerceIn(-width * 0.32f, width + width * 0.04f)
-        val botFoldX = (baseFoldX + tilt).coerceIn(-width * 0.32f, width + width * 0.04f)
+        val topFoldX = (baseFoldX - tilt).coerceIn(-width * 0.26f, width + width * 0.03f)
+        val botFoldX = (baseFoldX + tilt).coerceIn(-width * 0.26f, width + width * 0.03f)
 
-        val bend = ((12f + 22f * bell) * density).coerceAtMost(width * 0.08f) * env
+        val bend = ((4.5f + 7.5f * bell) * density).coerceAtMost(width * 0.032f) * env
         val midFoldX = (topFoldX + botFoldX) * 0.5f
         val sMidY = height * 0.5f
+        val foldCtrlX = midFoldX + bend * 0.28f
 
         foldPath.reset()
         foldPath.moveTo(0f, 0f)
         foldPath.lineTo(topFoldX, 0f)
-        foldPath.quadTo(midFoldX + bend * 0.38f, sMidY, botFoldX, height)
+        foldPath.quadTo(foldCtrlX, sMidY, botFoldX, height)
         foldPath.lineTo(0f, height)
         foldPath.close()
 
-        // 1. 第一层阴影：折线外侧投射到下层页的宽柔主投影（density 自适应 + 0 分配）
+        // 1. 第一层阴影：折线外侧投射到下层页的自然柔和压页投影（0 分配）
         val foldAngleRad = atan2(height, botFoldX - topFoldX)
         val foldAngleDeg = (foldAngleRad * (180.0 / PI)).toFloat()
         val nx = sin(foldAngleRad)
         val ny = -cos(foldAngleRad)
-        val shadowWidth = (34f * density) * (0.38f + 0.62f * env)
-        val shadowAlphaBase = ((if (isDark) 145f else 102f) * (0.25f + 0.75f * bell)).toInt().coerceIn(0, 155)
+        val shadowWidth = (24f * density) * (0.34f + 0.66f * env)
+        val shadowAlphaBase = ((if (isDark) 132f else 88f) * (0.22f + 0.78f * bell)).toInt().coerceIn(0, 140)
 
         val shadowMinX = (min(topFoldX, botFoldX) - 6f).coerceIn(0f, width)
-        val shadowMaxX = (max(topFoldX, botFoldX) + bend * 0.45f + shadowWidth + 10f).coerceIn(0f, width)
+        val shadowMaxX = (max(topFoldX, botFoldX) + bend * 0.35f + shadowWidth + 10f).coerceIn(0f, width)
         if (shadowMaxX > shadowMinX &&
             applyUnitLinearGradient(
                 shadowPaint,
@@ -1973,25 +1974,27 @@ class PageTurnRenderer {
             shadowPaint.alpha = 255
         }
 
-        // 2. 未卷走的前页正面
+        // 2. 未掀走的前页正面
         canvas.save()
         canvas.clipPath(foldPath)
         canvas.drawBitmap(turningBmp, 0f, 0f, bitmapPaint)
 
+        // 自然纸页掀折宽度（收敛至 <= 24% 屏宽，像轻掀纸页而非粗纸筒）
         val rawAvailable = (width - min(topFoldX, botFoldX)).coerceAtLeast(0f)
-        val flapWidth = min(width * 0.39f, rawAvailable * 0.94f) * (0.36f + 0.64f * bell)
+        val flapWidth = min(width * 0.24f, rawAvailable * 0.88f) * (0.32f + 0.68f * bell)
         if (flapWidth < 2f) {
             canvas.restore()
             return
         }
 
-        val backTopX = (topFoldX - flapWidth * 0.92f).coerceAtLeast(-flapWidth)
+        val backTopX = (topFoldX - flapWidth * 0.94f).coerceAtLeast(-flapWidth)
         val backBotX = (botFoldX - flapWidth * 0.98f).coerceAtLeast(-flapWidth)
         val midBackX = (backTopX + backBotX) * 0.5f
+        val backCtrlX = midBackX + bend * 0.14f
 
-        // 3. 第二层阴影：在同一 foldPath 裁剪块内直接画纸背外缘回折影（省去一次独立 clipPath！）
-        val backShadowW = (18f * density) * env.coerceAtLeast(0.22f)
-        val backShadowAlpha = ((if (isDark) 114f else 78f) * bell).toInt().coerceIn(0, 126)
+        // 3. 第二层阴影：在同一 foldPath 裁剪块内画翻起纸背投在前页上的贴合回折影
+        val backShadowW = (14f * density) * env.coerceAtLeast(0.20f)
+        val backShadowAlpha = ((if (isDark) 96f else 62f) * bell).toInt().coerceIn(0, 108)
         val bsMinX = (min(backTopX, backBotX) - backShadowW - 8f).coerceIn(0f, width)
         val bsMaxX = (max(backTopX, backBotX) + bend * 0.2f + 6f).coerceIn(0f, width)
         if (bsMaxX > bsMinX &&
@@ -2011,14 +2014,15 @@ class PageTurnRenderer {
         }
         canvas.restore()
 
+        // 纸背与前页严格共享 foldCtrlX 折痕，杜绝任何微缝或错位边缘
         backPath.reset()
         backPath.moveTo(topFoldX, 0f)
-        backPath.quadTo(midFoldX + bend * 0.38f, sMidY, botFoldX, height)
+        backPath.quadTo(foldCtrlX, sMidY, botFoldX, height)
         backPath.lineTo(backBotX, height)
-        backPath.quadTo(midBackX + bend * 0.16f, sMidY, backTopX, 0f)
+        backPath.quadTo(backCtrlX, sMidY, backTopX, 0f)
         backPath.close()
 
-        // 4. 实体厚纸纸背：100% 不透明实底 + 可选新闻纸极微反面油墨 + 柱面折光高光
+        // 4. 实体厚纸纸背：100% 不透明实底 + 可选新闻纸极微反面油墨 + 亚光真纸折光
         backTintPaint.style = Paint.Style.FILL
         backTintPaint.color = resolveRealPaperBackColor(paperColor, isDark)
         canvas.drawPath(backPath, backTintPaint)
@@ -2041,9 +2045,9 @@ class PageTurnRenderer {
             canvas.restore()
         }
 
-        // 柱面光照直接 drawPath(backPath) 着色（零额外 clipPath，性能更高！）
+        // 亚光纸面折光（告别 180..235 强塑料筒反光，改用克制的真纸漫反射明暗过渡）
         val cylShader = if (isDark) unitCylinderDarkShader else unitCylinderLightShader
-        val cylAlpha = (180f + 50f * bell).toInt().coerceIn(0, 235)
+        val cylAlpha = (48f + 36f * bell).toInt().coerceIn(0, 88)
         creasePaint.style = Paint.Style.FILL
         if (applyUnitLinearGradient(
                 creasePaint,
@@ -2060,16 +2064,15 @@ class PageTurnRenderer {
             creasePaint.alpha = 255
         }
 
-        // 5. 纸张微厚边缘高光线
+        // 5. 紧贴曲线折痕与真纸切口的微细纸边描线（彻底移除与曲线错位的直白线，消除“边缘透明膜”伪影）
         creasePaint.style = Paint.Style.STROKE
-        creasePaint.strokeWidth = max(1.0f, 0.85f * density)
-        creasePaint.color = Color.argb(
-            ((if (isDark) 46 else 84) * (0.25f + 0.75f * env)).toInt().coerceIn(0, 100),
-            255,
-            255,
-            255
-        )
-        canvas.drawLine(backTopX, 0f, backBotX, height, creasePaint)
+        creasePaint.strokeWidth = max(0.8f, 0.65f * density)
+        creasePaint.color = if (isDark) {
+            Color.argb((42 * env).toInt().coerceIn(0, 52), 255, 255, 255)
+        } else {
+            Color.argb((38 * env).toInt().coerceIn(0, 48), 28, 36, 52)
+        }
+        canvas.drawPath(backPath, creasePaint)
         creasePaint.style = Paint.Style.FILL
     }
 

@@ -276,6 +276,13 @@ data class SyncManifest(
     val appVersion: String = "",
     val updatedAt: Long = System.currentTimeMillis(),
     val deviceName: String = "",
+    val deviceId: String = "",
+    val booksUpdatedAt: Long = 0L,
+    val sourcesUpdatedAt: Long = 0L,
+    val annotationsUpdatedAt: Long = 0L,
+    val statsUpdatedAt: Long = 0L,
+    val appearanceUpdatedAt: Long = 0L,
+    val aiHistoryUpdatedAt: Long = 0L,
     val tombstones: List<SyncedTombstone> = emptyList()
 )
 
@@ -311,7 +318,9 @@ data class SyncedBookRecord(
     val coverUrl: String? = null,
     val remoteCoverName: String? = null,
     val description: String = "",
-    val currentChapterTitle: String = ""
+    val currentChapterTitle: String = "",
+    val lastDeviceId: String = "",
+    val lastDeviceName: String = ""
 )
 
 @Serializable
@@ -754,7 +763,12 @@ data class SyncConflict(
     val remoteUpdatedAt: Long,
     val remoteChapterTitle: String = "",
     val isSameChapter: Boolean = false,
-    val isComic: Boolean = false
+    val isComic: Boolean = false,
+    val remoteDeviceName: String = "",
+    val previousChapterIndex: Int = -1,
+    val previousCharOffset: Int = 0,
+    val previousChapterTitle: String = "",
+    val previousOverallProgress: Float = 0f
 )
 
 data class SyncUiState(

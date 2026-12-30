@@ -543,6 +543,7 @@ data class ReaderConfig(
     // v1.7.0 多端云同步配置（百度网盘 / WebDAV）与 7 项独立开关
     val syncProvider: String = "NONE",
     val syncAutoEnabled: Boolean = true,
+    val syncDeviceId: String = "",
     val syncLastAt: Long = 0L,
     val syncLastSummary: String = "",
     val webDavPreset: String = "JIANGUOYUN",

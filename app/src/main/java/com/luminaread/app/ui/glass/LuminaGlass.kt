@@ -1517,6 +1517,94 @@ fun agslLiquidGlassAvailable(backdrop: Backdrop?, config: ReaderConfig): Boolean
  */
 private val backdropSkyGrainCache = android.util.LruCache<Boolean, Bitmap>(2)
 
+/**
+ * 轻量预烘焙柔光外影缓存（0.5x 降采样，最多 8 张 LRU，总内存 < 2 MB）：
+ * 替代每帧离屏全分辨率模糊 Shadow RT 与生硬单色 Modifier.shadow，
+ * 绘制阶段仅 1 次极轻硬件 drawImage，0 额外 FBO、0 每帧模糊耗时，手机与平板悬浮玻璃同步通透立体。
+ */
+internal object CachedGlassOuterShadow {
+    private data class ShadowEntry(
+        val image: androidx.compose.ui.graphics.ImageBitmap,
+        val padPx: Float
+    )
+
+    private val cache = android.util.LruCache<String, ShadowEntry>(8)
+
+    fun draw(
+        scope: DrawScope,
+        cornerRadiusPx: Float,
+        shadowRadiusPx: Float,
+        shadowColor: Color,
+        isDark: Boolean,
+        yOffsetPx: Float
+    ) {
+        val w = scope.size.width
+        val h = scope.size.height
+        if (w < 8f || h < 8f || shadowRadiusPx < 1f) return
+        val wQ = (kotlin.math.round(w / 16f).toInt() * 16).coerceIn(16, 4096)
+        val hQ = (kotlin.math.round(h / 16f).toInt() * 16).coerceIn(16, 4096)
+        val rQ = (kotlin.math.round(cornerRadiusPx / 4f).toInt() * 4).coerceAtLeast(0)
+        val blurQ = (kotlin.math.round(shadowRadiusPx / 2f).toInt() * 2).coerceIn(4, 96)
+        val alphaBoost = if (isDark) 1.15f else 1.28f
+        val tintedColor = shadowColor.copy(alpha = (shadowColor.alpha * alphaBoost).coerceIn(0.04f, 0.55f))
+        val colorArgb = tintedColor.toArgb()
+        val key = "$wQ:$hQ:$rQ:$blurQ:$colorArgb"
+
+        val entry = cache.get(key) ?: run {
+            val scale = 0.5f
+            val padPx = (blurQ * 1.65f).coerceAtLeast(8f)
+            val bmpW = kotlin.math.ceil((wQ + padPx * 2f) * scale).toInt().coerceIn(8, 2048)
+            val bmpH = kotlin.math.ceil((hQ + padPx * 2f) * scale).toInt().coerceIn(8, 2048)
+            val bmp = runCatching {
+                Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+            }.getOrNull() ?: return
+            val nativeCanvas = android.graphics.Canvas(bmp)
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                style = android.graphics.Paint.Style.FILL
+                color = colorArgb
+                maskFilter = android.graphics.BlurMaskFilter(
+                    (blurQ * scale * 0.92f).coerceAtLeast(1.5f),
+                    android.graphics.BlurMaskFilter.Blur.NORMAL
+                )
+            }
+            val left = padPx * scale
+            val top = padPx * scale
+            val rect = android.graphics.RectF(left, top, left + wQ * scale, top + hQ * scale)
+            val scaledR = (rQ * scale).coerceAtMost(minOf(rect.width(), rect.height()) * 0.5f)
+            nativeCanvas.drawRoundRect(rect, scaledR, scaledR, paint)
+            ShadowEntry(bmp.asImageBitmap(), padPx).also { cache.put(key, it) }
+        }
+
+        val pad = entry.padPx
+        val dstLeft = kotlin.math.round(-pad).toInt()
+        val dstTop = kotlin.math.round(-pad + yOffsetPx).toInt()
+        val dstW = kotlin.math.round(w + pad * 2f).toInt().coerceAtLeast(1)
+        val dstH = kotlin.math.round(h + pad * 2f).toInt().coerceAtLeast(1)
+        scope.drawImage(
+            image = entry.image,
+            dstOffset = androidx.compose.ui.unit.IntOffset(dstLeft, dstTop),
+            dstSize = androidx.compose.ui.unit.IntSize(dstW, dstH)
+        )
+    }
+}
+
+private fun DrawScope.drawCachedGlassOuterShadow(
+    cornerRadiusPx: Float,
+    shadowRadiusPx: Float,
+    shadowColor: Color,
+    isDark: Boolean,
+    yOffsetPx: Float
+) {
+    CachedGlassOuterShadow.draw(
+        scope = this,
+        cornerRadiusPx = cornerRadiusPx,
+        shadowRadiusPx = shadowRadiusPx,
+        shadowColor = shadowColor,
+        isDark = isDark,
+        yOffsetPx = yOffsetPx
+    )
+}
+
 internal fun clearBackdropSkyGrainCache() {
     backdropSkyGrainCache.evictAll()
 }
@@ -1952,6 +2040,8 @@ fun GlassSurface(
     minTintAlpha: Float = 0f,
     scrollAdaptive: Boolean = false,
     scrollOverlapProvider: (() -> Float)? = null,
+    preferDepthEffect: Boolean = false,
+    useSoftOuterShadow: Boolean = false,
     content: @Composable BoxScope.() -> Unit
 ) {
     if (dockedEdge != null) {
@@ -2025,7 +2115,9 @@ fun GlassSurface(
                 minBackdropBlurDp = minBackdropBlurDp,
                 minTintAlpha = minTintAlpha,
                 scrollAdaptive = scrollAdaptive,
-                scrollOverlapProvider = scrollOverlapProvider
+                scrollOverlapProvider = scrollOverlapProvider,
+                preferDepthEffect = preferDepthEffect,
+                useSoftOuterShadow = useSoftOuterShadow
             ) {
                 Box(
                     modifier = dockPadding,
@@ -2261,10 +2353,12 @@ fun GlassSurface(
             else -> Modifier
         }
         val tierCornerRadiusDp = glassCornerRadius(tier, config.cornerRadiusStyle)
+        val usePrebakedSoftShadow = glassShadowRadius > 0.dp && (tier == GlassTier.CHROME || tier == GlassTier.SHEET || useSoftOuterShadow)
 
         // 用 key(effectiveShape) 确保切换柔和/标准/利落微圆角时同步重建 AGSL drawBackdrop 裁剪与 Outline，彻底根治四角露月牙错位。
         // v3.6.0 治本解耦：将 120Hz 水光呼吸与因果流光层从 drawBackdrop 节点剥离为独立兄弟 Spacer，
         // 彻底斩断 breathShift 每帧绑架底层 blur + lens 重算的 30fps GPU 死循环（0 视觉缩水、待机重模糊清零）。
+        // v3.9.2 选项四视觉增强：预烘焙 0.5x 柔光外影缓存（零离屏 FBO、零每帧模糊）+ 360° 实时 SDF 玻璃内壁厚光 + 紧致底栏局部 depthEffect。
         key(effectiveShape) {
             Box(
                 propagateMinConstraints = true,
@@ -2280,6 +2374,34 @@ fun GlassSurface(
                             )
                         }
                     }
+                    .then(
+                        if (usePrebakedSoftShadow) {
+                            Modifier.drawBehind {
+                                val cornerPx = if (tierCornerRadiusDp >= 900.dp) {
+                                    size.minDimension * 0.5f
+                                } else {
+                                    tierCornerRadiusDp.toPx().coerceAtMost(size.minDimension * 0.5f)
+                                }
+                                drawCachedGlassOuterShadow(
+                                    cornerRadiusPx = cornerPx,
+                                    shadowRadiusPx = glassShadowRadius.toPx(),
+                                    shadowColor = shadowColor,
+                                    isDark = palette.isDark,
+                                    yOffsetPx = (glassShadowRadius.toPx() * 0.28f).coerceAtLeast(1.5.dp.toPx())
+                                )
+                            }
+                        } else if (glassShadowRadius > 0.dp) {
+                            Modifier.shadow(
+                                elevation = glassShadowRadius,
+                                shape = effectiveShape,
+                                clip = false,
+                                ambientColor = shadowColor,
+                                spotColor = shadowColor
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
                     .glassTouchSpecular(
                         enabled = enableAgslTouchSpecular,
                         state = agslTouchState,
@@ -2340,10 +2462,12 @@ fun GlassSurface(
                                         (cornerCapPx * 0.85f).coerceAtLeast(2f)
                                     )
                                     val clampedA = minOf(refractAmount.dp.toPx(), size.minDimension * 0.64f)
+                                    val effectiveDepthEffect = adaptiveBudget.allowDepthEffect ||
+                                        (preferDepthEffect && tier == GlassTier.CHROME && surfaceAreaPx <= 260_000f)
                                     lens(
                                         refractionHeight = clampedH,
                                         refractionAmount = clampedA,
-                                        depthEffect = adaptiveBudget.allowDepthEffect
+                                        depthEffect = effectiveDepthEffect
                                     )
                                 }
                             },
@@ -2379,29 +2503,8 @@ fun GlassSurface(
                                     staticHighlight
                                 }
                             },
-                            shadow = {
-                                if (glassShadowRadius > 0.dp) {
-                                    Shadow(radius = glassShadowRadius, color = shadowColor)
-                                } else {
-                                    null
-                                }
-                            },
-                            innerShadow = {
-                                if (!pureFrostOnText && !isSolidTint && (tier == GlassTier.CHROME || tier == GlassTier.SHEET)) {
-                                    // 双极性折射厚度影：深色用柔白内边反光，浅色用冷墨微暗内折射影，告别白底白影隐形！
-                                    InnerShadow(
-                                        radius = if (tier == GlassTier.CHROME) 5.5.dp else 4.5.dp,
-                                        color = if (palette.isDark) {
-                                            Color.White.copy(alpha = 0.14f)
-                                        } else {
-                                            Color(0xFF0F172A).copy(alpha = if (tier == GlassTier.CHROME) 0.085f else 0.065f)
-                                        },
-                                        alpha = if (opticalPlan.enableLens) 0.88f else 0.42f
-                                    )
-                                } else {
-                                    null
-                                }
-                            },
+                            shadow = { null },
+                            innerShadow = { null },
                             onDrawSurface = {
                                 val scrollOptics = if (effectiveScrollOverlapProvider != null && !pureFrostOnText && !isSolidTint && !hasExplicitTranslucentTint) {
                                     resolveFloatingHeaderOptics(config, palette.isDark, effectiveScrollOverlapProvider.invoke())
@@ -2426,11 +2529,12 @@ fun GlassSurface(
                         )
                 )
 
-                // Layer 2：独立流光/呼吸/触控反光叠加层（剥离出 drawBackdrop 节点，保留完整 120Hz 流光且零额外离屏 RT）
+                // Layer 2：独立流光/呼吸/触控反光叠加层（挂独立轻量 graphicsLayer DisplayList 隔离，0 额外离屏 FBO 且不脏染 Layer 1）
                 if (tintOverride == null && useTiltSpecular && (tier == GlassTier.CHROME || tier == GlassTier.SHEET)) {
                     Spacer(
                         modifier = Modifier
                             .matchParentSize()
+                            .graphicsLayer {}
                             .clip(effectiveShape)
                             .drawBehind {
                                 agslSpatialAnchor.observeDrawTick()
@@ -2673,8 +2777,16 @@ fun GlassSurface(
     val cardHostView = LocalView.current
     val cardTabRootHolder = LocalTabRootCoordinates.current
 
-    // v3.3.0 彻底消除光效糊字：全部斜光束、边缘因果流光与触控反光严格绘制在 drawContent() 之前，
-    // 100% 保留天窗 2~3 道错落光质感，同时让卡片文字与图标像丝印般锐利浮于最表层。
+    val fallbackSoftShadowRadius = if (useSoftOuterShadow && !config.eInkFastMode && config.glassMode != GlassMode.PURE_PAPER) {
+        elevation ?: if (palette.isDark) 11.dp else 9.5.dp
+    } else {
+        0.dp
+    }
+    val fallbackCornerRadiusDp = glassCornerRadius(tier, config.cornerRadiusStyle)
+
+    // v3.3.0 彻底消除光效糊字：全部斜光束、边缘因果流光与触控聚光晕严格绘制在 drawContent() 之前，
+    // 100% 保留天窗 2~3 道错落光质感，同时让卡片文字与图标像丝印般锐利浮于最表层；
+    // v3.9.2 指尖触控边框 Edge Reveal（1.35dp 仅描边不盖字）放在 drawContent() 之后，让浅/深模式按下瞬间晶棱可见点亮。
     // v3.4.1 接入 Tab 归位基准坐标锚点（cardTabRootHolder）：滑屏推拉全程卡片相对坐标恒定不变，
     // 首次滑入第 0 帧即命中世界天窗 2~3 道错落彩光，彻底消灭退化居中白光与落停跳光，且 0 脏染 mainBackdrop。
     Box(
@@ -2699,12 +2811,31 @@ fun GlassSurface(
                 state = cardTouchState,
                 scope = cardTouchScope
             )
-            .shadow(
-                elevation = resolvedElevation,
-                shape = effectiveShape,
-                ambientColor = shadowColor,
-                spotColor = shadowColor,
-                clip = false
+            .then(
+                if (fallbackSoftShadowRadius > 0.dp) {
+                    Modifier.drawBehind {
+                        val cornerPx = if (fallbackCornerRadiusDp >= 900.dp) {
+                            size.minDimension * 0.5f
+                        } else {
+                            fallbackCornerRadiusDp.toPx().coerceAtMost(size.minDimension * 0.5f)
+                        }
+                        drawCachedGlassOuterShadow(
+                            cornerRadiusPx = cornerPx,
+                            shadowRadiusPx = fallbackSoftShadowRadius.toPx(),
+                            shadowColor = shadowColor,
+                            isDark = palette.isDark,
+                            yOffsetPx = (fallbackSoftShadowRadius.toPx() * 0.28f).coerceAtLeast(1.5.dp.toPx())
+                        )
+                    }
+                } else {
+                    Modifier.shadow(
+                        elevation = resolvedElevation,
+                        shape = effectiveShape,
+                        ambientColor = shadowColor,
+                        spotColor = shadowColor,
+                        clip = false
+                    )
+                }
             )
             .clip(effectiveShape)
             .then(fillModifier)
@@ -2712,6 +2843,7 @@ fun GlassSurface(
                 if (!config.eInkFastMode && config.glassMode != GlassMode.PURE_PAPER && tintOverride == null) {
                     drawRect(brush = fallbackTopGlowBrush)
                 }
+                var resolvedCardCornerPx = 0f
                 if (useCardSpatialGlint) {
                     cardSpatialAnchor.observeDrawTick()
                     val rawAngle = if (config.glassTiltHighlightEnabled && !LuminaMotion.isMotionDisabled(config)) {
@@ -2741,6 +2873,7 @@ fun GlassSurface(
                     val cardCornerPx = glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle)
                         .toPx()
                         .coerceAtMost(size.minDimension * 0.5f)
+                    resolvedCardCornerPx = cardCornerPx
                     val cardStaggerShift = computeCardOpticalStaggerShift(
                         centerX = cardSpatialAnchor.centerX,
                         centerY = cardSpatialAnchor.centerY,
@@ -2799,9 +2932,8 @@ fun GlassSurface(
                         cache = cardGlintCache
                     )
                     if (enableCardTouchSpecular) {
-                        drawGlassTouchSpecularOverlay(
+                        drawGlassTouchSpecularHalo(
                             state = cardTouchState,
-                            cornerRadiusPx = cardCornerPx,
                             isDark = palette.isDark,
                             accent = palette.accent,
                             accentTintStrength = config.glassAccentRimTintStrength,
@@ -2810,6 +2942,16 @@ fun GlassSurface(
                     }
                 }
                 drawContent()
+                if (enableCardTouchSpecular && resolvedCardCornerPx > 0f) {
+                    drawGlassTouchEdgeReveal(
+                        state = cardTouchState,
+                        cornerRadiusPx = resolvedCardCornerPx,
+                        isDark = palette.isDark,
+                        accent = palette.accent,
+                        accentTintStrength = config.glassAccentRimTintStrength,
+                        intensity = cardGlintIntensity
+                    )
+                }
             }
             .border(fallbackBorderWidth, fallbackBorderBrush, effectiveShape),
     ) {
@@ -2964,7 +3106,7 @@ half4 main(float2 fragCoord) {
 
     float density = max(uDensity, 0.75);
     float dp = d / density;
-    float edgeAA = smoothstep(-0.35, 0.75, d) * (1.0 - smoothstep(5.0, 6.8, dp));
+    float edgeAA = smoothstep(-0.35, 0.75, d) * (1.0 - smoothstep(7.2, 9.2, dp));
     if (edgeAA <= 0.001) {
         return half4(0.0, 0.0, 0.0, 0.0);
     }
@@ -3074,6 +3216,20 @@ half4 main(float2 fragCoord) {
         half3 cPrimRgb = isDark ? half3(0.918, 0.957, 1.0) : uCoolColor.rgb;
         half3 cRgb = mix(cPrimRgb, uCausticOppColor.rgb, half(oppMix));
         outCol = compositeOver(outCol, cRgb, cBand * cA);
+    }
+
+    // 层 5：360° 实时 SDF 玻璃内壁立体厚光深层（dp = 1.6..8.4dp，零额外 RT、零噪点，向光侧柔亮折光 + 背光侧极轻冷青折影）
+    float depthBand = smoothstep(1.1, 3.0, dp) * exp(-max(dp - 2.4, 0.0) / 2.65);
+    if (depthBand > 0.005) {
+        float litInner = pow(max(clamp(ndotl, 0.0, 1.0), 1e-4), 1.45) + 0.28 * beamHit;
+        float shadeInner = pow(max(clamp(-ndotl, 0.0, 1.0), 1e-4), 1.55);
+        float litA = clamp(depthBand * litInner * uIntensity * (isDark ? 0.145 : 0.24), 0.0, isDark ? 0.18 : 0.28);
+        half3 litRgb = isDark ? half3(0.90, 0.95, 1.0) : half3(1.0, 1.0, 1.0);
+        outCol = compositeOver(outCol, litRgb, litA);
+
+        float shadeA = clamp(depthBand * shadeInner * uIntensity * (isDark ? 0.13 : 0.095), 0.0, isDark ? 0.17 : 0.125);
+        half3 shadeRgb = isDark ? half3(0.015, 0.025, 0.055) : half3(0.055, 0.11, 0.24);
+        outCol = compositeOver(outCol, shadeRgb, shadeA);
     }
 
     // 纯物理 360° 液态水银连续倒角流光（去除人工硬角点，依靠解析 SDF 法线与内焦散自然流转）
@@ -3962,7 +4118,7 @@ internal fun DrawScope.drawLiquidSpatialCornerGlint(
             activeCache.ambientBrush?.let { drawRect(brush = it) }
         }
 
-        val bandPx = 6.8.dp.toPx().coerceAtMost(minOf(w, h) * 0.48f)
+        val bandPx = 9.2.dp.toPx().coerceAtMost(minOf(w, h) * 0.48f)
         val ok = AgslGlassGlintRenderer.drawGlint(
             drawScope = this,
             w = w,

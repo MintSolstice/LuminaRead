@@ -410,6 +410,93 @@ internal fun ReaderJumpBackCapsule(
 }
 
 /**
+ * 跨设备自动同步跳转后的底部液态玻璃撤销弹条：
+ * 自动跳转至最新设备进度后，清晰告知来自哪台设备及章节位置，提供一键「返回原章节」防误跳（8 秒自动收起）。
+ */
+@Composable
+internal fun ReaderSyncAutoJumpUndoBanner(
+    hint: com.luminaread.app.core.sync.SyncConflict?,
+    canShow: Boolean,
+    config: ReaderConfig,
+    onUndo: (com.luminaread.app.core.sync.SyncConflict) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalReaderPalette.current
+    var cachedHint by remember { mutableStateOf(hint) }
+    if (hint != null) cachedHint = hint
+
+    AnimatedVisibility(
+        visible = hint != null && canShow,
+        enter = LuminaMotion.pillEnter(config),
+        exit = LuminaMotion.pillExit(config),
+        modifier = modifier
+    ) {
+        val display = hint ?: cachedHint
+        display?.let { info ->
+            val devicePrefix = info.remoteDeviceName.trim().takeIf { it.isNotEmpty() }?.let { dev ->
+                val shortDev = if (dev.length > 12) dev.take(12) + "…" else dev
+                "「$shortDev」"
+            } ?: "另一设备"
+            val targetLabel = when {
+                info.isSameChapter && info.isComic ->
+                    "已同步至${devicePrefix}本话第 ${info.remoteCharOffset + 1} 页"
+                info.isSameChapter ->
+                    "已同步至${devicePrefix}本章最新位置"
+                else -> info.remoteChapterTitle.trim().takeIf { it.isNotEmpty() }?.let { title ->
+                    val short = if (title.length > 14) title.take(14) + "…" else title
+                    "已同步至${devicePrefix} $short"
+                } ?: if (info.isComic) {
+                    "已同步至${devicePrefix}第 ${info.remoteChapterIndex + 1} 话"
+                } else {
+                    "已同步至${devicePrefix}第 ${info.remoteChapterIndex + 1} 章"
+                }
+            }
+            val canUndo = info.previousChapterIndex >= 0
+            GlassSurface(
+                tier = GlassTier.PILL,
+                minTintAlpha = if (palette.isDark) 0.84f else 0.88f
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = targetLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (canUndo) {
+                        Text(
+                            text = "返回原章节",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.accent,
+                            modifier = Modifier
+                                .clip(luminaShape(8.dp))
+                                .luminaPressable(pressedScale = 0.95f) { onUndo(info) }
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Text(
+                        text = "知道了",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.textSecondary,
+                        modifier = Modifier
+                            .clip(luminaShape(8.dp))
+                            .luminaPressable(pressedScale = 0.95f) { onDismiss() }
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
  * 云同步进度冲突温和提示（完整 `syncEngine.state` 流收集下沉至此，并保留末帧缓存 `cachedConflictForExit` 防退场闪空）。
  */
 @Composable

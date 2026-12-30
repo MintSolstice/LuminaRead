@@ -270,6 +270,135 @@ class ReaderViewModel(
             chapterCacheDao.getCachedSummaries(entity.bookId)
         }
 
+        // Offline-First 离线优先秒开：只要本机已缓存章节，0ms 立即开读，后台静默刷新最新目录（弱网/断网静默吞错，绝不误报“无网络”）
+        if (cachedSummaries.isNotEmpty()) {
+            val offlineSpine = cachedSummaries.map { s ->
+                ChapterMeta(
+                    index = s.chapterIndex,
+                    id = "ch_${s.chapterIndex}",
+                    title = s.title,
+                    href = "",
+                    filePath = "",
+                    charCount = s.charCount
+                )
+            }
+            val offlineParsed = ParsedBook(
+                bookId = entity.bookId,
+                title = entity.title,
+                author = entity.author,
+                description = entity.description,
+                coverPath = entity.coverPath,
+                rootDir = entity.rootDir,
+                spine = offlineSpine,
+                totalCharCount = entity.totalCharCount,
+                originType = BookOriginType.ONLINE
+            )
+            val targetTitle = entity.lastChapterTitle.trim()
+            val safeOfflineChapter = run {
+                val exactByIdx = cachedSummaries.firstOrNull { it.chapterIndex == entity.currentChapterIndex }
+                if (exactByIdx != null) {
+                    if (targetTitle.isNotBlank() &&
+                        OnlineBookService.normalizeChapterTitle(exactByIdx.title) != OnlineBookService.normalizeChapterTitle(targetTitle)
+                    ) {
+                        val titleMatched = cachedSummaries.firstOrNull {
+                            OnlineBookService.normalizeChapterTitle(it.title) == OnlineBookService.normalizeChapterTitle(targetTitle)
+                        }
+                        titleMatched?.chapterIndex ?: exactByIdx.chapterIndex
+                    } else {
+                        exactByIdx.chapterIndex
+                    }
+                } else {
+                    cachedSummaries.minByOrNull { kotlin.math.abs(it.chapterIndex - entity.currentChapterIndex) }?.chapterIndex
+                        ?: cachedSummaries.first().chapterIndex
+                }
+            }
+            val startOffset = if (safeOfflineChapter == entity.currentChapterIndex) entity.currentCharOffset else 0
+            _uiState.update {
+                it.copy(
+                    bookEntity = entity,
+                    parsedBook = offlineParsed,
+                    currentChapterIndex = safeOfflineChapter,
+                    errorMessage = null
+                )
+            }
+            loadChapter(safeOfflineChapter, startOffset, isInitial = true)
+
+            // 后台静默同步最新在线目录、高清封面与断更续接章节（失败静默，绝不向已缓存读者弹“网络不可用”）
+            val currentBookId = entity.bookId
+            if (onlineItem.sourceUrl.isNotBlank() && onlineItem.bookUrl.isNotBlank()) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    val detail = services.onlineBookService.getBookDetail(onlineItem).getOrNull()
+                        ?: return@launch
+                    if (activeBookId != currentBookId || detail.chapters.isEmpty()) return@launch
+
+                    var refreshedEntity = _uiState.value.bookEntity ?: entity
+                    val resolvedCover = refreshedEntity.coverPath?.takeIf { it.isNotBlank() }
+                        ?: detail.item.coverUrl?.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+                    if (resolvedCover != refreshedEntity.coverPath && !resolvedCover.isNullOrBlank()) {
+                        refreshedEntity = refreshedEntity.copy(coverPath = resolvedCover)
+                        runCatching { bookDao.updateCoverPath(refreshedEntity.bookId, resolvedCover) }
+                    }
+
+                    val fullSpine = detail.chapters.map { ch ->
+                        ChapterMeta(
+                            index = ch.index,
+                            id = "ch_${ch.index}",
+                            title = ch.title,
+                            href = ch.url,
+                            filePath = ch.url,
+                            charCount = 0
+                        )
+                    }
+                    _uiState.update { st ->
+                        if (st.bookId != currentBookId) return@update st
+                        st.copy(
+                            bookEntity = refreshedEntity,
+                            parsedBook = st.parsedBook?.copy(
+                                description = refreshedEntity.description.ifBlank { detail.item.intro.orEmpty() },
+                                coverPath = refreshedEntity.coverPath,
+                                spine = fullSpine
+                            ),
+                            onlineChapters = detail.chapters
+                        )
+                    }
+
+                    // 后台续接断更章节 & 自动补充备用源
+                    runCatching {
+                        services.onlineBookService.discoverAndSaveBackupSources(
+                            bookId = currentBookId,
+                            title = refreshedEntity.title,
+                            author = refreshedEntity.author,
+                            primarySourceUrl = refreshedEntity.sourceUrl.orEmpty(),
+                            mediaType = 0
+                        )
+                    }
+                    val extended = runCatching {
+                        services.onlineBookService.mergeExtendedChaptersFromBackups(currentBookId, detail.chapters)
+                    }.getOrDefault(detail.chapters)
+                    if (extended.size > detail.chapters.size && activeBookId == currentBookId) {
+                        val extendedSpine = extended.map { ch ->
+                            ChapterMeta(
+                                index = ch.index,
+                                id = "ch_${ch.index}",
+                                title = ch.title,
+                                href = ch.url,
+                                filePath = ch.url,
+                                charCount = 0
+                            )
+                        }
+                        _uiState.update { st ->
+                            if (st.bookId != currentBookId) return@update st
+                            st.copy(
+                                parsedBook = st.parsedBook?.copy(spine = extendedSpine),
+                                onlineChapters = extended
+                            )
+                        }
+                    }
+                }
+            }
+            return
+        }
+
         var workingEntity = entity
         var detailResult = if (onlineItem.sourceUrl.isNotBlank() && onlineItem.bookUrl.isNotBlank()) {
             withContext(Dispatchers.IO) {
@@ -280,7 +409,7 @@ class ReaderViewModel(
         }
 
         // 若原书源缺失/失效且无离线缓存，自动尝试从本机已启用书源静默搜同书无缝兜底续读
-        if (detailResult.isFailure && cachedSummaries.isEmpty()) {
+        if (detailResult.isFailure) {
             val healed = tryAutoHealOnlineSource(entity)
             if (healed != null) {
                 workingEntity = healed.first
@@ -386,45 +515,11 @@ class ReaderViewModel(
                 }
             }
         }.onFailure { err ->
-            if (cachedSummaries.isNotEmpty()) {
-                val spine = cachedSummaries.map { s ->
-                    ChapterMeta(
-                        index = s.chapterIndex,
-                        id = "ch_${s.chapterIndex}",
-                        title = s.title,
-                        href = "",
-                        filePath = "",
-                        charCount = s.charCount
-                    )
-                }
-                val parsed = ParsedBook(
-                    bookId = entity.bookId,
-                    title = entity.title,
-                    author = entity.author,
-                    coverPath = entity.coverPath,
-                    rootDir = entity.rootDir,
-                    spine = spine,
-                    originType = BookOriginType.ONLINE
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    errorMessage = "在线目录加载失败：${err.message ?: "请检查书源或点击一键换源"}"
                 )
-                // 精准对齐真实 chapterIndex，彻底修复局部缓存断网下标越界错章
-                val safeChapter = cachedSummaries.firstOrNull { it.chapterIndex == entity.currentChapterIndex }?.chapterIndex
-                    ?: cachedSummaries.minByOrNull { kotlin.math.abs(it.chapterIndex - entity.currentChapterIndex) }?.chapterIndex
-                    ?: cachedSummaries.first().chapterIndex
-                _uiState.update {
-                    it.copy(
-                        parsedBook = parsed,
-                        currentChapterIndex = safeChapter,
-                        toastMessage = "网络不可用，已切换为离线缓存章节（共 ${cachedSummaries.size} 章）"
-                    )
-                }
-                loadChapter(safeChapter, entity.currentCharOffset, isInitial = true)
-            } else {
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        errorMessage = "在线目录加载失败：${err.message ?: "请检查书源或点击一键换源"}"
-                    )
-                }
             }
         }
     }
@@ -461,7 +556,7 @@ class ReaderViewModel(
                     cachedChapterCount = 0,
                     currentChapterIndex = alignedIdx,
                     lastChapterTitle = det.chapters.getOrNull(alignedIdx)?.title.orEmpty().ifBlank { entity.lastChapterTitle },
-                    updatedAt = System.currentTimeMillis()
+                    updatedAt = entity.updatedAt
                 )
                 bookDao.upsert(updated)
                 return@withContext updated to det
@@ -484,6 +579,29 @@ class ReaderViewModel(
         } else {
             loadChapter(remoteChapterIndex, remoteCharOffset)
         }
+    }
+
+    /**
+     * 撤销云同步自动跳转：立即恢复原章节与字符偏移、落库标脏并快速推送到云端，防止下一次同步再弹回去。
+     */
+    fun restoreFromSyncUndo(
+        previousChapterIndex: Int,
+        previousCharOffset: Int,
+        previousChapterTitle: String
+    ) {
+        if (previousChapterIndex < 0) return
+        val state = _uiState.value
+        val onlineChs = state.onlineChapters
+        val targetIdx = if (previousChapterTitle.isNotBlank() && onlineChs.isNotEmpty()) {
+            OnlineBookService.matchChapterIndex(previousChapterTitle, previousChapterIndex, onlineChs)
+        } else {
+            previousChapterIndex
+        }
+        val targetOffset = if (targetIdx == previousChapterIndex) previousCharOffset.coerceAtLeast(0) else 0
+        loadChapter(targetIdx, targetOffset)
+        saveProgressNow(force = true)
+        services.syncEngine.markProgressDirty(state.bookId)
+        services.syncEngine.pushImmediateOnExit(delayMs = 150L, force = true)
     }
 
     private fun observePreferences(bookId: String) {

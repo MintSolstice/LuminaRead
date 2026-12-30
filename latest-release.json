@@ -1,12 +1,12 @@
 {
-  "versionName": "3.9.1",
-  "versionCode": 81,
-  "tagName": "v3.9.1",
-  "publishedAt": "2026-12-30",
-  "apkFileName": "LuminaRead-v3.9.1.apk",
-  "apkSizeBytes": 54805837,
-  "apkSha256": "7542F33B21BD10976C4D2A6E03F23BF0D449B89D54AF54F64CD3CDCEBA0B7584",
-  "apkDownloadUrl": "https://github.com/MintSolstice/LuminaRead/releases/download/v3.9.1/LuminaRead-v3.9.1.apk",
-  "htmlUrl": "https://github.com/MintSolstice/LuminaRead/releases/tag/v3.9.1",
-  "releaseNotes": "1. 根治国内无梯检查更新「接口线路超时」：彻底废弃会因单条被墙直连拖死全组结果的 awaitAll() 逻辑，重写为流式先胜竞速引擎（Channel + OkHttp call.cancel() 即时断连），任意国内镜像拿到新版立即 0.3~1 秒返回，旧 CDN 命中最新时自动留出 1.8 秒追平窗绝不误报超时；刷新健康国内镜像池并将直连 GitHub 隔离为兜底梯队，同时惠及按需字体下载；\n2. 根治阅读页电量显示不准与停滞：将当前电量纳入翻页预渲染缓存键 neighborStyleHash，彻底修复翻页晋升位图锁死旧电量不刷新的 Bug；电量监听升级为首帧同步读取、匹配系统状态栏的整数换算、切回前台/亮屏即时重同步与 BatteryManager 硬件容量兜底。"
+  "versionName": "3.9.2",
+  "versionCode": 82,
+  "tagName": "v3.9.2",
+  "publishedAt": "2026-12-31",
+  "apkFileName": "LuminaRead-v3.9.2.apk",
+  "apkSizeBytes": 54838605,
+  "apkSha256": "5F8ADD6EE33862949F39D2F7369335751BE96D56B469B79F7F7E667337A78227",
+  "apkDownloadUrl": "https://github.com/MintSolstice/LuminaRead/releases/download/v3.9.2/LuminaRead-v3.9.2.apk",
+  "htmlUrl": "https://github.com/MintSolstice/LuminaRead/releases/tag/v3.9.2",
+  "releaseNotes": "1. 主页 120Hz 满帧与玻璃光学质感双收：砍除冗余离屏模糊投影 RenderTarget 与非活跃 Tab 空转骨架动画，同时叠加 360° 实时 SDF 玻璃内壁立体厚光、0.5x 预烘焙柔光外影缓存与手机底栏局部折射色散（平板左侧导航栏同步享有柔光外影与内壁厚光），画质更通透立体且滑动稳守 120Hz；\n2. WebDAV 同步提速与跨设备自动跳转：新增仅 2~4 请求的阅读进度快速通道、全量模块差分跳过冗余写入、进程级目录缓存与 429/5xx 指数退避重试，彻底改善同步慢与频繁报错；跨设备检测到更新进度后自动跳转并弹出带设备名的「返回原章节」撤销弹条（支持手机/平板分屏与漫画阅读）；\n3. 离线缓存 0ms 秒开：已下载缓存的在线小说直接以本地缓存立即开读，后台静默刷新目录，断网/弱网绝不再误弹「网络不可用」；\n4. 细节全端精修：重构单栏仿真翻页移除错位直白线与塑料反光（同步优化平板双栏翻书亚光纸感）；选字卡与词典卡改为单帧精准布局与纯淡入防文字阴影闪烁；全站滑块改用无死区线性对齐与居中同心圆珠；升级指尖触控聚光反光为清透折光晕 + 边框点亮，浅/深模式一眼可见。"
 }

@@ -1,12 +1,14 @@
 package com.luminaread.app.core.sync
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.w3c.dom.Element
 import org.w3c.dom.NodeList
 import java.io.ByteArrayInputStream
@@ -16,6 +18,7 @@ import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
 import javax.xml.parsers.DocumentBuilderFactory
 
 /**
@@ -39,14 +42,57 @@ class WebDavStorageDriver(
 
     private val normalizedBaseUrl: String = serverUrl.trim().trimEnd('/') + "/"
     private val rootDirPath: String = normalizeRelativePath(remoteDir)
-    private val ensuredDirs = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    private fun dirCacheKey(acc: String): String = "$normalizedBaseUrl|$acc"
+
+    private suspend fun <T> executeWithRetry(
+        requestBuilder: () -> Request,
+        handle: (Response) -> T
+    ): T {
+        val backoffMs = longArrayOf(450L, 1200L)
+        var lastError: Throwable? = null
+        for (attempt in 0..backoffMs.size) {
+            try {
+                client.newCall(requestBuilder()).execute().use { resp ->
+                    val retryableHttp = resp.code == 429 || resp.code == 502 || resp.code == 503 || resp.code == 504
+                    if (retryableHttp && attempt < backoffMs.size) {
+                        val retryAfterSec = resp.header("Retry-After")?.trim()?.toLongOrNull()
+                        val waitMs = if (retryAfterSec != null && retryAfterSec > 0L) {
+                            (retryAfterSec * 1000L).coerceIn(400L, 3500L)
+                        } else {
+                            backoffMs[attempt]
+                        }
+                        delay(waitMs)
+                        return@use
+                    }
+                    return handle(resp)
+                }
+            } catch (io: IOException) {
+                lastError = io
+                if (attempt >= backoffMs.size || isNonRetryableIo(io)) {
+                    throw io
+                }
+                delay(backoffMs[attempt])
+            }
+        }
+        throw lastError ?: IOException("WebDAV 请求失败，请稍后重试")
+    }
+
+    private fun isNonRetryableIo(io: IOException): Boolean {
+        val msg = io.message.orEmpty()
+        return msg.contains("认证失败") ||
+            msg.contains("(401)") ||
+            msg.contains("(403)") ||
+            msg.contains("(404)") ||
+            msg.contains("(409)")
+    }
 
     override suspend fun testConnection(): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             require(normalizedBaseUrl.startsWith("http://") || normalizedBaseUrl.startsWith("https://")) {
                 "服务器地址须以 http:// 或 https:// 开头"
             }
-            ensuredDirs.clear()
+            globalEnsuredDirs.removeIf { it.startsWith("$normalizedBaseUrl|") }
             ensureDir("")
             verifyDirectoryAccessible("")
             "WebDAV 连接成功（/$rootDirPath）"
@@ -56,24 +102,29 @@ class WebDavStorageDriver(
     private suspend fun verifyDirectoryAccessible(relativeDir: String) = withContext(Dispatchers.IO) {
         val full = combinePath(relativeDir)
         val url = buildUrl(full, isDir = true)
-        val propBody = """
+        val propXml = """
             <?xml version="1.0" encoding="utf-8"?>
             <d:propfind xmlns:d="DAV:">
               <d:prop><d:resourcetype/></d:prop>
             </d:propfind>
-        """.trimIndent().toRequestBody("application/xml; charset=utf-8".toMediaType())
-        val req = Request.Builder()
-            .url(url)
-            .applyAuth()
-            .header("Depth", "0")
-            .method("PROPFIND", propBody)
-            .build()
-        client.newCall(req).execute().use { resp ->
+        """.trimIndent()
+        executeWithRetry(
+            requestBuilder = {
+                Request.Builder()
+                    .url(url)
+                    .applyAuth()
+                    .header("Depth", "0")
+                    .method("PROPFIND", propXml.toRequestBody("application/xml; charset=utf-8".toMediaType()))
+                    .build()
+            }
+        ) { resp ->
             when {
                 resp.code == 401 || resp.code == 403 ->
                     throw IOException("WebDAV 认证失败 (${resp.code})，请检查账号或应用密码")
                 resp.code == 404 ->
                     throw IOException("远端目录不存在 (404)，请检查服务器地址与目录名")
+                resp.code == 429 ->
+                    throw IOException("WebDAV 请求频繁 (429)，请稍后再试")
                 resp.code !in 200..299 ->
                     throw IOException("WebDAV 目录校验失败 (${resp.code})")
             }
@@ -82,24 +133,28 @@ class WebDavStorageDriver(
 
     override suspend fun ensureDir(relativeDir: String) = withContext(Dispatchers.IO) {
         val full = combinePath(relativeDir)
-        if (full.isBlank() || full in ensuredDirs) return@withContext
+        if (full.isBlank() || globalEnsuredDirs.contains(dirCacheKey(full))) return@withContext
         val parts = full.split('/').filter { it.isNotBlank() }
         var acc = ""
         for (segment in parts) {
             acc = if (acc.isEmpty()) segment else "$acc/$segment"
-            if (acc in ensuredDirs) continue
+            val key = dirCacheKey(acc)
+            if (globalEnsuredDirs.contains(key)) continue
             val url = buildUrl(acc, isDir = true)
-            val req = Request.Builder()
-                .url(url)
-                .applyAuth()
-                .method("MKCOL", null)
-                .build()
-            client.newCall(req).execute().use { resp ->
+            executeWithRetry(
+                requestBuilder = {
+                    Request.Builder()
+                        .url(url)
+                        .applyAuth()
+                        .method("MKCOL", null)
+                        .build()
+                }
+            ) { resp ->
                 when (resp.code) {
-                    in 200..299, 301, 405 -> ensuredDirs.add(acc)
+                    in 200..299, 301, 405 -> globalEnsuredDirs.add(key)
                     401, 403 -> throw IOException("WebDAV 认证失败 (${resp.code})，请检查用户名或应用密码")
                     409 -> throw IOException("父目录不存在或路径冲突 (409)，请检查服务器地址：/$acc")
-                    429 -> throw IOException("WebDAV 请求过于频繁 (429)，请稍后再试")
+                    429 -> throw IOException("WebDAV 请求过于频繁 (429)，已自动重试仍被限流，请稍后再试")
                     else -> throw IOException("创建目录失败 (${resp.code}): /$acc")
                 }
             }
@@ -109,7 +164,7 @@ class WebDavStorageDriver(
     override suspend fun list(relativeDir: String): List<CloudRemoteEntry> = withContext(Dispatchers.IO) {
         val full = combinePath(relativeDir)
         val url = buildUrl(full, isDir = true)
-        val propBody = """
+        val propXml = """
             <?xml version="1.0" encoding="utf-8"?>
             <d:propfind xmlns:d="DAV:">
               <d:prop>
@@ -119,40 +174,48 @@ class WebDavStorageDriver(
                 <d:resourcetype/>
               </d:prop>
             </d:propfind>
-        """.trimIndent().toRequestBody("application/xml; charset=utf-8".toMediaType())
+        """.trimIndent()
 
-        val req = Request.Builder()
-            .url(url)
-            .applyAuth()
-            .header("Depth", "1")
-            .method("PROPFIND", propBody)
-            .build()
-
-        client.newCall(req).execute().use { resp ->
+        executeWithRetry(
+            requestBuilder = {
+                Request.Builder()
+                    .url(url)
+                    .applyAuth()
+                    .header("Depth", "1")
+                    .method("PROPFIND", propXml.toRequestBody("application/xml; charset=utf-8".toMediaType()))
+                    .build()
+            }
+        ) { resp ->
             when {
-                resp.code == 404 -> return@withContext emptyList()
+                resp.code == 404 -> emptyList()
                 resp.code == 401 || resp.code == 403 ->
                     throw IOException("WebDAV 认证失败 (${resp.code})，请检查账号或应用密码")
+                resp.code == 429 ->
+                    throw IOException("WebDAV 读取限流 (429)，请稍后再试")
                 resp.code !in 200..299 ->
                     throw IOException("读取远端目录失败 (${resp.code})")
+                else -> parsePropfindResponse(resp.body.string(), relativeDir)
             }
-            val xml = resp.body.string()
-            parsePropfindResponse(xml, relativeDir)
         }
     }
 
     override suspend fun readBytes(relativePath: String): ByteArray? = withContext(Dispatchers.IO) {
         val url = buildUrl(combinePath(relativePath), isDir = false)
-        val req = Request.Builder()
-            .url(url)
-            .applyAuth()
-            .get()
-            .build()
-        client.newCall(req).execute().use { resp ->
+        executeWithRetry(
+            requestBuilder = {
+                Request.Builder()
+                    .url(url)
+                    .applyAuth()
+                    .get()
+                    .build()
+            }
+        ) { resp ->
             when {
                 resp.code == 404 -> null
                 resp.code == 401 || resp.code == 403 ->
                     throw IOException("WebDAV 认证失败 (${resp.code})")
+                resp.code == 429 ->
+                    throw IOException("WebDAV 读取限流 (429)，请稍后再试")
                 !resp.isSuccessful ->
                     throw IOException("下载文件失败 (${resp.code}): $relativePath")
                 else -> resp.body.bytes()
@@ -174,17 +237,20 @@ class WebDavStorageDriver(
             else -> "application/octet-stream"
         }.toMediaType()
 
-        val req = Request.Builder()
-            .url(url)
-            .applyAuth()
-            .put(bytes.toRequestBody(mediaType))
-            .build()
-        client.newCall(req).execute().use { resp ->
+        executeWithRetry(
+            requestBuilder = {
+                Request.Builder()
+                    .url(url)
+                    .applyAuth()
+                    .put(bytes.toRequestBody(mediaType))
+                    .build()
+            }
+        ) { resp ->
             when {
                 resp.code == 401 || resp.code == 403 ->
                     throw IOException("WebDAV 写入认证失败 (${resp.code})")
                 resp.code == 429 ->
-                    throw IOException("WebDAV 请求过于频繁 (429)，请稍后再试")
+                    throw IOException("WebDAV 写入过于频繁 (429)，已自动退避重试仍限流，请稍后再试")
                 !resp.isSuccessful ->
                     throw IOException("上传文件失败 (${resp.code}): $relativePath")
             }
@@ -193,13 +259,16 @@ class WebDavStorageDriver(
 
     override suspend fun delete(relativePath: String) = withContext(Dispatchers.IO) {
         val url = buildUrl(combinePath(relativePath), isDir = false)
-        val req = Request.Builder()
-            .url(url)
-            .applyAuth()
-            .delete()
-            .build()
-        client.newCall(req).execute().use { resp ->
-            if (resp.code == 404) return@withContext
+        executeWithRetry(
+            requestBuilder = {
+                Request.Builder()
+                    .url(url)
+                    .applyAuth()
+                    .delete()
+                    .build()
+            }
+        ) { resp ->
+            if (resp.code == 404) return@executeWithRetry
             if (!resp.isSuccessful) {
                 throw IOException("删除远端文件失败 (${resp.code}): $relativePath")
             }
@@ -231,6 +300,9 @@ class WebDavStorageDriver(
     }
 
     companion object {
+        /** 进程级已确认目录缓存（key = baseUrl|dir），避免每次新建 Driver 重复发送 MKCOL 触发 429 限频。 */
+        private val globalEnsuredDirs = ConcurrentHashMap.newKeySet<String>()
+
         /**
          * 纯 JVM 可测试的 PROPFIND XML 解析器。
          */

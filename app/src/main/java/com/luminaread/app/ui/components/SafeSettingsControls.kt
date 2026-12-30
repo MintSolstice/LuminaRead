@@ -84,7 +84,15 @@ internal fun computeSliderStepFraction(value: Float, start: Float, end: Float): 
 internal fun computeSliderThumbCenterX(widthPx: Float, fraction: Float, thumbRadiusPx: Float): Float {
     val safeWidth = widthPx.coerceAtLeast(1f)
     val safeR = thumbRadiusPx.coerceIn(0f, safeWidth * 0.5f)
-    return (safeWidth * fraction.coerceIn(0f, 1f)).coerceIn(safeR, (safeWidth - safeR).coerceAtLeast(safeR))
+    val usableSpan = (safeWidth - safeR * 2f).coerceAtLeast(0f)
+    return safeR + usableSpan * fraction.coerceIn(0f, 1f)
+}
+
+internal fun computeSliderFractionFromTouchX(touchX: Float, widthPx: Float, thumbRadiusPx: Float): Float {
+    val safeWidth = widthPx.coerceAtLeast(1f)
+    val safeR = thumbRadiusPx.coerceIn(0f, safeWidth * 0.45f)
+    val usableSpan = (safeWidth - safeR * 2f).coerceAtLeast(1f)
+    return ((touchX - safeR) / usableSpan).coerceIn(0f, 1f)
 }
 
 /**
@@ -271,8 +279,9 @@ fun SafeSettingsSlider(
                                         change.consume()
                                         val r = latestRange
                                         val span = (r.endInclusive - r.start).coerceAtLeast(0.0001f)
-                                        val width = latestTrackWidthPx.toFloat().coerceAtLeast(1f)
-                                        val deltaRatio = totalDx / width
+                                        val thumbRPx = 8.dp.toPx()
+                                        val usableWidth = (latestTrackWidthPx.toFloat() - thumbRPx * 2f).coerceAtLeast(1f)
+                                        val deltaRatio = totalDx / usableWidth
                                         val previewVal = (startValue + deltaRatio * span).coerceIn(r.start, r.endInclusive)
                                         draftValue = previewVal
                                         currentPreview?.invoke(previewVal)
@@ -322,9 +331,9 @@ fun SafeSettingsSlider(
                             val crystalBorder = buildLiquidThumbBorderBrush(accent, isDark, surfaceStyle)
                             val lightStroke = Stroke(width = 0.9.dp.toPx())
                             val glassRimStrokeWidth = 0.95.dp.toPx()
-                            val innerRingStrokeWidth = 0.55.dp.toPx()
+                            val innerRingStrokeWidth = 0.65.dp.toPx()
                             val innerInsetPx = 2.dp.toPx()
-                            val shadowOffsetYPx = 0.45.dp.toPx()
+                            val shadowOffsetYPx = 0.20.dp.toPx()
 
                             onDrawBehind {
                                 val rPx = thumbSizeState.value.toPx() * 0.5f
@@ -337,7 +346,7 @@ fun SafeSettingsSlider(
                                     size = Size(size.width, trackHPx),
                                     cornerRadius = trackCorner
                                 )
-                                if (cx > 0.5f) {
+                                if (fraction > 0.001f && cx > 0.5f) {
                                     drawRoundRect(
                                         color = accent,
                                         topLeft = Offset(0f, trackTop),
@@ -635,7 +644,8 @@ fun LuminaThinSlider(
                     fun emitAtX(x: Float) {
                         val r = latestRange
                         val s = (r.endInclusive - r.start).coerceAtLeast(0.0001f)
-                        val f = (x / latestTrackWidthPx.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        val thumbRPx = 7.5.dp.toPx()
+                        val f = computeSliderFractionFromTouchX(x, latestTrackWidthPx.toFloat(), thumbRPx)
                         latestOnChange((r.start + f * s).coerceIn(r.start, r.endInclusive))
                     }
                     isDragging = true
@@ -694,9 +704,9 @@ fun LuminaThinSlider(
                     val crystalBorder = buildLiquidThumbBorderBrush(accentColor, isDark, surfaceStyle)
                     val lightStroke = Stroke(width = 0.9.dp.toPx())
                     val glassRimStrokeWidth = 0.95.dp.toPx()
-                    val innerRingStrokeWidth = 0.55.dp.toPx()
+                    val innerRingStrokeWidth = 0.65.dp.toPx()
                     val innerInsetPx = 2.dp.toPx()
-                    val shadowOffsetYPx = 0.45.dp.toPx()
+                    val shadowOffsetYPx = 0.20.dp.toPx()
 
                     onDrawBehind {
                         val rPx = thumbSizeState.value.toPx() * 0.5f
@@ -717,7 +727,7 @@ fun LuminaThinSlider(
                                 size = Size(size.width, trackHPx),
                                 cornerRadius = trackCorner
                             )
-                            if (cx > 0.5f) {
+                            if (fraction > 0.001f && cx > 0.5f) {
                                 drawRoundRect(
                                     color = activeTrackColor,
                                     topLeft = Offset(0f, trackTop),
@@ -805,17 +815,18 @@ private fun buildLiquidThumbBorderBrush(
 ): Brush = when (style) {
     ControlSurfaceStyle.FLOATING_WHITE -> if (isDark) {
         Brush.verticalGradient(
-            0.00f to Color(0xFFEAF4FF).copy(alpha = 0.74f),
-            0.50f to Color.White.copy(alpha = 0.22f),
-            1.00f to accent.copy(alpha = 0.48f),
+            0.00f to Color(0xFFEAF4FF).copy(alpha = 0.72f),
+            0.50f to Color.White.copy(alpha = 0.34f),
+            1.00f to accent.copy(alpha = 0.54f),
             startY = -1f,
             endY = 1f
         )
     } else {
+        // 浅色白底全 360° 清晰均匀柔环（避免顶部纯白融进背景导致圆珠视觉下沉偏心）
         Brush.verticalGradient(
-            0.00f to Color.White.copy(alpha = 0.98f),
-            0.50f to Color(0xFF0F172A).copy(alpha = 0.12f),
-            1.00f to lerp(Color(0xFF0F172A), accent, 0.35f).copy(alpha = 0.26f),
+            0.00f to lerp(Color(0xFF0F172A), accent, 0.35f).copy(alpha = 0.22f),
+            0.50f to lerp(Color(0xFF0F172A), accent, 0.42f).copy(alpha = 0.24f),
+            1.00f to lerp(Color(0xFF0F172A), accent, 0.38f).copy(alpha = 0.28f),
             startY = -1f,
             endY = 1f
         )
@@ -890,27 +901,19 @@ private fun DrawScope.drawLiquidSliderThumb(
             alpha = alphaMult
         )
     }
-    // 极轻对称同心晶面内环（稳住视觉重心）
-    val innerRingR = (rimR - 1.4.dp.toPx()).coerceAtLeast(1f)
+    // 极轻对称同心晶面内环（稳住视觉重心，严格以 (cx, cy) 同心绘制，彻底去除左上偏移白点）
+    val innerRingR = (rimR - 1.35.dp.toPx()).coerceAtLeast(1f)
     drawCircle(
-        color = Color.White.copy(alpha = (if (isDark) 0.24f else 0.52f) * alphaMult),
+        color = Color.White.copy(alpha = (if (isDark) 0.28f else 0.62f) * alphaMult),
         radius = innerRingR,
         center = Offset(cx, cy),
         style = Stroke(width = innerRingStrokeWidth)
     )
-    // 克制收敛的微镜面高光星点（不抢视觉圆心）
-    val specR = (rPx * 0.22f).coerceAtLeast(1.1f)
+    // 严格居中强调色凝珠核（静息轻盈定心，拖动时略微放大增强精准对齐反馈）
+    val coreR = (rPx * (if (isDragging) 0.34f else 0.22f)).coerceAtLeast(1.4f)
     drawCircle(
-        color = Color.White.copy(alpha = (if (isDragging) 0.88f else 0.66f) * alphaMult),
-        radius = specR,
-        center = Offset(cx - rPx * 0.20f, cy - rPx * 0.20f)
+        color = accent.copy(alpha = (if (isDark) (if (isDragging) 0.46f else 0.32f) else (if (isDragging) 0.36f else 0.24f)) * alphaMult),
+        radius = coreR,
+        center = Offset(cx, cy)
     )
-    // 拖动放大时中心叠加极轻强调色凝珠核，视觉对齐感极强
-    if (isDragging) {
-        drawCircle(
-            color = accent.copy(alpha = if (isDark) 0.34f else 0.22f),
-            radius = (rPx * 0.34f).coerceAtLeast(1.5f),
-            center = Offset(cx, cy)
-        )
-    }
 }

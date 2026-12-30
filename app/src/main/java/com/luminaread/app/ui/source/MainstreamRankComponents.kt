@@ -2497,7 +2497,8 @@ private fun BookstoreGlassSkeletonList(
 ) {
     val palette = LocalReaderPalette.current
     val config = LocalLuminaConfig.current
-    val shimmerAlpha = if (config.eInkFastMode || LuminaMotion.isMotionDisabled(config)) {
+    val isActiveTab = LocalIsActiveTab.current
+    val shimmerAlpha = if (!isActiveTab || config.eInkFastMode || LuminaMotion.isMotionDisabled(config)) {
         0.14f
     } else {
         val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "bookstore_skeleton_pulse")
@@ -2525,7 +2526,11 @@ private fun BookstoreGlassSkeletonList(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
         ) {
-            CircularProgressIndicator(color = palette.accent, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+            if (isActiveTab && !config.eInkFastMode && !LuminaMotion.isMotionDisabled(config)) {
+                CircularProgressIndicator(color = palette.accent, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+            } else {
+                CircularProgressIndicator(progress = { 0.35f }, color = palette.accent, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+            }
             Text(
                 text = statusLabel,
                 style = MaterialTheme.typography.labelMedium,

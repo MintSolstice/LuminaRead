@@ -297,7 +297,19 @@ fun ComicReaderScreen(
         }
     }
 
-    // 若刚进入漫画页尚未翻页，后台云同步拉到另一设备更新进度时自动无感跟进跳转
+    // 自动同步跨设备新进度后的底部撤销弹条状态（支持 8 秒自动收起与一键返回原话）
+    var comicAutoSyncUndoHint by remember(bookId) {
+        mutableStateOf(syncEngine.consumePendingAutoJumpHint(bookId))
+    }
+
+    LaunchedEffect(comicAutoSyncUndoHint) {
+        if (comicAutoSyncUndoHint != null) {
+            kotlinx.coroutines.delay(8_000L)
+            comicAutoSyncUndoHint = null
+        }
+    }
+
+    // 另一设备有更新进度时自动无感跟进跳转，并弹出底部撤销弹条支持一键返回原话
     LaunchedEffect(syncEngine, bookId, chapters.size) {
         if (chapters.isEmpty()) return@LaunchedEffect
         syncEngine.autoAppliedSync.collect { applied ->
@@ -328,7 +340,7 @@ fun ComicReaderScreen(
                     lastChapterTitle = chapters.getOrNull(targetCh)?.title.orEmpty()
                 )
                 syncEngine.clearAutoAppliedSync()
-                onShowMessage("已自动同步至另一设备阅读位置")
+                comicAutoSyncUndoHint = applied
             }
         }
     }
@@ -769,11 +781,43 @@ fun ComicReaderScreen(
                 }
             }
 
+            // 云同步自动跳转撤销弹条（漫画手机与平板同步支持）
+            com.luminaread.app.ui.reader.ReaderSyncAutoJumpUndoBanner(
+                hint = comicAutoSyncUndoHint,
+                canShow = !showControls && !showChapterDrawer && !isLoading,
+                config = config,
+                onUndo = { undoTarget ->
+                    if (chapters.isNotEmpty() && undoTarget.previousChapterIndex >= 0) {
+                        val prevCh = undoTarget.previousChapterIndex.coerceIn(0, chapters.lastIndex)
+                        val prevPage = undoTarget.previousCharOffset.coerceAtLeast(0)
+                        if (prevCh == currentChapterIndex) {
+                            currentPageIndex = prevPage
+                            jumpTargetPage = prevPage to System.nanoTime()
+                        } else {
+                            currentChapterIndex = prevCh
+                            currentPageIndex = prevPage
+                        }
+                        bookEntity = bookEntity?.copy(
+                            currentChapterIndex = prevCh,
+                            currentCharOffset = prevPage,
+                            lastChapterTitle = chapters.getOrNull(prevCh)?.title.orEmpty()
+                        )
+                        syncEngine.markProgressDirty(bookId)
+                        syncEngine.pushImmediateOnExit(delayMs = 150L, force = true)
+                    }
+                    comicAutoSyncUndoHint = null
+                },
+                onDismiss = { comicAutoSyncUndoHint = null },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 16.dp, vertical = 28.dp)
+            )
+
             // 云同步进度冲突温和提示（漫画阅读器同步支持）
             ReaderSyncConflictBanner(
                 bookId = bookId,
                 syncEngine = syncEngine,
-                canShow = !showControls && !showChapterDrawer && !isLoading,
+                canShow = comicAutoSyncUndoHint == null && !showControls && !showChapterDrawer && !isLoading,
                 config = config,
                 onAcceptRemote = { chIdx, pageIdx, chTitle ->
                     if (chapters.isNotEmpty()) {

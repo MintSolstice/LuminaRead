@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -143,44 +144,59 @@ fun TextSelectionActionBar(
         val actionCount = 4 + (if (onAskAi != null) 1 else 0) + (if (onStartTtsFromHere != null) 1 else 0) + (if (onPurifySelected != null) 1 else 0)
         val targetWidthDp = minOf(maxWidth - 20.dp, if (actionCount >= 6) 444.dp else 396.dp)
         val isCompactBar = targetWidthDp < 416.dp
-        val barWPx = with(density) { targetWidthDp.toPx() }
-        val fallbackBarHPx = with(density) { (if (isCompactBar) 162.dp else 146.dp).toPx() }
-        var measuredBarHPx by remember(editingHighlightId, isCompactBar) { mutableFloatStateOf(fallbackBarHPx) }
 
-        val placement = SelectionAndStylusPolicy.computeActionBarPlacement(
-            bounds = selectionBoundsBox,
-            fallbackAnchorX = anchorXPx,
-            fallbackAnchorY = anchorYPx,
-            barWidthPx = barWPx,
-            barHeightPx = measuredBarHPx,
-            containerWidthPx = maxWPx,
-            containerHeightPx = maxHPx,
-            topSafeInsetPx = statusTopPx,
-            bottomSafeInsetPx = navBottomPx,
-            density = density.density
-        )
-        val targetIntOffset = IntOffset(placement.xPx.roundToInt(), placement.yPx.roundToInt())
-        val offsetAnim = remember { Animatable(targetIntOffset, IntOffset.VectorConverter) }
-        var hasSnappedInitial by remember { mutableStateOf(false) }
-        LaunchedEffect(targetIntOffset) {
-            if (!hasSnappedInitial) {
-                offsetAnim.snapTo(targetIntOffset)
-                hasSnappedInitial = true
+        // 单帧精确布局：先用真实 placeable 宽高计算落位，第 0 帧即零跳动精准停靠，彻底根治两帧挪位引起的底层文字阴影闪烁；
+        // 仅当选区本身变化（如点击扩选整句/整段）时平滑过渡。
+        val placementBoundsKey = selectionBoundsBox to (anchorXPx.roundToInt() to anchorYPx.roundToInt())
+        var lastBoundsKey by remember { mutableStateOf<Any?>(null) }
+        var placedOffset by remember { mutableStateOf<IntOffset?>(null) }
+        val offsetAnim = remember { Animatable(IntOffset.Zero, IntOffset.VectorConverter) }
+        var animateNextShift by remember { mutableStateOf(false) }
+
+        LaunchedEffect(placedOffset) {
+            val target = placedOffset ?: return@LaunchedEffect
+            if (!animateNextShift) {
+                offsetAnim.snapTo(target)
             } else {
                 offsetAnim.animateTo(
-                    targetValue = targetIntOffset,
-                    animationSpec = spring(dampingRatio = 0.86f, stiffness = 560f)
+                    targetValue = target,
+                    animationSpec = spring(dampingRatio = 0.88f, stiffness = 580f)
                 )
             }
         }
 
         GlassSurface(
             tier = GlassTier.SHEET,
+            minTintAlpha = if (palette.isDark) 0.84f else 0.88f,
             modifier = Modifier
-                .offset { offsetAnim.value }
                 .width(targetWidthDp)
-                .onSizeChanged { sz ->
-                    if (sz.height > 0) measuredBarHPx = sz.height.toFloat()
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    val placement = SelectionAndStylusPolicy.computeActionBarPlacement(
+                        bounds = selectionBoundsBox,
+                        fallbackAnchorX = anchorXPx,
+                        fallbackAnchorY = anchorYPx,
+                        barWidthPx = placeable.width.toFloat(),
+                        barHeightPx = placeable.height.toFloat(),
+                        containerWidthPx = maxWPx,
+                        containerHeightPx = maxHPx,
+                        topSafeInsetPx = statusTopPx,
+                        bottomSafeInsetPx = navBottomPx,
+                        density = density.density
+                    )
+                    val exactOffset = IntOffset(placement.xPx.roundToInt(), placement.yPx.roundToInt())
+                    val isBoundsChanged = lastBoundsKey != null && lastBoundsKey != placementBoundsKey
+                    if (placedOffset != exactOffset) {
+                        animateNextShift = isBoundsChanged
+                        lastBoundsKey = placementBoundsKey
+                        placedOffset = exactOffset
+                    } else if (lastBoundsKey == null) {
+                        lastBoundsKey = placementBoundsKey
+                    }
+                    val drawOffset = if (animateNextShift && offsetAnim.isRunning) offsetAnim.value else exactOffset
+                    layout(placeable.width, placeable.height) {
+                        placeable.placeRelative(drawOffset.x, drawOffset.y)
+                    }
                 }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -488,32 +504,36 @@ fun DictPopupCard(
         val maxWPx = with(density) { maxWidth.toPx() }
         val maxHPx = with(density) { maxHeight.toPx() }
         val cardWidthDp = minOf(maxWidth - 24.dp, 360.dp)
-        val cardWPx = with(density) { cardWidthDp.toPx() }
-        val fallbackCardHPx = with(density) { 290.dp.toPx() }
-        var measuredCardHPx by remember { mutableFloatStateOf(fallbackCardHPx) }
         val marginPx = with(density) { 12.dp.toPx() }
         val safeTopPx = statusTopPx + marginPx
         val safeBottomLimitPx = (maxHPx - navBottomPx - marginPx).coerceAtLeast(safeTopPx + 120f)
+        val belowGapPx = with(density) { 22.dp.toPx() }
+        val aboveGapPx = with(density) { 16.dp.toPx() }
 
-        val targetX = (anchorXPx - cardWPx / 2f)
-            .coerceIn(marginPx, (maxWPx - cardWPx - marginPx).coerceAtLeast(marginPx))
-        val placeBelow = anchorYPx + measuredCardHPx + with(density) { 22.dp.toPx() } <= safeBottomLimitPx
-        val targetY = if (placeBelow) {
-            (anchorYPx + with(density) { 22.dp.toPx() })
-                .coerceIn(safeTopPx, (safeBottomLimitPx - measuredCardHPx).coerceAtLeast(safeTopPx))
-        } else {
-            (anchorYPx - measuredCardHPx - with(density) { 16.dp.toPx() })
-                .coerceIn(safeTopPx, (safeBottomLimitPx - measuredCardHPx).coerceAtLeast(safeTopPx))
-        }
-
+        // 单帧真实测量定位 + 高不透明度纯霜稳底，杜绝词典卡首帧上下跳位与文字阴影闪烁
         GlassSurface(
             tier = GlassTier.SHEET,
+            minTintAlpha = if (palette.isDark) 0.86f else 0.90f,
             modifier = Modifier
-                .offset { IntOffset(targetX.roundToInt(), targetY.roundToInt()) }
                 .width(cardWidthDp)
                 .heightIn(min = 120.dp, max = 340.dp)
-                .onSizeChanged { sz ->
-                    if (sz.height > 0) measuredCardHPx = sz.height.toFloat()
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    val cardWPx = placeable.width.toFloat()
+                    val cardHPx = placeable.height.toFloat()
+                    val targetX = (anchorXPx - cardWPx / 2f)
+                        .coerceIn(marginPx, (maxWPx - cardWPx - marginPx).coerceAtLeast(marginPx))
+                    val placeBelow = anchorYPx + cardHPx + belowGapPx <= safeBottomLimitPx
+                    val targetY = if (placeBelow) {
+                        (anchorYPx + belowGapPx)
+                            .coerceIn(safeTopPx, (safeBottomLimitPx - cardHPx).coerceAtLeast(safeTopPx))
+                    } else {
+                        (anchorYPx - cardHPx - aboveGapPx)
+                            .coerceIn(safeTopPx, (safeBottomLimitPx - cardHPx).coerceAtLeast(safeTopPx))
+                    }
+                    layout(placeable.width, placeable.height) {
+                        placeable.placeRelative(targetX.roundToInt(), targetY.roundToInt())
+                    }
                 }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },

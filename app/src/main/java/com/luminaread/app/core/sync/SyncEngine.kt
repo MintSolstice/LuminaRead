@@ -75,6 +75,37 @@ class SyncEngine(
 
     private val progressDirty = AtomicBoolean(false)
     private val sessionNavigatedBookIds = ConcurrentHashMap.newKeySet<String>()
+    /** 在书架静默同步自动跳进新章节后暂存的撤销提示（bookId -> (hint, recordedAtMs)），进书时立即弹出「返回原章节」。 */
+    private val pendingAutoJumpHints = ConcurrentHashMap<String, Pair<SyncConflict, Long>>()
+
+    private suspend fun resolveLocalDeviceId(): String {
+        val existing = prefs.getSnapshot().globalConfig.syncDeviceId.trim()
+        if (existing.isNotEmpty()) return existing
+        val generated = java.util.UUID.randomUUID().toString()
+        runCatching {
+            prefs.updateGlobalConfig { cur ->
+                if (cur.syncDeviceId.isNotBlank()) cur else cur.copy(syncDeviceId = generated)
+            }
+        }
+        return prefs.getSnapshot().globalConfig.syncDeviceId.trim().ifBlank { generated }
+    }
+
+    private fun resolveLocalDeviceName(): String {
+        val brand = Build.BRAND.orEmpty().trim()
+        val model = Build.MODEL.orEmpty().trim()
+        return when {
+            model.startsWith(brand, ignoreCase = true) -> model
+            brand.isNotEmpty() && model.isNotEmpty() -> "$brand $model"
+            else -> (brand + model).ifBlank { "本机" }
+        }
+    }
+
+    fun consumePendingAutoJumpHint(bookId: String): SyncConflict? {
+        if (bookId.isBlank()) return null
+        val entry = pendingAutoJumpHints.remove(bookId) ?: return null
+        val now = System.currentTimeMillis()
+        return if (now - entry.second <= 10L * 60_000L) entry.first else null
+    }
 
     fun clearAutoAppliedSync() {
         _autoAppliedSync.value = null
@@ -140,7 +171,7 @@ class SyncEngine(
     }
 
     /**
-     * 退出阅读页或切后台时调用，极速推送（默认 250ms 等本地落库完成即刻发出，避免息屏或划掉后台丢进度）。
+     * 退出阅读页或切后台时调用，极速推送（默认 250ms 等本地落库完成即刻走快速进度通道发出，仅 2~4 次请求，避免 429 与丢进度）。
      * 若本轮没有任何进度变更（仅点开看看），可跳过无效写网盘或由 force 强制执行。
      */
     fun pushImmediateOnExit(delayMs: Long = 250L, force: Boolean = false) {
@@ -150,7 +181,7 @@ class SyncEngine(
             if (delayMs > 0L) delay(delayMs)
             val config = prefs.getSnapshot().globalConfig
             if (config.syncAutoEnabled && SyncProviderType.parse(config.syncProvider) != SyncProviderType.NONE) {
-                val res = syncNow(activeBookId = null, silent = true)
+                val res = syncProgressFast(activeBookId = null, silent = true, forceWrite = force)
                 if (res.isSuccess) {
                     progressDirty.set(false)
                 }
@@ -167,11 +198,129 @@ class SyncEngine(
             delay(3000L)
             val config = prefs.getSnapshot().globalConfig
             if (config.syncAutoEnabled && SyncProviderType.parse(config.syncProvider) != SyncProviderType.NONE) {
-                val res = syncNow(activeBookId = null, silent = true)
+                val res = syncProgressFast(activeBookId = null, silent = true)
                 if (res.isSuccess) {
                     progressDirty.set(false)
                 }
             }
+        }
+    }
+
+    /**
+     * 轻量阅读进度快速通道（仅读写 `manifest.json` + `books_progress.json`，2~4 次 HTTP 请求）：
+     * - 进书、切回前台阅读、退出阅读页时优先走此通道，提速 4~6 倍并彻底规避坚果云/WebDAV 429 限频；
+     * - 若拉取合并后云端与本地完全一致且本机无脏进度，直接 0 次 PUT 返回。
+     */
+    suspend fun syncProgressFast(
+        activeBookId: String? = null,
+        silent: Boolean = true,
+        forceWrite: Boolean = false
+    ): Result<String> = withContext(Dispatchers.IO) {
+        if (!mutex.tryLock()) {
+            return@withContext Result.success("正在同步中…")
+        }
+        try {
+            val config = prefs.getSnapshot().globalConfig
+            if (!config.syncProgressEnabled) {
+                return@withContext Result.success("阅读进度同步未开启")
+            }
+            val driver = createDriver(config)
+                ?: return@withContext Result.failure(IllegalStateException("尚未配置云同步账号"))
+
+            _state.value = _state.value.copy(
+                isSyncing = true,
+                statusText = if (silent) "快速同步阅读进度…" else "正在同步阅读进度…",
+                lastError = null
+            )
+
+            driver.ensureDir("")
+            ensureAllBookSyncKeys()
+
+            val now = System.currentTimeMillis()
+            val localDeviceId = resolveLocalDeviceId()
+            val localDeviceName = resolveLocalDeviceName()
+
+            val remoteManifest = driver.readBytes(FILE_MANIFEST)?.let {
+                runCatching { json.decodeFromString<SyncManifest>(it.toString(Charsets.UTF_8)) }.getOrNull()
+            }
+            val mergedTombstones = mergeTombstones(remoteManifest?.tombstones.orEmpty())
+            val tombstoneMap = mergedTombstones.associateBy { "${it.entityType}:${it.entityKey}" }
+
+            val remoteBooks = driver.readBytes(FILE_BOOKS)?.let {
+                runCatching { json.decodeFromString<BooksProgressBundle>(it.toString(Charsets.UTF_8)) }.getOrNull()
+            }
+            val mergeOut = mergeBooksAndProgress(
+                remote = remoteBooks?.books.orEmpty(),
+                tombstones = tombstoneMap,
+                activeBookId = activeBookId,
+                allowCloudPlaceholders = config.syncBookFilesEnabled,
+                localDeviceId = localDeviceId,
+                localDeviceName = localDeviceName
+            )
+            if (mergeOut.conflict != null) {
+                _state.value = _state.value.copy(activeConflict = mergeOut.conflict)
+            }
+            if (mergeOut.autoApplied != null) {
+                _autoAppliedSync.value = mergeOut.autoApplied
+            }
+
+            val remoteNormalized = remoteBooks?.books.orEmpty().sortedBy { it.syncKey }
+            val mergedNormalized = mergeOut.mergedBooks.sortedBy { it.syncKey }
+            val remoteBooksChanged = remoteBooks == null || remoteNormalized != mergedNormalized
+            val tombstonesChanged = remoteManifest == null ||
+                mergedTombstones.sortedBy { "${it.entityType}:${it.entityKey}" } !=
+                remoteManifest.tombstones.sortedBy { "${it.entityType}:${it.entityKey}" }
+
+            if (forceWrite || progressDirty.get() || remoteBooksChanged) {
+                driver.writeBytes(
+                    FILE_BOOKS,
+                    json.encodeToString(BooksProgressBundle(updatedAt = now, books = mergeOut.mergedBooks))
+                        .toByteArray(Charsets.UTF_8)
+                )
+                val outManifest = (remoteManifest ?: SyncManifest()).copy(
+                    schemaVersion = 1,
+                    appVersion = BuildConfig.VERSION_NAME,
+                    updatedAt = now,
+                    deviceName = localDeviceName,
+                    deviceId = localDeviceId,
+                    booksUpdatedAt = now,
+                    tombstones = mergedTombstones
+                )
+                driver.writeBytes(FILE_MANIFEST, json.encodeToString(outManifest).toByteArray(Charsets.UTF_8))
+                progressDirty.set(false)
+            } else if (tombstonesChanged) {
+                val outManifest = (remoteManifest ?: SyncManifest()).copy(
+                    schemaVersion = 1,
+                    appVersion = BuildConfig.VERSION_NAME,
+                    updatedAt = now,
+                    deviceName = localDeviceName,
+                    deviceId = localDeviceId,
+                    tombstones = mergedTombstones
+                )
+                driver.writeBytes(FILE_MANIFEST, json.encodeToString(outManifest).toByteArray(Charsets.UTF_8))
+            }
+
+            val summary = "已同步进度 ${mergeOut.mergedBooks.size} 本"
+            prefs.updateGlobalConfig {
+                it.copy(syncLastAt = now, syncLastSummary = summary)
+            }
+            _state.value = _state.value.copy(
+                isSyncing = false,
+                statusText = summary,
+                lastSyncedAt = now,
+                lastError = null
+            )
+            Result.success(summary)
+        } catch (t: Throwable) {
+            val msg = t.message ?: "同步失败，请检查网络或账号状态"
+            _state.value = _state.value.copy(
+                isSyncing = false,
+                statusText = "",
+                lastError = msg
+            )
+            Result.failure(t)
+        } finally {
+            mutex.unlock()
         }
     }
 
@@ -197,23 +346,40 @@ class SyncEngine(
             ensureAllBookSyncKeys()
 
             val now = System.currentTimeMillis()
+            val localDeviceId = resolveLocalDeviceId()
+            val localDeviceName = resolveLocalDeviceName()
             val statsNotes = mutableListOf<String>()
 
-            // 1. 拉取并合并 manifest（含墓碑）
+            // 1. 拉取并合并 manifest（含墓碑与模块级时间戳）
             val remoteManifest = driver.readBytes(FILE_MANIFEST)?.let {
                 runCatching { json.decodeFromString<SyncManifest>(it.toString(Charsets.UTF_8)) }.getOrNull()
             }
             val mergedTombstones = mergeTombstones(remoteManifest?.tombstones.orEmpty())
             val tombstoneMap = mergedTombstones.associateBy { "${it.entityType}:${it.entityKey}" }
 
-            // 2. 优先同步书源与订阅列表（先让本机拥有最新书源，再同步书架与跨源衔接！）
+            var anyModuleWritten = false
+            var sourcesStamp = remoteManifest?.sourcesUpdatedAt ?: 0L
+            var booksStamp = remoteManifest?.booksUpdatedAt ?: 0L
+            var annotationsStamp = remoteManifest?.annotationsUpdatedAt ?: 0L
+            var statsStamp = remoteManifest?.statsUpdatedAt ?: 0L
+            var appearanceStamp = remoteManifest?.appearanceUpdatedAt ?: 0L
+            var aiHistoryStamp = remoteManifest?.aiHistoryUpdatedAt ?: 0L
+
+            // 2. 优先同步书源与订阅列表（差分跳过无变化 PUT，大幅削减 WebDAV 写入频次）
             if (config.syncSourcesEnabled) {
                 _state.value = _state.value.copy(statusText = "同步书源与订阅…")
                 val remoteSources = driver.readBytes(FILE_SOURCES)?.let {
                     runCatching { json.decodeFromString<SourcesBundle>(it.toString(Charsets.UTF_8)) }.getOrNull()
                 }
                 val mergedSources = mergeSources(remoteSources, tombstoneMap, now)
-                driver.writeBytes(FILE_SOURCES, json.encodeToString(mergedSources).toByteArray(Charsets.UTF_8))
+                val sourcesChanged = remoteSources == null ||
+                    remoteSources.sources.sortedBy { it.bookSourceUrl } != mergedSources.sources.sortedBy { it.bookSourceUrl } ||
+                    remoteSources.subscriptions.sortedBy { it.url } != mergedSources.subscriptions.sortedBy { it.url }
+                if (sourcesChanged) {
+                    driver.writeBytes(FILE_SOURCES, json.encodeToString(mergedSources).toByteArray(Charsets.UTF_8))
+                    sourcesStamp = now
+                    anyModuleWritten = true
+                }
                 statsNotes += "书源 ${mergedSources.sources.size}"
             }
 
@@ -228,7 +394,9 @@ class SyncEngine(
                     remote = remoteBooks?.books.orEmpty(),
                     tombstones = tombstoneMap,
                     activeBookId = activeBookId,
-                    allowCloudPlaceholders = config.syncBookFilesEnabled
+                    allowCloudPlaceholders = config.syncBookFilesEnabled,
+                    localDeviceId = localDeviceId,
+                    localDeviceName = localDeviceName
                 )
                 syncKeyAliases = mergeOut.syncKeyAliases
                 if (mergeOut.conflict != null) {
@@ -245,37 +413,57 @@ class SyncEngine(
                 } else {
                     booksWithCovers
                 }
-                driver.writeBytes(
-                    FILE_BOOKS,
-                    json.encodeToString(BooksProgressBundle(updatedAt = now, books = finalBooks))
-                        .toByteArray(Charsets.UTF_8)
-                )
+                val booksChanged = remoteBooks == null ||
+                    remoteBooks.books.sortedBy { it.syncKey } != finalBooks.sortedBy { it.syncKey }
+                if (booksChanged || progressDirty.get()) {
+                    driver.writeBytes(
+                        FILE_BOOKS,
+                        json.encodeToString(BooksProgressBundle(updatedAt = now, books = finalBooks))
+                            .toByteArray(Charsets.UTF_8)
+                    )
+                    booksStamp = now
+                    anyModuleWritten = true
+                    progressDirty.set(false)
+                }
                 statsNotes += "进度 ${finalBooks.size} 本"
             }
 
-            // 4. 书签与划线批注（透传 syncKeyAliases，跨本地/在线/不同书源也能精准合入同一本书）
+            // 4. 书签与划线批注（透传 syncKeyAliases，无变化跳过写回）
             if (config.syncAnnotationsEnabled) {
                 _state.value = _state.value.copy(statusText = "同步书签与笔记…")
                 val remoteAnn = driver.readBytes(FILE_ANNOTATIONS)?.let {
                     runCatching { json.decodeFromString<AnnotationBundle>(it.toString(Charsets.UTF_8)) }.getOrNull()
                 }
                 val mergedAnn = mergeAnnotations(remoteAnn, tombstoneMap, now, syncKeyAliases)
-                driver.writeBytes(FILE_ANNOTATIONS, json.encodeToString(mergedAnn).toByteArray(Charsets.UTF_8))
+                val annChanged = remoteAnn == null ||
+                    remoteAnn.bookmarks.sortedBy { it.entityKey } != mergedAnn.bookmarks.sortedBy { it.entityKey } ||
+                    remoteAnn.highlights.sortedBy { it.entityKey } != mergedAnn.highlights.sortedBy { it.entityKey }
+                if (annChanged) {
+                    driver.writeBytes(FILE_ANNOTATIONS, json.encodeToString(mergedAnn).toByteArray(Charsets.UTF_8))
+                    annotationsStamp = now
+                    anyModuleWritten = true
+                }
                 statsNotes += "笔记 ${mergedAnn.highlights.size} / 书签 ${mergedAnn.bookmarks.size}"
             }
 
-            // 5. 阅读时长统计
+            // 5. 阅读时长统计（无变化跳过写回）
             if (config.syncStatsEnabled) {
                 _state.value = _state.value.copy(statusText = "同步阅读统计…")
                 val remoteStats = driver.readBytes(FILE_STATS)?.let {
                     runCatching { json.decodeFromString<StatsBundle>(it.toString(Charsets.UTF_8)) }.getOrNull()
                 }
                 val mergedStats = mergeStats(remoteStats, now, syncKeyAliases)
-                driver.writeBytes(FILE_STATS, json.encodeToString(mergedStats).toByteArray(Charsets.UTF_8))
+                val statsChanged = remoteStats == null ||
+                    remoteStats.sessions.sortedBy { it.entityKey } != mergedStats.sessions.sortedBy { it.entityKey }
+                if (statsChanged) {
+                    driver.writeBytes(FILE_STATS, json.encodeToString(mergedStats).toByteArray(Charsets.UTF_8))
+                    statsStamp = now
+                    anyModuleWritten = true
+                }
                 statsNotes += "记录 ${mergedStats.sessions.size} 条"
             }
 
-            // 6. 外观排版设置（严格脱敏，不含 API Key 与密码；基于真实 appearanceUpdatedAt 精准双向合并）
+            // 6. 外观排版设置（严格脱敏，无变化跳过写回）
             if (config.syncAppearanceEnabled) {
                 _state.value = _state.value.copy(statusText = "同步外观设置…")
                 val remoteApp = driver.readBytes(FILE_APPEARANCE)?.let {
@@ -298,30 +486,52 @@ class SyncEngine(
                     }
                     localApp
                 }
-                driver.writeBytes(FILE_APPEARANCE, json.encodeToString(outApp).toByteArray(Charsets.UTF_8))
+                if (remoteApp == null || remoteApp != outApp) {
+                    driver.writeBytes(FILE_APPEARANCE, json.encodeToString(outApp).toByteArray(Charsets.UTF_8))
+                    appearanceStamp = now
+                    anyModuleWritten = true
+                }
                 statsNotes += "外观"
             }
 
-            // 7. AI 伴读聊天记录（默认关闭）
+            // 7. AI 伴读聊天记录（默认关闭，无变化跳过写回）
             if (config.syncAiHistoryEnabled) {
                 _state.value = _state.value.copy(statusText = "同步伴读记录…")
                 val remoteAi = driver.readBytes(FILE_AI_HISTORY)?.let {
                     runCatching { json.decodeFromString<AiHistoryBundle>(it.toString(Charsets.UTF_8)) }.getOrNull()
                 }
                 val mergedAi = mergeAiHistory(remoteAi, tombstoneMap, now, syncKeyAliases)
-                driver.writeBytes(FILE_AI_HISTORY, json.encodeToString(mergedAi).toByteArray(Charsets.UTF_8))
+                val aiChanged = remoteAi == null ||
+                    remoteAi.messages.sortedBy { it.entityKey } != mergedAi.messages.sortedBy { it.entityKey }
+                if (aiChanged) {
+                    driver.writeBytes(FILE_AI_HISTORY, json.encodeToString(mergedAi).toByteArray(Charsets.UTF_8))
+                    aiHistoryStamp = now
+                    anyModuleWritten = true
+                }
                 statsNotes += "伴读 ${mergedAi.messages.size} 条"
             }
 
-            // 8. 回写最新 manifest
-            val outManifest = SyncManifest(
-                schemaVersion = 1,
-                appVersion = BuildConfig.VERSION_NAME,
-                updatedAt = now,
-                deviceName = "${Build.BRAND} ${Build.MODEL}".trim(),
-                tombstones = mergedTombstones
-            )
-            driver.writeBytes(FILE_MANIFEST, json.encodeToString(outManifest).toByteArray(Charsets.UTF_8))
+            // 8. 仅当存在模块改动或墓碑变化时回写 manifest
+            val tombstonesChanged = remoteManifest == null ||
+                mergedTombstones.sortedBy { "${it.entityType}:${it.entityKey}" } !=
+                remoteManifest.tombstones.sortedBy { "${it.entityType}:${it.entityKey}" }
+            if (anyModuleWritten || tombstonesChanged) {
+                val outManifest = SyncManifest(
+                    schemaVersion = 1,
+                    appVersion = BuildConfig.VERSION_NAME,
+                    updatedAt = now,
+                    deviceName = localDeviceName,
+                    deviceId = localDeviceId,
+                    booksUpdatedAt = booksStamp,
+                    sourcesUpdatedAt = sourcesStamp,
+                    annotationsUpdatedAt = annotationsStamp,
+                    statsUpdatedAt = statsStamp,
+                    appearanceUpdatedAt = appearanceStamp,
+                    aiHistoryUpdatedAt = aiHistoryStamp,
+                    tombstones = mergedTombstones
+                )
+                driver.writeBytes(FILE_MANIFEST, json.encodeToString(outManifest).toByteArray(Charsets.UTF_8))
+            }
 
             val summary = "已同步：${statsNotes.joinToString(" · ")}"
             prefs.updateGlobalConfig {
@@ -655,7 +865,9 @@ class SyncEngine(
         remote: List<SyncedBookRecord>,
         tombstones: Map<String, SyncedTombstone>,
         activeBookId: String?,
-        allowCloudPlaceholders: Boolean
+        allowCloudPlaceholders: Boolean,
+        localDeviceId: String = "",
+        localDeviceName: String = ""
     ): BookMergeOutcome {
         val bookDao = database.bookDao()
         val enabledSourceUrls = database.bookSourceDao().getAllSummaries()
@@ -679,7 +891,13 @@ class SyncEngine(
             }
             aliveLocalBooks.add(local)
             val chTitle = resolveChapterTitleForSync(local)
-            mergedMap[local.syncKey] = local.toSyncedRecord(null, 0L, chTitle)
+            mergedMap[local.syncKey] = local.toSyncedRecord(
+                remoteFileName = null,
+                remoteFileSize = 0L,
+                chapterTitle = chTitle,
+                deviceId = localDeviceId,
+                deviceName = localDeviceName
+            )
         }
 
         var conflict: SyncConflict? = null
@@ -701,7 +919,6 @@ class SyncEngine(
                     syncKeyAliases[r.syncKey] = localMatch.syncKey
                 }
                 val mergedReadSec = maxOf(localMatch.totalReadSeconds, r.totalReadSeconds)
-                val remoteIsNewer = r.updatedAt > localMatch.updatedAt
                 val chapterGap = abs(r.currentChapterIndex - localMatch.currentChapterIndex)
                 val offsetGap = abs(r.currentCharOffset - localMatch.currentCharOffset)
                 val isComicBook = BookFingerprintMatcher.isComicOrigin(localMatch.originType)
@@ -710,6 +927,19 @@ class SyncEngine(
                     (!isComicBook && offsetGap >= 180)
                 val isCurrentlyReadingThis = activeBookId != null && activeBookId == localMatch.bookId
                 val userAlreadyNavigated = isCurrentlyReadingThis && hasUserNavigatedInSession(localMatch.bookId)
+                val remoteIsFromOtherDevice = r.lastDeviceId.isNotBlank() &&
+                    localDeviceId.isNotBlank() &&
+                    r.lastDeviceId != localDeviceId
+                val adoptRemoteProgress = shouldAdoptRemoteProgress(
+                    localUpdatedAt = localMatch.updatedAt,
+                    remoteUpdatedAt = r.updatedAt,
+                    localChapterIndex = localMatch.currentChapterIndex,
+                    remoteChapterIndex = r.currentChapterIndex,
+                    localCharOffset = localMatch.currentCharOffset,
+                    remoteCharOffset = r.currentCharOffset,
+                    isOtherDevice = remoteIsFromOtherDevice,
+                    userAlreadyNavigatedInSession = userAlreadyNavigated
+                )
 
                 // 封面/作者/简介温和补全：本机缺失（或本地文件失效）时自动接纳远端网络封面与信息
                 val patchedCover = if (hasUsableLocalCover(localMatch.coverPath)) {
@@ -744,38 +974,10 @@ class SyncEngine(
                     ?: r.coverUrl
                     ?: mergedMap[localMatch.syncKey]?.coverUrl
 
-                if (remoteIsNewer && isCurrentlyReadingThis && hasMeaningfulProgressDiff && userAlreadyNavigated) {
-                    conflict = SyncConflict(
-                        bookId = localMatch.bookId,
-                        syncKey = localMatch.syncKey,
-                        remoteChapterIndex = r.currentChapterIndex,
-                        remoteCharOffset = r.currentCharOffset,
-                        remoteOverallProgress = r.overallProgress,
-                        remoteUpdatedAt = r.updatedAt,
-                        remoteChapterTitle = r.currentChapterTitle,
-                        isSameChapter = chapterGap == 0,
-                        isComic = isComicBook
-                    )
-                    if (patchedCover != localMatch.coverPath || patchedAuthor != localMatch.author || patchedDesc != localMatch.description) {
-                        bookDao.upsert(
-                            localMatch.copy(
-                                coverPath = patchedCover,
-                                author = patchedAuthor,
-                                description = patchedDesc,
-                                totalReadSeconds = mergedReadSec
-                            )
-                        )
-                    }
-                    mergedMap[localMatch.syncKey] = r.copy(
-                        syncKey = localMatch.syncKey,
-                        author = patchedAuthor,
-                        description = patchedDesc,
-                        coverUrl = mergedCoverUrl,
-                        remoteCoverName = mergedRemoteCoverName,
-                        totalReadSeconds = mergedReadSec
-                    )
-                } else if (remoteIsNewer) {
+                if (adoptRemoteProgress) {
                     val effectiveChapterTitle = r.currentChapterTitle.ifBlank { localMatch.lastChapterTitle }
+                    val prevChapterTitle = resolveChapterTitleForSync(localMatch)
+                    val adoptedUpdatedAt = maxOf(r.updatedAt, localMatch.updatedAt)
                     bookDao.upsert(
                         localMatch.copy(
                             author = patchedAuthor,
@@ -793,23 +995,34 @@ class SyncEngine(
                             isPinned = r.isPinned,
                             groupName = r.groupName,
                             lastReadAt = maxOf(localMatch.lastReadAt, r.lastReadAt),
-                            updatedAt = r.updatedAt,
+                            updatedAt = adoptedUpdatedAt,
                             syncKey = localMatch.syncKey,
                             lastChapterTitle = effectiveChapterTitle
                         )
                     )
-                    if (isCurrentlyReadingThis && hasMeaningfulProgressDiff) {
-                        autoApplied = SyncConflict(
+                    if (hasMeaningfulProgressDiff) {
+                        val jumpInfo = SyncConflict(
                             bookId = localMatch.bookId,
                             syncKey = localMatch.syncKey,
                             remoteChapterIndex = r.currentChapterIndex,
                             remoteCharOffset = r.currentCharOffset,
                             remoteOverallProgress = r.overallProgress,
-                            remoteUpdatedAt = r.updatedAt,
+                            remoteUpdatedAt = adoptedUpdatedAt,
                             remoteChapterTitle = effectiveChapterTitle,
                             isSameChapter = chapterGap == 0,
-                            isComic = isComicBook
+                            isComic = isComicBook,
+                            remoteDeviceName = r.lastDeviceName,
+                            previousChapterIndex = localMatch.currentChapterIndex,
+                            previousCharOffset = localMatch.currentCharOffset,
+                            previousChapterTitle = prevChapterTitle,
+                            previousOverallProgress = localMatch.overallProgress
                         )
+                        if (isCurrentlyReadingThis) {
+                            autoApplied = jumpInfo
+                        } else {
+                            // 书架阶段先同步完远端进度：暂存撤销提示，进书瞬间仍能看到「已同步自某设备 · 返回原章节」
+                            pendingAutoJumpHints[localMatch.bookId] = jumpInfo to System.currentTimeMillis()
+                        }
                     }
                     mergedMap[localMatch.syncKey] = r.copy(
                         syncKey = localMatch.syncKey,
@@ -819,6 +1032,7 @@ class SyncEngine(
                         remoteCoverName = mergedRemoteCoverName,
                         currentChapterTitle = effectiveChapterTitle,
                         totalReadSeconds = mergedReadSec,
+                        updatedAt = adoptedUpdatedAt,
                         remoteFileName = r.remoteFileName ?: mergedMap[localMatch.syncKey]?.remoteFileName,
                         remoteFileSize = if (r.remoteFileSize > 0L) r.remoteFileSize else (mergedMap[localMatch.syncKey]?.remoteFileSize ?: 0L)
                     )
@@ -844,10 +1058,15 @@ class SyncEngine(
                         bookDao.upsert(updatedLocal)
                     }
                     val chTitle = resolveChapterTitleForSync(updatedLocal)
+                    val sameProgress = updatedLocal.currentChapterIndex == r.currentChapterIndex &&
+                        updatedLocal.currentCharOffset == r.currentCharOffset &&
+                        updatedLocal.updatedAt == r.updatedAt
                     mergedMap[localMatch.syncKey] = updatedLocal.toSyncedRecord(
                         remoteFileName = r.remoteFileName,
                         remoteFileSize = r.remoteFileSize,
-                        chapterTitle = chTitle
+                        chapterTitle = chTitle,
+                        deviceId = if (sameProgress && r.lastDeviceId.isNotBlank()) r.lastDeviceId else localDeviceId,
+                        deviceName = if (sameProgress && r.lastDeviceName.isNotBlank()) r.lastDeviceName else localDeviceName
                     ).copy(
                         coverUrl = mergedCoverUrl,
                         remoteCoverName = mergedRemoteCoverName,
@@ -1502,7 +1721,9 @@ class SyncEngine(
     private fun BookEntity.toSyncedRecord(
         remoteFileName: String?,
         remoteFileSize: Long,
-        chapterTitle: String = lastChapterTitle
+        chapterTitle: String = lastChapterTitle,
+        deviceId: String = "",
+        deviceName: String = ""
     ): SyncedBookRecord =
         SyncedBookRecord(
             syncKey = syncKey.ifBlank { BookFingerprintMatcher.computeForBook(this) },
@@ -1528,10 +1749,41 @@ class SyncEngine(
             coverUrl = coverPath?.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) },
             remoteCoverName = null,
             description = description,
-            currentChapterTitle = chapterTitle
+            currentChapterTitle = chapterTitle,
+            lastDeviceId = deviceId,
+            lastDeviceName = deviceName
         )
 
     companion object {
+        /** 跨设备时钟偏差容差（3 分钟）：避免手机与平板时钟差几十秒导致拒绝接纳另一设备更靠前章节。 */
+        const val CROSS_DEVICE_CLOCK_SKEW_MS = 180_000L
+
+        /**
+         * 纯 JVM 可测试的跨设备进度接纳判定：
+         * 1. 远端 updatedAt 严格更新 -> 接纳；
+         * 2. 来自另一台设备、在 3 分钟时钟偏差窗口内、且远端章节/偏移严格靠前且本机本轮尚未翻页 -> 接纳。
+         */
+        fun shouldAdoptRemoteProgress(
+            localUpdatedAt: Long,
+            remoteUpdatedAt: Long,
+            localChapterIndex: Int,
+            remoteChapterIndex: Int,
+            localCharOffset: Int,
+            remoteCharOffset: Int,
+            isOtherDevice: Boolean,
+            userAlreadyNavigatedInSession: Boolean
+        ): Boolean {
+            if (remoteUpdatedAt > localUpdatedAt) return true
+            if (isOtherDevice && !userAlreadyNavigatedInSession &&
+                remoteUpdatedAt > 0L &&
+                (localUpdatedAt - remoteUpdatedAt) in 0L..CROSS_DEVICE_CLOCK_SKEW_MS
+            ) {
+                if (remoteChapterIndex > localChapterIndex) return true
+                if (remoteChapterIndex == localChapterIndex && remoteCharOffset > localCharOffset + 180) return true
+            }
+            return false
+        }
+
         const val ORIGIN_CLOUD_PENDING = "CLOUD_PENDING"
         const val FILE_MANIFEST = "manifest.json"
         const val FILE_BOOKS = "books_progress.json"

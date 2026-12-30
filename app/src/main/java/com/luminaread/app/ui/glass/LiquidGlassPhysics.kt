@@ -524,7 +524,9 @@ internal fun resolveAdaptiveGlassBudget(
     if (safeSurface <= 320_000f) {
         return AdaptiveGlassBudget(
             blurCapDp = 34f,
-            allowDepthEffect = (tier == GlassTier.CHROME || tier == GlassTier.SHEET),
+            // 1.5K/2K/2.5K 高像素屏（>= 3.0M px）上，底栏与窄顶栏与宽顶栏保持统一光学管线：
+            // 保留完整弯曲 lens 折射与镜面高光，跳过冗余 3D depthEffect 色散二次重采样，1080p 常规屏维持原样
+            allowDepthEffect = (tier == GlassTier.CHROME || tier == GlassTier.SHEET) && safeViewport < 3_000_000f,
             cardTiltQuantizeDeg = cardTiltQuant,
             breathMinStepIntervalNs = breathIntervalNs
         )
@@ -754,7 +756,59 @@ internal fun Modifier.glassTouchSpecular(
     }
 }
 
-internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawGlassTouchSpecularOverlay(
+internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawGlassTouchSpecularHalo(
+    state: TouchSpecularHighlightState,
+    isDark: Boolean,
+    accent: Color,
+    accentTintStrength: Float,
+    intensity: Float
+) {
+    val p = state.progressAnim.value
+    val pos = state.touchPoint
+    if (p <= 0.01f || pos == Offset.Unspecified || size.minDimension <= 4f) return
+    val clampedInt = intensity.coerceIn(0.45f, 1.85f)
+    val radius = (size.maxDimension * 0.46f).coerceIn(68.dp.toPx(), 164.dp.toPx())
+    val tintFactor = accentTintStrength.coerceIn(0.28f, 1f)
+    if (isDark) {
+        val coreColor = lerp(Color(0xFFF4F9FF), lerp(accent, Color.White, 0.42f), tintFactor * 0.45f)
+        val outerRingColor = lerp(accent, Color(0xFF93C5FD), 0.35f)
+        val peakAlpha = (0.22f * p * clampedInt).coerceAtMost(0.32f)
+        drawCircle(
+            brush = Brush.radialGradient(
+                0.00f to coreColor.copy(alpha = peakAlpha),
+                0.38f to outerRingColor.copy(alpha = peakAlpha * 0.52f),
+                0.76f to outerRingColor.copy(alpha = peakAlpha * 0.16f),
+                1.00f to Color.Transparent,
+                center = pos,
+                radius = radius
+            ),
+            radius = radius,
+            center = pos,
+            blendMode = BlendMode.Plus
+        )
+    } else {
+        // 浅色玻璃卡片与顶底栏：摒弃白叠白隐身光，采用清透冰白中心 + 柔和主题色折光环，从指肚四周清晰溢出且绝不脏字
+        val crystalHalo = lerp(accent, Color(0xFF38BDF8), 0.24f)
+        val centerAlpha = (0.34f * p * clampedInt).coerceAtMost(0.44f)
+        val ringAlpha = (0.20f * p * clampedInt).coerceAtMost(0.28f)
+        drawCircle(
+            brush = Brush.radialGradient(
+                0.00f to Color.White.copy(alpha = centerAlpha),
+                0.26f to lerp(Color.White, crystalHalo, 0.48f).copy(alpha = ringAlpha * 1.15f),
+                0.56f to crystalHalo.copy(alpha = ringAlpha),
+                0.84f to crystalHalo.copy(alpha = ringAlpha * 0.26f),
+                1.00f to Color.Transparent,
+                center = pos,
+                radius = radius
+            ),
+            radius = radius,
+            center = pos,
+            blendMode = BlendMode.SrcOver
+        )
+    }
+}
+
+internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawGlassTouchEdgeReveal(
     state: TouchSpecularHighlightState,
     cornerRadiusPx: Float,
     isDark: Boolean,
@@ -765,38 +819,24 @@ internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawGlassTouchSpec
     val p = state.progressAnim.value
     val pos = state.touchPoint
     if (p <= 0.01f || pos == Offset.Unspecified || size.minDimension <= 4f) return
-    val clampedInt = intensity.coerceIn(0.35f, 1.8f)
-    val radius = (size.maxDimension * 0.42f).coerceIn(48.dp.toPx(), 168.dp.toPx())
-    val tintFactor = accentTintStrength.coerceIn(0f, 1f)
-    val coreColor = if (isDark) {
-        lerp(Color(0xFFF4F9FF), lerp(accent, Color.White, 0.55f), tintFactor * 0.35f)
+    val clampedInt = intensity.coerceIn(0.45f, 1.85f)
+    val radius = (size.maxDimension * 0.56f).coerceIn(82.dp.toPx(), 210.dp.toPx())
+    val tintFactor = accentTintStrength.coerceIn(0.28f, 1f)
+    val rimColor = if (isDark) {
+        lerp(Color(0xFFF4F9FF), lerp(accent, Color.White, 0.35f), tintFactor * 0.55f)
     } else {
-        lerp(Color.White, lerp(accent, Color.White, 0.62f), tintFactor * 0.28f)
+        lerp(accent, Color(0xFF0EA5E9), 0.22f)
     }
-    val peakAlpha = ((if (isDark) 0.16f else 0.34f) * p * clampedInt).coerceAtMost(if (isDark) 0.24f else 0.46f)
-    drawCircle(
-        brush = Brush.radialGradient(
-            0.00f to coreColor.copy(alpha = peakAlpha),
-            0.46f to coreColor.copy(alpha = peakAlpha * 0.34f),
-            1.00f to Color.Transparent,
-            center = pos,
-            radius = radius
-        ),
-        radius = radius,
-        center = pos,
-        blendMode = if (isDark) BlendMode.Plus else BlendMode.SrcOver
-    )
-    // 沿玻璃圆角边缘轻闪一圈镜面涟漪
-    val rimAlpha = ((if (isDark) 0.28f else 0.52f) * p * clampedInt).coerceAtMost(0.68f)
-    val strokePx = 1.1.dp.toPx()
+    val rimAlpha = ((if (isDark) 0.52f else 0.62f) * p * clampedInt).coerceAtMost(if (isDark) 0.72f else 0.78f)
+    val strokePx = 1.35.dp.toPx()
     val half = strokePx * 0.5f
     drawRoundRect(
         brush = Brush.radialGradient(
-            0.00f to coreColor.copy(alpha = rimAlpha),
-            0.65f to coreColor.copy(alpha = rimAlpha * 0.28f),
+            0.00f to rimColor.copy(alpha = rimAlpha),
+            0.48f to rimColor.copy(alpha = rimAlpha * 0.42f),
             1.00f to Color.Transparent,
             center = pos,
-            radius = radius * 1.15f
+            radius = radius
         ),
         topLeft = Offset(half, half),
         size = androidx.compose.ui.geometry.Size(
@@ -807,7 +847,33 @@ internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawGlassTouchSpec
             (cornerRadiusPx - half).coerceAtLeast(0f),
             (cornerRadiusPx - half).coerceAtLeast(0f)
         ),
-        style = Stroke(width = strokePx)
+        style = Stroke(width = strokePx),
+        blendMode = if (isDark) BlendMode.Plus else BlendMode.SrcOver
+    )
+}
+
+internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawGlassTouchSpecularOverlay(
+    state: TouchSpecularHighlightState,
+    cornerRadiusPx: Float,
+    isDark: Boolean,
+    accent: Color,
+    accentTintStrength: Float,
+    intensity: Float
+) {
+    drawGlassTouchSpecularHalo(
+        state = state,
+        isDark = isDark,
+        accent = accent,
+        accentTintStrength = accentTintStrength,
+        intensity = intensity
+    )
+    drawGlassTouchEdgeReveal(
+        state = state,
+        cornerRadiusPx = cornerRadiusPx,
+        isDark = isDark,
+        accent = accent,
+        accentTintStrength = accentTintStrength,
+        intensity = intensity
     )
 }
 

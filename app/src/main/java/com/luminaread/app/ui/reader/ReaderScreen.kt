@@ -18,6 +18,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -533,7 +538,19 @@ fun ReaderScreen(
         }
     }
 
-    // 若刚进入阅读页尚未在本机翻动页面，后台云同步拉到另一设备更新进度时自动无感跟进跳转
+    // 自动同步跨设备新进度后的底部撤销弹条状态（支持 8 秒自动收起与一键「返回原章节」）
+    var autoSyncUndoHint by remember(bookId) {
+        mutableStateOf(syncEngine.consumePendingAutoJumpHint(bookId))
+    }
+
+    LaunchedEffect(autoSyncUndoHint) {
+        if (autoSyncUndoHint != null) {
+            kotlinx.coroutines.delay(8_000L)
+            autoSyncUndoHint = null
+        }
+    }
+
+    // 另一设备有更新进度时自动无感跳转，并弹出「已同步至某设备第 X 章 · 返回原章节」液态玻璃撤销弹条
     LaunchedEffect(syncEngine, bookId) {
         syncEngine.autoAppliedSync.collect { applied ->
             if (applied != null && applied.bookId == bookId) {
@@ -543,7 +560,7 @@ fun ReaderScreen(
                     applied.remoteChapterTitle
                 )
                 syncEngine.clearAutoAppliedSync()
-                onShowMessage("已自动同步至另一设备阅读位置")
+                autoSyncUndoHint = applied
             }
         }
     }
@@ -1272,8 +1289,8 @@ fun ReaderScreen(
                 }
                 AnimatedVisibility(
                     visible = selection != null && !state.showDictPopup && !isDraggingSelection,
-                    enter = LuminaMotion.pillEnter(config),
-                    exit = LuminaMotion.pillExit(config)
+                    enter = if (LuminaMotion.isMotionDisabled(config)) EnterTransition.None else fadeIn(tween(110)),
+                    exit = if (LuminaMotion.isMotionDisabled(config)) ExitTransition.None else fadeOut(tween(90))
                 ) {
                     val activeSelection = selection ?: cachedSelectionForExit
                     if (activeSelection != null) {
@@ -1357,11 +1374,11 @@ fun ReaderScreen(
                     }
                 }
 
-                // 离线中英双词典气泡卡片（完整缩放淡入淡出动效）
+                // 离线中英双词典气泡卡片（零位移纯淡入淡出，彻底消除玻璃缩放扫过正文黑字导致的阴影闪烁）
                 AnimatedVisibility(
                     visible = state.showDictPopup && selection != null,
-                    enter = LuminaMotion.pillEnter(config),
-                    exit = LuminaMotion.pillExit(config)
+                    enter = if (LuminaMotion.isMotionDisabled(config)) EnterTransition.None else fadeIn(tween(120)),
+                    exit = if (LuminaMotion.isMotionDisabled(config)) ExitTransition.None else fadeOut(tween(90))
                 ) {
                     val activeSelection = selection ?: cachedSelectionForExit
                     if (activeSelection != null) {
@@ -1937,23 +1954,46 @@ fun ReaderScreen(
                     )
             )
 
-            // 云同步进度冲突温和提示（内部独立收集 syncEngine.state；平板分屏居中于正文区）
+            // 云同步跨设备自动跳转撤销弹条 & 冲突提示（平板分屏严格居中于正文 readerWidthDp 区域）
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .width(readerWidthDp),
                 contentAlignment = Alignment.BottomCenter
             ) {
-                ReaderSyncConflictBanner(
-                    bookId = bookId,
-                    syncEngine = syncEngine,
-                    canShow = !showControls && !showSettingsPanel && !showDrawer && aiPanelMode != AiPanelMode.EXPANDED_CHAT,
-                    config = config,
-                    onAcceptRemote = { chIdx, offset, chTitle ->
-                        viewModel.acceptRemoteSyncProgress(chIdx, offset, chTitle)
-                    },
-                    modifier = Modifier.padding(bottom = phoneActiveSplitHeightDp + bottomBarInset + 20.dp)
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        bottom = phoneActiveSplitHeightDp + bottomBarInset + 20.dp
+                    )
+                ) {
+                    ReaderSyncAutoJumpUndoBanner(
+                        hint = autoSyncUndoHint,
+                        canShow = !showControls && !showSettingsPanel && !showDrawer && aiPanelMode != AiPanelMode.EXPANDED_CHAT,
+                        config = config,
+                        onUndo = { undoTarget ->
+                            viewModel.restoreFromSyncUndo(
+                                previousChapterIndex = undoTarget.previousChapterIndex,
+                                previousCharOffset = undoTarget.previousCharOffset,
+                                previousChapterTitle = undoTarget.previousChapterTitle
+                            )
+                            autoSyncUndoHint = null
+                        },
+                        onDismiss = { autoSyncUndoHint = null }
+                    )
+                    ReaderSyncConflictBanner(
+                        bookId = bookId,
+                        syncEngine = syncEngine,
+                        canShow = autoSyncUndoHint == null && !showControls && !showSettingsPanel && !showDrawer && aiPanelMode != AiPanelMode.EXPANDED_CHAT,
+                        config = config,
+                        onAcceptRemote = { chIdx, offset, chTitle ->
+                            viewModel.acceptRemoteSyncProgress(chIdx, offset, chTitle)
+                        }
+                    )
+                }
             }
 
             // 阅读专注番茄钟角落悬浮液态玻璃微胶囊（倒计时流收集完全下沉至此，正文 0 重组）
