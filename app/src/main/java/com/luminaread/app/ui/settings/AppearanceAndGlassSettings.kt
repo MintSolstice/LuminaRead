@@ -978,7 +978,7 @@ internal fun LiquidGlassMaterialAndGlowCard(
                         )
                         if (config.glassBlurDp > 16f) {
                             Text(
-                                text = "高于 16 dp 较耗电，推荐 6~14 dp 兼顾通透与顺滑",
+                                text = "推荐 6~14 dp",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.textSecondary,
                                 maxLines = 1,

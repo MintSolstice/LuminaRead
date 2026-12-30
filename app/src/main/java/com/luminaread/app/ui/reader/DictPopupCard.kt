@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -463,6 +464,7 @@ fun DictPopupCard(
     errorMessage: String?,
     onSaveAsNote: () -> Unit,
     onCopy: (String) -> Unit,
+    onAskAiFallback: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -705,12 +707,28 @@ fun DictPopupCard(
                     }
 
                     else -> {
-                        Text(
-                            text = errorMessage ?: "未找到相关释义",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.textSecondary,
-                            modifier = Modifier.padding(vertical = 22.dp)
-                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = errorMessage ?: "离线词典未收录「${word.take(18)}」",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.textSecondary
+                            )
+                            if (onAskAiFallback != null) {
+                                TextButton(
+                                    onClick = onAskAiFallback,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Icon(Icons.Outlined.AutoAwesome, null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text("交给 AI 伴读解析", color = palette.accent)
+                                }
+                            }
+                        }
                     }
                 }
             }

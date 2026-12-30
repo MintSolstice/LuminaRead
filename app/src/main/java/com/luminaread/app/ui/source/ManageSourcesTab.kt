@@ -103,7 +103,8 @@ internal fun ManageSourcesTab(
     onToggleType: (BookSourceSummary) -> Unit,
     onTest: (BookSourceSummary) -> Unit,
     onDiagnose: (BookSourceSummary) -> Unit,
-    onDelete: (BookSourceSummary) -> Unit
+    onDelete: (BookSourceSummary) -> Unit,
+    onOpenImportMenu: () -> Unit = {}
 ) {
     val palette = LocalReaderPalette.current
     val bottomClearance = LocalBottomBarClearance.current
@@ -415,23 +416,38 @@ internal fun ManageSourcesTab(
         }
 
         if (groupCounts.isNotEmpty()) {
-            val groupOptions = remember(groupCounts, sources.size, selectedGroup) {
+            var expandAllGroups by remember { mutableStateOf(false) }
+            val regularCount = remember(groupCounts) { groupCounts.count { it.first != UNGROUPED_SOURCE_KEY } }
+            val groupOptions = remember(groupCounts, sources.size, selectedGroup, expandAllGroups) {
                 val ungroupedPair = groupCounts.firstOrNull { it.first == UNGROUPED_SOURCE_KEY }
                 val regular = groupCounts.filter { it.first != UNGROUPED_SOURCE_KEY }
-                val visibleRegular = regular.take(MAX_VISIBLE_GROUP_PILLS).toMutableList()
+                val visibleRegular = if (expandAllGroups) {
+                    regular.toMutableList()
+                } else {
+                    regular.take(MAX_VISIBLE_GROUP_PILLS).toMutableList()
+                }
                 if (selectedGroup != null && selectedGroup != UNGROUPED_SOURCE_KEY && visibleRegular.none { it.first == selectedGroup }) {
                     regular.firstOrNull { it.first == selectedGroup }?.let { visibleRegular.add(0, it) }
                 }
                 val combined = if (ungroupedPair != null) visibleRegular + ungroupedPair else visibleRegular
-                listOf("" to "全部 (${sources.size})") + combined.map { (key, count) ->
+                val base = listOf("" to "全部 (${sources.size})") + combined.map { (key, count) ->
                     val label = if (key == UNGROUPED_SOURCE_KEY) "未分组" else key
                     key to "$label ($count)"
                 }
+                if (!expandAllGroups && regularCount > MAX_VISIBLE_GROUP_PILLS) {
+                    base + ("__expand_more_groups__" to "更多分组 (+${regularCount - MAX_VISIBLE_GROUP_PILLS})")
+                } else base
             }
             GlassSlidingPillRow(
                 options = groupOptions,
                 selected = selectedGroup.orEmpty(),
-                onSelect = { key -> onSelectGroup(key.takeIf { it.isNotEmpty() }) },
+                onSelect = { key ->
+                    if (key == "__expand_more_groups__") {
+                        expandAllGroups = true
+                    } else {
+                        onSelectGroup(key.takeIf { it.isNotEmpty() })
+                    }
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = startPadding, end = endPadding, top = 2.dp, bottom = 4.dp)
@@ -442,18 +458,31 @@ internal fun ManageSourcesTab(
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.padding(horizontal = 24.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(horizontal = 28.dp)
                 ) {
                     Text(
                         text = when {
-                            sources.isEmpty() && isComicMode -> "暂无漫画源，点击右上角「导入漫画源」添加"
-                            sources.isEmpty() -> "暂无小说源，点击右上角「导入书源」添加"
+                            sources.isEmpty() && isComicMode -> "还没有导入漫画书源"
+                            sources.isEmpty() -> "还没有导入小说书源"
                             else -> "当前筛选条件下没有匹配的源"
                         },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = palette.textPrimary
+                    )
+                    Text(
+                        text = when {
+                            sources.isEmpty() -> "可粘贴订阅链接或导入本地 JSON 书源"
+                            else -> "换个关键词或分组试试"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
                         color = palette.textSecondary
                     )
-                    if (sources.isNotEmpty() && (searchQuery.isNotBlank() || selectedGroup != null)) {
+                    if (sources.isEmpty()) {
+                        LuminaPrimaryButton(onClick = onOpenImportMenu) {
+                            Text(if (isComicMode) "立即导入漫画源" else "立即导入书源")
+                        }
+                    } else if (searchQuery.isNotBlank() || selectedGroup != null) {
                         LuminaSecondaryButton(
                             onClick = {
                                 onSearchQueryChange("")

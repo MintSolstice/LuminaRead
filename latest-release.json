@@ -1,12 +1,12 @@
 {
-  "versionName": "3.8.0",
-  "versionCode": 79,
-  "tagName": "v3.8.0",
-  "publishedAt": "2026-12-29",
-  "apkFileName": "LuminaRead-v3.8.0.apk",
-  "apkSizeBytes": 119597135,
-  "apkSha256": "B3BCF8C67787C7814BBE7BF1CBB09A53BBEBA5BF96D823A85740129451B5F5E1",
-  "apkDownloadUrl": "https://github.com/MintSolstice/LuminaRead/releases/download/v3.8.0/LuminaRead-v3.8.0.apk",
-  "htmlUrl": "https://github.com/MintSolstice/LuminaRead/releases/tag/v3.8.0",
-  "releaseNotes": "1. 多端云同步 2.0（封面双轨同步）：在线小说/漫画直接同步真实封面链接，本地 EPUB/漫画/自选封面自动压缩为轻量缩略图上传云端 covers/ 目录并在另一台设备自动还原落盘，彻底解决换设备书本无封面；\n2. 三级跨设备书籍核对与书源优先同步：同步顺序改为「先书源与订阅、后书架与进度」，同步书源墓碑删除并自动清空规则缓存即刻生效；升级去噪三级指纹（屏蔽精校版/无删减/作者前缀、兼容空作者并严格隔离小说与漫画），跨书源、跨本地/在线均可精准核对并合并笔记与统计；\n3. 跨书源章节标题精准续读与自动兜底：新增章节标题持久化与跨设备同步（Room v7→v8 无损迁移），不同书源目录序号错位时按章节标题自动对齐；若远端书源在本机失效，打开阅读器自动尝试匹配本机可用同名书源衔接续读，同步过来的在线漫画也会自动重建目录；\n4. 彻底根治阅读页换源必报失败：修复切换书源弹窗在条件块内创建局部协程作用域导致关窗瞬间取消换源任务的深层 Bug，切源失败/错乱后亦支持重新选择当前源刷新。"
+  "versionName": "3.9.0",
+  "versionCode": 80,
+  "tagName": "v3.9.0",
+  "publishedAt": "2026-12-30",
+  "apkFileName": "LuminaRead-v3.9.0.apk",
+  "apkSizeBytes": 54805837,
+  "apkSha256": "DF8DCA452684A0EC2210905566041069C37A487119173E8814CBA8F2E5D4454E",
+  "apkDownloadUrl": "https://github.com/MintSolstice/LuminaRead/releases/download/v3.9.0/LuminaRead-v3.9.0.apk",
+  "htmlUrl": "https://github.com/MintSolstice/LuminaRead/releases/tag/v3.9.0",
+  "releaseNotes": "1. 多端云同步 3.0 全面修复：根治打开旧书反向覆盖平板最新进度的核心 Bug，支持退书即时静默上传、回到前台自动拉取，以及翻页前的无缝自动追平与翻页后的双向横幅提示（同步覆盖小说与漫画）；补齐 .cbz 漫画云端还原、本地书文件保留与 Room v9 无损迁移（删书不再误清历史统计与热力图）；\n2. 安装包大幅瘦身 54%（114.06 MB → 52.27 MB）：内置霞鹜文楷常规体，其余 8 款精选字体按需免梯云端下载并做 SHA-256 完整性校验，清理冗余重复词库；\n3. AI 伴读悬浮球重构：改为 40dp 紧凑圆球并重构全屏自由拖动、贴边半隐避让与防误触侧滑区，新增 API Key 校验、出错一键重试与直达配置入口；\n4. 视觉质感与 120Hz 流畅度打磨：提升书架封面清晰度（320×448）与柔和淡入，升级液态玻璃下拉追更胶囊、书城玻璃骨架屏、大目录异步展开与进度条防抖；全站瘦身冗余说明文字，界面更利落克制；\n5. 阅读与书源体验细修：清理缓存独立隔离已离线漫画并统一缓存协议；补齐图文双指缩放灯箱、长脚注点击展开、EPUB 锚点定位、滚动阅读进度与切章续读、跨界面后台听书浮条、下载队列弹窗与最近试读找回。"
 }

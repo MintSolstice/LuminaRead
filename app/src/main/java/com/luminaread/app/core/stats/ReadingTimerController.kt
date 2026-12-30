@@ -236,9 +236,8 @@ class ReadingTimerController(
                 if (queuedSnapshots.isEmpty()) null else queuedSnapshots.removeFirst()
             } ?: break
 
-            // 根治外键约束闪退 (SQLITE_CONSTRAINT_FOREIGNKEY 787)：书籍已被删除时丢弃无效统计段
+            // reading_sessions 已独立保留历史统计（无外键级联删除），即使书已移除仍可安全入库；仅当书仍在库时累加 books.totalReadSeconds
             val exists = runCatching { bookExists(snap.bookId) }.getOrDefault(false)
-            if (!exists) continue
             val segments = splitByLocalMidnight(
                 startMs = snap.startMs,
                 endMs = snap.endMs,
@@ -259,7 +258,9 @@ class ReadingTimerController(
                             pagesTurned = seg.pagesTurned
                         )
                     )
-                    runCatching { onSessionPersisted(snap.bookId, seg.durationSeconds.toLong(), seg.endedAt) }
+                    if (exists) {
+                        runCatching { onSessionPersisted(snap.bookId, seg.durationSeconds.toLong(), seg.endedAt) }
+                    }
                     mutationCounter.incrementAndGet()
                 }
             }

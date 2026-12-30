@@ -436,10 +436,20 @@ internal fun ReaderSyncConflictBanner(
     ) {
         val displayConflict = activeConflict ?: cachedConflictForExit
         displayConflict?.let { conflict ->
-            val conflictHint = conflict.remoteChapterTitle.trim().takeIf { it.isNotEmpty() }?.let { title ->
-                val short = if (title.length > 14) title.take(14) + "…" else title
-                "另一设备读至「$short」"
-            } ?: "另一设备读至第 ${conflict.remoteChapterIndex + 1} 章"
+            val conflictHint = when {
+                conflict.isSameChapter && conflict.isComic ->
+                    "另一设备看至本话第 ${conflict.remoteCharOffset + 1} 页"
+                conflict.isSameChapter ->
+                    "另一设备读至本章不同位置"
+                else -> conflict.remoteChapterTitle.trim().takeIf { it.isNotEmpty() }?.let { title ->
+                    val short = if (title.length > 14) title.take(14) + "…" else title
+                    "另一设备读至「$short」"
+                } ?: if (conflict.isComic) {
+                    "另一设备看至第 ${conflict.remoteChapterIndex + 1} 话"
+                } else {
+                    "另一设备读至第 ${conflict.remoteChapterIndex + 1} 章"
+                }
+            }
             GlassSurface(tier = GlassTier.PILL) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),

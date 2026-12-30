@@ -205,10 +205,18 @@ class AmbientSoundEngine(context: Context? = null) {
         }
     }
 
+    @Volatile
+    private var suppressAudioFocusForInProcessTts: Boolean = false
+
     /**
      * 听书（TTS）播放时平滑压低白噪音至 28% 作为氛围垫底，暂停/停止后平滑恢复。
+     * 同时主动归还系统音频焦点，杜绝白噪音的 MAY_DUCK 焦点反手把同进程 TTS 人声压低至 25%。
      */
     fun setTtsDucking(duck: Boolean) {
+        suppressAudioFocusForInProcessTts = duck
+        if (duck) {
+            abandonAudioFocusOnly()
+        }
         targetDuckFactor = if (duck) 0.28f else 1.0f
         if (_state.value.isDuckedByTts != duck) {
             _state.update { it.copy(isDuckedByTts = duck) }
@@ -295,6 +303,9 @@ class AmbientSoundEngine(context: Context? = null) {
                 noisyReceiver = rcv
             }
         }
+        if (suppressAudioFocusForInProcessTts) {
+            return
+        }
         runCatching {
             val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
@@ -321,12 +332,8 @@ class AmbientSoundEngine(context: Context? = null) {
         }
     }
 
-    private fun unregisterSystemAudioHooks() {
+    private fun abandonAudioFocusOnly() {
         val ctx = appContext ?: return
-        noisyReceiver?.let { rcv ->
-            runCatching { ctx.unregisterReceiver(rcv) }
-            noisyReceiver = null
-        }
         runCatching {
             val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
@@ -337,6 +344,15 @@ class AmbientSoundEngine(context: Context? = null) {
                 am.abandonAudioFocus(audioFocusListener)
             }
         }
+    }
+
+    private fun unregisterSystemAudioHooks() {
+        val ctx = appContext ?: return
+        noisyReceiver?.let { rcv ->
+            runCatching { ctx.unregisterReceiver(rcv) }
+            noisyReceiver = null
+        }
+        abandonAudioFocusOnly()
     }
 
     fun encodeCurrentMixJson(): String = encodeVolumesJson(_state.value.volumes)

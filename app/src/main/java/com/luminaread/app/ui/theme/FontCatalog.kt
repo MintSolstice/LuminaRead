@@ -30,7 +30,12 @@ data class BundledFontManifestEntry(
     val displayName: String,
     val subtitle: String,
     val fileName: String,
+    val bundled: Boolean = true,
+    val sha256: String = "",
     val boldFileName: String? = null,
+    val boldBundled: Boolean = false,
+    val boldSizeBytes: Long = 0L,
+    val boldSha256: String = "",
     val sizeBytes: Long,
     val license: String,
     val category: String
@@ -39,6 +44,7 @@ data class BundledFontManifestEntry(
 enum class FontSourceKind {
     SYSTEM,
     BUNDLED,
+    CLOUD,
     CUSTOM
 }
 
@@ -53,6 +59,10 @@ data class ReaderFontOption(
     val assetPath: String? = null,
     val boldAssetPath: String? = null,
     val filePath: String? = null,
+    val boldFilePath: String? = null,
+    val downloadFileName: String? = null,
+    val sha256: String = "",
+    val isDownloaded: Boolean = true,
     val sizeBytes: Long = 0L
 )
 
@@ -65,13 +75,80 @@ object FontCatalog {
     private val fontFamilyCache = ConcurrentHashMap<String, FontFamily>()
 
     @Volatile
-    private var bundledCache: List<ReaderFontOption>? = null
+    private var manifestCache: List<BundledFontManifestEntry>? = null
+
+    fun cloudFontsDir(context: Context): File =
+        File(context.applicationContext.filesDir, "cloud_fonts")
+
+    fun invalidateCache(fontId: String) {
+        typefaceCache.keys.removeAll { it == fontId || it.startsWith("$fontId#") }
+        fontFamilyCache.remove(fontId)
+    }
+
+    fun deleteCloudFontFile(context: Context, option: ReaderFontOption): Boolean {
+        val fileName = option.downloadFileName?.takeIf { it.isNotBlank() } ?: return false
+        invalidateCache(option.id)
+        val file = File(cloudFontsDir(context), fileName)
+        return runCatching { !file.exists() || file.delete() }.getOrDefault(false)
+    }
+
+    private fun loadManifestEntries(context: Context): List<BundledFontManifestEntry> {
+        manifestCache?.let { return it }
+        val loaded = runCatching {
+            val raw = context.assets.open("fonts/fonts_manifest.json").bufferedReader().use { it.readText() }
+            json.decodeFromString<List<BundledFontManifestEntry>>(raw)
+        }.getOrDefault(emptyList())
+        manifestCache = loaded
+        return loaded
+    }
+
+    fun loadBundledFonts(context: Context): List<ReaderFontOption> {
+        val cloudDir = cloudFontsDir(context)
+        return loadManifestEntries(context).map { entry ->
+            val boldCloudFile = entry.boldFileName?.takeIf { it.isNotBlank() }?.let { File(cloudDir, it) }
+            val resolvedBoldFilePath = boldCloudFile?.takeIf { it.isFile && it.length() >= 4096L }?.absolutePath
+            if (entry.bundled) {
+                ReaderFontOption(
+                    id = entry.id,
+                    displayName = entry.displayName,
+                    subtitle = entry.subtitle,
+                    category = entry.category,
+                    license = entry.license,
+                    sourceKind = FontSourceKind.BUNDLED,
+                    assetPath = "fonts/${entry.fileName}",
+                    boldAssetPath = if (entry.boldBundled && !entry.boldFileName.isNullOrBlank()) "fonts/${entry.boldFileName}" else null,
+                    boldFilePath = resolvedBoldFilePath,
+                    downloadFileName = entry.fileName,
+                    sha256 = entry.sha256,
+                    isDownloaded = true,
+                    sizeBytes = entry.sizeBytes
+                )
+            } else {
+                val localCloudFile = File(cloudDir, entry.fileName)
+                val downloaded = localCloudFile.isFile && localCloudFile.length() >= 4096L
+                ReaderFontOption(
+                    id = entry.id,
+                    displayName = entry.displayName,
+                    subtitle = entry.subtitle,
+                    category = entry.category,
+                    license = entry.license,
+                    sourceKind = FontSourceKind.CLOUD,
+                    filePath = if (downloaded) localCloudFile.absolutePath else null,
+                    boldFilePath = resolvedBoldFilePath,
+                    downloadFileName = entry.fileName,
+                    sha256 = entry.sha256,
+                    isDownloaded = downloaded,
+                    sizeBytes = entry.sizeBytes
+                )
+            }
+        }
+    }
 
     private val systemOptions: List<ReaderFontOption> = listOf(
         ReaderFontOption(
             id = SYSTEM_SERIF_ID,
             displayName = "系统衬线",
-            subtitle = "设备默认衬线 · 极速零开销",
+            subtitle = "默认衬线",
             category = "serif",
             license = "System",
             sourceKind = FontSourceKind.SYSTEM
@@ -79,38 +156,18 @@ object FontCatalog {
         ReaderFontOption(
             id = SYSTEM_SANS_ID,
             displayName = "系统黑体",
-            subtitle = "设备默认无衬线 · 清晰干练",
+            subtitle = "默认黑体",
             category = "sans",
             license = "System",
             sourceKind = FontSourceKind.SYSTEM
         )
     )
 
-    fun loadBundledFonts(context: Context): List<ReaderFontOption> {
-        bundledCache?.let { return it }
-        val loaded = runCatching {
-            val raw = context.assets.open("fonts/fonts_manifest.json").bufferedReader().use { it.readText() }
-            val items = json.decodeFromString<List<BundledFontManifestEntry>>(raw)
-            items.map {
-                ReaderFontOption(
-                    id = it.id,
-                    displayName = it.displayName,
-                    subtitle = it.subtitle,
-                    category = it.category,
-                    license = it.license,
-                    sourceKind = FontSourceKind.BUNDLED,
-                    assetPath = "fonts/${it.fileName}",
-                    boldAssetPath = it.boldFileName?.takeIf { b -> b.isNotBlank() }?.let { b -> "fonts/$b" },
-                    sizeBytes = it.sizeBytes
-                )
-            }
-        }.getOrDefault(emptyList())
-        bundledCache = loaded
-        return loaded
-    }
-
     fun allFonts(context: Context, customFonts: List<CustomFontEntry>): List<ReaderFontOption> {
-        val bundled = loadBundledFonts(context)
+        val manifestFonts = loadBundledFonts(context)
+        val bundled = manifestFonts.filter { it.sourceKind == FontSourceKind.BUNDLED }
+        val cloudDownloaded = manifestFonts.filter { it.sourceKind == FontSourceKind.CLOUD && it.isDownloaded }
+        val cloudAvailable = manifestFonts.filter { it.sourceKind == FontSourceKind.CLOUD && !it.isDownloaded }
         val custom = customFonts.mapNotNull { entry ->
             val file = File(entry.filePath)
             if (!file.exists()) return@mapNotNull null
@@ -125,7 +182,7 @@ object FontCatalog {
                 sizeBytes = file.length()
             )
         }
-        return bundled + systemOptions + custom
+        return bundled + systemOptions + cloudDownloaded + custom + cloudAvailable
     }
 
     fun findFont(
@@ -145,12 +202,22 @@ object FontCatalog {
     ): Typeface {
         val clampedWeight = weight.coerceIn(100, 900)
         val opt = findFont(context, fontId, customFonts)
+        if (opt.sourceKind == FontSourceKind.CLOUD && !opt.isDownloaded) {
+            val fallbackBase = if (opt.category == "sans") Typeface.SANS_SERIF else Typeface.SERIF
+            return if (clampedWeight == 400) fallbackBase
+            else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                Typeface.create(fallbackBase, clampedWeight, false)
+            } else {
+                if (clampedWeight >= 600) Typeface.create(fallbackBase, Typeface.BOLD) else fallbackBase
+            }
+        }
         val weightedKey = "${opt.id}#w$clampedWeight"
         typefaceCache[weightedKey]?.let { return it }
 
         val useBundledBold = opt.sourceKind == FontSourceKind.BUNDLED &&
             !opt.boldAssetPath.isNullOrBlank() &&
             clampedWeight >= 550
+        val useFileBold = !opt.boldFilePath.isNullOrBlank() && clampedWeight >= 550
 
         val resolved = if (useBundledBold) {
             val boldPath = requireNotNull(opt.boldAssetPath)
@@ -158,6 +225,18 @@ object FontCatalog {
                 runCatching {
                     Typeface.createFromAsset(context.assets, boldPath)
                 }.getOrElse { Typeface.SERIF }
+            }
+            if (clampedWeight in 550..750) {
+                boldBase
+            } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                Typeface.create(boldBase, clampedWeight, false)
+            } else {
+                boldBase
+            }
+        } else if (useFileBold) {
+            val boldFile = File(requireNotNull(opt.boldFilePath))
+            val boldBase = typefaceCache.getOrPut("${opt.id}#bold") {
+                runCatching { Typeface.createFromFile(boldFile) }.getOrElse { Typeface.SERIF }
             }
             if (clampedWeight in 550..750) {
                 boldBase
@@ -176,10 +255,11 @@ object FontCatalog {
                             Typeface.createFromAsset(context.assets, assetPath)
                         }.getOrElse { Typeface.SERIF }
                     }
-                    FontSourceKind.CUSTOM -> {
+                    FontSourceKind.CLOUD, FontSourceKind.CUSTOM -> {
                         val filePath = opt.filePath
-                        if (filePath.isNullOrBlank()) Typeface.SERIF
-                        else runCatching {
+                        if (filePath.isNullOrBlank()) {
+                            if (opt.category == "sans") Typeface.SANS_SERIF else Typeface.SERIF
+                        } else runCatching {
                             Typeface.createFromFile(File(filePath))
                         }.getOrElse { Typeface.SERIF }
                     }
@@ -204,6 +284,9 @@ object FontCatalog {
         if (option.sourceKind == FontSourceKind.SYSTEM) {
             return if (option.id == SYSTEM_SANS_ID) FontFamily.SansSerif else FontFamily.Serif
         }
+        if (option.sourceKind == FontSourceKind.CLOUD && !option.isDownloaded) {
+            return if (option.category == "sans") FontFamily.SansSerif else FontFamily.Serif
+        }
         return fontFamilyCache[option.id]
     }
 
@@ -211,6 +294,9 @@ object FontCatalog {
         context: Context,
         option: ReaderFontOption
     ): FontFamily {
+        if (option.sourceKind == FontSourceKind.CLOUD && !option.isDownloaded) {
+            return if (option.category == "sans") FontFamily.SansSerif else FontFamily.Serif
+        }
         return fontFamilyCache.getOrPut(option.id) {
             when (option.sourceKind) {
                 FontSourceKind.SYSTEM -> {
@@ -239,10 +325,11 @@ object FontCatalog {
                         }.getOrElse { FontFamily.Serif }
                     }
                 }
-                FontSourceKind.CUSTOM -> {
+                FontSourceKind.CLOUD, FontSourceKind.CUSTOM -> {
                     val filePath = option.filePath
-                    if (filePath.isNullOrBlank()) FontFamily.Serif
-                    else runCatching {
+                    if (filePath.isNullOrBlank()) {
+                        if (option.category == "sans") FontFamily.SansSerif else FontFamily.Serif
+                    } else runCatching {
                         FontFamily(Typeface.createFromFile(File(filePath)))
                     }.getOrElse { FontFamily.Serif }
                 }

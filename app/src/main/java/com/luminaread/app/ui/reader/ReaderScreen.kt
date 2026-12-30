@@ -20,6 +20,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,10 +43,15 @@ import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -63,13 +73,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -160,7 +173,9 @@ fun ReaderScreen(
     onVolumeTurnEnabledChanged: (Boolean) -> Unit,
     onStylusKeyTurnEnabledChanged: (Boolean) -> Unit = {},
     onOverlayVisibilityChanged: (Boolean) -> Unit = {},
-    onSwitchBook: (String) -> Unit = {}
+    onSwitchBook: (String) -> Unit = {},
+    externalJumpTarget: Triple<String, Int, Int>? = null,
+    onExternalJumpConsumed: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -228,6 +243,8 @@ fun ReaderScreen(
     var showSwitchSourceDialog by remember(bookId) { mutableStateOf(false) }
     var quickPurifySeedText by remember(bookId) { mutableStateOf<String?>(null) }
     var showAmbientDialog by remember { mutableStateOf(false) }
+    var lightboxImageFile by remember(bookId) { mutableStateOf<File?>(null) }
+    var activeFootnotes by remember(bookId) { mutableStateOf<List<com.luminaread.app.core.model.FootnotePreview>?>(null) }
     var quoteCardText by remember { mutableStateOf<String?>(null) }
 
     val phoneAiDetent = remember(config.aiPhoneDetent) {
@@ -241,7 +258,8 @@ fun ReaderScreen(
     }
 
     // 懒加载三轨听书、沉浸声景、阅读专注番茄钟、AI 与云同步引擎；顶层仅收集细粒度投影，完整高频流全部下沉至各自子 Composable
-    val ttsManager = remember(context) { AppServices.get(context).ttsManager }
+    val services = remember(context) { AppServices.get(context) }
+    val ttsManager = remember(context) { services.ttsManager }
     val ambientEngine = remember(context) { AppServices.get(context).ambientSoundEngine }
     val focusTimer = remember(context) { AppServices.get(context).readingFocusTimer }
     val aiClient = remember(context) { AppServices.get(context).aiClient }
@@ -500,7 +518,7 @@ fun ReaderScreen(
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
                     isActivityResumed = false
                     viewModel.onForegroundChanged(false)
-                    syncEngine.scheduleDebouncedPush()
+                    syncEngine.pushImmediateOnExit()
                 }
                 else -> Unit
             }
@@ -509,8 +527,23 @@ fun ReaderScreen(
         viewModel.onForegroundChanged(true)
         onDispose {
             viewModel.onForegroundChanged(false)
-            syncEngine.scheduleDebouncedPush()
+            syncEngine.pushImmediateOnExit()
             lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    // 若刚进入阅读页尚未在本机翻动页面，后台云同步拉到另一设备更新进度时自动无感跟进跳转
+    LaunchedEffect(syncEngine, bookId) {
+        syncEngine.autoAppliedSync.collect { applied ->
+            if (applied != null && applied.bookId == bookId) {
+                viewModel.acceptRemoteSyncProgress(
+                    applied.remoteChapterIndex,
+                    applied.remoteCharOffset,
+                    applied.remoteChapterTitle
+                )
+                syncEngine.clearAutoAppliedSync()
+                onShowMessage("已自动同步至另一设备阅读位置")
+            }
         }
     }
 
@@ -526,47 +559,31 @@ fun ReaderScreen(
             }
     }
 
-    // 递归构建下一章连续听书回调，末章或超载失败时优雅暂停并释放通知栏状态
-    fun buildNextChapterCallback(curChapterIndex: Int): () -> Unit = {
-        val last = (viewModel.uiState.value.parsedBook?.spine?.size ?: 1) - 1
-        if (curChapterIndex < last) {
-            val nextIdx = curChapterIndex + 1
-            viewModel.loadChapter(nextIdx, 0)
-            uiScope.launch {
-                // 等待目标章节加载完成（最多 ~3.6s）
-                var waited = 0
-                while (waited < 36 && viewModel.uiState.value.currentChapterContent?.chapterIndex != nextIdx) {
-                    delay(100L)
-                    waited++
-                }
-                val nextCh = viewModel.uiState.value.currentChapterContent
-                if (nextCh != null && nextCh.chapterIndex == nextIdx) {
-                    val curState = viewModel.uiState.value
-                    ttsManager.startReading(
-                        bookId = bookId,
-                        bookTitle = curState.bookEntity?.title.orEmpty(),
-                        chapterIndex = nextCh.chapterIndex,
-                        chapterTitle = nextCh.title,
-                        plainText = nextCh.plainText,
-                        startCharOffset = 0,
-                        config = curState.effectiveConfig,
-                        onRequestNextChapter = buildNextChapterCallback(nextIdx)
-                    )
-                } else {
-                    ttsManager.pause()
-                    onShowMessage("下一章加载超时，听书已暂停")
-                }
+    // 从外部「全书笔记/书签」跳转进旧章时：先保全原本最新阅读进度至跳回胶囊，再精准跳转，绝不丢失最新进度
+    LaunchedEffect(bookId, externalJumpTarget, state.parsedBook, state.isLoading) {
+        val target = externalJumpTarget ?: return@LaunchedEffect
+        if (target.first != bookId || state.parsedBook == null || state.isLoading) return@LaunchedEffect
+        val targetCh = target.second.coerceAtLeast(0)
+        val targetOff = target.third.coerceAtLeast(0)
+        if (targetCh != state.currentChapterIndex || abs(targetOff - state.currentCharOffset) > 120) {
+            if (jumpBackTarget == null) {
+                jumpBackTarget = JumpBackAnchor(
+                    chapterIndex = state.currentChapterIndex,
+                    charOffset = state.currentCharOffset,
+                    chapterTitle = state.currentChapterContent?.title
+                        ?: state.parsedBook?.spine?.firstOrNull { it.index == state.currentChapterIndex }?.title.orEmpty()
+                )
             }
-        } else {
-            ttsManager.pause()
-            onShowMessage("已朗读至全书末尾")
+            viewModel.loadChapter(chapterIndex = targetCh, targetCharOffset = targetOff, isInitial = false)
         }
+        onExternalJumpConsumed()
     }
 
+    // 使用应用级持久跨章听书引擎：即使退回书架或锁屏，后台依然自动跨章无缝续播并实时同步当前阅读页
     val startTtsFrom: (Int, Int?) -> Unit = { charOffset, sentenceIndex ->
         val ch = state.currentChapterContent
         if (ch != null) {
-            ttsManager.startReading(
+            services.startTtsWithAppContinuation(
                 bookId = bookId,
                 bookTitle = state.bookEntity?.title.orEmpty(),
                 chapterIndex = ch.chapterIndex,
@@ -574,8 +591,13 @@ fun ReaderScreen(
                 plainText = ch.plainText,
                 startCharOffset = charOffset,
                 config = config,
-                onRequestNextChapter = buildNextChapterCallback(ch.chapterIndex),
-                startSentenceIndex = sentenceIndex
+                startSentenceIndex = sentenceIndex,
+                onChapterAdvancedInReader = { nextIdx ->
+                    if (viewModel.uiState.value.bookId == bookId) {
+                        viewModel.loadChapter(nextIdx, 0)
+                    }
+                },
+                onMessage = { msg -> onShowMessage(msg) }
             )
         }
     }
@@ -1010,6 +1032,7 @@ fun ReaderScreen(
                                 },
                                 marginHorizontalDp = effectiveMarginH,
                                 onResolveImage = viewModel::resolveImageFile,
+                                onImageClick = { imgFile -> lightboxImageFile = imgFile },
                                 onCenterTap = {
                                     viewModel.onUserInteraction()
                                     if (state.selectionRange != null) viewModel.clearSelection()
@@ -1166,6 +1189,12 @@ fun ReaderScreen(
                                         } else {
                                             false
                                         }
+                                    },
+                                    onTapImage = { path ->
+                                        viewModel.resolveImageFile(path)?.let { lightboxImageFile = it }
+                                    },
+                                    onTapFootnotes = { list ->
+                                        activeFootnotes = list
                                     },
                                     stylusPreviewColorInt = remember(
                                         config.lastHighlightColorHex,
@@ -1349,6 +1378,14 @@ fun ReaderScreen(
                             onCopy = { text ->
                                 copyPlainText(context, "LuminaRead Dict", text)
                                 onShowMessage("已复制词典释义")
+                            },
+                            onAskAiFallback = {
+                                val sel = activeSelection
+                                viewModel.clearSelection()
+                                viewModel.setAiPendingQuote(sel)
+                                aiPanelMode = AiPanelMode.DOCKED_SPLIT
+                                aiLastOpenMode = AiPanelMode.DOCKED_SPLIT
+                                viewModel.refreshAiContextEstimate()
                             },
                             onDismiss = { viewModel.clearSelection() }
                         )
@@ -1591,6 +1628,18 @@ fun ReaderScreen(
                     viewModel.loadChapter(chIdx, offset)
                     showDrawer = false
                 },
+                onJumpToTocItem = { tocItem ->
+                    val farJump = tocItem.chapterIndex != state.currentChapterIndex || !tocItem.anchor.isNullOrBlank()
+                    if (farJump && jumpBackTarget == null) {
+                        jumpBackTarget = JumpBackAnchor(
+                            chapterIndex = state.currentChapterIndex,
+                            charOffset = state.currentCharOffset,
+                            chapterTitle = state.currentChapterContent?.title.orEmpty()
+                        )
+                    }
+                    viewModel.jumpToTocItem(tocItem)
+                    showDrawer = false
+                },
                 onJumpToSearchHit = { chIdx, offset, query ->
                     val farJump = chIdx != state.currentChapterIndex || abs(offset - state.currentCharOffset) > 400
                     if (farJump && jumpBackTarget == null) {
@@ -1772,6 +1821,7 @@ fun ReaderScreen(
                         aiPanelMode = AiPanelMode.MINIMIZED
                     },
                     onSendMessage = { msg, action -> viewModel.sendAiMessage(msg, action) },
+                    onRetryLastMessage = { viewModel.retryLastAiMessage() },
                     onStopStreaming = { viewModel.stopAiStreaming() },
                     onSetContextScope = { scope -> viewModel.setAiContextScope(scope) },
                     onToggleSpoilerTools = { viewModel.toggleAiAllowSpoilerTools() },
@@ -2087,7 +2137,144 @@ fun ReaderScreen(
             onDismiss = { showNoteDialog = false }
         )
     }
+
+    // 完整 EPUB 注脚玻璃弹窗（点击页底注脚区即可完整阅读全部多条注释）
+    activeFootnotes?.let { notes ->
+        com.luminaread.app.ui.glass.LuminaAlertDialog(
+            onDismissRequest = { activeFootnotes = null },
+            title = { Text("本页注释（${notes.size} 条）") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    notes.forEach { fn ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "[${fn.label}]",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.accent
+                            )
+                            Text(
+                                text = fn.text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.textPrimary
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { activeFootnotes = null }) {
+                    Text("知道了")
+                }
+            }
+        )
+    }
+
+    // 正文插图全屏双指缩放高清灯箱（翻页与滚动模式点击任意插图即可放大赏析）
+    lightboxImageFile?.let { imgFile ->
+        ReaderImageLightboxOverlay(
+            imageFile = imgFile,
+            onDismiss = { lightboxImageFile = null }
+        )
+    }
     } // end LuminaTheme
+}
+
+@Composable
+private fun ReaderImageLightboxOverlay(
+    imageFile: File,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var zoomScale by remember(imageFile) { mutableFloatStateOf(1f) }
+    var panX by remember(imageFile) { mutableFloatStateOf(0f) }
+    var panY by remember(imageFile) { mutableFloatStateOf(0f) }
+
+    BackHandler(onBack = onDismiss)
+
+    val imgReq = remember(context, imageFile) {
+        coil3.request.ImageRequest.Builder(context)
+            .data(imageFile)
+            .size(2048, 2048)
+            .build()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.92f))
+            .pointerInput(imageFile) {
+                detectTapGestures(
+                    onTap = { onDismiss() },
+                    onDoubleTap = {
+                        if (zoomScale > 1.2f) {
+                            zoomScale = 1f
+                            panX = 0f
+                            panY = 0f
+                        } else {
+                            zoomScale = 2.25f
+                        }
+                    }
+                )
+            }
+            .pointerInput(imageFile) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        if (event.changes.size >= 2) {
+                            val z = event.calculateZoom()
+                            val p = event.calculatePan()
+                            val nextScale = (zoomScale * z).coerceIn(1f, 4f)
+                            zoomScale = nextScale
+                            if (nextScale > 1.05f) {
+                                val maxX = size.width * (nextScale - 1f) * 0.55f
+                                val maxY = size.height * (nextScale - 1f) * 0.55f
+                                panX = (panX + p.x).coerceIn(-maxX, maxX)
+                                panY = (panY + p.y).coerceIn(-maxY, maxY)
+                            } else {
+                                panX = 0f
+                                panY = 0f
+                            }
+                            event.changes.forEach { it.consume() }
+                        } else if (event.changes.size == 1 && zoomScale > 1.05f) {
+                            val p = event.calculatePan()
+                            if (kotlin.math.abs(p.x) > 1.5f || kotlin.math.abs(p.y) > 1.5f) {
+                                val maxX = size.width * (zoomScale - 1f) * 0.55f
+                                val maxY = size.height * (zoomScale - 1f) * 0.55f
+                                panX = (panX + p.x).coerceIn(-maxX, maxX)
+                                panY = (panY + p.y).coerceIn(-maxY, maxY)
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        coil3.compose.AsyncImage(
+            model = imgReq,
+            contentDescription = "插图全屏预览",
+            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = zoomScale
+                    scaleY = zoomScale
+                    translationX = panX
+                    translationY = panY
+                }
+        )
+        IconButton(
+            onClick = onDismiss,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 40.dp, end = 16.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.52f))
+        ) {
+            Icon(Icons.Outlined.Close, "关闭预览", tint = Color.White)
+        }
+    }
 }
 
 @Composable

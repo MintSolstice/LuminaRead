@@ -7,7 +7,10 @@ import android.net.Uri
 import android.os.Build
 import androidx.room.withTransaction
 import com.luminaread.app.BuildConfig
+import com.luminaread.app.core.comic.ComicArchiveParser
 import com.luminaread.app.core.epub.EpubParser
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import com.luminaread.app.data.db.AiChatMessageEntity
 import com.luminaread.app.data.db.BookEntity
 import com.luminaread.app.data.db.BookSourceEntity
@@ -66,6 +69,43 @@ class SyncEngine(
     private val _state = MutableStateFlow(SyncUiState())
     val state: StateFlow<SyncUiState> = _state.asStateFlow()
 
+    /** 当刚进入阅读页尚未在本机翻页、后台拉取发现另一设备有更新进度时，直接通知阅读器无感跟进跳转。 */
+    private val _autoAppliedSync = MutableStateFlow<SyncConflict?>(null)
+    val autoAppliedSync: StateFlow<SyncConflict?> = _autoAppliedSync.asStateFlow()
+
+    private val progressDirty = AtomicBoolean(false)
+    private val sessionNavigatedBookIds = ConcurrentHashMap.newKeySet<String>()
+
+    fun clearAutoAppliedSync() {
+        _autoAppliedSync.value = null
+    }
+
+    /** 进入某本书阅读会话时调用：清除本轮翻页标记，允许首次后台拉取到的更新进度无感自动跳转。 */
+    fun onEnterReadingSession(bookId: String) {
+        if (bookId.isBlank()) return
+        sessionNavigatedBookIds.remove(bookId)
+        if (_autoAppliedSync.value?.bookId == bookId) {
+            _autoAppliedSync.value = null
+        }
+    }
+
+    /** 用户在当前阅读会话中真实翻页/滚动/跳章时调用：之后拉到远端差异改走温和提示条，不强打断阅读。 */
+    fun markUserNavigatedInSession(bookId: String) {
+        if (bookId.isNotBlank()) {
+            sessionNavigatedBookIds.add(bookId)
+        }
+    }
+
+    /** 进度或书架发生真实变更时标记脏态，退页/切后台立即极速推送。 */
+    fun markProgressDirty(bookId: String = "") {
+        progressDirty.set(true)
+        if (bookId.isNotBlank()) {
+            sessionNavigatedBookIds.add(bookId)
+        }
+    }
+
+    fun hasUserNavigatedInSession(bookId: String): Boolean = sessionNavigatedBookIds.contains(bookId)
+
     fun createDriver(config: ReaderConfig): CloudStorageDriver? =
         when (SyncProviderType.parse(config.syncProvider)) {
             SyncProviderType.NONE -> null
@@ -100,7 +140,26 @@ class SyncEngine(
     }
 
     /**
-     * 退出阅读页或切后台时调用，3 秒防抖后静默同步一次；翻页绝不调用以防 429 限频。
+     * 退出阅读页或切后台时调用，极速推送（默认 250ms 等本地落库完成即刻发出，避免息屏或划掉后台丢进度）。
+     * 若本轮没有任何进度变更（仅点开看看），可跳过无效写网盘或由 force 强制执行。
+     */
+    fun pushImmediateOnExit(delayMs: Long = 250L, force: Boolean = false) {
+        if (!force && !progressDirty.get()) return
+        debouncedPushJob?.cancel()
+        debouncedPushJob = bgScope.launch {
+            if (delayMs > 0L) delay(delayMs)
+            val config = prefs.getSnapshot().globalConfig
+            if (config.syncAutoEnabled && SyncProviderType.parse(config.syncProvider) != SyncProviderType.NONE) {
+                val res = syncNow(activeBookId = null, silent = true)
+                if (res.isSuccess) {
+                    progressDirty.set(false)
+                }
+            }
+        }
+    }
+
+    /**
+     * 兼容旧入口：3 秒防抖后静默同步一次；翻页绝不调用以防 429 限频。
      */
     fun scheduleDebouncedPush() {
         debouncedPushJob?.cancel()
@@ -108,7 +167,10 @@ class SyncEngine(
             delay(3000L)
             val config = prefs.getSnapshot().globalConfig
             if (config.syncAutoEnabled && SyncProviderType.parse(config.syncProvider) != SyncProviderType.NONE) {
-                syncNow(activeBookId = null, silent = true)
+                val res = syncNow(activeBookId = null, silent = true)
+                if (res.isSuccess) {
+                    progressDirty.set(false)
+                }
             }
         }
     }
@@ -171,6 +233,9 @@ class SyncEngine(
                 syncKeyAliases = mergeOut.syncKeyAliases
                 if (mergeOut.conflict != null) {
                     _state.value = _state.value.copy(activeConflict = mergeOut.conflict)
+                }
+                if (mergeOut.autoApplied != null) {
+                    _autoAppliedSync.value = mergeOut.autoApplied
                 }
                 _state.value = _state.value.copy(statusText = "同步书籍封面…")
                 val booksWithCovers = syncCoversIfNeeded(driver, mergeOut.mergedBooks)
@@ -302,38 +367,67 @@ class SyncEngine(
                 writeBytes(bytes)
             }
             try {
-                val parsed = epubParser.importLocalBook(
-                    sourceUri = Uri.fromFile(tmpFile).toString(),
-                    originalFileName = fileName
-                ).getOrThrow()
+                val entity = if (fileName.endsWith(".cbz", ignoreCase = true) ||
+                    book.originType == "LOCAL_COMIC"
+                ) {
+                    val importedComic = ComicArchiveParser.importComicArchive(
+                        context = appContext,
+                        sourceUri = Uri.fromFile(tmpFile),
+                        originalFileName = fileName
+                    ).getOrThrow()
+                    importedComic.copy(
+                        title = importedComic.title.ifBlank { book.title },
+                        author = importedComic.author.ifBlank { book.author },
+                        description = book.description.ifBlank { importedComic.description },
+                        coverPath = importedComic.coverPath ?: book.coverPath,
+                        sourceUri = null,
+                        groupName = book.groupName,
+                        currentChapterIndex = book.currentChapterIndex.coerceIn(0, (importedComic.chapterCount - 1).coerceAtLeast(0)),
+                        currentCharOffset = book.currentCharOffset,
+                        overallProgress = book.overallProgress,
+                        totalReadSeconds = book.totalReadSeconds,
+                        isFinished = book.isFinished,
+                        isPinned = book.isPinned,
+                        addedAt = book.addedAt,
+                        lastReadAt = book.lastReadAt,
+                        updatedAt = System.currentTimeMillis(),
+                        syncKey = book.syncKey,
+                        lastChapterTitle = book.lastChapterTitle
+                    )
+                } else {
+                    val parsed = epubParser.importLocalBook(
+                        sourceUri = Uri.fromFile(tmpFile).toString(),
+                        originalFileName = fileName
+                    ).getOrThrow()
 
-                val entity = BookEntity(
-                    bookId = parsed.bookId,
-                    title = parsed.title.ifBlank { book.title },
-                    author = parsed.author.ifBlank { book.author },
-                    language = parsed.language,
-                    description = parsed.description.ifBlank { book.description },
-                    publisher = parsed.publisher,
-                    isbn = parsed.isbn,
-                    coverPath = parsed.coverPath ?: book.coverPath,
-                    rootDir = parsed.rootDir,
-                    sourceUri = null,
-                    originType = parsed.originType.name,
-                    groupName = book.groupName,
-                    chapterCount = parsed.spine.size,
-                    totalCharCount = parsed.totalCharCount,
-                    currentChapterIndex = book.currentChapterIndex,
-                    currentCharOffset = book.currentCharOffset,
-                    overallProgress = book.overallProgress,
-                    totalReadSeconds = book.totalReadSeconds,
-                    isFinished = book.isFinished,
-                    isPinned = book.isPinned,
-                    addedAt = book.addedAt,
-                    lastReadAt = book.lastReadAt,
-                    updatedAt = System.currentTimeMillis(),
-                    syncKey = book.syncKey,
-                    lastChapterTitle = book.lastChapterTitle
-                )
+                    BookEntity(
+                        bookId = parsed.bookId,
+                        title = parsed.title.ifBlank { book.title },
+                        author = parsed.author.ifBlank { book.author },
+                        language = parsed.language,
+                        description = parsed.description.ifBlank { book.description },
+                        publisher = parsed.publisher,
+                        isbn = parsed.isbn,
+                        coverPath = parsed.coverPath ?: book.coverPath,
+                        rootDir = parsed.rootDir,
+                        sourceUri = null,
+                        originType = parsed.originType.name,
+                        groupName = book.groupName,
+                        chapterCount = parsed.spine.size,
+                        totalCharCount = parsed.totalCharCount,
+                        currentChapterIndex = book.currentChapterIndex,
+                        currentCharOffset = book.currentCharOffset,
+                        overallProgress = book.overallProgress,
+                        totalReadSeconds = book.totalReadSeconds,
+                        isFinished = book.isFinished,
+                        isPinned = book.isPinned,
+                        addedAt = book.addedAt,
+                        lastReadAt = book.lastReadAt,
+                        updatedAt = System.currentTimeMillis(),
+                        syncKey = book.syncKey,
+                        lastChapterTitle = book.lastChapterTitle
+                    )
+                }
                 // 原子事务迁移子表（书签/划线/阅读记录/AI对话/记忆），避免 deleteById 外键 CASCADE 清空全部云同步数据
                 database.withTransaction {
                     database.bookDao().upsert(entity)
@@ -540,6 +634,7 @@ class SyncEngine(
     private data class BookMergeOutcome(
         val mergedBooks: List<SyncedBookRecord>,
         val conflict: SyncConflict?,
+        val autoApplied: SyncConflict?,
         val syncKeyAliases: Map<String, String>
     )
 
@@ -588,6 +683,7 @@ class SyncEngine(
         }
 
         var conflict: SyncConflict? = null
+        var autoApplied: SyncConflict? = null
         for (r in remote) {
             val tomb = tombstones["${SyncEntityTypes.BOOK}:${r.syncKey}"]
             if (tomb != null && tomb.deletedAt >= r.updatedAt) continue
@@ -607,7 +703,13 @@ class SyncEngine(
                 val mergedReadSec = maxOf(localMatch.totalReadSeconds, r.totalReadSeconds)
                 val remoteIsNewer = r.updatedAt > localMatch.updatedAt
                 val chapterGap = abs(r.currentChapterIndex - localMatch.currentChapterIndex)
+                val offsetGap = abs(r.currentCharOffset - localMatch.currentCharOffset)
+                val isComicBook = BookFingerprintMatcher.isComicOrigin(localMatch.originType)
+                val hasMeaningfulProgressDiff = chapterGap >= 1 ||
+                    (isComicBook && offsetGap >= 1) ||
+                    (!isComicBook && offsetGap >= 180)
                 val isCurrentlyReadingThis = activeBookId != null && activeBookId == localMatch.bookId
+                val userAlreadyNavigated = isCurrentlyReadingThis && hasUserNavigatedInSession(localMatch.bookId)
 
                 // 封面/作者/简介温和补全：本机缺失（或本地文件失效）时自动接纳远端网络封面与信息
                 val patchedCover = if (hasUsableLocalCover(localMatch.coverPath)) {
@@ -642,7 +744,7 @@ class SyncEngine(
                     ?: r.coverUrl
                     ?: mergedMap[localMatch.syncKey]?.coverUrl
 
-                if (remoteIsNewer && isCurrentlyReadingThis && chapterGap >= 1) {
+                if (remoteIsNewer && isCurrentlyReadingThis && hasMeaningfulProgressDiff && userAlreadyNavigated) {
                     conflict = SyncConflict(
                         bookId = localMatch.bookId,
                         syncKey = localMatch.syncKey,
@@ -650,7 +752,9 @@ class SyncEngine(
                         remoteCharOffset = r.currentCharOffset,
                         remoteOverallProgress = r.overallProgress,
                         remoteUpdatedAt = r.updatedAt,
-                        remoteChapterTitle = r.currentChapterTitle
+                        remoteChapterTitle = r.currentChapterTitle,
+                        isSameChapter = chapterGap == 0,
+                        isComic = isComicBook
                     )
                     if (patchedCover != localMatch.coverPath || patchedAuthor != localMatch.author || patchedDesc != localMatch.description) {
                         bookDao.upsert(
@@ -694,6 +798,19 @@ class SyncEngine(
                             lastChapterTitle = effectiveChapterTitle
                         )
                     )
+                    if (isCurrentlyReadingThis && hasMeaningfulProgressDiff) {
+                        autoApplied = SyncConflict(
+                            bookId = localMatch.bookId,
+                            syncKey = localMatch.syncKey,
+                            remoteChapterIndex = r.currentChapterIndex,
+                            remoteCharOffset = r.currentCharOffset,
+                            remoteOverallProgress = r.overallProgress,
+                            remoteUpdatedAt = r.updatedAt,
+                            remoteChapterTitle = effectiveChapterTitle,
+                            isSameChapter = chapterGap == 0,
+                            isComic = isComicBook
+                        )
+                    }
                     mergedMap[localMatch.syncKey] = r.copy(
                         syncKey = localMatch.syncKey,
                         author = patchedAuthor,
@@ -808,6 +925,7 @@ class SyncEngine(
         return BookMergeOutcome(
             mergedBooks = mergedMap.values.toList(),
             conflict = conflict,
+            autoApplied = autoApplied,
             syncKeyAliases = syncKeyAliases
         )
     }
@@ -925,14 +1043,19 @@ class SyncEngine(
             ) return@map record
             val local = localBySync[record.syncKey] ?: return@map record
             val origFile = findLocalBookBinary(local) ?: return@map record
+            if (origFile.length() !in 1L..MAX_SYNC_BOOK_FILE_BYTES) return@map record
             val ext = origFile.extension.lowercase().ifBlank { "epub" }
             val safeName = "${record.syncKey.replace(':', '_')}.$ext"
             var uploadedOk = existingRemote.containsKey(safeName)
             if (!uploadedOk) {
                 uploadedOk = runCatching {
+                    driver.ensureDir(DIR_BOOKS)
                     driver.writeBytes("$DIR_BOOKS/$safeName", origFile.readBytes())
                     true
                 }.getOrDefault(false)
+            }
+            if (origFile.parentFile?.name == "sync_repack") {
+                runCatching { origFile.delete() }
             }
             // 仅当远端已确认存在或本次上传成功时才写入云端索引，彻底杜绝写假索引致其他端 404
             if (uploadedOk) {
@@ -946,11 +1069,48 @@ class SyncEngine(
     private fun findLocalBookBinary(book: BookEntity): File? {
         if (book.rootDir.isBlank()) return null
         val dir = File(book.rootDir)
-        if (dir.isFile && (dir.name.endsWith(".epub", true) || dir.name.endsWith(".txt", true))) return dir
+        if (dir.isFile && (
+                dir.name.endsWith(".epub", true) ||
+                    dir.name.endsWith(".txt", true) ||
+                    dir.name.endsWith(".cbz", true)
+                )
+        ) return dir
         if (!dir.isDirectory) return null
-        return dir.listFiles()?.firstOrNull {
-            it.isFile && (it.name.endsWith(".epub", true) || it.name.endsWith(".txt", true))
+        val preferred = listOf("source.epub", "source.txt", "source.cbz")
+            .map { File(dir, it) }
+            .firstOrNull { it.isFile && it.length() > 0L }
+        if (preferred != null) return preferred
+        val direct = dir.listFiles()?.firstOrNull {
+            it.isFile && it.length() > 0L && (
+                it.name.endsWith(".epub", true) ||
+                    it.name.endsWith(".txt", true) ||
+                    it.name.endsWith(".cbz", true)
+                )
         }
+        if (direct != null) return direct
+        // 兼容旧版本导入未留 source.txt 的本地 TXT：从拆分章节目录临时重拼上传
+        if (book.originType == "LOCAL_TXT") {
+            val chDir = File(dir, "chapters")
+            val chFiles = chDir.listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".txt", true) }
+                ?.sortedBy { it.name }
+                .orEmpty()
+            if (chFiles.isNotEmpty()) {
+                val repackDir = File(appContext.cacheDir, "sync_repack").apply { mkdirs() }
+                val out = File(repackDir, "${book.bookId}.txt")
+                runCatching {
+                    out.bufferedWriter(Charsets.UTF_8).use { writer ->
+                        chFiles.forEachIndexed { idx, f ->
+                            if (idx > 0) writer.write("\n\n")
+                            writer.write(f.readText(Charsets.UTF_8))
+                        }
+                    }
+                }.onSuccess {
+                    if (out.isFile && out.length() in 1L..MAX_SYNC_BOOK_FILE_BYTES) return out
+                }
+            }
+        }
+        return null
     }
 
     private suspend fun buildLocalAnnotationBundle(now: Long): AnnotationBundle {
@@ -1382,5 +1542,6 @@ class SyncEngine(
         const val FILE_AI_HISTORY = "ai_history.json"
         const val DIR_BOOKS = "books"
         const val DIR_COVERS = "covers"
+        const val MAX_SYNC_BOOK_FILE_BYTES = 60L * 1024L * 1024L
     }
 }

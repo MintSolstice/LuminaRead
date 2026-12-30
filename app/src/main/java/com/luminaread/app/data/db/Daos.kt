@@ -121,6 +121,9 @@ interface BookDao {
     @Query("SELECT * FROM books WHERE isInShelf = 1 AND lastReadAt > 0 ORDER BY lastReadAt DESC LIMIT :limit")
     fun observeRecent(limit: Int = 10): Flow<List<BookEntity>>
 
+    @Query("SELECT * FROM books WHERE isInShelf = 0 ORDER BY updatedAt DESC LIMIT :limit")
+    fun observeRecentPreviews(limit: Int = 12): Flow<List<BookEntity>>
+
     @Query("SELECT * FROM books WHERE isInShelf = 1 AND (title LIKE '%' || :query || '%' OR author LIKE '%' || :query || '%') ORDER BY lastReadAt DESC")
     fun search(query: String): Flow<List<BookEntity>>
 
@@ -155,10 +158,10 @@ interface BookDao {
     @Query("UPDATE books SET coverPath = :coverPath, updatedAt = :updatedAt WHERE bookId = :bookId")
     suspend fun updateCoverPath(bookId: String, coverPath: String?, updatedAt: Long = System.currentTimeMillis())
 
-    @Query("UPDATE books SET lastReadAt = :readAt, updatedAt = :readAt WHERE bookId = :bookId")
+    @Query("UPDATE books SET lastReadAt = :readAt WHERE bookId = :bookId")
     suspend fun touchLastRead(bookId: String, readAt: Long = System.currentTimeMillis())
 
-    @Query("UPDATE books SET totalReadSeconds = totalReadSeconds + :deltaSeconds, lastReadAt = :readAt, updatedAt = :readAt WHERE bookId = :bookId")
+    @Query("UPDATE books SET totalReadSeconds = totalReadSeconds + :deltaSeconds, lastReadAt = :readAt WHERE bookId = :bookId")
     suspend fun addReadSeconds(
         bookId: String,
         deltaSeconds: Long,

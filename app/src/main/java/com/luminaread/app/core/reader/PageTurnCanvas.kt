@@ -197,6 +197,8 @@ fun PageTurnCanvas(
     onStylusCommitHighlight: ((startOffset: Int, endOffset: Int, anchorX: Float, anchorY: Float) -> Unit)? = null,
     onStylusEraseAtOffset: ((chapterIndex: Int, charOffset: Int) -> Boolean)? = null,
     onTapExistingHighlightAtOffset: ((chapterIndex: Int, charOffset: Int, x: Float, y: Float) -> Boolean)? = null,
+    onTapImage: ((imagePath: String) -> Unit)? = null,
+    onTapFootnotes: ((List<com.luminaread.app.core.model.FootnotePreview>) -> Unit)? = null,
     stylusPreviewColorInt: Int? = null,
     stylusPreviewStyle: String = "HIGHLIGHT",
     ttsTapToJumpEnabled: Boolean = false,
@@ -309,6 +311,8 @@ fun PageTurnCanvas(
     val latestOnStylusCommitHighlight by rememberUpdatedState(onStylusCommitHighlight)
     val latestOnStylusEraseAtOffset by rememberUpdatedState(onStylusEraseAtOffset)
     val latestOnTapExistingHighlight by rememberUpdatedState(onTapExistingHighlightAtOffset)
+    val latestOnTapImage by rememberUpdatedState(onTapImage)
+    val latestOnTapFootnotes by rememberUpdatedState(onTapFootnotes)
     val latestStylusPreviewColorInt by rememberUpdatedState(stylusPreviewColorInt)
     val latestStylusPreviewStyle by rememberUpdatedState(stylusPreviewStyle)
     val latestTtsTapToJump by rememberUpdatedState(ttsTapToJumpEnabled)
@@ -1394,23 +1398,57 @@ fun PageTurnCanvas(
                                         latestOnCenter()
                                     }
                                 } else {
-                                    // 优先检测是否轻点了正文中的已有高亮（手指/笔尖均可直接弹出改色·切样式·写笔记·删高亮浮条）
-                                    val inContent = downPos.y in latestSpec.contentTopPx..(latestSpec.contentTopPx + latestSpec.contentHeightPx)
-                                    val tapCharOff = if (inContent && latestOnTapExistingHighlight != null) {
-                                        latestLayoutEngine?.hitTestCharOffset(latestCurrent, downPos.x, downPos.y, latestSpec)
+                                    // 1) 优先检测是否轻点了正文中的插图（弹出全屏双指缩放高清灯箱）
+                                    val hitImagePath = if (latestOnTapImage != null) {
+                                        val colW = latestSpec.columnWidthPx
+                                        val colGap = latestSpec.columnGapPx
+                                        var matchedImg: String? = null
+                                        for (col in latestCurrent.columns) {
+                                            val colLeft = latestSpec.marginHorizontalPx + col.columnIndex * (colW + colGap)
+                                            if (downPos.x in colLeft..(colLeft + colW)) {
+                                                for (el in col.elements) {
+                                                    if (el is com.luminaread.app.core.model.PageElement.ImageElement) {
+                                                        val imgTop = latestSpec.contentTopPx + el.topPx
+                                                        val imgBottom = imgTop + el.heightPx
+                                                        if (downPos.y in imgTop..imgBottom && el.path.isNotBlank()) {
+                                                            matchedImg = el.path
+                                                            break
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if (matchedImg != null) break
+                                        }
+                                        matchedImg
                                     } else null
-                                    val consumedByHighlight = tapCharOff != null &&
-                                        latestOnTapExistingHighlight?.invoke(latestCurrent.chapterIndex, tapCharOff, downPos.x, downPos.y) == true
-                                    if (!consumedByHighlight) {
-                                        val relX = (downPos.x / widthPx).coerceIn(0f, 1f)
-                                        val relY = (downPos.y / heightPx).coerceIn(0f, 1f)
-                                        val action = com.luminaread.app.ui.reader.TapZoneGridCodec.resolveAction(relX, relY, latestSpec.config)
-                                        when (action) {
-                                            com.luminaread.app.data.prefs.TapZoneAction.PREV_PAGE -> triggerTurn(forward = false, startY = downPos.y)
-                                            com.luminaread.app.data.prefs.TapZoneAction.NEXT_PAGE -> triggerTurn(forward = true, startY = downPos.y)
-                                            com.luminaread.app.data.prefs.TapZoneAction.TOGGLE_MENU -> latestOnCenter()
-                                            com.luminaread.app.data.prefs.TapZoneAction.NONE -> Unit
-                                            else -> latestOnTapZoneAction?.invoke(action) ?: latestOnCenter()
+                                    if (hitImagePath != null) {
+                                        latestOnTapImage?.invoke(hitImagePath)
+                                    } else if (latestOnTapFootnotes != null &&
+                                        latestCurrent.footnotePreviews.isNotEmpty() &&
+                                        downPos.y >= latestSpec.heightPx - latestSpec.marginBottomPx - latestSpec.footerReservePx - 44f * latestSpec.density &&
+                                        downPos.y <= latestSpec.heightPx - latestSpec.marginBottomPx
+                                    ) {
+                                        // 2) 检测是否轻点了底部注脚区（弹出完整可滚动注脚卡，告别单行截断）
+                                        latestOnTapFootnotes?.invoke(latestCurrent.footnotePreviews)
+                                    } else {
+                                        // 3) 检测是否轻点了正文中的已有高亮（手指/笔尖均可直接弹出改色·切样式·写笔记·删高亮浮条）
+                                        val inContent = downPos.y in latestSpec.contentTopPx..(latestSpec.contentTopPx + latestSpec.contentHeightPx)
+                                        val tapCharOff = if (inContent && latestOnTapExistingHighlight != null) {
+                                            latestLayoutEngine?.hitTestCharOffset(latestCurrent, downPos.x, downPos.y, latestSpec)
+                                        } else null
+                                        val consumedByHighlight = tapCharOff != null &&
+                                            latestOnTapExistingHighlight?.invoke(latestCurrent.chapterIndex, tapCharOff, downPos.x, downPos.y) == true
+                                        if (!consumedByHighlight) {
+                                            val relX = (downPos.x / widthPx).coerceIn(0f, 1f)
+                                            val relY = (downPos.y / heightPx).coerceIn(0f, 1f)
+                                            val action = com.luminaread.app.ui.reader.TapZoneGridCodec.resolveAction(relX, relY, latestSpec.config)
+                                            when (action) {
+                                                com.luminaread.app.data.prefs.TapZoneAction.PREV_PAGE -> triggerTurn(forward = false, startY = downPos.y)
+                                                com.luminaread.app.data.prefs.TapZoneAction.NEXT_PAGE -> triggerTurn(forward = true, startY = downPos.y)
+                                                com.luminaread.app.data.prefs.TapZoneAction.TOGGLE_MENU -> latestOnCenter()
+                                                com.luminaread.app.data.prefs.TapZoneAction.NONE -> Unit
+                                                else -> latestOnTapZoneAction?.invoke(action) ?: latestOnCenter()
+                                            }
                                         }
                                     }
                                 }

@@ -506,7 +506,7 @@ internal fun BookshelfWebArticleDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "粘贴小说章节或文章链接（无需书源、纯原生净化排版，自动尝试识别下一章）：",
+                    text = "粘贴小说章节或文章链接：",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.textSecondary
                 )
@@ -662,13 +662,25 @@ internal fun BookshelfDialogsHost(
     }
 
     exportTargetBook?.let { book ->
+        val isOnlinePartial = (book.originType == BookOriginType.ONLINE.name ||
+            book.originType == BookOriginType.WEB_ARTICLE.name) &&
+            book.chapterCount > 0 &&
+            book.cachedChapterCount < book.chapterCount
         LuminaAlertDialog(
             onDismissRequest = onDismissExport,
             title = { Text("导出《${book.title}》到手机 Download") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (isOnlinePartial) {
+                        val warnColor = com.luminaread.app.ui.theme.rememberSemanticColors(palette).warning
+                        Text(
+                            text = "当前仅缓存 ${book.cachedChapterCount}/${book.chapterCount} 章，将只导出已缓存内容。",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = warnColor
+                        )
+                    }
                     Text(
-                        text = "文件将保存到系统公开目录 Download/LuminaRead/（文件管理器直接可见）。导出 TXT 会自动应用当前净化规则与智能分段排版。",
+                        text = "保存至 Download/LuminaRead/",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.textSecondary
                     )

@@ -138,14 +138,6 @@ data class HighlightEntity(
 @Immutable
 @Entity(
     tableName = "reading_sessions",
-    foreignKeys = [
-        ForeignKey(
-            entity = BookEntity::class,
-            parentColumns = ["bookId"],
-            childColumns = ["bookId"],
-            onDelete = ForeignKey.CASCADE
-        )
-    ],
     indices = [
         Index(value = ["bookId"]),
         Index(value = ["dateEpochDay"]),

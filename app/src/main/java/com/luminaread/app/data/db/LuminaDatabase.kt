@@ -22,7 +22,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ReplaceRuleEntity::class,
         BookAiMemoryEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = true
 )
 abstract class LuminaDatabase : RoomDatabase() {
@@ -215,13 +215,53 @@ abstract class LuminaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // 重建 reading_sessions 移除 books 外键级联删除，确保移除书架书籍后历史阅读时长、打卡连续天数与热力图永久保留
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `reading_sessions_new` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `bookId` TEXT NOT NULL,
+                        `dateEpochDay` INTEGER NOT NULL,
+                        `startedAt` INTEGER NOT NULL,
+                        `endedAt` INTEGER NOT NULL,
+                        `durationSeconds` INTEGER NOT NULL,
+                        `charsRead` INTEGER NOT NULL,
+                        `pagesTurned` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO `reading_sessions_new` (`id`, `bookId`, `dateEpochDay`, `startedAt`, `endedAt`, `durationSeconds`, `charsRead`, `pagesTurned`)
+                    SELECT `id`, `bookId`, `dateEpochDay`, `startedAt`, `endedAt`, `durationSeconds`, `charsRead`, `pagesTurned` FROM `reading_sessions`
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE `reading_sessions`")
+                db.execSQL("ALTER TABLE `reading_sessions_new` RENAME TO `reading_sessions`")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_reading_sessions_bookId` ON `reading_sessions` (`bookId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_reading_sessions_dateEpochDay` ON `reading_sessions` (`dateEpochDay`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_reading_sessions_bookId_dateEpochDay` ON `reading_sessions` (`bookId`, `dateEpochDay`)")
+            }
+        }
+
         fun create(context: Context): LuminaDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 LuminaDatabase::class.java,
                 DATABASE_NAME
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+                .addMigrations(
+                    MIGRATION_1_2,
+                    MIGRATION_2_3,
+                    MIGRATION_3_4,
+                    MIGRATION_4_5,
+                    MIGRATION_5_6,
+                    MIGRATION_6_7,
+                    MIGRATION_7_8,
+                    MIGRATION_8_9
+                )
                 .addCallback(object : Callback() {
                     override fun onOpen(db: SupportSQLiteDatabase) {
                         super.onOpen(db)

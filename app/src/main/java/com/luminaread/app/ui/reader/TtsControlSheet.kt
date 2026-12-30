@@ -412,7 +412,10 @@ fun TtsControlSheet(
                         )
                         TextButton(onClick = {
                             applyConfig(config.copy(ttsEngineType = TtsEngineType.SYSTEM_LOCAL))
-                            onShowMessage("已切至系统引擎")
+                            onShowMessage("已切至系统引擎并继续朗读")
+                            if (!ttsState.isPlaying) {
+                                onStartOrTogglePlayback()
+                            }
                         }) {
                             Text("切系统", style = MaterialTheme.typography.labelSmall)
                         }

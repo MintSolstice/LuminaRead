@@ -57,6 +57,9 @@ import androidx.compose.material.icons.automirrored.outlined.ViewQuilt
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -88,6 +91,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -183,6 +188,17 @@ fun BookshelfScreen(
     }
 
     var showSearchBar by remember { mutableStateOf(false) }
+    var showDownloadQueueDialog by remember { mutableStateOf(false) }
+    var showCancelAllDownloadsConfirm by remember { mutableStateOf(false) }
+    var showRecentPreviewsDialog by remember { mutableStateOf(false) }
+    val recentPreviewBooks by viewModel.recentPreviewBooks.collectAsStateWithLifecycle()
+    val searchFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(showSearchBar) {
+        if (showSearchBar) {
+            kotlinx.coroutines.delay(90L)
+            runCatching { searchFocusRequester.requestFocus() }
+        }
+    }
     var showImportMenu by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
     var showMoreActionsMenu by remember { mutableStateOf(false) }
@@ -519,6 +535,19 @@ fun BookshelfScreen(
                                 }
                             }
 
+                            BookshelfSyncStatusBadge(
+                                syncEngine = syncEngine,
+                                config = config,
+                                onShowMessage = onShowMessage,
+                                onManualSync = {
+                                    scope.launch {
+                                        val res = syncEngine.syncNow(activeBookId = null, silent = false)
+                                        res.onSuccess { onShowMessage(it) }
+                                            .onFailure { onShowMessage(it.message ?: "云同步失败") }
+                                    }
+                                }
+                            )
+
                             if (layout.isCompact) {
                                 if (state.isRefreshingUpdates) {
                                     CircularProgressIndicator(
@@ -803,6 +832,16 @@ fun BookshelfScreen(
                                             showWebArticleDialog = true
                                         }
                                     )
+                                    if (recentPreviewBooks.isNotEmpty()) {
+                                        LuminaDropdownItem(
+                                            text = "最近试读找回 (${recentPreviewBooks.size})",
+                                            leadingIcon = Icons.Outlined.AutoStories,
+                                            onClick = {
+                                                showImportMenu = false
+                                                showRecentPreviewsDialog = true
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -861,7 +900,7 @@ fun BookshelfScreen(
                 )
             }
 
-            // 玻璃凹槽搜索栏（统一 LuminaTextField 原语）
+            // 玻璃凹槽搜索栏（统一 LuminaTextField 原语；展开自动聚焦弹键盘）
             LuminaAnimatedExpand(visible = showSearchBar) {
                 LuminaTextField(
                     value = state.searchQuery,
@@ -894,6 +933,7 @@ fun BookshelfScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(start = startPadding, end = endPadding, top = 4.dp, bottom = 6.dp)
+                        .focusRequester(searchFocusRequester)
                 )
             }
 
@@ -905,7 +945,12 @@ fun BookshelfScreen(
                         .padding(start = startPadding, end = endPadding, top = 4.dp, bottom = 6.dp)
                 ) {
                     if (globalDlState.isDownloading) {
-                        Column(modifier = Modifier.padding(12.dp)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .luminaPressable(pressedScale = 0.995f) { showDownloadQueueDialog = true }
+                                .padding(12.dp)
+                        ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
@@ -913,7 +958,7 @@ fun BookshelfScreen(
                                 Text(
                                     text = buildString {
                                         append("${globalDlState.modeLabel}《${globalDlState.bookTitle}》· ${globalDlState.chapterTitle}")
-                                        if (globalDlState.queuedCount > 0) append("（排队 ${globalDlState.queuedCount}）")
+                                        if (globalDlState.queuedCount > 0) append("（排队 ${globalDlState.queuedCount} · 点此管理）")
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = palette.textPrimary,
@@ -929,11 +974,17 @@ fun BookshelfScreen(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "取消",
+                                    text = if (globalDlState.queuedCount > 0) "队列" else "取消",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                    color = semantic.danger,
+                                    color = if (globalDlState.queuedCount > 0) palette.accent else semantic.danger,
                                     modifier = Modifier
-                                        .luminaPressable { services.globalDownloadManager.cancel() }
+                                        .luminaPressable {
+                                            if (globalDlState.queuedCount > 0) {
+                                                showDownloadQueueDialog = true
+                                            } else {
+                                                services.globalDownloadManager.cancel()
+                                            }
+                                        }
                                         .padding(horizontal = 6.dp, vertical = 4.dp)
                                 )
                             }
@@ -1051,7 +1102,7 @@ fun BookshelfScreen(
                 }
             }
 
-            // v3.3.0 书架原生下拉刷新追更：顶部轻拉即可给在追在线书/漫画批量查新章（非整理且有在线书时响应）
+            // v3.9.0 定制液态玻璃下拉追更胶囊（取代原生 Material 3 实心圆饼，实时展示追更进度）
             val pullRefreshState = androidx.compose.material3.pulltorefresh.rememberPullToRefreshState()
             androidx.compose.material3.pulltorefresh.PullToRefreshBox(
                 isRefreshing = state.isRefreshingUpdates,
@@ -1062,15 +1113,67 @@ fun BookshelfScreen(
                 },
                 state = pullRefreshState,
                 indicator = {
-                    androidx.compose.material3.pulltorefresh.PullToRefreshDefaults.Indicator(
-                        state = pullRefreshState,
-                        isRefreshing = state.isRefreshingUpdates,
-                        containerColor = palette.surface,
-                        color = palette.accent,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = topHeaderClearance)
-                    )
+                    val pullFrac = pullRefreshState.distanceFraction.coerceIn(0f, 1.35f)
+                    val showCapsule = state.isRefreshingUpdates || pullFrac > 0.06f
+                    if (showCapsule) {
+                        val visAlpha = if (state.isRefreshingUpdates) 1f else (pullFrac / 0.7f).coerceIn(0f, 1f)
+                        val visScale = if (state.isRefreshingUpdates) 1f else (0.86f + 0.14f * pullFrac.coerceAtMost(1f))
+                        val label = when {
+                            state.isRefreshingUpdates && state.refreshTotal > 0 ->
+                                "正在追更 ${state.refreshDone}/${state.refreshTotal}"
+                            state.isRefreshingUpdates ->
+                                "正在检查新章…"
+                            pullFrac >= 1f ->
+                                "松手开始追更"
+                            else ->
+                                "下拉检查新章"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = topHeaderClearance + 6.dp)
+                                .graphicsLayer {
+                                    alpha = visAlpha
+                                    scaleX = visScale
+                                    scaleY = visScale
+                                    translationY = if (state.isRefreshingUpdates) 0f else (pullFrac.coerceAtMost(1f) - 1f) * 28f
+                                }
+                        ) {
+                            GlassSurface(tier = GlassTier.PILL) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (state.isRefreshingUpdates) {
+                                        CircularProgressIndicator(
+                                            color = palette.accent,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Refresh,
+                                            contentDescription = null,
+                                            tint = palette.accent,
+                                            modifier = Modifier
+                                                .size(15.dp)
+                                                .graphicsLayer { rotationZ = pullFrac * 180f }
+                                        )
+                                    }
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.Medium,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = palette.textPrimary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
                 },
                 modifier = Modifier.weight(1f)
             ) {
@@ -1566,6 +1669,153 @@ fun BookshelfScreen(
         )
     }
 
+    if (showDownloadQueueDialog) {
+        com.luminaread.app.ui.glass.LuminaAlertDialog(
+            onDismissRequest = { showDownloadQueueDialog = false },
+            title = { Text("离线下载队列") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (globalDlState.isDownloading) {
+                        Text(
+                            text = "进行中：${globalDlState.modeLabel}《${globalDlState.bookTitle}》（${globalDlState.current}/${globalDlState.total}）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.accent
+                        )
+                    }
+                    if (globalDlState.queuedItems.isEmpty()) {
+                        Text(
+                            text = "当前没有其他排队任务。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary
+                        )
+                    } else {
+                        Text(
+                            text = "排队等待（${globalDlState.queuedItems.size}）：",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.textSecondary
+                        )
+                        globalDlState.queuedItems.forEach { qItem ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${qItem.modeLabel} · 《${qItem.title}》",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                androidx.compose.material3.TextButton(
+                                    onClick = { services.globalDownloadManager.removeQueuedTask(qItem.id) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text("移除", style = MaterialTheme.typography.labelSmall, color = semantic.danger)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (globalDlState.isDownloading) {
+                    LuminaPrimaryButton(
+                        onClick = {
+                            if (globalDlState.queuedItems.isNotEmpty()) {
+                                showDownloadQueueDialog = false
+                                showCancelAllDownloadsConfirm = true
+                            } else {
+                                services.globalDownloadManager.cancel()
+                                showDownloadQueueDialog = false
+                            }
+                        }
+                    ) { Text(if (globalDlState.queuedItems.isNotEmpty()) "清空全部队列" else "停止当前任务") }
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { showDownloadQueueDialog = false }) { Text("关闭") }
+            }
+        )
+    }
+
+    if (showCancelAllDownloadsConfirm) {
+        com.luminaread.app.ui.glass.LuminaAlertDialog(
+            onDismissRequest = { showCancelAllDownloadsConfirm = false },
+            title = { Text("确认清空全部下载队列？") },
+            text = { Text("将终止当前任务并取消队列中的全部 ${globalDlState.queuedCount} 本待下载书籍（已缓存的章节会保留）。") },
+            confirmButton = {
+                LuminaPrimaryButton(
+                    onClick = {
+                        services.globalDownloadManager.cancel()
+                        showCancelAllDownloadsConfirm = false
+                        onShowMessage("已清空全部离线下载队列")
+                    }
+                ) { Text("确认清空") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { showCancelAllDownloadsConfirm = false }) { Text("取消") }
+            }
+        )
+    }
+
+    if (showRecentPreviewsDialog) {
+        com.luminaread.app.ui.glass.LuminaAlertDialog(
+            onDismissRequest = { showRecentPreviewsDialog = false },
+            title = { Text("最近试读 / 浏览找回") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "最近打开的试读书（7 天内）：",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary
+                    )
+                    recentPreviewBooks.take(8).forEach { pv ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = pv.title,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                    color = palette.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = pv.lastChapterTitle.ifBlank { "第 ${pv.currentChapterIndex + 1} 章" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            androidx.compose.material3.TextButton(
+                                onClick = {
+                                    viewModel.promotePreviewToShelf(pv.bookId, pv.title)
+                                },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                            ) { Text("入架", style = MaterialTheme.typography.labelSmall, color = palette.accent) }
+                            androidx.compose.material3.TextButton(
+                                onClick = {
+                                    showRecentPreviewsDialog = false
+                                    onOpenBook(pv.bookId)
+                                },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                            ) { Text("继续看", style = MaterialTheme.typography.labelSmall) }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { showRecentPreviewsDialog = false }) { Text("关闭") }
+            }
+        )
+    }
+
     BookshelfDialogsHost(
         viewModel = viewModel,
         services = services,
@@ -1598,4 +1848,71 @@ fun BookshelfScreen(
         onExitOrganizeMode = exitOrganizeMode,
         onShowMessage = onShowMessage
     )
+}
+
+/**
+ * 书架顶栏极克制云同步微状态标：
+ * - 未配置云同步时完全隐藏，零视觉负担；
+ * - 同步中显示柔光旋转微环，失败显示暖红云标（点击即看原因并一键重试），平时为极低透明度微云标（轻点即触发同步）。
+ */
+@Composable
+private fun BookshelfSyncStatusBadge(
+    syncEngine: com.luminaread.app.core.sync.SyncEngine,
+    config: com.luminaread.app.data.prefs.ReaderConfig,
+    onShowMessage: (String) -> Unit,
+    onManualSync: () -> Unit
+) {
+    val provider = remember(config.syncProvider) {
+        com.luminaread.app.core.sync.SyncProviderType.parse(config.syncProvider)
+    }
+    if (provider == com.luminaread.app.core.sync.SyncProviderType.NONE) return
+
+    val palette = LocalReaderPalette.current
+    val syncState by syncEngine.state.collectAsStateWithLifecycle()
+
+    IconButton(
+        onClick = {
+            if (!syncState.isSyncing) {
+                syncState.lastError?.takeIf { it.isNotBlank() }?.let { err ->
+                    onShowMessage("上次同步异常：$err，正在重试…")
+                }
+                onManualSync()
+            }
+        },
+        modifier = Modifier.size(34.dp)
+    ) {
+        when {
+            syncState.isSyncing -> {
+                CircularProgressIndicator(
+                    color = palette.accent,
+                    strokeWidth = 1.8.dp,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            !syncState.lastError.isNullOrBlank() -> {
+                Icon(
+                    imageVector = Icons.Outlined.CloudOff,
+                    contentDescription = "云同步异常，点击重试",
+                    tint = Color(0xFFD9534F),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            syncState.lastSyncedAt > 0L -> {
+                Icon(
+                    imageVector = Icons.Outlined.CloudDone,
+                    contentDescription = "已同步，点击再次同步",
+                    tint = palette.textSecondary.copy(alpha = 0.56f),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            else -> {
+                Icon(
+                    imageVector = Icons.Outlined.CloudSync,
+                    contentDescription = "点击云同步",
+                    tint = palette.textSecondary.copy(alpha = 0.50f),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
 }

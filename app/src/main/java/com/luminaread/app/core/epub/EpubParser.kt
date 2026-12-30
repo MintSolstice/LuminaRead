@@ -114,6 +114,11 @@ class EpubParser(private val context: Context) : EpubParserApi {
                             }
                             extractAndParseEpub(tempFile, stagingDir, bookId, BookOriginType.LOCAL_EPUB).getOrThrow()
                         }
+                        // 保留原始归档（≤45MB）供跨设备云同步上传本地书籍本体（SyncEngine.findLocalBookBinary）
+                        if (tempFile.length() in 1L..45L * 1024L * 1024L) {
+                            val archiveName = if (isTxt) "source.txt" else "source.epub"
+                            runCatching { tempFile.copyTo(File(stagingDir, archiveName), overwrite = true) }
+                        }
                         if (destDir.exists()) {
                             destDir.deleteRecursively()
                         }

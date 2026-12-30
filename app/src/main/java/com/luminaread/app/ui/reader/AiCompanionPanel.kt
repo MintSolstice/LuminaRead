@@ -12,7 +12,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -90,7 +91,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -128,10 +130,12 @@ import com.luminaread.app.ui.theme.LocalReaderPalette
 import com.luminaread.app.ui.theme.ReaderThemes
 import com.luminaread.app.ui.theme.rememberSemanticColors
 import com.luminaread.app.viewmodel.ReaderUiState
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 enum class AiPanelMode {
@@ -217,6 +221,7 @@ fun AiCompanionPanel(
     onSetPanelMode: (AiPanelMode) -> Unit,
     onMinimize: () -> Unit,
     onSendMessage: (String, AiQuickAction?) -> Unit,
+    onRetryLastMessage: () -> Unit = {},
     onStopStreaming: () -> Unit,
     onSetContextScope: (AiContextScope) -> Unit,
     onToggleSpoilerTools: () -> Unit,
@@ -679,7 +684,15 @@ fun AiCompanionPanel(
                             }
 
                             Spacer(modifier = Modifier.weight(1f))
-                            // 顶栏右侧收敛为 3 个核心窗口图标：展开 / 最小化 / 关闭
+                            // 顶栏右侧核心操作：配置 / 展开 / 最小化 / 关闭
+                            IconButton(onClick = onOpenConfig, modifier = Modifier.size(32.dp)) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Tune,
+                                    contentDescription = "模型与伴读配置",
+                                    tint = palette.textSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                             if (isWideMode) {
                                 IconButton(onClick = onToggleTabletWidth, modifier = Modifier.size(32.dp)) {
                                     Icon(
@@ -942,8 +955,15 @@ fun AiCompanionPanel(
                         }
                     }
 
-                    // Error banner
+                    // Error banner (带一键去配置 / 原地重试闭环，不再让用户卡死或重复堆叠提问)
                     LuminaAnimatedExpand(visible = !state.aiError.isNullOrBlank()) {
+                        val errText = state.aiError.orEmpty()
+                        val isConfigIssue = errText.contains("Key", ignoreCase = true) ||
+                            errText.contains("配置") ||
+                            errText.contains("401") ||
+                            errText.contains("403") ||
+                            errText.contains("Base URL", ignoreCase = true) ||
+                            errText.contains("模型")
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -951,14 +971,42 @@ fun AiCompanionPanel(
                                 .clip(subtleCardShape)
                                 .background(semanticColors.danger.copy(alpha = 0.14f))
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = state.aiError.orEmpty(),
+                                text = errText,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = semanticColors.danger,
                                 modifier = Modifier.weight(1f)
                             )
+                            if (isConfigIssue) {
+                                Text(
+                                    text = "去配置",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.accent,
+                                    modifier = Modifier
+                                        .clip(luminaShape(6.dp))
+                                        .luminaPressable(pressedScale = 0.94f) {
+                                            onClearError()
+                                            onOpenConfig()
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                                )
+                            }
+                            if (!state.aiIsStreaming) {
+                                Text(
+                                    text = "重试",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = semanticColors.danger,
+                                    modifier = Modifier
+                                        .clip(luminaShape(6.dp))
+                                        .luminaPressable(pressedScale = 0.94f) {
+                                            onRetryLastMessage()
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                                )
+                            }
                             IconButton(onClick = onClearError, modifier = Modifier.size(22.dp)) {
                                 Icon(Icons.Outlined.Close, "关闭提示", tint = semanticColors.danger, modifier = Modifier.size(14.dp))
                             }
@@ -1187,8 +1235,53 @@ fun AiCompanionPanel(
 }
 
 /**
- * Semi-transparent edge-snapping floating bubble shown when AI companion is minimized.
- * Drag vertically along the right margin; tap once to restore previous split pane immediately.
+ * AI 伴读悬浮灵动球纯坐标物理引擎（脱离本地移动坐标系，杜绝自激抖动并避开系统侧滑返回热区）。
+ */
+object AiFloatingOrbPhysics {
+    const val ORB_SIZE_DP = 40f
+    const val EDGE_MARGIN_DP = 8f
+    const val IDLE_TUCK_SHIFT_DP = 14f
+    const val IDLE_TUCK_ALPHA = 0.52f
+    const val IDLE_DELAY_MS = 2500L
+
+    data class OrbStep(
+        val x: Float,
+        val y: Float,
+        val inCloseZone: Boolean
+    )
+
+    fun computeDragPosition(
+        startX: Float,
+        startY: Float,
+        rootDx: Float,
+        rootDy: Float,
+        minX: Float,
+        maxX: Float,
+        minY: Float,
+        maxY: Float,
+        maxWidthPx: Float,
+        maxHeightPx: Float,
+        closeZoneHeightPx: Float
+    ): OrbStep {
+        val nx = (startX + rootDx).coerceIn(minX, maxX.coerceAtLeast(minX))
+        val ny = (startY + rootDy).coerceIn(minY, maxY.coerceAtLeast(minY))
+        val inBottomCenter = ny > maxHeightPx - closeZoneHeightPx &&
+            nx > maxWidthPx * 0.22f && nx < maxWidthPx * 0.78f
+        return OrbStep(x = nx, y = ny, inCloseZone = inBottomCenter)
+    }
+
+    fun resolveDockSide(currentX: Float, orbSizePx: Float, maxWidthPx: Float): Boolean =
+        (currentX + orbSizePx * 0.5f) < maxWidthPx * 0.5f
+
+    fun dockTargetX(dockLeft: Boolean, minX: Float, maxX: Float): Float =
+        if (dockLeft) minX else maxX.coerceAtLeast(minX)
+}
+
+/**
+ * 40dp 小巧晶莹液态玻璃 AI 伴读悬浮灵动球：
+ * - 基于 Root 绝对坐标增量实现 120Hz 全屏自由跟手拖拽，彻底根治本地坐标系自激抵消；
+ * - 松手避开系统侧滑返回区（8dp 安全边距），静止 2.5 秒自动半透明侧隐 14dp，绝不挡正文一字；
+ * - 轻点瞬间唤醒恢复分屏伴读，拖至底部靶区优雅关闭。
  */
 @Composable
 fun AiFloatingBubble(
@@ -1206,32 +1299,53 @@ fun AiFloatingBubble(
     val semanticColors = rememberSemanticColors(palette)
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    val fallbackWidthPx = with(density) { 88.dp.toPx() }
-    var measuredWidthPx by remember { mutableFloatStateOf(0f) }
-    val effectiveBubbleWidthPx = if (measuredWidthPx > 0f) measuredWidthPx else fallbackWidthPx
+    val orbSizePx = with(density) { AiFloatingOrbPhysics.ORB_SIZE_DP.dp.toPx() }
+    val edgeMarginPx = with(density) { AiFloatingOrbPhysics.EDGE_MARGIN_DP.dp.toPx() }
+    val tuckShiftPx = with(density) { AiFloatingOrbPhysics.IDLE_TUCK_SHIFT_DP.dp.toPx() }
+    val closeZoneHeightPx = with(density) { 168.dp.toPx() }
+
+    val minOffsetX = edgeMarginPx
+    val maxOffsetX = (maxWidthPx - orbSizePx - edgeMarginPx).coerceAtLeast(minOffsetX)
     val minOffsetY = with(density) { 76.dp.toPx() }
-    val maxOffsetY = (maxHeightPx - with(density) { 128.dp.toPx() }).coerceAtLeast(minOffsetY)
-    val maxOffsetX = (maxWidthPx - effectiveBubbleWidthPx).coerceAtLeast(0f)
+    val maxOffsetY = (maxHeightPx - with(density) { 124.dp.toPx() }).coerceAtLeast(minOffsetY)
 
     val offsetXAnim = remember { Animatable(maxOffsetX) }
     val offsetYAnim = remember { Animatable((maxHeightPx * 0.62f).coerceIn(minOffsetY, maxOffsetY)) }
+    var liveDragX by remember { mutableFloatStateOf(maxOffsetX) }
+    var liveDragY by remember { mutableFloatStateOf((maxHeightPx * 0.62f).coerceIn(minOffsetY, maxOffsetY)) }
     var isDragging by remember { mutableStateOf(false) }
+    var isPressed by remember { mutableStateOf(false) }
     var isDockedLeft by remember { mutableStateOf(false) }
     var isInCloseZone by remember { mutableStateOf(false) }
+    var isIdleTucked by remember { mutableStateOf(false) }
+    var interactNonce by remember { mutableStateOf(0) }
+    var orbCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
-    // 真实宽度首次测量完成或屏幕旋转时，0px 严丝合缝紧贴最左/最右边沿
-    LaunchedEffect(maxWidthPx, maxHeightPx, measuredWidthPx) {
+    // 屏幕尺寸或旋转变化时同步校准至安全停靠边距
+    LaunchedEffect(maxWidthPx, maxHeightPx) {
         if (!isDragging) {
-            offsetXAnim.snapTo(if (isDockedLeft) 0f else maxOffsetX)
-            offsetYAnim.snapTo(offsetYAnim.value.coerceIn(minOffsetY, maxOffsetY))
+            val targetX = AiFloatingOrbPhysics.dockTargetX(isDockedLeft, minOffsetX, maxOffsetX)
+            val targetY = offsetYAnim.value.coerceIn(minOffsetY, maxOffsetY)
+            offsetXAnim.snapTo(targetX)
+            offsetYAnim.snapTo(targetY)
+            liveDragX = targetX
+            liveDragY = targetY
+        }
+    }
+
+    // 静止 2.5s 自动优雅半透明向边缘半隐退让，阅读正文 0 遮挡
+    LaunchedEffect(interactNonce, isDragging, isStreaming, hasUnread) {
+        if (isDragging || isStreaming) {
+            isIdleTucked = false
+        } else {
+            isIdleTucked = false
+            delay(AiFloatingOrbPhysics.IDLE_DELAY_MS)
+            isIdleTucked = true
         }
     }
 
     val avatarFile = remember(avatarPath) {
         avatarPath?.let { File(it) }?.takeIf { it.isFile }
-    }
-    val shortName = remember(companionName) {
-        companionName.trim().ifBlank { "Lumina" }.take(6)
     }
 
     val config = LocalLuminaConfig.current
@@ -1239,7 +1353,7 @@ fun AiFloatingBubble(
         val pulseMs = LuminaMotion.durationMs(650, config).coerceAtLeast(1)
         val transition = rememberInfiniteTransition(label = "ai_bubble_pulse")
         val a by transition.animateFloat(
-            initialValue = 0.35f,
+            initialValue = 0.40f,
             targetValue = 1.0f,
             animationSpec = infiniteRepeatable(
                 animation = tween(pulseMs, easing = LuminaMotion.StandardEasing),
@@ -1252,17 +1366,39 @@ fun AiFloatingBubble(
         1f
     }
 
-    val bubbleCorner = glassCornerRadius(GlassTier.CHROME, config.cornerRadiusStyle).coerceAtMost(24.dp)
-    val bubbleShape = if (isDragging) {
-        luminaShape(bubbleCorner)
-    } else if (isDockedLeft) {
-        luminaShape(topStart = 0.dp, topEnd = bubbleCorner, bottomEnd = bubbleCorner, bottomStart = 0.dp)
-    } else {
-        luminaShape(topStart = bubbleCorner, topEnd = 0.dp, bottomEnd = 0.dp, bottomStart = bubbleCorner)
-    }
+    val orbAlpha by animateFloatAsState(
+        targetValue = if (isIdleTucked && !isDragging && !isPressed) AiFloatingOrbPhysics.IDLE_TUCK_ALPHA else 1f,
+        animationSpec = LuminaMotion.tweenSpec(220, config),
+        label = "ai_orb_idle_alpha"
+    )
+    val idleTuckOffsetX by animateFloatAsState(
+        targetValue = if (isIdleTucked && !isDragging && !isPressed) {
+            if (isDockedLeft) -tuckShiftPx else tuckShiftPx
+        } else {
+            0f
+        },
+        animationSpec = LuminaMotion.tweenSpec(240, config),
+        label = "ai_orb_idle_tuck"
+    )
+
+    val bubbleTargetScale = if (
+        isPressed && !isDragging && config.pressScaleEnabled && !LuminaMotion.isMotionDisabled(config)
+    ) 0.92f else if (isDragging) 1.06f else 1f
+    val bubbleScaleState = animateFloatAsState(
+        targetValue = bubbleTargetScale,
+        animationSpec = if (isPressed && !isDragging) {
+            LuminaMotion.tweenSpec(65, config)
+        } else {
+            LuminaMotion.transformSpring(config, dampingFluid = 0.76f, stiffness = 460f)
+        },
+        label = "ai_bubble_press_scale"
+    )
+
+    val currentOnRestore by androidx.compose.runtime.rememberUpdatedState(onRestore)
+    val currentOnDismissAll by androidx.compose.runtime.rememberUpdatedState(onDismissAll)
 
     Box(modifier = modifier.fillMaxSize()) {
-        // Bottom drop-to-close target appears only while dragging the bubble
+        // Bottom drop-to-close target appears only while dragging the orb
         AnimatedVisibility(
             visible = isDragging,
             enter = LuminaMotion.pillEnter(config),
@@ -1292,132 +1428,138 @@ fun AiFloatingBubble(
             }
         }
 
-        val bubbleInteraction = remember { MutableInteractionSource() }
-        val isBubblePressed by bubbleInteraction.collectIsPressedAsState()
-        val bubbleTargetScale = if (
-            isBubblePressed && !isDragging && config.pressScaleEnabled && !LuminaMotion.isMotionDisabled(config)
-        ) 0.94f else 1f
-        val bubbleScaleState = animateFloatAsState(
-            targetValue = bubbleTargetScale,
-            animationSpec = if (isBubblePressed && !isDragging) {
-                LuminaMotion.tweenSpec(65, config)
-            } else {
-                LuminaMotion.transformSpring(config, dampingFluid = 0.76f, stiffness = 460f)
-            },
-            label = "ai_bubble_press_scale"
-        )
+        val displayX = if (isDragging) liveDragX else offsetXAnim.value + idleTuckOffsetX
+        val displayY = if (isDragging) liveDragY else offsetYAnim.value
 
         GlassSurface(
             tier = GlassTier.CHROME,
-            shape = bubbleShape,
+            shape = CircleShape,
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .offset {
                     IntOffset(
-                        offsetXAnim.value.coerceIn(0f, maxOffsetX).roundToInt(),
-                        offsetYAnim.value.coerceIn(minOffsetY, maxOffsetY).roundToInt()
+                        displayX.roundToInt(),
+                        displayY.coerceIn(minOffsetY, maxOffsetY).roundToInt()
                     )
                 }
-                .onSizeChanged { size ->
-                    if (size.width > 0) {
-                        measuredWidthPx = size.width.toFloat()
-                    }
-                }
+                .size(AiFloatingOrbPhysics.ORB_SIZE_DP.dp)
+                .onGloballyPositioned { orbCoords = it }
                 .graphicsLayer {
                     val s = bubbleScaleState.value
                     scaleX = s
                     scaleY = s
+                    alpha = orbAlpha
                 }
-                .clip(bubbleShape)
-                .pointerInput(maxWidthPx, maxHeightPx, effectiveBubbleWidthPx, config) {
-                    detectDragGestures(
-                        onDragStart = {
-                            isDragging = true
-                            isInCloseZone = false
-                        },
-                        onDragCancel = {
-                            isDragging = false
-                            isInCloseZone = false
-                            scope.launch {
-                                offsetXAnim.animateTo(
-                                    if (isDockedLeft) 0f else maxOffsetX,
-                                    LuminaMotion.spatialSpring(config, dampingFluid = 0.74f, stiffnessBase = 380f)
-                                )
+                .clip(CircleShape)
+                .pointerInput(maxWidthPx, maxHeightPx, orbSizePx, minOffsetX, maxOffsetX, minOffsetY, maxOffsetY) {
+                    val touchSlop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val initialCoords = orbCoords ?: return@awaitEachGesture
+                        val startRoot = initialCoords.localToRoot(down.position)
+                        val startX = offsetXAnim.value.coerceIn(minOffsetX, maxOffsetX)
+                        val startY = offsetYAnim.value.coerceIn(minOffsetY, maxOffsetY)
+                        isPressed = true
+                        interactNonce++
+                        var dragged = false
+                        var latestX = startX
+                        var latestY = startY
+                        var canceled = false
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                            if (change == null) {
+                                canceled = true
+                                break
                             }
-                        },
-                        onDragEnd = {
-                            val shouldClose = isInCloseZone
+                            if (!change.pressed) {
+                                if (dragged) change.consume()
+                                break
+                            }
+                            val activeCoords = orbCoords ?: initialCoords
+                            val curRoot = activeCoords.localToRoot(change.position)
+                            val dx = curRoot.x - startRoot.x
+                            val dy = curRoot.y - startRoot.y
+                            if (!dragged && hypot(dx.toDouble(), dy.toDouble()) > touchSlop) {
+                                dragged = true
+                                isDragging = true
+                                isInCloseZone = false
+                            }
+                            if (dragged) {
+                                change.consume()
+                                val step = AiFloatingOrbPhysics.computeDragPosition(
+                                    startX = startX,
+                                    startY = startY,
+                                    rootDx = dx,
+                                    rootDy = dy,
+                                    minX = minOffsetX,
+                                    maxX = maxOffsetX,
+                                    minY = minOffsetY,
+                                    maxY = maxOffsetY,
+                                    maxWidthPx = maxWidthPx,
+                                    maxHeightPx = maxHeightPx,
+                                    closeZoneHeightPx = closeZoneHeightPx
+                                )
+                                latestX = step.x
+                                latestY = step.y
+                                liveDragX = step.x
+                                liveDragY = step.y
+                                isInCloseZone = step.inCloseZone
+                            }
+                        }
+
+                        isPressed = false
+                        interactNonce++
+                        if (dragged) {
+                            val shouldClose = !canceled && isInCloseZone
                             isDragging = false
                             isInCloseZone = false
                             if (shouldClose) {
-                                onDismissAll()
+                                currentOnDismissAll()
                             } else {
-                                val dockLeft = (offsetXAnim.value + effectiveBubbleWidthPx * 0.5f) < maxWidthPx * 0.5f
+                                val dockLeft = AiFloatingOrbPhysics.resolveDockSide(latestX, orbSizePx, maxWidthPx)
                                 isDockedLeft = dockLeft
+                                val targetX = AiFloatingOrbPhysics.dockTargetX(dockLeft, minOffsetX, maxOffsetX)
                                 scope.launch {
+                                    offsetXAnim.snapTo(latestX)
+                                    offsetYAnim.snapTo(latestY)
                                     offsetXAnim.animateTo(
-                                        targetValue = if (dockLeft) 0f else maxOffsetX,
+                                        targetValue = targetX,
                                         animationSpec = LuminaMotion.spatialSpring(
                                             config,
-                                            dampingFluid = 0.74f,
-                                            stiffnessBase = 380f
+                                            dampingFluid = 0.76f,
+                                            stiffnessBase = 420f
                                         )
                                     )
                                 }
                             }
-                        }
-                    ) { change, dragAmount ->
-                        change.consume()
-                        val nx = (offsetXAnim.value + dragAmount.x).coerceIn(0f, maxOffsetX)
-                        val ny = (offsetYAnim.value + dragAmount.y).coerceIn(minOffsetY, maxOffsetY)
-                        val inBottomCenter = ny > maxHeightPx - with(density) { 170.dp.toPx() } &&
-                            nx > maxWidthPx * 0.22f && nx < maxWidthPx * 0.78f
-                        isInCloseZone = inBottomCenter
-                        scope.launch {
-                            offsetXAnim.snapTo(nx)
-                            offsetYAnim.snapTo(ny)
+                        } else if (!canceled) {
+                            currentOnRestore()
                         }
                     }
                 }
-                .clickable(
-                    interactionSource = bubbleInteraction,
-                    indication = null,
-                    onClick = onRestore
-                )
         ) {
-            Row(
-                modifier = Modifier.padding(
-                    start = if (isDockedLeft && !isDragging) 8.dp else 9.dp,
-                    end = if (isDockedLeft && !isDragging) 9.dp else 8.dp,
-                    top = 7.dp,
-                    bottom = 7.dp
-                ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
             ) {
-                Box {
-                    CompanionAvatar(
-                        avatarFile = avatarFile,
-                        size = 26.dp,
-                        tintAlpha = pulseAlpha
-                    )
-                    if (hasUnread || isStreaming) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .offset(x = 2.dp, y = (-1).dp)
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(if (isStreaming) palette.accent else semanticColors.warning)
-                        )
-                    }
-                }
-                Text(
-                    text = if (isStreaming) "回复中" else shortName,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = palette.textPrimary,
-                    maxLines = 1
+                CompanionAvatar(
+                    avatarFile = avatarFile,
+                    size = 28.dp,
+                    tintAlpha = pulseAlpha
                 )
+                if (hasUnread || isStreaming) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 5.dp, end = 5.dp)
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(if (isStreaming) palette.accent else semanticColors.warning)
+                            .border(1.dp, palette.surface, CircleShape)
+                    )
+                }
             }
         }
     }
@@ -1495,7 +1637,7 @@ private fun AiOnboardingCard(
             color = palette.textPrimary
         )
         Text(
-            text = "支持 DeepSeek V4.1 / 硅基流动 / 阿里百炼 / 豆包 Seed / Gemini 与 Ollama。划词只传局部语境，Key 仅存本地。",
+            text = "配置模型后即可开始伴读，密钥仅保存在本机。",
             style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
             color = palette.textSecondary
         )

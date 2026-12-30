@@ -697,16 +697,19 @@ internal class OnlineContentAndCacheEngine(
     }
 
     /**
-     * 离线缓存指定在线漫画话的全部图片（使用 callTimeout=0 的克隆客户端）。
+     * 离线缓存指定在线漫画话的全部图片（统一使用 `%04d.img` 命名并写 `_complete.json`，彻底杜绝与批量缓存混用翻两遍）。
      */
     suspend fun cacheComicChapterImages(
         bookDir: File,
         chapterIndex: Int,
         pages: List<ComicPageImage>,
+        forceOverwrite: Boolean = false,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
     ): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             val cacheDir = File(bookDir, "comic_cache/ch_$chapterIndex").apply { mkdirs() }
+            // 清理遗留的旧命名 p_*.jpg 等，避免双份图片重复翻页
+            GlobalDownloadManager.cleanupLegacyComicPageFiles(cacheDir)
             val dlClient = service.sourceClient.newBuilder()
                 .callTimeout(0, java.util.concurrent.TimeUnit.SECONDS)
                 .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
@@ -718,17 +721,16 @@ internal class OnlineContentAndCacheEngine(
                     onProgress(idx + 1, pages.size)
                     return@forEachIndexed
                 }
-                val ext = page.uriOrUrl.substringBefore('?').substringAfterLast('.', "jpg")
-                    .lowercase().takeIf { it in setOf("jpg", "jpeg", "png", "webp", "gif") } ?: "jpg"
-                val target = File(cacheDir, "p_$idx.$ext")
-                if (!target.isFile || target.length() < 128L) {
+                val target = File(cacheDir, String.format(java.util.Locale.US, "%04d.img", idx))
+                if (forceOverwrite || !target.isFile || target.length() < 128L) {
                     val req = Request.Builder().url(page.uriOrUrl).apply {
                         page.headers.forEach { (k, v) -> header(k, v) }
                     }.get().build()
                     runCatching {
                         dlClient.newCall(req).execute().use { resp ->
                             if (resp.isSuccessful) {
-                                target.writeBytes(resp.body.bytes())
+                                val bytes = resp.body.bytes()
+                                if (bytes.size >= 128) target.writeBytes(bytes)
                             }
                         }
                     }
@@ -736,6 +738,7 @@ internal class OnlineContentAndCacheEngine(
                 if (target.isFile && target.length() >= 128L) okCount++
                 onProgress(idx + 1, pages.size)
             }
+            GlobalDownloadManager.writeComicCacheManifest(cacheDir, expectedPages = pages.size, savedPages = okCount)
             okCount
         }
     }

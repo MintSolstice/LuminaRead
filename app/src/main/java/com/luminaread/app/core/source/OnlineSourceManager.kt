@@ -762,10 +762,16 @@ internal class OnlineSourceManager(
         }
 
         val reqWebView = LegadoSourceParser.requiresWebView(source)
+        // 优先使用书源作者自带的 checkKeyWord，彻底避免硬搜「凡人/海贼」误杀女频、日轻、耽美等垂直好源
+        val effectiveKeyword = source.ruleSearch?.checkKeyWord
+            ?.substringBefore("::")
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: keyword
         val t0 = System.currentTimeMillis()
         val jsBridge = service.buildJsBridge(source)
         val res = withTimeoutOrNull(OnlineBookService.TEST_SOURCE_TIMEOUT_MS) {
-            runCatching { service.searchAndExploreEngine.searchSingleSource(source, keyword, page = 1, jsBridge = jsBridge) }
+            runCatching { service.searchAndExploreEngine.searchSingleSource(source, effectiveKeyword, page = 1, jsBridge = jsBridge) }
         }
         val hits = res?.getOrNull()
         var tocChapters = -1
@@ -797,19 +803,20 @@ internal class OnlineSourceManager(
         }
 
         val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
-        val ok = !hits.isNullOrEmpty() && tocFailedMsg == null
+        val isCleanEmptyHit = res != null && res.isSuccess && hits.isNullOrEmpty() && !reqWebView && jsBridge.lastError.isNullOrBlank()
+        val ok = (!hits.isNullOrEmpty() && tocFailedMsg == null) || isCleanEmptyHit
         pendingTimes[source.bookSourceUrl] = if (ok) elapsed else OnlineBookService.FAILED_RESPOND_TIME_MS
         val label = when {
             res == null -> "失败 · 超时"
             res.isFailure -> "失败 · ${res.exceptionOrNull()?.message?.take(18) ?: "异常"}"
             hits.isNullOrEmpty() && reqWebView -> "不兼容 · 需WebView"
             hits.isNullOrEmpty() && !jsBridge.lastError.isNullOrBlank() -> "失败 · JS异常"
-            hits.isNullOrEmpty() -> "无结果 · ${elapsed}ms"
+            isCleanEmptyHit -> "联通 · 未收录「$effectiveKeyword」· ${elapsed}ms"
             tocFailedMsg == "需WebView" -> "不兼容 · 需WebView"
             tocFailedMsg != null -> "失败 · $tocFailedMsg"
             verifyToc && tocChapters > 0 && tocHeuristic -> "可用 · ${tocChapters}章(兜底) · ${elapsed}ms"
             verifyToc && tocChapters > 0 -> "可用 · ${tocChapters}章 · ${elapsed}ms"
-            else -> "可用 · ${hits.size} 条 · ${elapsed}ms"
+            else -> "可用 · ${hits!!.size} 条 · ${elapsed}ms"
         }
         return BatchTestUpdate(
             sourceUrl = source.bookSourceUrl,

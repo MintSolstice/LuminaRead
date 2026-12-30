@@ -258,7 +258,7 @@ fun AiProfileEditorDialog(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "支持主流大模型接口，密钥仅保存在本机",
+                    text = "密钥仅保存在本机",
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.textSecondary
                 )
@@ -526,7 +526,7 @@ fun AiProfileEditorDialog(
                         onValueCommit = { v -> temperature = v }
                     )
                     Text(
-                        text = "低严谨 · 0.7 默认均衡 · 高脑洞；开启深度思考或 Gemini 新模型时自动忽略",
+                        text = "默认 0.7，开启深度思考时自动忽略",
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.textSecondary
                     )
@@ -562,6 +562,17 @@ fun AiProfileEditorDialog(
                 HorizontalDivider(color = palette.divider)
                 Spacer(modifier = Modifier.height(10.dp))
 
+                val requiresApiKey = baseUrl.isNotBlank() && !AiProfileCodec.isLocalEndpoint(baseUrl)
+                val missingRequiredKey = requiresApiKey && apiKey.isBlank()
+                if (missingRequiredKey) {
+                    Text(
+                        text = "请填写 API Key",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = semanticColors.warning
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -575,7 +586,7 @@ fun AiProfileEditorDialog(
                                 isTesting = false
                             }
                         },
-                        enabled = !isTesting && baseUrl.isNotBlank() && model.isNotBlank(),
+                        enabled = !isTesting && baseUrl.isNotBlank() && model.isNotBlank() && !missingRequiredKey,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                     ) {
                         if (isTesting) {
@@ -593,7 +604,7 @@ fun AiProfileEditorDialog(
                     Spacer(modifier = Modifier.width(6.dp))
                     LuminaPrimaryButton(
                         onClick = { onSave(buildDraft()) },
-                        enabled = baseUrl.isNotBlank() && model.isNotBlank()
+                        enabled = baseUrl.isNotBlank() && model.isNotBlank() && !missingRequiredKey
                     ) {
                         Text("保存", style = MaterialTheme.typography.labelMedium)
                     }
@@ -759,7 +770,7 @@ fun AiCompanionSettingsContent(
                             color = palette.textPrimary
                         )
                         Text(
-                            text = "多方案自由切换 · 仅存本地不进云备份",
+                            text = "仅存本机",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.textSecondary
                         )
@@ -793,7 +804,7 @@ fun AiCompanionSettingsContent(
                                     color = palette.textPrimary
                                 )
                                 Text(
-                                    text = "点击添加 DeepSeek / 硅基流动 / 百炼 / 豆包 / Gemini 或自定义中转站",
+                                    text = "添加模型配置",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = palette.textSecondary
                                 )

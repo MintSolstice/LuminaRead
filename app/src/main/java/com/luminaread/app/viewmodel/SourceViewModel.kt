@@ -1627,18 +1627,28 @@ class SourceViewModel(
             val autoAdd = services.container.readerPreferences.getSnapshot().globalConfig.autoAddOnlineBookToShelf
             val shouldBeInShelf = openReader == null || existingBook?.isInShelf == true || autoAdd
             val bookDir = File(appContext.filesDir, "books/$bookId").apply { mkdirs() }
+            // 若书架已有该书且用户换过本地高清封面（filesDir/covers/），优先保留本地封面防被远端小图覆盖
+            val preservedCover = existingBook?.coverPath?.takeIf { existingPath ->
+                existingPath.isNotBlank() &&
+                    !existingPath.startsWith("http://", ignoreCase = true) &&
+                    !existingPath.startsWith("https://", ignoreCase = true) &&
+                    File(existingPath).let { it.isFile && it.length() > 64L }
+            } ?: item.coverUrl?.takeIf { it.isNotBlank() } ?: existingBook?.coverPath
+            val isSameSourceAndBook = existingBook != null &&
+                existingBook.sourceUrl == item.sourceUrl &&
+                existingBook.onlineBookUrl == item.bookUrl
             val entity = BookEntity(
                 bookId = bookId,
                 title = item.name,
                 author = item.author,
-                description = item.intro.orEmpty(),
-                coverPath = item.coverUrl,
+                description = item.intro.orEmpty().ifBlank { existingBook?.description.orEmpty() },
+                coverPath = preservedCover,
                 rootDir = bookDir.absolutePath,
                 originType = if (isComic) BookOriginType.ONLINE_COMIC.name else BookOriginType.ONLINE.name,
                 sourceUrl = item.sourceUrl,
                 onlineBookUrl = item.bookUrl,
                 groupName = existingBook?.groupName ?: "默认书架",
-                chapterCount = detail.chapters.size,
+                chapterCount = detail.chapters.size.coerceAtLeast(existingBook?.chapterCount ?: 0),
                 currentChapterIndex = if (startChapterIndex > 0) safeChapterIdx else (existingBook?.currentChapterIndex ?: safeChapterIdx),
                 currentCharOffset = if (startChapterIndex > 0) 0 else (existingBook?.currentCharOffset ?: 0),
                 overallProgress = existingBook?.overallProgress ?: 0f,
@@ -1647,9 +1657,14 @@ class SourceViewModel(
                 isPinned = existingBook?.isPinned ?: false,
                 addedAt = existingBook?.addedAt ?: System.currentTimeMillis(),
                 lastReadAt = System.currentTimeMillis(),
-                updatedAt = System.currentTimeMillis(),
+                updatedAt = existingBook?.updatedAt ?: System.currentTimeMillis(),
                 syncKey = existingBook?.syncKey.orEmpty(),
-                isInShelf = shouldBeInShelf
+                unreadNewChapters = if (isSameSourceAndBook) (existingBook?.unreadNewChapters ?: 0) else 0,
+                lastCheckedAt = existingBook?.lastCheckedAt ?: 0L,
+                isInShelf = shouldBeInShelf,
+                customOrder = existingBook?.customOrder ?: 0,
+                cachedChapterCount = if (isSameSourceAndBook) (existingBook?.cachedChapterCount ?: 0) else 0,
+                lastChapterTitle = existingBook?.lastChapterTitle.orEmpty()
             )
             withContext(Dispatchers.IO) {
                 if (isComic) {

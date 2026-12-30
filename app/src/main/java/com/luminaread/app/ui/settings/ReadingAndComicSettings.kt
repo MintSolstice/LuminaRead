@@ -11,13 +11,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.luminaread.app.ui.theme.FontDownloadState
+import com.luminaread.app.viewmodel.AppServices
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -163,18 +168,22 @@ internal fun TypographyFontsCollapsibleCard(
 ) {
     run {
         val palette = LocalReaderPalette.current
+        val fontDownloader = remember(context) { AppServices.get(context).cloudFontDownloadManager }
+        val downloadStates by fontDownloader.downloadStates.collectAsStateWithLifecycle()
+        val fontRevision by fontDownloader.revision.collectAsStateWithLifecycle()
         val fontItemShape = remember(config.cornerRadiusStyle) {
             luminaShape(glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle).coerceAtMost(12.dp))
         }
-        val fonts = remember(customFonts) { FontCatalog.allFonts(context, customFonts) }
+        val fonts = remember(customFonts, fontRevision) { FontCatalog.allFonts(context, customFonts) }
         val activeFontName = fonts.firstOrNull { it.id == config.fontId }?.displayName ?: "系统衬线"
-        LaunchedEffect(config.fontId, customFonts) {
+        val readyCount = remember(fonts) { fonts.count { it.isDownloaded } }
+        LaunchedEffect(config.fontId, customFonts, fontRevision) {
             FontCatalog.warmUpSelectedFontAsync(context, config.fontId, customFonts)
         }
 
         CollapsibleSettingsCard(
             title = "阅读字体",
-            summary = "当前：$activeFontName（共 ${fonts.size} 套）",
+            summary = "当前：$activeFontName · 已就绪 $readyCount/${fonts.size} 套",
             defaultExpanded = false,
             canInteract = canInteract,
             trailing = {
@@ -187,8 +196,10 @@ internal fun TypographyFontsCollapsibleCard(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 fonts.forEach { font ->
-                    androidx.compose.runtime.key(font.id) {
-                        val selected = config.fontId == font.id
+                    androidx.compose.runtime.key(font.id, font.isDownloaded) {
+                        val selected = config.fontId == font.id && font.isDownloaded
+                        val dlState = downloadStates[font.id]
+                        val isCloudPending = font.sourceKind == FontSourceKind.CLOUD && !font.isDownloaded
                         val family = rememberAsyncFontFamily(font)
                         LuminaSubCard(
                             selected = selected,
@@ -196,7 +207,21 @@ internal fun TypographyFontsCollapsibleCard(
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
                             onClick = {
                                 if (!canInteract()) return@LuminaSubCard
-                                onUpdateGlobal { it.copy(fontId = font.id) }
+                                if (isCloudPending) {
+                                    if (dlState !is FontDownloadState.Downloading) {
+                                        fontDownloader.downloadFont(
+                                            option = font,
+                                            useMirrorFallback = config.updateUseMirrorFallback,
+                                            onCompleted = { res ->
+                                                if (res.isSuccess) {
+                                                    onUpdateGlobal { it.copy(fontId = font.id) }
+                                                }
+                                            }
+                                        )
+                                    }
+                                } else {
+                                    onUpdateGlobal { it.copy(fontId = font.id) }
+                                }
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -205,25 +230,79 @@ internal fun TypographyFontsCollapsibleCard(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("春风得意马蹄疾", fontFamily = family, fontSize = 16.sp, color = palette.textPrimary)
                                     Text(
-                                        font.displayName,
+                                        text = if (isCloudPending) font.displayName else "春风得意马蹄疾",
+                                        fontFamily = family,
+                                        fontSize = 16.sp,
+                                        color = palette.textPrimary
+                                    )
+                                    val subLine = when {
+                                        dlState is FontDownloadState.Downloading ->
+                                            "${font.displayName} · 正在下载 ${dlState.percent}%（${dlState.routeLabel}）"
+                                        dlState is FontDownloadState.Failed ->
+                                            "${font.displayName} · 下载失败（轻点重试）"
+                                        isCloudPending ->
+                                            "${FontCatalog.formatSizeMb(font.sizeBytes)} · 点击下载"
+                                        font.sourceKind == FontSourceKind.CLOUD ->
+                                            "${font.displayName} · 已下载 ${FontCatalog.formatSizeMb(font.sizeBytes)}"
+                                        else -> font.displayName
+                                    }
+                                    Text(
+                                        text = subLine,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (selected) palette.accent else palette.textSecondary
                                     )
                                 }
-                                if (font.sourceKind == FontSourceKind.CUSTOM) {
-                                    val entry = customFonts.firstOrNull { it.id == font.id }
-                                    if (entry != null) {
-                                        IconButton(
-                                            onClick = { if (canInteract()) onRemoveFont(entry) },
-                                            modifier = Modifier.size(30.dp)
-                                        ) {
-                                            Icon(Icons.Outlined.DeleteOutline, "删除", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                                when {
+                                    dlState is FontDownloadState.Downloading -> {
+                                        CircularProgressIndicator(
+                                            progress = { (dlState.percent / 100f).coerceIn(0.05f, 1f) },
+                                            color = palette.accent,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    isCloudPending -> {
+                                        Icon(
+                                            imageVector = Icons.Outlined.CloudDownload,
+                                            contentDescription = "免梯下载字体",
+                                            tint = palette.accent,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                    font.sourceKind == FontSourceKind.CLOUD -> {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            if (selected) {
+                                                Icon(Icons.Outlined.Check, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    if (!canInteract()) return@IconButton
+                                                    fontDownloader.deleteDownloadedFont(font)
+                                                    if (config.fontId == font.id) {
+                                                        onUpdateGlobal { it.copy(fontId = "lxgw_wenkai") }
+                                                    }
+                                                },
+                                                modifier = Modifier.size(30.dp)
+                                            ) {
+                                                Icon(Icons.Outlined.DeleteOutline, "清理已下载字体", tint = palette.textSecondary, modifier = Modifier.size(17.dp))
+                                            }
                                         }
                                     }
-                                } else if (selected) {
-                                    Icon(Icons.Outlined.Check, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                                    font.sourceKind == FontSourceKind.CUSTOM -> {
+                                        val entry = customFonts.firstOrNull { it.id == font.id }
+                                        if (entry != null) {
+                                            IconButton(
+                                                onClick = { if (canInteract()) onRemoveFont(entry) },
+                                                modifier = Modifier.size(30.dp)
+                                            ) {
+                                                Icon(Icons.Outlined.DeleteOutline, "删除", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                    }
+                                    selected -> {
+                                        Icon(Icons.Outlined.Check, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                                    }
                                 }
                             }
                         }
@@ -434,7 +513,7 @@ internal fun ReadingInteractionSectionContent(
                 onUpdateGlobal { it.copy(stylusSideKeyTurnPage = v) }
             }
             Text(
-                text = "开启后笔尖划过正文松手即按上次颜色/样式高亮，笔尾或按住侧键划过可擦除高亮，手指照常翻页",
+                text = "笔尖划过即高亮，笔尾或侧键可擦除",
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.textSecondary
             )

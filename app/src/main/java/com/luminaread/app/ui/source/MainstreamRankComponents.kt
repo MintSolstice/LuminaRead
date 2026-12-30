@@ -6,6 +6,7 @@ import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -549,17 +550,12 @@ internal fun MainstreamRankPane(
 
         when {
             isLoading && books.isEmpty() -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(color = palette.accent, strokeWidth = 2.5.dp)
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "正在同步${activePlatform.name}实时热榜...",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.textSecondary
-                        )
-                    }
-                }
+                BookstoreGlassSkeletonList(
+                    statusLabel = "正在同步${activePlatform.name}实时热榜...",
+                    horizontalStart = startPadding,
+                    horizontalEnd = endPadding,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
 
             !isLoading && books.isEmpty() -> {
@@ -2097,17 +2093,12 @@ internal fun UnifiedMallPane(
                 ) {
                     mallControlsHeader()
                 }
-                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(color = palette.accent, strokeWidth = 2.5.dp)
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "正在加载${activePlatform.name} · ${activeTab.title}...",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.textSecondary
-                        )
-                    }
-                }
+                BookstoreGlassSkeletonList(
+                    statusLabel = "正在加载${activePlatform.name} · ${activeTab.title}...",
+                    horizontalStart = startPadding,
+                    horizontalEnd = endPadding,
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                )
             }
 
             !isLoading && books.isEmpty() -> {
@@ -2487,6 +2478,105 @@ internal fun MainstreamMetaSearchPane(
                                 color = palette.accent
                             )
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 书城榜单/平台切换期间的克制玻璃微光骨架占位列表，消除突然空白跳出感。
+ */
+@Composable
+private fun BookstoreGlassSkeletonList(
+    statusLabel: String,
+    horizontalStart: Dp,
+    horizontalEnd: Dp,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalReaderPalette.current
+    val config = LocalLuminaConfig.current
+    val shimmerAlpha = if (config.eInkFastMode || LuminaMotion.isMotionDisabled(config)) {
+        0.14f
+    } else {
+        val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "bookstore_skeleton_pulse")
+        val a by transition.animateFloat(
+            initialValue = 0.08f,
+            targetValue = 0.19f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                animation = androidx.compose.animation.core.tween(900),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+            ),
+            label = "bookstore_skeleton_alpha"
+        )
+        a
+    }
+    val cardShape = remember(config.cornerRadiusStyle) {
+        luminaShape(glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle))
+    }
+    val barColor = palette.textSecondary.copy(alpha = shimmerAlpha)
+    Column(
+        modifier = modifier.padding(start = horizontalStart, end = horizontalEnd, top = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+        ) {
+            CircularProgressIndicator(color = palette.accent, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+            Text(
+                text = statusLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.textSecondary
+            )
+        }
+        repeat(5) {
+            GlassSurface(
+                tier = GlassTier.CARD,
+                shape = cardShape,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(56.dp)
+                            .height(78.dp)
+                            .clip(luminaShape(7.dp))
+                            .background(barColor)
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.56f)
+                                .height(15.dp)
+                                .clip(luminaShape(6.dp))
+                                .background(barColor)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.36f)
+                                .height(11.dp)
+                                .clip(luminaShape(5.dp))
+                                .background(barColor)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.88f)
+                                .height(11.dp)
+                                .clip(luminaShape(5.dp))
+                                .background(barColor)
+                        )
                     }
                 }
             }

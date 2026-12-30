@@ -789,6 +789,7 @@ private fun SettingsCategoryPane(
     var testResult by remember { mutableStateOf<DictLookupResult?>(null) }
     var testError by remember { mutableStateOf<String?>(null) }
     var booksBytes by remember { mutableLongStateOf(0L) }
+    var comicOfflineBytes by remember { mutableLongStateOf(0L) }
     var legacyVoiceBytes by remember { mutableLongStateOf(0L) }
     var cacheBytes by remember { mutableLongStateOf(0L) }
     var storageRefreshKey by remember { mutableIntStateOf(0) }
@@ -801,8 +802,9 @@ private fun SettingsCategoryPane(
                     ?.sumOf { dir -> folderSize(File(dir, "comic_cache")) } ?: 0L
                 val totalBooksBytes = folderSize(booksRoot)
                 booksBytes = (totalBooksBytes - comicCacheBytes).coerceAtLeast(0L)
+                comicOfflineBytes = comicCacheBytes
                 legacyVoiceBytes = folderSize(File(context.filesDir, "sherpa_tts"))
-                cacheBytes = folderSize(context.cacheDir) + comicCacheBytes
+                cacheBytes = folderSize(context.cacheDir)
             }
         }
     }
@@ -1522,6 +1524,7 @@ private fun SettingsCategoryPane(
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 SystemStorageAndAboutSectionContent(
                                     booksBytes = booksBytes,
+                                    comicOfflineBytes = comicOfflineBytes,
                                     legacyVoiceBytes = legacyVoiceBytes,
                                     cacheBytes = cacheBytes,
                                     canInteract = canInteract,
@@ -1540,13 +1543,28 @@ private fun SettingsCategoryPane(
                                                         runCatching { f.deleteRecursively() }
                                                     }
                                                 }
-                                                File(context.filesDir, "books").listFiles()?.forEach { dir ->
-                                                    File(dir, "comic_cache").deleteRecursively()
-                                                }
+                                                // 绝不静默删光用户已下载的离线漫画（filesDir/books/*/comic_cache 由独立带确认入口管理）
                                                 File(context.filesDir, "sherpa_tts").deleteRecursively()
                                             }
                                             storageRefreshKey++
-                                            onShowMessage("缓存、漫画离线图片与旧语音残留已清理")
+                                            onShowMessage("临时缓存与旧语音残留已清理（离线漫画与书库已保留）")
+                                        }
+                                    },
+                                    onClearOfflineComics = {
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                File(context.filesDir, "books").listFiles()?.forEach { dir ->
+                                                    runCatching { File(dir, "comic_cache").deleteRecursively() }
+                                                }
+                                                val bookDao = (context.applicationContext as LuminaApp).container.database.bookDao()
+                                                bookDao.getOnlineBooks()
+                                                    .filter { it.originType == com.luminaread.app.core.model.BookOriginType.ONLINE_COMIC.name }
+                                                    .forEach { comic ->
+                                                        runCatching { bookDao.updateCachedChapterCount(comic.bookId, 0) }
+                                                    }
+                                            }
+                                            storageRefreshKey++
+                                            onShowMessage("已清理全部离线漫画图片并重置离线计数")
                                         }
                                     },
                                     onVacuumDatabase = {

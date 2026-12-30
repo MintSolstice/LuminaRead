@@ -130,6 +130,7 @@ import com.luminaread.app.ui.glass.glassCornerRadius
 import com.luminaread.app.ui.glass.luminaCapsuleShape
 import com.luminaread.app.ui.glass.luminaPressable
 import com.luminaread.app.ui.glass.luminaShape
+import com.luminaread.app.ui.reader.ReaderSyncConflictBanner
 import com.luminaread.app.ui.reader.VolumeKeyDirection
 import com.luminaread.app.ui.theme.LocalReaderPalette
 import com.luminaread.app.ui.theme.ReaderThemePalette
@@ -137,6 +138,7 @@ import com.luminaread.app.viewmodel.AppServices
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
@@ -278,7 +280,7 @@ fun ComicReaderScreen(
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
                     isComicForeground = false
                     timer.onForegroundChanged(false)
-                    syncEngine.scheduleDebouncedPush()
+                    syncEngine.pushImmediateOnExit()
                 }
                 else -> Unit
             }
@@ -286,11 +288,48 @@ fun ComicReaderScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         timer.onBookOpened(bookId)
         timer.onForegroundChanged(true)
+        syncEngine.onEnterReadingSession(bookId)
         onDispose {
             isComicForeground = false
             timer.onForegroundChanged(false)
-            syncEngine.scheduleDebouncedPush()
+            syncEngine.pushImmediateOnExit()
             lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    // 若刚进入漫画页尚未翻页，后台云同步拉到另一设备更新进度时自动无感跟进跳转
+    LaunchedEffect(syncEngine, bookId, chapters.size) {
+        if (chapters.isEmpty()) return@LaunchedEffect
+        syncEngine.autoAppliedSync.collect { applied ->
+            if (applied != null && applied.bookId == bookId) {
+                val targetCh = if (applied.remoteChapterTitle.isNotBlank()) {
+                    val asOnline = chapters.mapIndexed { i, c ->
+                        com.luminaread.app.core.model.OnlineChapterItem(i, c.title, c.onlineChapterUrl)
+                    }
+                    com.luminaread.app.core.source.OnlineBookService.matchChapterIndex(
+                        applied.remoteChapterTitle,
+                        applied.remoteChapterIndex,
+                        asOnline
+                    )
+                } else {
+                    applied.remoteChapterIndex.coerceIn(0, chapters.lastIndex)
+                }
+                val targetPage = applied.remoteCharOffset.coerceAtLeast(0)
+                if (targetCh == currentChapterIndex) {
+                    currentPageIndex = targetPage
+                    jumpTargetPage = targetPage to System.nanoTime()
+                } else {
+                    currentChapterIndex = targetCh
+                    currentPageIndex = targetPage
+                }
+                bookEntity = bookEntity?.copy(
+                    currentChapterIndex = targetCh,
+                    currentCharOffset = targetPage,
+                    lastChapterTitle = chapters.getOrNull(targetCh)?.title.orEmpty()
+                )
+                syncEngine.clearAutoAppliedSync()
+                onShowMessage("已自动同步至另一设备阅读位置")
+            }
         }
     }
     LaunchedEffect(bookId, isComicForeground) {
@@ -409,17 +448,33 @@ fun ComicReaderScreen(
         val loaded = withContext(Dispatchers.IO) {
             if (isOnlineComic) {
                 val localCacheDir = File(context.filesDir, "books/$bookId/comic_cache/ch_$currentChapterIndex")
-                val cachedFiles = localCacheDir.listFiles()
-                    ?.filter { it.isFile && it.length() > 128L }
-                    ?.sortedWith(compareBy(ComicArchiveParser.naturalOrderComparator) { it.name })
-                    .orEmpty()
-                if (cachedFiles.isNotEmpty()) {
+                val inspection = com.luminaread.app.core.source.GlobalDownloadManager.inspectComicChapterCache(localCacheDir)
+                if (inspection.isComplete && inspection.filesByIndex.isNotEmpty()) {
                     return@withContext Result.success(
-                        cachedFiles.mapIndexed { idx, f -> ComicPageImage(idx, f.absolutePath) }
+                        inspection.filesByIndex.entries.mapIndexed { idx, (_, f) -> ComicPageImage(idx, f.absolutePath) }
                     )
                 }
                 val srcUrl = mf.sourceUrl ?: bookEntity?.sourceUrl.orEmpty()
-                services.onlineBookService.fetchComicChapterPages(srcUrl, ch.onlineChapterUrl)
+                val onlineRes = services.onlineBookService.fetchComicChapterPages(srcUrl, ch.onlineChapterUrl)
+                onlineRes.fold(
+                    onSuccess = { remotePages ->
+                        // 局部残缺缓存时：已缓存页直读本地，漏页自动联网补齐，彻底告别残缺 1 页永久屏蔽联网
+                        val merged = remotePages.mapIndexed { idx, remote ->
+                            val cachedFile = inspection.filesByIndex[idx]
+                            if (cachedFile != null) ComicPageImage(idx, cachedFile.absolutePath) else remote
+                        }
+                        Result.success(merged)
+                    },
+                    onFailure = { err ->
+                        if (inspection.filesByIndex.isNotEmpty()) {
+                            Result.success(
+                                inspection.filesByIndex.entries.mapIndexed { idx, (_, f) -> ComicPageImage(idx, f.absolutePath) }
+                            )
+                        } else {
+                            Result.failure(err)
+                        }
+                    }
+                )
             } else {
                 val list = ch.entryPaths.mapIndexed { idx, entryPath ->
                     val resolved = ComicArchiveParser.resolveLocalComicPage(context, mf, currentChapterIndex, idx)
@@ -447,20 +502,35 @@ fun ComicReaderScreen(
         }
     }
 
-    // 进度持久化 + 活跃阅读计时心跳
+    // 进度持久化 + 活跃阅读计时心跳（仅真实位置变化才写库更新 updatedAt，彻底避免进书覆盖另一设备进度）
     LaunchedEffect(currentChapterIndex, currentPageIndex, pages.size, chapters.size) {
         if (chapters.isEmpty() || pages.isEmpty()) return@LaunchedEffect
         timer.onInteraction()
+        val ent = bookEntity
+        val posChanged = ent == null ||
+            ent.currentChapterIndex != currentChapterIndex ||
+            ent.currentCharOffset != currentPageIndex
+        if (!posChanged) return@LaunchedEffect
         val chapterFrac = (currentPageIndex + 1).toFloat() / pages.size.coerceAtLeast(1)
         val overall = ((currentChapterIndex + chapterFrac) / chapters.size.coerceAtLeast(1)).coerceIn(0f, 1f)
-        withContext(Dispatchers.IO) {
-            bookDao.updateProgress(
-                bookId = bookId,
-                chapterIndex = currentChapterIndex,
-                charOffset = currentPageIndex,
-                overallProgress = overall,
-                chapterTitle = chapters.getOrNull(currentChapterIndex)?.title.orEmpty()
-            )
+        val curChTitle = chapters.getOrNull(currentChapterIndex)?.title.orEmpty()
+        bookEntity = ent?.copy(
+            currentChapterIndex = currentChapterIndex,
+            currentCharOffset = currentPageIndex,
+            overallProgress = overall,
+            lastChapterTitle = curChTitle.ifBlank { ent.lastChapterTitle }
+        )
+        syncEngine.markProgressDirty(bookId)
+        services.appIoScope.launch(NonCancellable) {
+            runCatching {
+                bookDao.updateProgress(
+                    bookId = bookId,
+                    chapterIndex = currentChapterIndex,
+                    charOffset = currentPageIndex,
+                    overallProgress = overall,
+                    chapterTitle = curChTitle
+                )
+            }
         }
     }
 
@@ -698,6 +768,41 @@ fun ComicReaderScreen(
                     )
                 }
             }
+
+            // 云同步进度冲突温和提示（漫画阅读器同步支持）
+            ReaderSyncConflictBanner(
+                bookId = bookId,
+                syncEngine = syncEngine,
+                canShow = !showControls && !showChapterDrawer && !isLoading,
+                config = config,
+                onAcceptRemote = { chIdx, pageIdx, chTitle ->
+                    if (chapters.isNotEmpty()) {
+                        val targetCh = if (chTitle.isNotBlank()) {
+                            val asOnline = chapters.mapIndexed { i, c ->
+                                com.luminaread.app.core.model.OnlineChapterItem(i, c.title, c.onlineChapterUrl)
+                            }
+                            com.luminaread.app.core.source.OnlineBookService.matchChapterIndex(
+                                chTitle,
+                                chIdx,
+                                asOnline
+                            )
+                        } else {
+                            chIdx.coerceIn(0, chapters.lastIndex)
+                        }
+                        val targetPage = pageIdx.coerceAtLeast(0)
+                        if (targetCh == currentChapterIndex) {
+                            currentPageIndex = targetPage
+                            jumpTargetPage = targetPage to System.nanoTime()
+                        } else {
+                            currentChapterIndex = targetCh
+                            currentPageIndex = targetPage
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = bottomBarInset + 22.dp)
+            )
 
             // 极简页码角标（隐藏控制栏时显示）
             if (!showControls && !isLoading && pages.isNotEmpty()) {
@@ -1092,6 +1197,18 @@ fun ComicReaderScreen(
                                 bottom = if (layout.isExpanded) 8.dp else bottomBarInset
                             )
                     ) {
+                        var reverseComicChapters by remember { mutableStateOf(false) }
+                        val drawerListState = rememberLazyListState()
+                        LaunchedEffect(showChapterDrawer, reverseComicChapters, chapters.size) {
+                            if (showChapterDrawer && chapters.isNotEmpty()) {
+                                val visualIdx = if (reverseComicChapters) {
+                                    (chapters.lastIndex - currentChapterIndex).coerceIn(0, chapters.lastIndex)
+                                } else {
+                                    currentChapterIndex.coerceIn(0, chapters.lastIndex)
+                                }
+                                drawerListState.scrollToItem((visualIdx - 3).coerceAtLeast(0))
+                            }
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1104,6 +1221,16 @@ fun ComicReaderScreen(
                                 color = palette.textPrimary,
                                 modifier = Modifier.weight(1f)
                             )
+                            TextButton(
+                                onClick = { reverseComicChapters = !reverseComicChapters },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = if (reverseComicChapters) "倒序" else "正序",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = palette.accent
+                                )
+                            }
                             IconButton(onClick = { showChapterDrawer = false }, modifier = Modifier.size(28.dp)) {
                                 Icon(Icons.Outlined.Close, "关闭", tint = palette.textSecondary)
                             }
@@ -1120,15 +1247,20 @@ fun ComicReaderScreen(
                                 }
                             } else emptySet()
                         }
+                        val orderedChapters = remember(chapters, reverseComicChapters) {
+                            if (reverseComicChapters) chapters.mapIndexed { idx, c -> idx to c }.asReversed()
+                            else chapters.mapIndexed { idx, c -> idx to c }
+                        }
                         LazyColumn(
+                            state = drawerListState,
                             contentPadding = PaddingValues(vertical = 8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
                             itemsIndexed(
-                                items = chapters,
-                                key = { idx, ch -> "${idx}_${ch.title}" },
+                                items = orderedChapters,
+                                key = { _, (origIdx, ch) -> "${origIdx}_${ch.title}" },
                                 contentType = { _, _ -> "comic_chapter_row" }
-                            ) { idx, ch ->
+                            ) { _, (idx, ch) ->
                                 val selected = idx == currentChapterIndex
                                 Row(
                                     modifier = Modifier
@@ -1184,8 +1316,8 @@ fun ComicReaderScreen(
                     text = { Text("当前《${bookEntity?.title.orEmpty()}》处于试读模式，尚未加入书架。") },
                     confirmButton = {
                         LuminaPrimaryButton(onClick = {
-                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                bookDao.setInShelf(bookId, true)
+                            services.appIoScope.launch(NonCancellable) {
+                                runCatching { bookDao.setInShelf(bookId, true) }
                             }
                             showPreviewExitDialog = false
                             onBack()
@@ -1339,7 +1471,7 @@ private fun WebtoonScrollViewer(
         }
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .pointerInput(Unit) {
@@ -1394,8 +1526,11 @@ private fun WebtoonScrollViewer(
                 }
             }
     ) {
+        // 精准计算中心放大后的纵向补偿留白，确保放大 2.15x~3.5x 时首图顶边与末图底边 100% 完整可达、不裁切
+        val zoomVerticalPadDp = computeWebtoonZoomVerticalPaddingDp(maxHeight.value, scale).dp
         LazyColumn(
             state = listState,
+            contentPadding = PaddingValues(vertical = zoomVerticalPadDp),
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
@@ -1777,6 +1912,15 @@ private fun buildComicImageRequest(
         builder.httpHeaders(nh)
     }
     return builder.build()
+}
+
+/**
+ * 纯函数：计算条漫（Webtoon）中心放大时 LazyColumn 上下所需的精准补偿留白（dp），
+ * 保证中心缩放 scale 倍后首图顶端与末图底端恰好落于视口 0..viewportHeight 内，100% 可滑达不裁切。
+ */
+internal fun computeWebtoonZoomVerticalPaddingDp(viewportHeightDp: Float, scale: Float): Float {
+    if (viewportHeightDp <= 0f || scale <= 1.01f) return 0f
+    return (viewportHeightDp * ((scale - 1f) / (2f * scale))).coerceAtLeast(0f)
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

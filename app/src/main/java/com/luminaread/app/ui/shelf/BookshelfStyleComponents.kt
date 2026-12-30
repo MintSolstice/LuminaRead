@@ -1346,7 +1346,15 @@ private fun BookSpineItem(
         }
     }
     val verticalTitle = remember(book.title) {
-        val clean = book.title.ifBlank { "未命名" }.take(9)
+        val raw = book.title.ifBlank { "未命名" }.trim()
+        // 超长系列名保留尾部卷号/数字，避免多卷丛书在书脊模式下全部撞名
+        val clean = if (raw.length <= 9) {
+            raw
+        } else {
+            val tail = raw.takeLast(3)
+            val hasVolumeTail = tail.any { it.isDigit() || it in "卷册部集上下中终一二三四五六七八九十" }
+            if (hasVolumeTail) "${raw.take(5)}·$tail" else raw.take(9)
+        }
         clean.toCharArray().joinToString("\n")
     }
 

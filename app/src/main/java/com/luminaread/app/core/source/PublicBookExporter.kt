@@ -137,8 +137,24 @@ object PublicBookExporter {
                 val tempUnpack = File(context.cacheDir, "export_unpack_${book.bookId}_${System.currentTimeMillis()}")
                 try {
                     val coverBytes = book.coverPath?.let { p ->
-                        val f = File(p)
-                        if (f.isFile) runCatching { f.readBytes() }.getOrNull() else null
+                        when {
+                            p.startsWith("http://", ignoreCase = true) || p.startsWith("https://", ignoreCase = true) -> {
+                                runCatching {
+                                    val client = okhttp3.OkHttpClient.Builder()
+                                        .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+                                        .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+                                        .build()
+                                    val req = okhttp3.Request.Builder().url(p).get().build()
+                                    client.newCall(req).execute().use { resp ->
+                                        if (resp.isSuccessful) resp.body?.bytes()?.takeIf { it.size > 128 } else null
+                                    }
+                                }.getOrNull()
+                            }
+                            else -> {
+                                val f = File(p)
+                                if (f.isFile) runCatching { f.readBytes() }.getOrNull() else null
+                            }
+                        }
                     }
                     val fakeItem = OnlineBookItem(
                         sourceUrl = book.sourceUrl.orEmpty(),

@@ -131,6 +131,7 @@ fun NotesHubSheet(
     visible: Boolean,
     customFonts: List<CustomFontEntry> = emptyList(),
     onJumpToNote: (NoteHubEntry) -> Unit,
+    onJumpToBookmark: ((bookId: String, chapterIndex: Int, charOffset: Int) -> Unit)? = null,
     onShowMessage: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -143,6 +144,8 @@ fun NotesHubSheet(
 
     val db = remember(context) { AppServices.get(context).container.database }
     var allEntries by remember { mutableStateOf<List<NoteHubEntry>>(emptyList()) }
+    var allBookmarks by remember { mutableStateOf<List<Pair<com.luminaread.app.data.db.BookmarkEntity, String>>>(emptyList()) }
+    var activeHubTab by remember { mutableStateOf(0) } // 0=笔记与金句, 1=全书书签
     var searchQuery by remember { mutableStateOf("") }
     var selectedBookId by remember { mutableStateOf<String?>(null) }
     var selectedColorHex by remember { mutableStateOf<String?>(null) }
@@ -176,6 +179,18 @@ fun NotesHubSheet(
             .collect { entries ->
                 allEntries = entries
             }
+    }
+
+    LaunchedEffect(visible, activeHubTab) {
+        if (!visible) return@LaunchedEffect
+        val loaded = withContext(Dispatchers.IO) {
+            val bookMap = db.bookDao().getAll().associateBy { it.bookId }
+            db.bookmarkDao().getAll().sortedByDescending { it.createdAt }.map { bm ->
+                val title = bookMap[bm.bookId]?.title?.ifBlank { "未命名书籍" } ?: "已移除书籍"
+                bm to title
+            }
+        }
+        allBookmarks = loaded
     }
 
     val bookFacets = remember(allEntries) { NotesHubAggregator.extractBookFacets(allEntries) }
@@ -651,6 +666,28 @@ fun NotesHubSheet(
                         }
                     }
 
+                    Spacer(modifier = Modifier.height(8.dp))
+                    // 顶层视图切换：书摘笔记 / 全书书签
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        NotesGlazeFilterPill(
+                            label = "笔记金句 (${allEntries.size})",
+                            selected = activeHubTab == 0,
+                            pillShape = pillShape,
+                            onClick = { activeHubTab = 0 }
+                        )
+                        NotesGlazeFilterPill(
+                            label = "全书书签 (${allBookmarks.size})",
+                            selected = activeHubTab == 1,
+                            pillShape = pillShape,
+                            onClick = { activeHubTab = 1 }
+                        )
+                    }
+
                     Spacer(modifier = Modifier.height(10.dp))
                     HorizontalDivider(
                         color = palette.divider.copy(alpha = 0.45f),
@@ -658,7 +695,98 @@ fun NotesHubSheet(
                     )
 
                     // 内容列表 / 苹果轻透次级空态卡（绝不在 SHEET 内嵌套 GlassSurface）
-                    if (allEntries.isEmpty()) {
+                    if (activeHubTab == 1) {
+                        val filteredBookmarks = remember(allBookmarks, searchQuery) {
+                            val q = searchQuery.trim().lowercase()
+                            if (q.isEmpty()) allBookmarks
+                            else allBookmarks.filter { (bm, title) ->
+                                title.lowercase().contains(q) ||
+                                    bm.chapterTitle.lowercase().contains(q) ||
+                                    bm.snippet.lowercase().contains(q)
+                            }
+                        }
+                        if (filteredBookmarks.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (allBookmarks.isEmpty()) "暂无书签，阅读时点击右上角书签即可收藏位置" else "没有匹配的书签",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.textSecondary
+                                )
+                            }
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(filteredBookmarks, key = { (bm, _) -> "bm_${bm.id}" }) { (bm, bookTitle) ->
+                                    LuminaSubCard(
+                                        onClick = { onJumpToBookmark?.invoke(bm.bookId, bm.chapterIndex, bm.charOffset) },
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.Top,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Text(
+                                                    text = "《$bookTitle》 · ${bm.chapterTitle.ifBlank { "第 ${bm.chapterIndex + 1} 章" }}",
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = palette.accent,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                if (bm.snippet.isNotBlank()) {
+                                                    Text(
+                                                        text = bm.snippet,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = palette.textPrimary,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                Text(
+                                                    text = noteCardTimeFormatter.format(
+                                                        Instant.ofEpochMilli(bm.createdAt).atZone(ZoneId.systemDefault())
+                                                    ),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = palette.textSecondary
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    scope.launch {
+                                                        withContext(Dispatchers.IO) { db.bookmarkDao().deleteById(bm.id) }
+                                                        allBookmarks = allBookmarks.filterNot { it.first.id == bm.id }
+                                                        onShowMessage("已删除书签")
+                                                    }
+                                                },
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.DeleteOutline,
+                                                    contentDescription = "删除书签",
+                                                    tint = palette.textSecondary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if (allEntries.isEmpty()) {
                         Box(
                             modifier = Modifier
                                 .weight(1f)

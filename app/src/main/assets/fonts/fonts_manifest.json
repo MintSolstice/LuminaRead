@@ -2,9 +2,14 @@
   {
     "id": "lxgw_wenkai",
     "displayName": "霞鹜文楷",
-    "subtitle": "温润手写楷风 · 轻松久读",
+    "subtitle": "内置典型楷风 · 温润久读",
     "fileName": "lxgw_wenkai.ttf",
+    "bundled": true,
+    "sha256": "f799a538a3355877e597a0ae04050e897932c9ae7689eb9227c2953c5dd549ea",
     "boldFileName": "lxgw_wenkai_bold.ttf",
+    "boldBundled": false,
+    "boldSizeBytes": 13801408,
+    "boldSha256": "9282063131640c9558a102560cf6d6f8ecc4bb441e74f2bcff032ce4786238d0",
     "sizeBytes": 13949472,
     "license": "SIL OFL 1.1",
     "category": "kaiti"
@@ -14,7 +19,12 @@
     "displayName": "思源宋体",
     "subtitle": "经典出版纸书 · 文学长篇",
     "fileName": "noto_serif_sc.otf",
+    "bundled": false,
+    "sha256": "e8f396decc1f0963a016a989c3d8852e863d1350996f573860a80767c83a1cd3",
     "boldFileName": "noto_serif_sc_bold.otf",
+    "boldBundled": false,
+    "boldSizeBytes": 25521460,
+    "boldSha256": "8af07d4b6c2e82bcc72a30e066eaf295f11b9424f4aad2eaa9fe0e9c3b38fc37",
     "sizeBytes": 11625800,
     "license": "SIL OFL 1.1",
     "category": "serif"
@@ -24,6 +34,8 @@
     "displayName": "朱雀仿宋",
     "subtitle": "民国书卷仿宋 · 优雅隽秀",
     "fileName": "zhuque_fangsong.ttf",
+    "bundled": false,
+    "sha256": "558c62730844fe54ba220146ed62f859d4e2880188d92d985f8921c6e3743bc4",
     "sizeBytes": 8824084,
     "license": "SIL OFL 1.1",
     "category": "fangsong"
@@ -33,6 +45,8 @@
     "displayName": "霞鹜新致宋",
     "subtitle": "温润雕版纸书 · 舒适久读",
     "fileName": "lxgw_neozhisong.ttf",
+    "bundled": false,
+    "sha256": "fd5856f9e43513ab1ed6e50abd057b37b50f15faae1ff292c028049f168cb44f",
     "sizeBytes": 10483620,
     "license": "SIL OFL 1.1",
     "category": "serif"
@@ -42,6 +56,8 @@
     "displayName": "思源黑体",
     "subtitle": "现代极简无衬线 · 清爽锐利",
     "fileName": "noto_sans_sc.otf",
+    "bundled": false,
+    "sha256": "faa6c9df652116dde789d351359f3d7e5d2285a2b2a1f04a2d7244df706d5ea9",
     "sizeBytes": 8331336,
     "license": "SIL OFL 1.1",
     "category": "sans"
@@ -51,6 +67,8 @@
     "displayName": "寒蝉全圆体",
     "subtitle": "柔和治愈圆体 · 轻快护眼",
     "fileName": "chill_round.ttf",
+    "bundled": false,
+    "sha256": "2c8da065414e3cab951744f15c25b17a9ab4ae93e48def22004bc917550d1219",
     "sizeBytes": 4764200,
     "license": "SIL OFL 1.1",
     "category": "rounded"
@@ -60,6 +78,8 @@
     "displayName": "霞鹜漫黑",
     "subtitle": "灵动手绘漫黑 · 轻漫随笔",
     "fileName": "lxgw_marker_gothic.ttf",
+    "bundled": false,
+    "sha256": "02e65ebaa3d860df8b93b743539526d100fdab12f98f80734442b2f7f7d26c9f",
     "sizeBytes": 3621024,
     "license": "SIL OFL 1.1",
     "category": "marker"

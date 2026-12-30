@@ -130,6 +130,7 @@ internal fun ReaderDrawerPanel(
     initialTab: Int,
     state: ReaderUiState,
     onJumpToChapter: (chapterIndex: Int, charOffset: Int) -> Unit,
+    onJumpToTocItem: ((TocItem) -> Unit)? = null,
     onJumpToSearchHit: ((chapterIndex: Int, charOffset: Int, query: String) -> Unit)? = null,
     onDeleteBookmark: (Long) -> Unit,
     onDeleteHighlight: (Long) -> Unit,
@@ -245,6 +246,7 @@ internal fun ReaderDrawerPanel(
                                 isOnlineBook = state.bookEntity?.originType == BookOriginType.ONLINE.name,
                                 cachedChapterIndices = state.cachedChapterIndices,
                                 onJumpToChapter = onJumpToChapter,
+                                onJumpToTocItem = onJumpToTocItem,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -657,6 +659,7 @@ private fun CollapsibleTocTabContent(
     isOnlineBook: Boolean = false,
     cachedChapterIndices: Set<Int> = emptySet(),
     onJumpToChapter: (chapterIndex: Int, charOffset: Int) -> Unit,
+    onJumpToTocItem: ((TocItem) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalReaderPalette.current
@@ -743,20 +746,27 @@ private fun CollapsibleTocTabContent(
     }
 
     val q = filterQuery.trim().lowercase()
-    val rows = remember(effectiveRoots, expandedKeys, q, reversed, onlyAnnotated) {
-        val out = mutableListOf<FlatTocRow>()
+    val isLargeToc = remember(effectiveRoots) { effectiveRoots.size > 160 }
+    fun buildFlatRows(
+        itemsRoot: List<TocItem>,
+        expKeys: Set<String>,
+        query: String,
+        rev: Boolean,
+        onlyAnn: Boolean
+    ): List<FlatTocRow> {
+        val out = ArrayList<FlatTocRow>(itemsRoot.size.coerceAtLeast(16))
         fun countLeaves(item: TocItem): Int =
             if (item.children.isEmpty()) 1 else item.children.sumOf(::countLeaves)
 
         fun flatten(items: List<TocItem>, prefix: String, depth: Int) {
-            val ordered = if (reversed) items.asReversed() else items
+            val ordered = if (rev) items.asReversed() else items
             ordered.forEachIndexed { idx, item ->
-                val origIdx = if (reversed) items.lastIndex - idx else idx
+                val origIdx = if (rev) items.lastIndex - idx else idx
                 val key = "$prefix/$origIdx:${item.title}"
                 val hasKids = item.children.isNotEmpty()
-                val matchesSelf = q.isEmpty() || item.title.lowercase().contains(q)
-                val isExp = q.isNotEmpty() || onlyAnnotated || expandedKeys.contains(key)
-                if (q.isEmpty()) {
+                val matchesSelf = query.isEmpty() || item.title.lowercase().contains(query)
+                val isExp = query.isNotEmpty() || onlyAnn || expKeys.contains(key)
+                if (query.isEmpty()) {
                     out.add(FlatTocRow(key, item, depth, hasKids, countLeaves(item), isExp))
                     if (hasKids && isExp) flatten(item.children, key, depth + 1)
                 } else {
@@ -767,8 +777,24 @@ private fun CollapsibleTocTabContent(
                 }
             }
         }
-        flatten(effectiveRoots, "r", 0)
-        out
+        flatten(itemsRoot, "r", 0)
+        return out
+    }
+
+    // 小目录同步 0 帧直出；3000+ 章超长网文目录自动下沉至 Dispatchers.Default 异步展平，确保抽屉滑入 120Hz 满帧不掉帧
+    val rows by androidx.compose.runtime.produceState(
+        initialValue = if (!isLargeToc) buildFlatRows(effectiveRoots, expandedKeys, q, reversed, onlyAnnotated) else emptyList(),
+        key1 = effectiveRoots,
+        key2 = expandedKeys,
+        key3 = Triple(q, reversed, onlyAnnotated)
+    ) {
+        value = if (!isLargeToc) {
+            buildFlatRows(effectiveRoots, expandedKeys, q, reversed, onlyAnnotated)
+        } else {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                buildFlatRows(effectiveRoots, expandedKeys, q, reversed, onlyAnnotated)
+            }
+        }
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -1010,7 +1036,10 @@ private fun CollapsibleTocTabContent(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .luminaPressable(pressedScale = 0.99f) { onJumpToChapter(row.item.chapterIndex, 0) }
+                                .luminaPressable(pressedScale = 0.99f) {
+                                    if (onJumpToTocItem != null) onJumpToTocItem(row.item)
+                                    else onJumpToChapter(row.item.chapterIndex, 0)
+                                }
                                 .background(if (isCurrent) palette.accent.copy(alpha = 0.10f) else Color.Transparent)
                                 .padding(start = (18 + row.depth * 16).dp, end = 14.dp, top = 11.dp, bottom = 11.dp),
                             verticalAlignment = Alignment.CenterVertically,

@@ -656,6 +656,7 @@ class GlobalDownloadManager(
                 val imgs = svc.fetchComicChapterPages(sourceUrl, url).getOrNull().orEmpty()
                 if (imgs.isNotEmpty()) {
                     val chDir = File(appContext.filesDir, "books/${book.bookId}/comic_cache/ch_${ch.index}").apply { mkdirs() }
+                    cleanupLegacyComicPageFiles(chDir)
                     var savedPages = 0
                     imgs.forEachIndexed { pageIdx, pageImg ->
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
@@ -691,7 +692,8 @@ class GlobalDownloadManager(
                             }
                         }
                     }
-                    if (savedPages > 0) okCount++ else failCount++
+                    writeComicCacheManifest(chDir, expectedPages = imgs.size, savedPages = savedPages)
+                    if (savedPages >= imgs.size) okCount++ else failCount++
                 } else {
                     failCount++
                 }
@@ -720,12 +722,74 @@ class GlobalDownloadManager(
     }
 
     companion object {
+        const val COMIC_CACHE_COMPLETE_FILE = "_complete.json"
+        private val CANONICAL_COMIC_PAGE_REGEX = Regex("""^\d{4}\.img$""")
+        private val LEGACY_COMIC_PAGE_REGEX = Regex("""^p_\d+\.(jpg|jpeg|png|webp|gif)$""", RegexOption.IGNORE_CASE)
+
+        data class ComicCacheInspection(
+            val filesByIndex: Map<Int, File>,
+            val isComplete: Boolean,
+            val expectedPages: Int
+        )
+
+        fun cleanupLegacyComicPageFiles(chDir: File) {
+            if (!chDir.isDirectory) return
+            chDir.listFiles()?.forEach { f ->
+                if (f.isFile && LEGACY_COMIC_PAGE_REGEX.matches(f.name)) {
+                    runCatching { f.delete() }
+                }
+            }
+        }
+
+        fun writeComicCacheManifest(chDir: File, expectedPages: Int, savedPages: Int) {
+            val completeFile = File(chDir, COMIC_CACHE_COMPLETE_FILE)
+            if (expectedPages > 0 && savedPages >= expectedPages) {
+                runCatching {
+                    completeFile.writeText(
+                        """{"expectedPages":$expectedPages,"savedPages":$savedPages,"completedAt":${System.currentTimeMillis()}}""",
+                        Charsets.UTF_8
+                    )
+                }
+            } else {
+                runCatching { if (completeFile.exists()) completeFile.delete() }
+            }
+        }
+
+        /**
+         * 统一漫画缓存目录解析器（防 `p_0.jpg` 与 `0000.img` 混读翻两遍 + 校验 `_complete.json` 完整性）。
+         */
+        fun inspectComicChapterCache(chDir: File): ComicCacheInspection {
+            if (!chDir.isDirectory) return ComicCacheInspection(emptyMap(), isComplete = false, expectedPages = 0)
+            val allFiles = chDir.listFiles()?.filter { it.isFile && it.length() >= 128L }.orEmpty()
+            val canonical = allFiles.filter { CANONICAL_COMIC_PAGE_REGEX.matches(it.name) }
+            val chosen = if (canonical.isNotEmpty()) {
+                canonical.associateBy { it.name.substringBefore('.').toIntOrNull() ?: 0 }
+            } else {
+                allFiles.filter { LEGACY_COMIC_PAGE_REGEX.matches(it.name) }
+                    .associateBy { it.name.removePrefix("p_").substringBefore('.').toIntOrNull() ?: 0 }
+            }
+            val completeFile = File(chDir, COMIC_CACHE_COMPLETE_FILE)
+            val expectedFromManifest = if (completeFile.isFile) {
+                runCatching {
+                    Regex(""""expectedPages"\s*:\s*(\d+)""")
+                        .find(completeFile.readText(Charsets.UTF_8))
+                        ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                }.getOrDefault(0)
+            } else 0
+            val complete = expectedFromManifest > 0 && chosen.size >= expectedFromManifest
+            return ComicCacheInspection(
+                filesByIndex = chosen.toSortedMap(),
+                isComplete = complete,
+                expectedPages = expectedFromManifest
+            )
+        }
+
         fun countCachedComicChapters(context: Context, bookId: String): Int {
             val cacheRoot = File(context.filesDir, "books/$bookId/comic_cache")
             if (!cacheRoot.isDirectory) return 0
             return cacheRoot.listFiles()?.count { dir ->
                 dir.isDirectory && dir.name.startsWith("ch_") &&
-                    (dir.listFiles()?.any { f -> f.isFile && f.length() >= 128L } == true)
+                    inspectComicChapterCache(dir).filesByIndex.isNotEmpty()
             } ?: 0
         }
 
@@ -735,7 +799,7 @@ class GlobalDownloadManager(
             return cacheRoot.listFiles().orEmpty()
                 .filter { dir ->
                     dir.isDirectory && dir.name.startsWith("ch_") &&
-                        (dir.listFiles()?.any { f -> f.isFile && f.length() >= 128L } == true)
+                        inspectComicChapterCache(dir).filesByIndex.isNotEmpty()
                 }
                 .mapNotNull { it.name.removePrefix("ch_").toIntOrNull() }
                 .toSet()

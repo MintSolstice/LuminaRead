@@ -145,12 +145,17 @@ class TtsPlaybackService : Service() {
     }
 
     private fun buildNotification(state: TtsPlaybackState): Notification {
-        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            state.bookId?.takeIf { it.isNotBlank() }?.let { id ->
+                putExtra(EXTRA_OPEN_TTS_BOOK_ID, id)
+            }
+        }
         val contentPi = launchIntent?.let {
             PendingIntent.getActivity(
                 this,
                 0,
-                it.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                it,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
         }
@@ -211,6 +216,7 @@ class TtsPlaybackService : Service() {
     }
 
     companion object {
+        const val EXTRA_OPEN_TTS_BOOK_ID = "com.luminaread.app.EXTRA_OPEN_TTS_BOOK_ID"
         const val CHANNEL_ID = "lumina_tts_playback"
         const val NOTIFICATION_ID = 4108
 

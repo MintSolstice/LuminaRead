@@ -651,13 +651,15 @@ internal fun ReaderBottomControlBar(
                         compact = layout.isCompact,
                         onClick = onToggleAutoRead
                     )
-                    ToolbarIconButton(
-                        icon = Icons.Outlined.CenterFocusStrong,
-                        label = "聚光",
-                        compact = layout.isCompact,
-                        tintOverride = if (config.focusGuideEnabled) palette.accent else null,
-                        onClick = onToggleFocusGuide
-                    )
+                    if (config.readingMode != com.luminaread.app.data.prefs.ReadingMode.SCROLLED) {
+                        ToolbarIconButton(
+                            icon = Icons.Outlined.CenterFocusStrong,
+                            label = "聚光",
+                            compact = layout.isCompact,
+                            tintOverride = if (config.focusGuideEnabled) palette.accent else null,
+                            onClick = onToggleFocusGuide
+                        )
+                    }
                     ToolbarIconButton(
                         icon = Icons.Outlined.Brightness6,
                         label = "亮度",

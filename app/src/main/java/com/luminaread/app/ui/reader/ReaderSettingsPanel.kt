@@ -95,6 +95,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.luminaread.app.data.prefs.AutoReadMode
 import com.luminaread.app.data.prefs.BookReaderOverrides
 import com.luminaread.app.data.prefs.ChapterTitleStyle
@@ -889,7 +890,7 @@ private fun ThemeTabContent(
         LuminaAnimatedExpand(visible = config.eyeCareWarmth > 0.01f) {
             SwitchRow(
                 title = "仅暗夜主题生效",
-                subtitle = "日间纸面保持纯净原色，切换暗夜后自动叠加暖光",
+                subtitle = null,
                 checked = config.eyeCareNightOnly,
                 onCheckedChange = { checked ->
                     onUpdateConfig({ it.copy(eyeCareNightOnly = checked) }, { it })
@@ -1055,7 +1056,7 @@ private fun ThemeTabContent(
 
     SwitchRow(
         title = "暗黑模式插图柔化",
-        subtitle = "降低夜读时白底插图的亮度与刺眼对比度",
+        subtitle = null,
         checked = config.softenImagesInDarkMode,
         onCheckedChange = { checked ->
             onUpdateConfig(
@@ -1081,7 +1082,10 @@ private fun TypographyTabContent(
 ) {
     val context = LocalContext.current
     val palette = LocalReaderPalette.current
-    val fonts = remember(customFonts) { FontCatalog.allFonts(context, customFonts) }
+    val fontDownloader = remember(context) { com.luminaread.app.viewmodel.AppServices.get(context).cloudFontDownloadManager }
+    val fontDownloadStates by fontDownloader.downloadStates.collectAsStateWithLifecycle()
+    val fontRevision by fontDownloader.revision.collectAsStateWithLifecycle()
+    val fonts = remember(customFonts, fontRevision) { FontCatalog.allFonts(context, customFonts) }
     val fontCardShape = remember(config.cornerRadiusStyle) {
         luminaShape(glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle).coerceAtMost(12.dp))
     }
@@ -1102,7 +1106,7 @@ private fun TypographyTabContent(
     }
     val currentFontFamily = rememberAsyncFontFamily(currentFont)
     // 仅预热当前选中字体（其余字体展开选择器后按需异步加载，压降 FreeType Native Heap 驻留）
-    LaunchedEffect(config.fontId, customFonts) {
+    LaunchedEffect(config.fontId, customFonts, fontRevision) {
         FontCatalog.warmUpSelectedFontAsync(context, config.fontId, customFonts)
     }
     val fontPickerChevronState = animateFloatAsState(
@@ -1379,17 +1383,40 @@ private fun TypographyTabContent(
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             filteredFonts.forEach { font ->
-                                val selected = config.fontId == font.id
+                                val selected = config.fontId == font.id && font.isDownloaded
+                                val dlState = fontDownloadStates[font.id]
+                                val isCloudPending = font.sourceKind == FontSourceKind.CLOUD && !font.isDownloaded
                                 val fontFamily = rememberAsyncFontFamily(font)
                                 LuminaSubCard(
                                     selected = selected,
                                     shape = fontCardShape,
                                     contentPadding = PaddingValues(horizontal = 11.dp, vertical = 8.dp),
                                     onClick = {
-                                        onUpdateConfig(
-                                            { it.copy(fontId = font.id) },
-                                            { it.copy(fontId = font.id) }
-                                        )
+                                        if (isCloudPending) {
+                                            if (dlState !is com.luminaread.app.ui.theme.FontDownloadState.Downloading) {
+                                                onShowMessage("开始免梯下载「${font.displayName}」…")
+                                                fontDownloader.downloadFont(
+                                                    option = font,
+                                                    useMirrorFallback = config.updateUseMirrorFallback,
+                                                    onCompleted = { res ->
+                                                        res.onSuccess {
+                                                            onUpdateConfig(
+                                                                { it.copy(fontId = font.id) },
+                                                                { it.copy(fontId = font.id) }
+                                                            )
+                                                            onShowMessage("已下载并切换至「${font.displayName}」")
+                                                        }.onFailure { err ->
+                                                            onShowMessage("下载失败：${err.message ?: "网络波动"}")
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                        } else {
+                                            onUpdateConfig(
+                                                { it.copy(fontId = font.id) },
+                                                { it.copy(fontId = font.id) }
+                                            )
+                                        }
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
@@ -1424,14 +1451,29 @@ private fun TypographyTabContent(
                                                         .padding(horizontal = 6.dp, vertical = 1.dp)
                                                 ) {
                                                     Text(
-                                                        text = fontCategoryDisplayName(font.category),
+                                                        text = if (isCloudPending) {
+                                                            "云端 · ${FontCatalog.formatSizeMb(font.sizeBytes)}"
+                                                        } else {
+                                                            fontCategoryDisplayName(font.category)
+                                                        },
                                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                                                        color = palette.textSecondary
+                                                        color = if (isCloudPending) palette.accent else palette.textSecondary
                                                     )
                                                 }
                                             }
+                                            val previewSub = when (dlState) {
+                                                is com.luminaread.app.ui.theme.FontDownloadState.Downloading ->
+                                                    "正在下载 ${dlState.percent}% · ${dlState.routeLabel}"
+                                                is com.luminaread.app.ui.theme.FontDownloadState.Failed ->
+                                                    "下载失败：${dlState.message}（点击重试）"
+                                                null -> if (isCloudPending) {
+                                                    "${FontCatalog.formatSizeMb(font.sizeBytes)} · 点击下载"
+                                                } else {
+                                                    "春风得意马蹄疾"
+                                                }
+                                            }
                                             Text(
-                                                text = "春风得意马蹄疾 · ${font.subtitle}",
+                                                text = previewSub,
                                                 fontFamily = fontFamily,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = if (selected) palette.accent else palette.textSecondary,
@@ -1439,25 +1481,75 @@ private fun TypographyTabContent(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
-                                        if (font.sourceKind == FontSourceKind.CUSTOM) {
-                                            val entry = customFonts.firstOrNull { it.id == font.id }
-                                            if (entry != null) {
-                                                IconButton(onClick = { onRemoveFont(entry) }, modifier = Modifier.size(28.dp)) {
-                                                    Icon(
-                                                        imageVector = Icons.Outlined.DeleteOutline,
-                                                        contentDescription = "删除字体",
-                                                        tint = palette.textSecondary,
-                                                        modifier = Modifier.size(16.dp)
-                                                    )
+                                        when {
+                                            dlState is com.luminaread.app.ui.theme.FontDownloadState.Downloading -> {
+                                                androidx.compose.material3.CircularProgressIndicator(
+                                                    progress = { (dlState.percent / 100f).coerceIn(0.05f, 1f) },
+                                                    color = palette.accent,
+                                                    strokeWidth = 2.dp,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                            isCloudPending -> {
+                                                Text(
+                                                    text = "下载",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = palette.accent
+                                                )
+                                            }
+                                            font.sourceKind == FontSourceKind.CLOUD -> {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    if (selected) {
+                                                        Icon(
+                                                            imageVector = Icons.Outlined.Check,
+                                                            contentDescription = "已选",
+                                                            tint = palette.accent,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
+                                                    IconButton(
+                                                        onClick = {
+                                                            fontDownloader.deleteDownloadedFont(font)
+                                                            if (config.fontId == font.id) {
+                                                                onUpdateConfig(
+                                                                    { it.copy(fontId = "lxgw_wenkai") },
+                                                                    { it.copy(fontId = "lxgw_wenkai") }
+                                                                )
+                                                            }
+                                                            onShowMessage("已清理「${font.displayName}」缓存字体")
+                                                        },
+                                                        modifier = Modifier.size(28.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Outlined.DeleteOutline,
+                                                            contentDescription = "删除已下载字体",
+                                                            tint = palette.textSecondary,
+                                                            modifier = Modifier.size(15.dp)
+                                                        )
+                                                    }
                                                 }
                                             }
-                                        } else if (selected) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.Check,
-                                                contentDescription = "已选",
-                                                tint = palette.accent,
-                                                modifier = Modifier.size(16.dp)
-                                            )
+                                            font.sourceKind == FontSourceKind.CUSTOM -> {
+                                                val entry = customFonts.firstOrNull { it.id == font.id }
+                                                if (entry != null) {
+                                                    IconButton(onClick = { onRemoveFont(entry) }, modifier = Modifier.size(28.dp)) {
+                                                        Icon(
+                                                            imageVector = Icons.Outlined.DeleteOutline,
+                                                            contentDescription = "删除字体",
+                                                            tint = palette.textSecondary,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            selected -> {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Check,
+                                                    contentDescription = "已选",
+                                                    tint = palette.accent,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1588,15 +1680,15 @@ private fun TypographyTabContent(
 
     SwitchRow(
         title = "正文两端对齐",
-        subtitle = "纸书级齐行排印效果",
+        subtitle = null,
         checked = config.justifyText,
         onCheckedChange = { checked ->
             onUpdateConfig({ it.copy(justifyText = checked) }, { it.copy(justifyText = checked) })
         }
     )
     SwitchRow(
-        title = "出版级中文微排印",
-        subtitle = "真字符齐行 · 连续标点挤压 · 避头尾 · 中英自动留白",
+        title = "中文微排印",
+        subtitle = "标点挤压、避头尾与中英留白",
         checked = config.chineseMicroTypographyEnabled,
         onCheckedChange = { checked ->
             onUpdateConfig(
@@ -1641,16 +1733,16 @@ private fun TypographyTabContent(
         color = palette.textSecondary
     )
     SwitchRow(
-        title = "智能分段与乱排修复",
-        subtitle = "自动修复硬断行残句与多人对话粘连",
+        title = "智能分段修复",
+        subtitle = null,
         checked = config.smartTypesettingEnabled,
         onCheckedChange = { checked ->
             onUpdateConfig({ it.copy(smartTypesettingEnabled = checked) }, { it })
         }
     )
     SwitchRow(
-        title = "启用内容净化规则",
-        subtitle = "自动过滤网址水印、分页提示、求票与防盗干扰",
+        title = "内容净化规则",
+        subtitle = null,
         checked = config.textPurifyEnabled,
         onCheckedChange = { checked ->
             onUpdateConfig({ it.copy(textPurifyEnabled = checked) }, { it.copy(textPurifyEnabled = checked) })
@@ -1661,7 +1753,7 @@ private fun TypographyTabContent(
         onClick = { showReplaceRulesInReader = true },
         modifier = Modifier.fillMaxWidth()
     ) {
-        Text("管理净化规则库（内置 + 自定义/导入）", style = MaterialTheme.typography.labelLarge)
+        Text("管理净化规则", style = MaterialTheme.typography.labelLarge)
     }
     if (showReplaceRulesInReader) {
         com.luminaread.app.ui.settings.ReplaceRulesManagerDialog(
@@ -1815,7 +1907,7 @@ private fun ReadingModeTabContent(
     var showTapGridEditor by remember { mutableStateOf(false) }
     SwitchRow(
         title = "启用自定义 9 宫格触控",
-        subtitle = if (config.useCustomTapGrid) "已启用自定义 3×3 热区映射" else "当前使用预设三列/单手方案",
+        subtitle = if (config.useCustomTapGrid) "已启用自定义 3×3 热区" else null,
         checked = config.useCustomTapGrid,
         onCheckedChange = { v ->
             onUpdateConfig({ it.copy(useCustomTapGrid = v) }, { it })

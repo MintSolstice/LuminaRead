@@ -32,6 +32,7 @@ import com.luminaread.app.ui.theme.FontCatalog
 import com.luminaread.app.ui.theme.ReaderThemes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -175,6 +176,7 @@ class ReaderViewModel(
         lastScrollCountedOffset = 0
         lastScrollCountedAtMs = System.currentTimeMillis()
         services.readingTimerController.onBookOpened(bookId)
+        services.syncEngine.onEnterReadingSession(bookId)
         startTimerLoop()
 
         val initialEffective = _uiState.value.prefsState.effectiveConfig(bookId)
@@ -538,7 +540,7 @@ class ReaderViewModel(
                         val anchor = readingAnchorCharOffset
                         loadChapter(curIdx, targetCharOffset = anchor, isInitial = false)
                     } else {
-                        scheduleRelayout(readingAnchorCharOffset, debounceMs = 60L)
+                        scheduleRelayout(readingAnchorCharOffset, debounceMs = 85L)
                     }
                 }
             }
@@ -752,7 +754,23 @@ class ReaderViewModel(
         val parsed = state.parsedBook ?: return
         val maxLoaded = state.loadedScrollChapters.maxOfOrNull { it.chapterIndex } ?: state.currentChapterIndex
         val nextIdx = maxLoaded + 1
-        if (nextIdx > parsed.spine.lastIndex) return
+        if (nextIdx > parsed.spine.lastIndex) {
+            val ent = state.bookEntity
+            if (ent?.originType == BookOriginType.WEB_ARTICLE.name) {
+                viewModelScope.launch {
+                    val appended = appendNextWebArticleChapterIfAvailable(ent)
+                    if (appended) {
+                        val updatedMax = _uiState.value.parsedBook?.spine?.lastIndex ?: return@launch
+                        val content = fetchChapterContent(updatedMax) ?: return@launch
+                        _uiState.update { s ->
+                            if (s.loadedScrollChapters.any { it.chapterIndex == content.chapterIndex }) s
+                            else s.copy(loadedScrollChapters = (s.loadedScrollChapters + content).sortedBy { it.chapterIndex })
+                        }
+                    }
+                }
+            }
+            return
+        }
         viewModelScope.launch {
             val content = fetchChapterContent(nextIdx) ?: return@launch
             _uiState.update { s ->
@@ -1118,6 +1136,8 @@ class ReaderViewModel(
             if (gen != chapterLoadGeneration || _uiState.value.currentChapterIndex != expectedChapterIdx) return@launch
             val content = _uiState.value.currentChapterContent ?: return@launch
             relayoutImmediate(content, targetCharOffset, goToLastPage = false, expectedGeneration = gen)
+            // 滑块连续调节期间延迟 220ms 再静默预排前后邻居章，避免拖动每格重复抢占 CPU 拖慢当前章 120Hz 响应
+            delay(220L)
             if (gen == chapterLoadGeneration && _uiState.value.currentChapterIndex == content.chapterIndex) {
                 prefetchNeighbors(content.chapterIndex, expectedGeneration = gen)
             }
@@ -1223,6 +1243,23 @@ class ReaderViewModel(
 
     fun jumpToPageForCharOffset(charOffset: Int) {
         val state = _uiState.value
+        if (state.effectiveConfig.readingMode == com.luminaread.app.data.prefs.ReadingMode.SCROLLED) {
+            if (kotlin.math.abs(charOffset - state.currentCharOffset) >= 20) {
+                readingAnchorCharOffset = charOffset.coerceAtLeast(0)
+                _uiState.update {
+                    it.copy(
+                        currentCharOffset = charOffset.coerceAtLeast(0),
+                        overallProgress = computeOverallProgress(
+                            state.currentChapterIndex,
+                            charOffset.coerceAtLeast(0),
+                            state.currentChapterContent?.charCount ?: 1
+                        ),
+                        scrollJumpNonce = it.scrollJumpNonce + 1
+                    )
+                }
+            }
+            return
+        }
         if (state.pages.isEmpty()) return
         val targetIdx = services.pageLayoutEngine.findPageIndexForCharOffset(state.pages, charOffset)
         if (targetIdx != state.currentPageIndex) {
@@ -1236,6 +1273,69 @@ class ReaderViewModel(
                 )
             }
         }
+    }
+
+    /**
+     * 支持 EPUB 单文件多节 `#anchor` 的目录精准跳转：
+     * 当目录项带有 `#anchor` 或指向同一章子节时，自动在目标章节正文中定位子节标题偏移，告别固定跳回章节开头 0。
+     */
+    fun jumpToTocItem(item: com.luminaread.app.core.model.TocItem) {
+        val targetCh = item.chapterIndex
+        val anchor = item.anchor?.trim().orEmpty()
+        val tocTitle = item.title.trim()
+        if (anchor.isEmpty() && tocTitle.isEmpty()) {
+            loadChapter(targetCh, 0)
+            return
+        }
+        viewModelScope.launch {
+            val chContent = fetchChapterContent(targetCh)
+            val resolvedOffset = if (chContent != null && (anchor.isNotEmpty() || tocTitle.length >= 2)) {
+                resolveTocAnchorCharOffset(chContent, anchor, tocTitle)
+            } else 0
+            loadChapter(targetCh, resolvedOffset)
+        }
+    }
+
+    private fun resolveTocAnchorCharOffset(content: ChapterContent, anchor: String, title: String): Int {
+        val plain = content.plainText
+        if (plain.isBlank()) return 0
+        val cleanTitle = title.replace(Regex("\\s+"), "").trim()
+        if (cleanTitle.length >= 2) {
+            var offset = 0
+            for (block in content.blocks) {
+                val blockText = when (block) {
+                    is ChapterBlock.Heading -> block.text
+                    is ChapterBlock.Paragraph -> block.text
+                    is ChapterBlock.BlockQuote -> block.text
+                    is ChapterBlock.ListItem -> "${block.marker} ${block.text}"
+                    is ChapterBlock.CodeBlock -> block.code
+                    else -> ""
+                }
+                val cleanBlock = blockText.replace(Regex("\\s+"), "")
+                if (block is ChapterBlock.Heading && cleanBlock.contains(cleanTitle, ignoreCase = true)) {
+                    return offset
+                }
+                if (cleanBlock.startsWith(cleanTitle, ignoreCase = true)) {
+                    return offset
+                }
+                val advance = when (block) {
+                    is ChapterBlock.Paragraph -> block.text.length + 1
+                    is ChapterBlock.Heading -> block.text.length + 1
+                    is ChapterBlock.BlockQuote -> block.text.length + 1
+                    is ChapterBlock.ListItem -> block.marker.length + 1 + block.text.length + 1
+                    is ChapterBlock.CodeBlock -> block.code.length + 1
+                    else -> 0
+                }
+                offset += advance
+            }
+            val directIdx = plain.indexOf(title, ignoreCase = true)
+            if (directIdx > 0) return directIdx
+        }
+        if (anchor.isNotBlank()) {
+            val directAnchor = plain.indexOf(anchor, ignoreCase = true)
+            if (directAnchor > 0) return directAnchor
+        }
+        return 0
     }
 
     private fun prefetchNeighbors(
@@ -1438,21 +1538,34 @@ class ReaderViewModel(
         val parsed = _uiState.value.parsedBook ?: return
         if (parsed.spine.isEmpty()) return
         val clamped = progress.coerceIn(0f, 1f)
-        val targetChapter = (clamped * parsed.spine.lastIndex).toInt().coerceIn(0, parsed.spine.lastIndex)
+        val targetChapter = kotlin.math.round(clamped * parsed.spine.lastIndex).toInt().coerceIn(0, parsed.spine.lastIndex)
         if (targetChapter != _uiState.value.currentChapterIndex) {
             loadChapter(targetChapter, targetCharOffset = 0)
         } else {
             val pages = _uiState.value.pages
+            val chLen = _uiState.value.currentChapterContent?.charCount ?: 0
+            val chapterFrac = ((clamped * parsed.spine.size) - targetChapter).coerceIn(0f, 1f)
             if (pages.isNotEmpty()) {
-                val chapterFrac = (clamped * parsed.spine.size) - targetChapter
-                val targetPage = (chapterFrac * pages.lastIndex).toInt().coerceIn(0, pages.lastIndex)
+                val targetPage = kotlin.math.round(chapterFrac * pages.lastIndex).toInt().coerceIn(0, pages.lastIndex)
                 val p = pages[targetPage]
                 readingAnchorCharOffset = p.startCharOffset
                 _uiState.update {
                     it.copy(
                         currentPageIndex = targetPage,
                         currentCharOffset = p.startCharOffset,
-                        overallProgress = clamped
+                        overallProgress = clamped,
+                        scrollJumpNonce = it.scrollJumpNonce + 1
+                    )
+                }
+                saveProgressNow(force = true)
+            } else if (chLen > 0) {
+                val targetOffset = kotlin.math.round(chapterFrac * chLen).toInt().coerceIn(0, (chLen - 1).coerceAtLeast(0))
+                readingAnchorCharOffset = targetOffset
+                _uiState.update {
+                    it.copy(
+                        currentCharOffset = targetOffset,
+                        overallProgress = clamped,
+                        scrollJumpNonce = it.scrollJumpNonce + 1
                     )
                 }
                 saveProgressNow(force = true)
@@ -1479,11 +1592,13 @@ class ReaderViewModel(
             lastScrollCountedAtMs = nowMs
         }
         readingAnchorCharOffset = charOffset.coerceAtLeast(0)
-        val chLen = state.loadedScrollChapters.firstOrNull { it.chapterIndex == chapterIndex }?.charCount ?: 1
+        val matchedChapter = state.loadedScrollChapters.firstOrNull { it.chapterIndex == chapterIndex }
+        val chLen = matchedChapter?.charCount ?: state.currentChapterContent?.charCount ?: 1
         val progress = computeOverallProgress(chapterIndex, charOffset, chLen)
         _uiState.update {
             it.copy(
                 currentChapterIndex = chapterIndex,
+                currentChapterContent = if (chChanged && matchedChapter != null) matchedChapter else it.currentChapterContent,
                 currentCharOffset = charOffset,
                 overallProgress = progress
             )
@@ -1520,13 +1635,38 @@ class ReaderViewModel(
         if (state.bookId.isBlank()) return
         val curTitle = state.currentChapterContent?.title?.takeIf { it.isNotBlank() }
             ?: state.parsedBook?.spine?.firstOrNull { it.index == state.currentChapterIndex }?.title.orEmpty()
-        viewModelScope.launch(Dispatchers.IO) {
+        val ent = state.bookEntity
+        val progressChanged = ent == null ||
+            ent.currentChapterIndex != state.currentChapterIndex ||
+            kotlin.math.abs(ent.currentCharOffset - state.currentCharOffset) >= 24 ||
+            kotlin.math.abs(ent.overallProgress - state.overallProgress) >= 0.001f
+        if (!progressChanged && !force) return
+        if (progressChanged) {
+            services.syncEngine.markProgressDirty(state.bookId)
+            _uiState.update { st ->
+                st.copy(
+                    bookEntity = st.bookEntity?.copy(
+                        currentChapterIndex = state.currentChapterIndex,
+                        currentCharOffset = state.currentCharOffset,
+                        overallProgress = state.overallProgress,
+                        lastChapterTitle = curTitle.ifBlank { st.bookEntity.lastChapterTitle }
+                    )
+                )
+            }
+        }
+        val targetBookId = state.bookId
+        val targetChapterIndex = state.currentChapterIndex
+        val targetCharOffset = state.currentCharOffset
+        val targetOverallProgress = state.overallProgress
+        // 仅当真实产生进度变化时才写库推进 updatedAt，彻底杜绝进书未翻页就刷新 updatedAt 覆盖另一设备进度
+        if (!progressChanged) return
+        services.appIoScope.launch(NonCancellable) {
             runCatching {
                 bookDao.updateProgress(
-                    bookId = state.bookId,
-                    chapterIndex = state.currentChapterIndex,
-                    charOffset = state.currentCharOffset,
-                    overallProgress = state.overallProgress,
+                    bookId = targetBookId,
+                    chapterIndex = targetChapterIndex,
+                    charOffset = targetCharOffset,
+                    overallProgress = targetOverallProgress,
                     readAt = now,
                     chapterTitle = curTitle
                 )
@@ -2291,6 +2431,8 @@ class ReaderViewModel(
     fun sendAiMessage(userInput: String, quickAction: AiQuickAction? = null) =
         aiDelegate.sendAiMessage(userInput, quickAction)
 
+    fun retryLastAiMessage() = aiDelegate.retryLastAiMessage()
+
     fun summarizeReadChapters(maxBatchChapters: Int = 15) =
         aiDelegate.summarizeReadChapters(maxBatchChapters)
 
@@ -2318,6 +2460,7 @@ class ReaderViewModel(
 
     override fun onCleared() {
         saveProgressNow(force = true)
+        services.syncEngine.pushImmediateOnExit()
         // onForegroundChanged(false) flushes safely on ReadingTimerController's own SupervisorJob scope
         services.readingTimerController.onForegroundChanged(false)
         layoutDebounceJob?.cancel()

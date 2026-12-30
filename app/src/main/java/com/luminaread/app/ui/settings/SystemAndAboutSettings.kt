@@ -345,10 +345,12 @@ internal fun SystemImportLogsCard(
 @Composable
 internal fun SystemStorageAndAboutSectionContent(
     booksBytes: Long,
+    comicOfflineBytes: Long = 0L,
     legacyVoiceBytes: Long,
     cacheBytes: Long,
     canInteract: () -> Boolean,
     onClearCache: () -> Unit,
+    onClearOfflineComics: () -> Unit = {},
     onVacuumDatabase: () -> Unit,
     config: ReaderConfig,
     onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit,
@@ -357,18 +359,21 @@ internal fun SystemStorageAndAboutSectionContent(
     run {
         val palette = LocalReaderPalette.current
         val semanticColors = rememberSemanticColors(palette)
-        val summary = if (legacyVoiceBytes > 0L) {
-            "书库 ${formatBytes(booksBytes)} · 缓存 ${formatBytes(cacheBytes)} · 旧语音残留 ${formatBytes(legacyVoiceBytes)}"
-        } else {
-            "书库 ${formatBytes(booksBytes)} · 缓存 ${formatBytes(cacheBytes)}"
-        }
+        var showClearOfflineComicsDialog by remember { mutableStateOf(false) }
+        val summary = buildList {
+            add("书库 ${formatBytes(booksBytes)}")
+            if (comicOfflineBytes > 0L) add("离线漫画 ${formatBytes(comicOfflineBytes)}")
+            add("缓存 ${formatBytes(cacheBytes)}")
+            if (legacyVoiceBytes > 0L) add("旧语音 ${formatBytes(legacyVoiceBytes)}")
+        }.joinToString(" · ")
         SettingsSectionCard(
             title = "存储与缓存",
             summary = summary
         ) {
             // Apple 风格分段彩色占比进度条
-            val totalBytes = (booksBytes + cacheBytes + legacyVoiceBytes).coerceAtLeast(1L).toFloat()
+            val totalBytes = (booksBytes + comicOfflineBytes + cacheBytes + legacyVoiceBytes).coerceAtLeast(1L).toFloat()
             val bookRatio = (booksBytes / totalBytes).coerceIn(0f, 1f)
+            val comicRatio = (comicOfflineBytes / totalBytes).coerceIn(0f, 1f)
             val cacheRatio = (cacheBytes / totalBytes).coerceIn(0f, 1f)
             val legacyRatio = (legacyVoiceBytes / totalBytes).coerceIn(0f, 1f)
             Row(
@@ -381,6 +386,9 @@ internal fun SystemStorageAndAboutSectionContent(
                 if (bookRatio > 0.01f) {
                     Box(modifier = Modifier.weight(bookRatio).fillMaxHeight().background(palette.accent))
                 }
+                if (comicRatio > 0.01f) {
+                    Box(modifier = Modifier.weight(comicRatio).fillMaxHeight().background(semanticColors.warning))
+                }
                 if (cacheRatio > 0.01f) {
                     Box(modifier = Modifier.weight(cacheRatio).fillMaxHeight().background(semanticColors.info))
                 }
@@ -390,7 +398,7 @@ internal fun SystemStorageAndAboutSectionContent(
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column {
@@ -399,6 +407,15 @@ internal fun SystemStorageAndAboutSectionContent(
                         Text("书库", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
                     }
                     Text(formatBytes(booksBytes), style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                }
+                if (comicOfflineBytes > 0L) {
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(semanticColors.warning))
+                            Text("离线漫", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                        }
+                        Text(formatBytes(comicOfflineBytes), style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                    }
                 }
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -437,9 +454,45 @@ internal fun SystemStorageAndAboutSectionContent(
                 ) {
                     Icon(Icons.Outlined.CleaningServices, null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(5.dp))
-                    Text("清理缓存", style = MaterialTheme.typography.labelMedium)
+                    Text("清理临时缓存", style = MaterialTheme.typography.labelMedium)
                 }
             }
+            if (comicOfflineBytes > 0L) {
+                LuminaSecondaryButton(
+                    onClick = { if (canInteract()) showClearOfflineComicsDialog = true },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "清理已离线漫画图片（${formatBytes(comicOfflineBytes)}）",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = semanticColors.danger
+                    )
+                }
+            }
+        }
+
+        if (showClearOfflineComicsDialog) {
+            com.luminaread.app.ui.glass.LuminaAlertDialog(
+                onDismissRequest = { showClearOfflineComicsDialog = false },
+                title = { Text("确认清理离线漫画？") },
+                text = {
+                    Text("将删除全部在线漫画已离线缓存的图片（共 ${formatBytes(comicOfflineBytes)}），并重置书架离线话数计数。本地导入的 CBZ/目录漫画不受影响。")
+                },
+                confirmButton = {
+                    LuminaPrimaryButton(
+                        onClick = {
+                            showClearOfflineComicsDialog = false
+                            onClearOfflineComics()
+                        }
+                    ) { Text("确认清理") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showClearOfflineComicsDialog = false }) {
+                        Text("取消")
+                    }
+                }
+            )
         }
     }
 
@@ -564,14 +617,12 @@ internal fun SystemStorageAndAboutSectionContent(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("每次打开自动检测新版本", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
-                        Text(
-                            text = "启动时静默检查新版并弹出更新卡片，支持后台断点续传",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.textSecondary
-                        )
-                    }
+                    Text(
+                        "启动时检查更新",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textPrimary,
+                        modifier = Modifier.weight(1f).padding(end = 12.dp)
+                    )
                     com.luminaread.app.ui.components.LuminaSwitch(
                         checked = config.updateAutoCheckOnLaunch,
                         onCheckedChange = { v ->
@@ -586,14 +637,12 @@ internal fun SystemStorageAndAboutSectionContent(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("新版本通知栏推送", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
-                        Text(
-                            text = "发现新版本或后台下完时提醒，支持通知栏一键安装",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.textSecondary
-                        )
-                    }
+                    Text(
+                        "新版本通知推送",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textPrimary,
+                        modifier = Modifier.weight(1f).padding(end = 12.dp)
+                    )
                     com.luminaread.app.ui.components.LuminaSwitch(
                         checked = config.updatePushNotificationEnabled,
                         onCheckedChange = { v ->
@@ -611,14 +660,12 @@ internal fun SystemStorageAndAboutSectionContent(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("国内免梯加速镜像", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
-                        Text(
-                            text = "多家族镜像竞速查版与跨线路断点续传，免 VPN 稳定下载",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.textSecondary
-                        )
-                    }
+                    Text(
+                        "国内加速镜像",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textPrimary,
+                        modifier = Modifier.weight(1f).padding(end = 12.dp)
+                    )
                     com.luminaread.app.ui.components.LuminaSwitch(
                         checked = config.updateUseMirrorFallback,
                         onCheckedChange = { v ->

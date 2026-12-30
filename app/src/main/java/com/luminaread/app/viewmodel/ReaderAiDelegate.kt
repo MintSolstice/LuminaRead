@@ -216,7 +216,29 @@ internal class ReaderAiDelegate(
         }
     }
 
-    fun sendAiMessage(userInput: String, quickAction: AiQuickAction? = null) {
+    fun retryLastAiMessage() {
+        val state = _uiState.value
+        if (state.aiIsStreaming) return
+        val topicMessages = state.aiMessages.filter { it.topicId == state.aiCurrentTopicId }
+        val lastMsg = topicMessages.lastOrNull()
+        if (lastMsg != null && lastMsg.role == "user") {
+            sendAiMessage(
+                userInput = lastMsg.content,
+                quickAction = null,
+                reuseLastUserMessageId = lastMsg.id,
+                overrideQuoteText = lastMsg.quoteText
+            )
+        } else {
+            _uiState.update { it.copy(aiError = null) }
+        }
+    }
+
+    fun sendAiMessage(
+        userInput: String,
+        quickAction: AiQuickAction? = null,
+        reuseLastUserMessageId: Long? = null,
+        overrideQuoteText: String? = null
+    ) {
         val trimmedInput = userInput.trim().ifBlank { quickAction?.promptTemplate.orEmpty() }
         if (trimmedInput.isEmpty()) return
 
@@ -227,7 +249,7 @@ internal class ReaderAiDelegate(
         val profiles = AiProfileCodec.decodeProfiles(cfg.aiProfilesJson)
         val profile = AiProfileCodec.resolveActiveProfile(profiles, cfg.aiActiveProfileId)
         if (profile == null) {
-            _uiState.update { it.copy(aiError = "尚未配置 AI 模型与 API Key，请点击右上角「配置」添加") }
+            _uiState.update { it.copy(aiError = "尚未配置 AI 模型与 API Key，请点击「去配置」添加") }
             return
         }
         if (profile.baseUrl.isBlank() || profile.model.isBlank()) {
@@ -235,12 +257,12 @@ internal class ReaderAiDelegate(
             return
         }
         if (profile.apiKey.isBlank() && !AiProfileCodec.isLocalEndpoint(profile.baseUrl)) {
-            _uiState.update { it.copy(aiError = "当前方案未填写 API Key，请先在配置中补全") }
+            _uiState.update { it.copy(aiError = "当前方案未填写 API Key，请点击「去配置」补全") }
             return
         }
 
         val quoteRange = state.aiPendingQuote
-        val quoteText = quoteRange?.selectedText.orEmpty().trim()
+        val quoteText = (overrideQuoteText ?: quoteRange?.selectedText.orEmpty()).trim()
         val bookId = state.bookId
         val topicId = state.aiCurrentTopicId
         val chIndex = state.currentChapterIndex
@@ -277,35 +299,39 @@ internal class ReaderAiDelegate(
             val collectedTraces = mutableListOf<AiToolTraceItem>()
             var lastUiEmitMs = 0L
             try {
-                // 1. Snapshot prior history before inserting the new user message
+                // 1. Snapshot prior history before inserting the new user message (重试时排除正在重发的那条用户消息，防重复堆叠)
                 val priorHistory = withContext(Dispatchers.IO) {
-                    aiChatDao.getForTopic(bookId, topicId).map { msg ->
-                        AiRequestMessage(
-                            role = if (msg.role == "assistant") "assistant" else "user",
-                            content = if (msg.role == "user" && msg.quoteText.isNotBlank()) {
-                                "我选中了这段原文：\n「${msg.quoteText.take(600)}」\n\n我的问题：${msg.content}"
-                            } else {
-                                msg.content
-                            }
-                        )
-                    }
+                    aiChatDao.getForTopic(bookId, topicId)
+                        .filter { reuseLastUserMessageId == null || it.id != reuseLastUserMessageId }
+                        .map { msg ->
+                            AiRequestMessage(
+                                role = if (msg.role == "assistant") "assistant" else "user",
+                                content = if (msg.role == "user" && msg.quoteText.isNotBlank()) {
+                                    "我选中了这段原文：\n「${msg.quoteText.take(600)}」\n\n我的问题：${msg.content}"
+                                } else {
+                                    msg.content
+                                }
+                            )
+                        }
                 }
 
-                // 2. Persist user message immediately so the UI shows it right away
-                withContext(Dispatchers.IO) {
-                    aiChatDao.insert(
-                        AiChatMessageEntity(
-                            bookId = bookId,
-                            topicId = topicId,
-                            role = "user",
-                            content = trimmedInput,
-                            quoteText = quoteText,
-                            chapterIndex = chIndex,
-                            chapterTitle = chTitle,
-                            charOffset = charOffset,
-                            modelLabel = profile.name.ifBlank { profile.model }
+                // 2. Persist user message immediately so the UI shows it right away (原地重试不重复入库)
+                if (reuseLastUserMessageId == null) {
+                    withContext(Dispatchers.IO) {
+                        aiChatDao.insert(
+                            AiChatMessageEntity(
+                                bookId = bookId,
+                                topicId = topicId,
+                                role = "user",
+                                content = trimmedInput,
+                                quoteText = quoteText,
+                                chapterIndex = chIndex,
+                                chapterTitle = chTitle,
+                                charOffset = charOffset,
+                                modelLabel = profile.name.ifBlank { profile.model }
+                            )
                         )
-                    )
+                    }
                 }
 
                 // 3. Build context + book memory digest + toolbox data source
@@ -1024,18 +1050,25 @@ internal class ReaderAiDelegate(
                     existingArchive = existingArchive?.content.orEmpty()
                 )
 
+                val expectedSpan = (toIdx - fromIdx + 1).coerceAtLeast(1)
+                val hasUncachedGaps = chaptersToProcess.size < expectedSpan
+                val displaySegTitle = if (hasUncachedGaps) {
+                    "${draft.segmentTitle}（覆盖已缓存 ${chaptersToProcess.size}/$expectedSpan 章）"
+                } else {
+                    draft.segmentTitle
+                }
                 withContext(Dispatchers.IO) {
                     val existingSeg = bookAiMemoryDao.findByKindAndTitle(
                         bookId = bookId,
                         kind = BookMemoryKind.SUMMARY,
-                        title = draft.segmentTitle
+                        title = displaySegTitle
                     )
                     bookAiMemoryDao.upsert(
                         BookAiMemoryEntity(
                             id = existingSeg?.id ?: 0L,
                             bookId = bookId,
                             kind = BookMemoryKind.SUMMARY,
-                            title = draft.segmentTitle,
+                            title = displaySegTitle,
                             fromChapter = fromIdx,
                             toChapter = toIdx,
                             content = draft.segmentSummary,
@@ -1056,8 +1089,13 @@ internal class ReaderAiDelegate(
                     )
                 }
 
+                val summaryDoneToast = if (hasUncachedGaps) {
+                    "已完成第 ${fromIdx + 1}–${toIdx + 1} 章里 ${chaptersToProcess.size} 个已缓存章节的总结"
+                } else {
+                    "已完成第 ${fromIdx + 1}–${toIdx + 1} 章总结并更新全书档案"
+                }
                 _uiState.update {
-                    it.copy(toastMessage = "已完成第 ${fromIdx + 1}–${toIdx + 1} 章总结并更新全书档案")
+                    it.copy(toastMessage = summaryDoneToast)
                 }
             } catch (ce: CancellationException) {
                 throw ce

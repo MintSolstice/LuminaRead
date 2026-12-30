@@ -131,7 +131,9 @@ class BookshelfViewModel(
             val matchFilter = when (criteria.filter) {
                 ShelfFilter.ALL -> true
                 ShelfFilter.LOCAL -> isPureLocal || isOfflineCachedOnline
-                ShelfFilter.ONLINE -> book.originType == BookOriginType.ONLINE.name || book.originType == BookOriginType.WEB_ARTICLE.name
+                ShelfFilter.ONLINE -> book.originType == BookOriginType.ONLINE.name ||
+                    book.originType == BookOriginType.ONLINE_COMIC.name ||
+                    book.originType == BookOriginType.WEB_ARTICLE.name
                 ShelfFilter.COMIC -> isComic
             }
             val matchGroup = effectiveGroup == null || book.groupName == effectiveGroup
@@ -190,6 +192,20 @@ class BookshelfViewModel(
         initialValue = BookshelfUiState()
     )
 
+    val recentPreviewBooks: StateFlow<List<BookEntity>> = bookDao.observeRecentPreviews(12)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+    fun promotePreviewToShelf(bookId: String, title: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            bookDao.setInShelf(bookId, true)
+            _toastMessage.value = "已将《$title》加入书架"
+        }
+    }
+
     fun setFilter(filter: ShelfFilter) {
         _selectedFilter.value = filter
         _selectedGroup.value = null
@@ -213,8 +229,28 @@ class BookshelfViewModel(
         if (orderedBookIds.isEmpty()) return
         _selectedSort.value = ShelfSort.CUSTOM
         viewModelScope.launch {
-            val orderMap = orderedBookIds.mapIndexed { idx, id -> id to (idx + 1) }.toMap()
             withContext(Dispatchers.IO) {
+                val allBooks = bookDao.getAll()
+                val isSubset = orderedBookIds.size < allBooks.size
+                val orderMap = if (isSubset) {
+                    // 子筛选/分组态拖拽：只互换当前子集原本占用的槽位顺序，绝不破坏其他分组书籍的全局排位
+                    val sortedAll = allBooks.sortedWith(
+                        compareBy<BookEntity> { if (it.customOrder > 0) it.customOrder else Int.MAX_VALUE }
+                            .thenByDescending { it.lastReadAt }
+                            .thenByDescending { it.addedAt }
+                    )
+                    val subsetSet = orderedBookIds.toHashSet()
+                    val slots = sortedAll.mapIndexedNotNull { idx, b ->
+                        if (b.bookId in subsetSet) idx + 1 else null
+                    }
+                    if (slots.size == orderedBookIds.size) {
+                        orderedBookIds.mapIndexed { i, id -> id to slots[i] }.toMap()
+                    } else {
+                        orderedBookIds.mapIndexed { idx, id -> id to (idx + 1) }.toMap()
+                    }
+                } else {
+                    orderedBookIds.mapIndexed { idx, id -> id to (idx + 1) }.toMap()
+                }
                 bookDao.updateCustomOrdersBatch(orderMap)
             }
             services.container.readerPreferences.updateGlobalConfig {
@@ -398,6 +434,29 @@ class BookshelfViewModel(
             _importStatusText.value = "正在解析导入书籍..."
             val fileName = queryUriFileName(appContext, uri)
             if (com.luminaread.app.core.comic.ComicArchiveParser.isComicFileName(fileName)) {
+                val extractedTextEntry = if (fileName?.endsWith(".zip", ignoreCase = true) == true) {
+                    withContext(Dispatchers.IO) { sniffTextBookInsideZip(appContext, uri) }
+                } else null
+                if (extractedTextEntry != null) {
+                    val (extractedFile, extractedName) = extractedTextEntry
+                    val textRes = withContext(Dispatchers.IO) {
+                        try {
+                            services.epubParser.importLocalBook(Uri.fromFile(extractedFile).toString(), extractedName)
+                        } finally {
+                            runCatching { extractedFile.delete() }
+                        }
+                    }
+                    textRes.onSuccess { parsed ->
+                        persistParsedBook(parsed, uri.toString())
+                        _toastMessage.value = "已从压缩包导入《${parsed.title}》"
+                        if (openAfterImport) onOpened(parsed.bookId)
+                    }.onFailure { err ->
+                        _lastImportError.value = "压缩包导入失败" to (err.message ?: "无法解析内含文本")
+                    }
+                    _isImporting.value = false
+                    _importStatusText.value = null
+                    return@launch
+                }
                 _importStatusText.value = "正在导入漫画压缩包..."
                 val comicRes = com.luminaread.app.core.comic.ComicArchiveParser.importComicArchive(
                     appContext, uri, fileName
@@ -480,7 +539,8 @@ class BookshelfViewModel(
             }
             _isImporting.value = false
             _importStatusText.value = null
-            _toastMessage.value = "扫描完成，成功导入 $successCount / ${files.size} 本书籍"
+            val limitHint = if (files.size >= 1000) "（已达单次 1000 本上限，其余文件可分目录再扫）" else ""
+            _toastMessage.value = "扫描完成，成功导入 $successCount / ${files.size} 本书籍$limitHint"
         }
     }
 
@@ -841,7 +901,7 @@ class BookshelfViewModel(
             DocumentsContract.Document.COLUMN_MIME_TYPE
         )
         var visitedDirs = 0
-        while (queue.isNotEmpty() && visitedDirs < 64 && results.size < 200) {
+        while (queue.isNotEmpty() && visitedDirs < 128 && results.size < 1000) {
             val dirDocId = queue.removeFirst()
             visitedDirs++
             val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, dirDocId)
@@ -874,4 +934,54 @@ class BookshelfViewModel(
         }
         return results
     }
+
+    /**
+     * 轻量嗅探 `.zip` 压缩包内容：若不含图片但内含 `.epub` 或 `.txt`，自动提取出来交给文本解析器导入，
+     * 避免小说 ZIP 压缩包被漫画解析器误报“不包含图片”。
+     */
+    private fun sniffTextBookInsideZip(context: Context, uri: Uri): Pair<File, String>? = runCatching {
+        var hasImages = false
+        var candidateTextName: String? = null
+        context.contentResolver.openInputStream(uri)?.use { raw ->
+            java.util.zip.ZipInputStream(raw).use { zis ->
+                var entry = zis.nextEntry
+                var count = 0
+                while (entry != null && count < 300) {
+                    count++
+                    if (!entry.isDirectory) {
+                        val name = entry.name.substringAfterLast('/')
+                        val lower = name.lowercase()
+                        if (com.luminaread.app.core.comic.ComicArchiveParser.isImageName(lower)) {
+                            hasImages = true
+                            break
+                        }
+                        if (candidateTextName == null && (lower.endsWith(".epub") || lower.endsWith(".txt"))) {
+                            candidateTextName = entry.name
+                        }
+                    }
+                    entry = zis.nextEntry
+                }
+            }
+        }
+        if (hasImages || candidateTextName == null) return@runCatching null
+        val targetEntry = candidateTextName!!
+        val cleanName = targetEntry.substringAfterLast('/').ifBlank { "book.txt" }
+        val tmpOut = File(context.cacheDir, "zip_extract_${System.currentTimeMillis()}_$cleanName")
+        context.contentResolver.openInputStream(uri)?.use { raw ->
+            java.util.zip.ZipInputStream(raw).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    if (entry.name == targetEntry) {
+                        tmpOut.outputStream().use { out -> zis.copyTo(out) }
+                        break
+                    }
+                    entry = zis.nextEntry
+                }
+            }
+        }
+        if (tmpOut.isFile && tmpOut.length() > 0L) tmpOut to cleanName else {
+            runCatching { tmpOut.delete() }
+            null
+        }
+    }.getOrNull()
 }

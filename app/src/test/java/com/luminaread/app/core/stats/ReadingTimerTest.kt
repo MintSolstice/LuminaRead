@@ -156,19 +156,22 @@ class ReadingTimerTest {
     @Test
     fun fkSafeDropMissingBookAndPureTextAvgSpeed() = runTest {
         val dao = FakeReadingSessionDao()
+        val persistedBookUpdates = mutableListOf<String>()
         var now = LocalDate.of(2026, 12, 23).atTime(10, 0, 0).toInstant(ZoneOffset.UTC).toEpochMilli()
         val controller = ReadingTimerController(
             sessionDao = dao,
             clockMs = { now },
             zoneId = ZoneOffset.UTC,
-            bookExists = { id -> id != "deleted_book" }
+            bookExists = { id -> id != "deleted_book" },
+            onSessionPersisted = { bookId, _, _ -> persistedBookUpdates.add(bookId) }
         )
 
-        // 1. 已删除书籍刷新不写入，杜绝 FOREIGN KEY constraint failed 闪退
+        // 1. v3.9.0 移除 reading_sessions 外键级联后，已删除书籍的历史阅读时长永久保留在 reading_sessions，但不更新已删书籍行
         controller.onBookOpened("deleted_book", now)
         now += 30_000L
         controller.flush(now)
-        assertEquals(0, dao.inserted.size)
+        assertEquals(1, dao.inserted.size)
+        assertEquals(0, persistedBookUpdates.size)
 
         // 2. 漫画/听书会话（charsRead == 0）不稀释文字平均读速
         controller.onBookOpened("comic_1", now)

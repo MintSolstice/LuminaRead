@@ -39,6 +39,9 @@ class AppServices(
     private val appContext: Context,
     val container: AppContainer
 ) {
+    // 应用级持久 IO 作用域：用于阅读进度退页可靠落库、云同步即时推送与后台跨章续播，绝不随页面 ViewModel 销毁而取消
+    val appIoScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     val epubParser: EpubParser by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         EpubParser(appContext)
     }
@@ -82,6 +85,127 @@ class AppServices(
     // 严格懒加载：仅在用户点击听书或打开 TTS 设置时才初始化
     val ttsManager: TtsPlaybackManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         TtsPlaybackManager(appContext, container.okHttpClient)
+    }
+
+    /**
+     * 应用级持久跨章听书引擎：
+     * 即使退出 ReaderScreen 回到书架或锁屏，仍在 [appIoScope] 中无缝续读下一章并落盘进度。
+     */
+    fun startTtsWithAppContinuation(
+        bookId: String,
+        bookTitle: String,
+        chapterIndex: Int,
+        chapterTitle: String,
+        plainText: String,
+        startCharOffset: Int,
+        config: com.luminaread.app.data.prefs.ReaderConfig,
+        startSentenceIndex: Int? = null,
+        onChapterAdvancedInReader: ((nextChapterIndex: Int) -> Unit)? = null,
+        onMessage: ((String) -> Unit)? = null
+    ) {
+        fun buildAppNextCallback(curChapterIndex: Int): () -> Unit = {
+            appIoScope.launch {
+                val db = container.database
+                val book = runCatching { db.bookDao().getById(bookId) }.getOrNull()
+                if (book == null) {
+                    ttsManager.pause()
+                    return@launch
+                }
+                val nextIdx = curChapterIndex + 1
+                val totalChapters = book.chapterCount.coerceAtLeast(1)
+                if (nextIdx >= totalChapters) {
+                    ttsManager.pause()
+                    onMessage?.invoke("已朗读至全书末尾")
+                    return@launch
+                }
+
+                // 加载下一章纯文本（本地书走 EpubParser，在线书优先查本地缓存，缺失则联网拉取并缓存）
+                var nextTitle = "第 ${nextIdx + 1} 章"
+                var nextPlain = ""
+                val isOnline = book.originType == com.luminaread.app.core.model.BookOriginType.ONLINE.name ||
+                    book.originType == com.luminaread.app.core.model.BookOriginType.WEB_ARTICLE.name
+                if (isOnline) {
+                    val cached = runCatching { db.chapterCacheDao().getChapter(bookId, nextIdx) }.getOrNull()
+                    if (cached != null && cached.plainText.isNotBlank()) {
+                        nextTitle = cached.title.ifBlank { nextTitle }
+                        nextPlain = cached.plainText
+                    } else if (book.originType == com.luminaread.app.core.model.BookOriginType.ONLINE.name &&
+                        !book.sourceUrl.isNullOrBlank() && !book.onlineBookUrl.isNullOrBlank()
+                    ) {
+                        val onlineItem = com.luminaread.app.core.model.OnlineBookItem(
+                            sourceUrl = book.sourceUrl,
+                            sourceName = "在线书源",
+                            bookUrl = book.onlineBookUrl,
+                            name = book.title,
+                            author = book.author,
+                            coverUrl = book.coverPath
+                        )
+                        val detail = runCatching {
+                            onlineBookService.getBookDetail(onlineItem).getOrNull()
+                        }.getOrNull()
+                        val chItem = detail?.chapters?.getOrNull(nextIdx)
+                        if (chItem != null) {
+                            nextTitle = chItem.title.ifBlank { nextTitle }
+                            val fetched = runCatching {
+                                onlineBookService.getChapterContent(onlineItem, chItem).getOrNull()
+                            }.getOrNull()
+                            if (!fetched.isNullOrBlank()) {
+                                nextPlain = fetched
+                            }
+                        }
+                    }
+                } else {
+                    val parsed = runCatching { epubParser.parseChapter(bookId, nextIdx).getOrNull() }.getOrNull()
+                    if (parsed != null && parsed.plainText.isNotBlank()) {
+                        nextTitle = parsed.title.ifBlank { nextTitle }
+                        nextPlain = parsed.plainText
+                    }
+                }
+
+                if (nextPlain.isBlank()) {
+                    ttsManager.pause()
+                    onMessage?.invoke("下一章加载失败，听书已暂停")
+                    return@launch
+                }
+
+                val overall = (nextIdx.toFloat() / totalChapters.toFloat()).coerceIn(0f, 1f)
+                runCatching {
+                    db.bookDao().updateProgress(
+                        bookId = bookId,
+                        chapterIndex = nextIdx,
+                        charOffset = 0,
+                        overallProgress = overall,
+                        chapterTitle = nextTitle
+                    )
+                    syncEngine.markProgressDirty(bookId)
+                }
+                runCatching { onChapterAdvancedInReader?.invoke(nextIdx) }
+
+                val latestCfg = container.readerPreferences.getSnapshot().effectiveConfig(bookId)
+                ttsManager.startReading(
+                    bookId = bookId,
+                    bookTitle = book.title.ifBlank { bookTitle },
+                    chapterIndex = nextIdx,
+                    chapterTitle = nextTitle,
+                    plainText = nextPlain,
+                    startCharOffset = 0,
+                    config = latestCfg,
+                    onRequestNextChapter = buildAppNextCallback(nextIdx)
+                )
+            }
+        }
+
+        ttsManager.startReading(
+            bookId = bookId,
+            bookTitle = bookTitle,
+            chapterIndex = chapterIndex,
+            chapterTitle = chapterTitle,
+            plainText = plainText,
+            startCharOffset = startCharOffset,
+            config = config,
+            onRequestNextChapter = buildAppNextCallback(chapterIndex),
+            startSentenceIndex = startSentenceIndex
+        )
     }
 
     // 严格懒加载：仅在用户开启沉浸白噪音时才初始化（预打包真实立体声无缝 OGG 流式混音 + 实时 DSP 兜底）
@@ -151,6 +275,10 @@ class AppServices(
 
     val appUpdateManager: AppUpdateManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         AppUpdateManager(appContext, container.okHttpClient)
+    }
+
+    val cloudFontDownloadManager: com.luminaread.app.ui.theme.CloudFontDownloadManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        com.luminaread.app.ui.theme.CloudFontDownloadManager(appContext, container.okHttpClient)
     }
 
     val mainstreamRankService: MainstreamRankService by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {

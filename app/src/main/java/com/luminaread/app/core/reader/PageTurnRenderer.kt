@@ -925,12 +925,20 @@ class PageCanvasRenderer(
     }
 
     private fun drawFootnotePreviews(canvas: Canvas, page: PageModel, spec: LayoutSpec) {
-        val preview = page.footnotePreviews.firstOrNull() ?: return
-        val y = spec.heightPx - spec.marginBottomPx - spec.footerReservePx - 16f * spec.density
+        val previews = page.footnotePreviews
+        if (previews.isEmpty()) return
         metaPaint.textSize = 10.5f * spec.scaledDensity
-        metaPaint.color = withAlpha(spec.secondaryColor, 180)
-        val line = ellipsize("[${preview.label}] ${preview.text}", metaPaint, spec.widthPx - spec.marginHorizontalPx * 2f)
-        canvas.drawText(line, spec.marginHorizontalPx, y, metaPaint)
+        metaPaint.color = withAlpha(spec.secondaryColor, 195)
+        val maxW = spec.widthPx - spec.marginHorizontalPx * 2f
+        val lineStep = 14f * spec.density
+        val visible = previews.take(2)
+        val baseY = spec.heightPx - spec.marginBottomPx - spec.footerReservePx - 14f * spec.density
+        visible.forEachIndexed { idx, preview ->
+            val y = baseY - (visible.lastIndex - idx) * lineStep
+            val suffix = if (idx == visible.lastIndex && previews.size > 2) " (+${previews.size - 2} 注释，轻点查看)" else ""
+            val line = ellipsize("[${preview.label}] ${preview.text}$suffix", metaPaint, maxW)
+            canvas.drawText(line, spec.marginHorizontalPx, y, metaPaint)
+        }
     }
 
     private fun loadImageBitmap(path: String): Bitmap? {

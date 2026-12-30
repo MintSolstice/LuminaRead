@@ -1023,7 +1023,13 @@ class OnlineBookService(
         pages: List<ComicPageImage>,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
     ): Result<Int> =
-        contentAndCacheEngine.cacheComicChapterImages(bookDir, chapterIndex, pages, onProgress)
+        contentAndCacheEngine.cacheComicChapterImages(
+            bookDir = bookDir,
+            chapterIndex = chapterIndex,
+            pages = pages,
+            forceOverwrite = false,
+            onProgress = onProgress
+        )
 
 
     companion object {

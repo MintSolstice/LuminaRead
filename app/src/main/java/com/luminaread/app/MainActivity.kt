@@ -58,7 +58,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
+import com.luminaread.app.ui.glass.luminaPressable
 import androidx.compose.material3.TextButton
 import com.luminaread.app.core.model.BookOriginType
 import com.luminaread.app.core.sync.SyncProviderType
@@ -241,6 +246,7 @@ class MainActivity : ComponentActivity() {
     private val pendingSourceImportUrl = mutableStateOf<String?>(null)
     private val pendingWebArticleUrl = mutableStateOf<String?>(null)
     private val pendingOpenUpdateDialog = mutableStateOf(false)
+    private val pendingTtsBookId = mutableStateOf<String?>(null)
 
     private var lastStatusBarMode: StatusBarMode = StatusBarMode.HIDE_IN_READER
     private var lastIsInReader: Boolean = false
@@ -314,6 +320,7 @@ class MainActivity : ComponentActivity() {
             val incomingSourceUrl by pendingSourceImportUrl
             val incomingWebArticleUrl by pendingWebArticleUrl
             val openUpdateRequested by pendingOpenUpdateDialog
+            val ttsNotifBookId by pendingTtsBookId
             val services = remember { AppServices.get(this) }
             val latestReleaseFromManager by services.appUpdateManager.latestAvailableRelease.collectAsStateWithLifecycle()
             val updateDownloadState by services.appUpdateManager.downloadState.collectAsStateWithLifecycle()
@@ -324,6 +331,11 @@ class MainActivity : ComponentActivity() {
                 if (latestReleaseFromManager != null) {
                     availableRelease = latestReleaseFromManager
                 }
+            }
+            LaunchedEffect(ttsNotifBookId) {
+                val targetId = ttsNotifBookId ?: return@LaunchedEffect
+                pendingTtsBookId.value = null
+                openingBookId = targetId
             }
             LaunchedEffect(openUpdateRequested, availableRelease) {
                 if (openUpdateRequested) {
@@ -587,10 +599,31 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        // 回到书架或进书阅读时按 30 秒冷却自动无感拉取，同时激活阅读中跨章进度冲突温和提示
+                        // 切回前台 (ON_RESUME) 12 秒冷却自动拉取云端最新进度，解决后台挂起手机收不到平板新进度问题
+                        val mainLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+                        val latestOpeningBookId by androidx.compose.runtime.rememberUpdatedState(openingBookId)
+                        androidx.compose.runtime.DisposableEffect(mainLifecycleOwner) {
+                            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                                    val nowUp = android.os.SystemClock.uptimeMillis()
+                                    if (nowUp - lastAutoSyncUptimeMs < 12_000L) return@LifecycleEventObserver
+                                    scope.launch {
+                                        val cfg = app.container.readerPreferences.getSnapshot().globalConfig
+                                        if (cfg.syncAutoEnabled && SyncProviderType.parse(cfg.syncProvider) != SyncProviderType.NONE) {
+                                            lastAutoSyncUptimeMs = android.os.SystemClock.uptimeMillis()
+                                            services.syncEngine.syncNow(activeBookId = latestOpeningBookId, silent = true)
+                                        }
+                                    }
+                                }
+                            }
+                            mainLifecycleOwner.lifecycle.addObserver(observer)
+                            onDispose { mainLifecycleOwner.lifecycle.removeObserver(observer) }
+                        }
+
+                        // 回到书架或进书阅读时按 10 秒冷却自动无感拉取，同时激活阅读中无感跟进/温和提示
                         LaunchedEffect(openingBookId) {
                             val nowUp = android.os.SystemClock.uptimeMillis()
-                            if (nowUp - lastAutoSyncUptimeMs < 30_000L) return@LaunchedEffect
+                            if (nowUp - lastAutoSyncUptimeMs < 10_000L) return@LaunchedEffect
                             val cfg = app.container.readerPreferences.getSnapshot().globalConfig
                             if (cfg.syncAutoEnabled && SyncProviderType.parse(cfg.syncProvider) != SyncProviderType.NONE) {
                                 lastAutoSyncUptimeMs = nowUp
@@ -696,26 +729,6 @@ class MainActivity : ComponentActivity() {
                                         )
                                     } else if (isComicBook == false) {
                                         val readerVm: ReaderViewModel = viewModel(key = "reader_$bookId", factory = factory)
-                                        LaunchedEffect(bookId, pendingNoteJump) {
-                                            val target = pendingNoteJump ?: return@LaunchedEffect
-                                            if (target.first != bookId) return@LaunchedEffect
-                                            // 等待新开书籍完成加载后再精准跳转，根治冷开书回跳书摘被提前清零丢失的问题
-                                            val readyState = kotlinx.coroutines.withTimeoutOrNull(8_000L) {
-                                                readerVm.uiState.first { it.bookId == bookId && it.parsedBook != null && !it.isLoading }
-                                            }
-                                            if (readyState != null &&
-                                                (readyState.currentChapterIndex != target.second || readyState.currentCharOffset != target.third)
-                                            ) {
-                                                readerVm.loadChapter(
-                                                    chapterIndex = target.second,
-                                                    targetCharOffset = target.third,
-                                                    isInitial = false
-                                                )
-                                            }
-                                            if (pendingNoteJump == target) {
-                                                pendingNoteJump = null
-                                            }
-                                        }
                                         ReaderScreen(
                                             bookId = bookId,
                                             viewModel = readerVm,
@@ -741,7 +754,9 @@ class MainActivity : ComponentActivity() {
                                                     readerOverlayVisible = false
                                                     openingBookId = targetId
                                                 }
-                                            }
+                                            },
+                                            externalJumpTarget = pendingNoteJump,
+                                            onExternalJumpConsumed = { pendingNoteJump = null }
                                         )
                                     } else {
                                         Box(modifier = Modifier.fillMaxSize().background(palette.background))
@@ -1037,6 +1052,15 @@ class MainActivity : ComponentActivity() {
                                         hasAppUpdate = availableRelease != null,
                                         hideBottomBar = hideBottomBar,
                                         overlay = {
+                                            // 全局后台迷你听书液态玻璃浮条（退回书架/书城/统计仍可随时控制播放与一键直跳回正在听的书）
+                                            GlobalMiniTtsBar(
+                                                ttsManager = services.ttsManager,
+                                                config = effectiveConfig,
+                                                isCompact = layout.isCompact,
+                                                hideBottomBar = hideBottomBar,
+                                                onOpenBook = { targetId -> openingBookId = targetId },
+                                                modifier = Modifier.align(Alignment.BottomCenter)
+                                            )
                                             NotesHubSheet(
                                                 visible = showNotesHub,
                                                 customFonts = prefState.customFonts,
@@ -1046,26 +1070,27 @@ class MainActivity : ComponentActivity() {
                                                         val targetChapter = entry.highlight.chapterIndex.coerceAtLeast(0)
                                                         val targetOffset = entry.highlight.startOffset.coerceAtLeast(0)
                                                         val book = withContext(Dispatchers.IO) {
-                                                            val dao = app.container.database.bookDao()
-                                                            val existing = dao.getById(entry.highlight.bookId) ?: return@withContext null
-                                                            val computedProgress = if (existing.chapterCount > 0) {
-                                                                (targetChapter.toFloat() / existing.chapterCount.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
-                                                            } else {
-                                                                existing.overallProgress
-                                                            }
-                                                            dao.updateProgress(
-                                                                bookId = existing.bookId,
-                                                                chapterIndex = targetChapter,
-                                                                charOffset = targetOffset,
-                                                                overallProgress = computedProgress,
-                                                                readAt = System.currentTimeMillis()
-                                                            )
-                                                            existing
+                                                            app.container.database.bookDao().getById(entry.highlight.bookId)
                                                         }
                                                         if (book == null) {
                                                             showMessage("该书摘对应的书籍已不存在")
                                                         } else {
+                                                            // 绝不在进书前覆写原进度：把原进度留给阅读器自动生成「跳回原进度」胶囊
                                                             pendingNoteJump = Triple(book.bookId, targetChapter, targetOffset)
+                                                            openingBookId = book.bookId
+                                                        }
+                                                    }
+                                                },
+                                                onJumpToBookmark = { bookIdTarget, chIdx, charOff ->
+                                                    showNotesHub = false
+                                                    scope.launch {
+                                                        val book = withContext(Dispatchers.IO) {
+                                                            app.container.database.bookDao().getById(bookIdTarget)
+                                                        }
+                                                        if (book == null) {
+                                                            showMessage("该书签对应的书籍已不存在")
+                                                        } else {
+                                                            pendingNoteJump = Triple(book.bookId, chIdx.coerceAtLeast(0), charOff.coerceAtLeast(0))
                                                             openingBookId = book.bookId
                                                         }
                                                     }
@@ -1647,6 +1672,9 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(AppUpdateManager.EXTRA_OPEN_UPDATE_DIALOG, false) == true) {
             pendingOpenUpdateDialog.value = true
         }
+        intent?.getStringExtra(com.luminaread.app.core.tts.TtsPlaybackService.EXTRA_OPEN_TTS_BOOK_ID)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { pendingTtsBookId.value = it }
         when (intent?.action) {
             Intent.ACTION_VIEW -> {
                 intent.data?.let { uri ->
@@ -3058,5 +3086,109 @@ private fun LuminaGeometricLogoBadge(
                     }
                 }
         )
+    }
+}
+
+/**
+ * 全局后台迷你听书液态玻璃浮条（退回书架/书城/统计仍可实时查看正在朗读的书籍与章节、暂停/继续、关闭或一键跳回该书）。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GlobalMiniTtsBar(
+    ttsManager: com.luminaread.app.core.tts.TtsPlaybackManager,
+    config: com.luminaread.app.data.prefs.ReaderConfig,
+    isCompact: Boolean,
+    hideBottomBar: Boolean,
+    onOpenBook: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalReaderPalette.current
+    val ttsState by ttsManager.state.collectAsStateWithLifecycle()
+    val activeBookId = ttsState.bookId?.takeIf { it.isNotBlank() }
+    val visible = activeBookId != null && (ttsState.isPlaying || ttsState.isSynthesizing || ttsState.totalSentences > 0)
+    val navBottom = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
+    val bottomPadding = when {
+        !isCompact -> navBottom + 16.dp
+        hideBottomBar -> navBottom + 14.dp
+        else -> navBottom + 78.dp
+    }
+
+    androidx.compose.animation.AnimatedVisibility(
+        visible = visible,
+        enter = com.luminaread.app.ui.glass.LuminaMotion.pillEnter(config),
+        exit = com.luminaread.app.ui.glass.LuminaMotion.pillExit(config),
+        modifier = modifier
+            .padding(horizontal = 16.dp)
+            .padding(bottom = bottomPadding)
+    ) {
+        com.luminaread.app.ui.glass.GlassSurface(
+            tier = com.luminaread.app.ui.glass.GlassTier.PILL,
+            modifier = Modifier
+                .widthIn(max = 420.dp)
+                .fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .luminaPressable(pressedScale = 0.99f) {
+                        if (activeBookId != null) onOpenBook(activeBookId)
+                    }
+                    .padding(start = 14.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (ttsState.isPlaying) palette.accent else palette.textSecondary.copy(alpha = 0.45f))
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = ttsState.bookTitle.ifBlank { "正在后台听书" },
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
+                    val chLabel = ttsState.chapterTitle.ifBlank { "第 ${ttsState.chapterIndex + 1} 章" }
+                    Text(
+                        text = if (ttsState.isPlaying) "朗读中 · $chLabel" else "已暂停 · $chLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
+                }
+                androidx.compose.material3.IconButton(
+                    onClick = {
+                        if (ttsState.isPlaying) ttsManager.pause() else ttsManager.resume()
+                    },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = if (ttsState.isPlaying) {
+                            androidx.compose.material.icons.Icons.Outlined.Pause
+                        } else {
+                            androidx.compose.material.icons.Icons.Outlined.PlayArrow
+                        },
+                        contentDescription = if (ttsState.isPlaying) "暂停听书" else "继续听书",
+                        tint = palette.accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                androidx.compose.material3.IconButton(
+                    onClick = { ttsManager.stop() },
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = androidx.compose.material.icons.Icons.Outlined.Close,
+                        contentDescription = "结束听书",
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
     }
 }

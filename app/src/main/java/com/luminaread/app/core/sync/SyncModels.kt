@@ -251,7 +251,11 @@ object BookFingerprintMatcher {
         if (!dir.exists()) return 0L
         if (dir.isFile) return dir.length()
         val orig = dir.listFiles()?.firstOrNull {
-            it.isFile && (it.name.endsWith(".epub", true) || it.name.endsWith(".txt", true))
+            it.isFile && (
+                it.name.endsWith(".epub", true) ||
+                    it.name.endsWith(".txt", true) ||
+                    it.name.endsWith(".cbz", true)
+                )
         }
         return orig?.length() ?: 0L
     }
@@ -748,7 +752,9 @@ data class SyncConflict(
     val remoteCharOffset: Int,
     val remoteOverallProgress: Float,
     val remoteUpdatedAt: Long,
-    val remoteChapterTitle: String = ""
+    val remoteChapterTitle: String = "",
+    val isSameChapter: Boolean = false,
+    val isComic: Boolean = false
 )
 
 data class SyncUiState(

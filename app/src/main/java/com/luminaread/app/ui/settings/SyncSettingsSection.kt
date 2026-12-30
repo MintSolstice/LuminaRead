@@ -543,7 +543,7 @@ private fun CloudProviderConfigCard(
                 HorizontalDivider(color = palette.divider.copy(alpha = 0.5f))
                 SyncSwitchRow(
                     label = "自动无感同步",
-                    subtitle = "回到书架自动拉取，退出阅读自动保存进度",
+                    subtitle = "切回前台与退页自动同步",
                     checked = config.syncAutoEnabled,
                     onCheckedChange = { v -> if (canInteract()) onUpdateGlobal { it.copy(syncAutoEnabled = v) } }
                 )
@@ -655,37 +655,37 @@ private fun SyncItemsToggleCard(
                 color = palette.textPrimary
             )
             Text(
-                text = "AI / TTS 的 API Key 与网盘凭证永不默认上传云端",
+                text = "个人密钥与网盘凭证不上传",
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.textSecondary
             )
 
-            SyncSwitchRow("阅读进度与书架封面", "同步书架、章节进度与封面，同一本书换不同书源也能精准续读", config.syncProgressEnabled) { v ->
+            SyncSwitchRow("阅读进度与封面", "", config.syncProgressEnabled) { v ->
                 if (canInteract()) onUpdateGlobal { it.copy(syncProgressEnabled = v) }
             }
-            SyncSwitchRow("书签与划线笔记", "多端自动合并，已删除的不会重新出现", config.syncAnnotationsEnabled) { v ->
+            SyncSwitchRow("书签与划线笔记", "", config.syncAnnotationsEnabled) { v ->
                 if (canInteract()) onUpdateGlobal { it.copy(syncAnnotationsEnabled = v) }
             }
-            SyncSwitchRow("阅读时长统计", "多端自动汇总每日阅读时长", config.syncStatsEnabled) { v ->
+            SyncSwitchRow("阅读时长统计", "", config.syncStatsEnabled) { v ->
                 if (canInteract()) onUpdateGlobal { it.copy(syncStatsEnabled = v) }
             }
-            SyncSwitchRow("书源与订阅列表", "优先同步书源规则、启用状态、删源与订阅链接并立即生效", config.syncSourcesEnabled) { v ->
+            SyncSwitchRow("书源与订阅列表", "", config.syncSourcesEnabled) { v ->
                 if (canInteract()) onUpdateGlobal { it.copy(syncSourcesEnabled = v) }
             }
-            SyncSwitchRow("外观与排版设置", "同步主题、字体、玻璃光场与排版偏好（不含密钥）", config.syncAppearanceEnabled) { v ->
+            SyncSwitchRow("外观与排版设置", "", config.syncAppearanceEnabled) { v ->
                 if (canInteract()) onUpdateGlobal { it.copy(syncAppearanceEnabled = v) }
             }
             HorizontalDivider(color = palette.divider.copy(alpha = 0.4f))
             SyncSwitchRow(
-                label = "书籍文件本体（默认关）",
-                subtitle = "开启后上传电子书文件，其他设备可按需下载",
+                label = "本地书籍文件",
+                subtitle = "上传后其他设备可按需下载",
                 checked = config.syncBookFilesEnabled
             ) { v ->
                 if (canInteract()) onUpdateGlobal { it.copy(syncBookFilesEnabled = v) }
             }
             SyncSwitchRow(
-                label = "AI 伴读聊天记录（默认关）",
-                subtitle = "按需同步各书话题对话历史",
+                label = "AI 伴读聊天记录",
+                subtitle = "",
                 checked = config.syncAiHistoryEnabled
             ) { v ->
                 if (canInteract()) onUpdateGlobal { it.copy(syncAiHistoryEnabled = v) }
@@ -760,7 +760,7 @@ private fun LocalBackupCard(
                 color = palette.textPrimary
             )
             Text(
-                text = "无需网盘账号，一键打包导出或还原书架进度、笔记、书源、净化规则与外观设置（不含个人密钥）",
+                text = "离线打包或还原进度、笔记、书源与外观设置（不含密钥）",
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.textSecondary
             )
@@ -814,7 +814,9 @@ private fun SyncSwitchRow(
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
             Text(label, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
-            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+            if (subtitle.isNotBlank()) {
+                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+            }
         }
         LuminaSwitch(
             checked = checked,

@@ -91,6 +91,21 @@ object ChineseConverter {
         }
     }
 
+    /** 供 JVM 单元测试直接注入预编译 OpenCC `.bin` 流进行全真验证。 */
+    internal fun loadBinaryDictionariesFromStreams(
+        stBinStream: InputStream?,
+        tsBinStream: InputStream?
+    ) {
+        synchronized(loadLock) {
+            if (stBinStream != null) {
+                stDict = parseBinaryDict(stBinStream)
+            }
+            if (tsBinStream != null) {
+                tsDict = parseBinaryDict(tsBinStream)
+            }
+        }
+    }
+
     internal fun isOpenCcReady(mode: ChineseConvertMode): Boolean = when (mode) {
         ChineseConvertMode.TO_TRADITIONAL -> ensureDictLoaded(isToTraditional = true) != null
         ChineseConvertMode.TO_SIMPLIFIED -> ensureDictLoaded(isToTraditional = false) != null

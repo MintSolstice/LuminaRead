@@ -110,7 +110,7 @@ private fun ambientSceneIcon(scene: AmbientScene): ImageVector = when (scene) {
  * 沉浸感官控制台（同窗口液态玻璃滑出面板，与听书/美化面板完全统一家族语言）：
  * - 手机端：底部 26dp 圆角真·AGSL 液态玻璃抽屉 + 抓手条 + 下拉顺滑关闭；
  * - 平板宽屏：右侧 380dp 悬浮液态玻璃抽屉；
- * - 上半区：无损护眼暖色温渐变细滑块；下半区：纯本地 0 体积 DSP 5 声景实时混音 + 定时渐弱 + 听书自动压低。
+ * - 上半区：无损护眼暖色温渐变细滑块；下半区：实录立体声 OGG 5 声景实时混音（含 DSP 兜底）+ 定时渐弱 + 听书自动压低。
  */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
@@ -421,7 +421,7 @@ fun AmbientAndEyeCareDialog(
 
                             LuminaAnimatedExpand(visible = config.eyeCareNightOnly && !palette.isDark && warmthPct > 0) {
                                 Text(
-                                    text = "当前为浅色纸面，切换深色/夜间主题后暖光将自动生效",
+                                    text = "切至深色主题后生效",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = semanticColors.warning
                                 )
@@ -431,7 +431,7 @@ fun AmbientAndEyeCareDialog(
                         // 2. 精选一键混音预设（玻璃胶囊行）
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = "精选混音组合 · 0 体积纯本地实时合成",
+                                text = "精选混音",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.textSecondary
                             )

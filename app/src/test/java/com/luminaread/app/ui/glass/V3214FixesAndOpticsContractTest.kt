@@ -228,12 +228,14 @@ class V3214FixesAndOpticsContractTest {
             assertTrue("$rel must be valid OggS stream", bytes.size > 100_000 && String(bytes, 0, 4) == "OggS")
         }
 
-        // 4. OpenCC phrase-level S<->T disambiguation accuracy
-        val stFile = resolveRepoFile("app/src/main/assets/opencc/st_phrases.tsv.gz")
-        val tsFile = resolveRepoFile("app/src/main/assets/opencc/ts_phrases.tsv.gz")
-        stFile.inputStream().use { stIn ->
-            tsFile.inputStream().use { tsIn ->
-                com.luminaread.app.core.reader.ChineseConverter.loadDictionariesFromStreams(stIn, tsIn)
+        // 4. OpenCC phrase-level S<->T disambiguation accuracy (v3.9.0 仅保留零解压预编译 .bin，移除冗余 .tsv.gz)
+        val stBin = resolveRepoFile("app/src/main/assets/opencc/st_phrases.bin")
+        val tsBin = resolveRepoFile("app/src/main/assets/opencc/ts_phrases.bin")
+        assertTrue("st_phrases.bin must exist and be non-empty", stBin.isFile && stBin.length() > 100_000L)
+        assertTrue("ts_phrases.bin must exist and be non-empty", tsBin.isFile && tsBin.length() > 10_000L)
+        stBin.inputStream().use { stIn ->
+            tsBin.inputStream().use { tsIn ->
+                com.luminaread.app.core.reader.ChineseConverter.loadBinaryDictionariesFromStreams(stIn, tsIn)
             }
         }
         val trad = com.luminaread.app.core.reader.ChineseConverter.convert(
@@ -289,25 +291,18 @@ class V3214FixesAndOpticsContractTest {
         assertFalse("Bottom bar droplet must not animate Shadow radius per frame", mainSrc.contains("radius = 8.dp * p"))
         assertTrue("Scroll blur must be quantized to prevent RT thrashing", glassSrc.contains("quantizedExtraBlur"))
 
-        // 5. 2A 新增 4 个 SIL OFL 字体文件完整性与 manifest 真实 Bold 字重映射
-        val newFonts = listOf(
-            "app/src/main/assets/fonts/zhuque_fangsong.ttf",
-            "app/src/main/assets/fonts/lxgw_neozhisong.ttf",
-            "app/src/main/assets/fonts/lxgw_wenkai_bold.ttf",
-            "app/src/main/assets/fonts/noto_serif_sc_bold.otf"
-        )
-        newFonts.forEach { rel ->
-            val bytes = resolveRepoFile(rel).readBytes()
-            assertTrue("$rel must be > 500KB valid font", bytes.size > 500_000)
-            val isTtf = bytes[0] == 0x00.toByte() && bytes[1] == 0x01.toByte() && bytes[2] == 0x00.toByte() && bytes[3] == 0x00.toByte()
-            val isOtf = String(bytes, 0, 4) == "OTTO"
-            assertTrue("$rel must have valid TTF/OTF header", isTtf || isOtf)
-        }
+        // 5. v3.9.0 瘦身契约：随包内置典型核心字体 lxgw_wenkai.ttf，其余精选字体通过云端 font-assets-v1 按需免梯下载
+        val bundledCoreFont = resolveRepoFile("app/src/main/assets/fonts/lxgw_wenkai.ttf")
+        val bytes = bundledCoreFont.readBytes()
+        assertTrue("lxgw_wenkai.ttf must be > 500KB valid font", bytes.size > 500_000)
+        val isTtf = bytes[0] == 0x00.toByte() && bytes[1] == 0x01.toByte() && bytes[2] == 0x00.toByte() && bytes[3] == 0x00.toByte()
+        assertTrue("lxgw_wenkai.ttf must have valid TTF header", isTtf)
         val manifest = resolveRepoFile("app/src/main/assets/fonts/fonts_manifest.json").readText()
+        assertTrue(manifest.contains("lxgw_wenkai"))
         assertTrue(manifest.contains("zhuque_fangsong"))
         assertTrue(manifest.contains("lxgw_neozhisong"))
-        assertTrue(manifest.contains("lxgw_wenkai_bold.ttf"))
-        assertTrue(manifest.contains("noto_serif_sc_bold.otf"))
+        assertTrue(manifest.contains("noto_serif_sc"))
+        assertTrue(manifest.contains("\"bundled\": false"))
     }
 
     @Test
@@ -563,7 +558,7 @@ class V3214FixesAndOpticsContractTest {
         val appSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/LuminaApp.kt").readText()
         assertTrue("LuminaApp Coil memory cache must be capped at 28MB", appSrc.contains("28L * 1024 * 1024"))
         val coverSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/components/BookCoverCard.kt").readText()
-        assertTrue("BookCoverView default decode size must be 240x336", coverSrc.contains("decodeWidthPx: Int = 240") && coverSrc.contains("decodeHeightPx: Int = 336"))
+        assertTrue("BookCoverView default decode size must be 320x448", coverSrc.contains("decodeWidthPx: Int = 320") && coverSrc.contains("decodeHeightPx: Int = 448"))
     }
 
     private fun resolveRepoFile(relativePath: String): File {

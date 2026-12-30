@@ -51,6 +51,7 @@ import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
 import coil3.request.ImageRequest
 import coil3.request.allowRgb565
+import coil3.request.crossfade
 import coil3.size.Precision
 import com.luminaread.app.ui.glass.LocalLuminaConfig
 import com.luminaread.app.ui.glass.luminaShape
@@ -158,8 +159,8 @@ fun BookCoverView(
     badge: String? = null,
     progress: Float = 0f,
     referer: String? = null,
-    decodeWidthPx: Int = 240,
-    decodeHeightPx: Int = 336,
+    decodeWidthPx: Int = 320,
+    decodeHeightPx: Int = 448,
     hardcoverDepth: Boolean = true,
     showPageEdgeThickness: Boolean = false,
     ambientTintColor: Color? = null,
@@ -173,7 +174,9 @@ fun BookCoverView(
     val resolvedRemote = remember(coverPathOrUrl, referer) {
         com.luminaread.app.core.source.CoverUrlResolver.resolve(coverPathOrUrl, referer)
     }
-    val initialRemoteModel = remember(context, resolvedRemote, decodeWidthPx, decodeHeightPx) {
+    val useHighBitDepth = decodeWidthPx >= 360
+    val coverCrossfadeMs = if (config.eInkFastMode) 0 else 160
+    val initialRemoteModel = remember(context, resolvedRemote, decodeWidthPx, decodeHeightPx, useHighBitDepth, coverCrossfadeMs) {
         if (resolvedRemote != null) {
             val headersBuilder = NetworkHeaders.Builder()
                 .set("User-Agent", resolvedRemote.userAgent)
@@ -186,16 +189,20 @@ fun BookCoverView(
                 .data(resolvedRemote.url)
                 .size(decodeWidthPx, decodeHeightPx)
                 .precision(Precision.INEXACT)
-                .allowRgb565(true)
+                .allowRgb565(!useHighBitDepth)
+                .crossfade(coverCrossfadeMs)
                 .httpHeaders(headersBuilder.build())
                 .build()
         } else {
             null
         }
     }
-    val initialLocalCached = remember(coverPathOrUrl, resolvedRemote) {
-        if (!coverPathOrUrl.isNullOrBlank() && resolvedRemote == null) {
-            localCoverStateCache[coverPathOrUrl]
+    val localCacheKey = remember(coverPathOrUrl, decodeWidthPx, useHighBitDepth) {
+        coverPathOrUrl?.let { "$it#$decodeWidthPx#$useHighBitDepth" }
+    }
+    val initialLocalCached = remember(localCacheKey, resolvedRemote) {
+        if (!localCacheKey.isNullOrBlank() && resolvedRemote == null) {
+            localCoverStateCache[localCacheKey]
         } else {
             null
         }
@@ -203,7 +210,8 @@ fun BookCoverView(
     val modelInfo by produceState(
         initialValue = initialLocalCached ?: CoverModelState(model = initialRemoteModel, isLowResLocal = false),
         key1 = coverPathOrUrl,
-        key2 = referer
+        key2 = referer,
+        key3 = decodeWidthPx
     ) {
         if (coverPathOrUrl.isNullOrBlank()) {
             value = CoverModelState()
@@ -217,7 +225,7 @@ fun BookCoverView(
                 if (!file.exists()) {
                     CoverModelState()
                 } else {
-                    val cacheKey = "${file.absolutePath}_${file.lastModified()}"
+                    val cacheKey = "${file.absolutePath}_${file.lastModified()}_${decodeWidthPx}"
                     if (lowResCoverCache.size > 512) lowResCoverCache.clear()
                     val isLowRes = lowResCoverCache.getOrPut(cacheKey) {
                         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -228,13 +236,14 @@ fun BookCoverView(
                         .data(file)
                         .size(decodeWidthPx, decodeHeightPx)
                         .precision(Precision.INEXACT)
-                        .allowRgb565(true)
+                        .allowRgb565(!useHighBitDepth)
+                        .crossfade(coverCrossfadeMs)
                         .memoryCacheKey(cacheKey)
                         .diskCacheKey(cacheKey)
                         .build()
                     CoverModelState(model = req, isLowResLocal = isLowRes).also { st ->
                         if (localCoverStateCache.size > 512) localCoverStateCache.clear()
-                        localCoverStateCache[coverPathOrUrl] = st
+                        localCacheKey?.let { localCoverStateCache[it] = st }
                     }
                 }
             }

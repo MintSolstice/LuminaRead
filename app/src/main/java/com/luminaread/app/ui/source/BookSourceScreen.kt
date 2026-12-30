@@ -387,6 +387,24 @@ fun BookSourceScreen(
                                 )
                             }
                         }
+                        if (headerTab == 1) {
+                            // 搜索子页常驻保留「小说 | 漫画」一键切舱重搜，告别退回书城才能切换
+                            GlassSegmentedControl(
+                                options = listOf(0 to "小说", 2 to "漫画"),
+                                selected = state.sourceMediaType,
+                                height = 28.dp,
+                                onSelect = { nextType ->
+                                    if (nextType != state.sourceMediaType) {
+                                        viewModel.setSourceMediaType(nextType)
+                                        if (state.searchKeyword.isNotBlank()) {
+                                            if (state.metaSearchMode == 0) viewModel.searchMainstreamCatalog()
+                                            else viewModel.searchBooks()
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.width(96.dp)
+                            )
+                        }
                     }
 
                     if (headerTab != 1) {
@@ -517,7 +535,7 @@ fun BookSourceScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "高速打包 EPUB：${dl.chapterTitle}",
+                                        text = "下载中《${dl.bookTitle.ifBlank { "书籍" }}》· ${dl.chapterTitle}",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = palette.textPrimary,
                                         maxLines = 1,
@@ -684,8 +702,9 @@ fun BookSourceScreen(
                         onKeywordChange = viewModel::setSearchKeyword,
                         onQuickSearch = {
                             setSelectedTab(1)
-                            if (state.searchKeyword.isNotBlank() && state.metaSearchMode == 0 && state.metaSearchResults.isEmpty()) {
-                                viewModel.searchMainstreamCatalog()
+                            if (state.searchKeyword.isNotBlank()) {
+                                if (state.metaSearchMode == 0) viewModel.searchMainstreamCatalog()
+                                else viewModel.searchBooks()
                             }
                         },
                         onSelectPrimaryGroup = viewModel::selectPrimaryGroup,
@@ -856,7 +875,8 @@ fun BookSourceScreen(
                         onToggleType = viewModel::toggleSourceType,
                         onTest = { viewModel.testSource(it) },
                         onDiagnose = { viewModel.runSourceDiagnostic(it) },
-                        onDelete = viewModel::deleteSource
+                        onDelete = viewModel::deleteSource,
+                        onOpenImportMenu = { showImportMenu = true }
                     )
                     }
                 }

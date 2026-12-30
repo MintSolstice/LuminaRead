@@ -428,24 +428,41 @@ internal class OnlineSearchAndExploreEngine(
                                         if (imgs.isEmpty()) throw IllegalStateException("首话未提取到漫画图片")
                                         sampleInfo = "首话实测 ${imgs.size} 张图"
                                     } else {
-                                        val chRes = service.contentAndCacheEngine.fetchChapterLiveResult(
+                                        var sampleCh = firstCh
+                                        var chRes = service.contentAndCacheEngine.fetchChapterLiveResult(
                                             source = source,
-                                            chapter = firstCh,
+                                            chapter = sampleCh,
                                             jsBridge = jsBridge,
                                             maxPages = 1,
                                             httpClient = service.verifyClient
                                         )
-                                        val body = chRes.text
-                                        val quality = ChapterQualityChecker.evaluate(firstCh.title, body)
-                                        if (body.length < 80 || !quality.isHealthy) {
-                                            throw IllegalStateException("首章正文异常或疑似防盗占位")
+                                        var body = chRes.text
+                                        var quality = ChapterQualityChecker.evaluate(sampleCh.title, body)
+                                        // 首章若是短序言/楔子（<80字），自动补抽第 2 章验货，避免误杀精品出版源与短序章源
+                                        if ((body.length < 80 || !quality.isHealthy) && realChapters.size >= 2) {
+                                            sampleCh = realChapters[1]
+                                            chRes = service.contentAndCacheEngine.fetchChapterLiveResult(
+                                                source = source,
+                                                chapter = sampleCh,
+                                                jsBridge = jsBridge,
+                                                maxPages = 1,
+                                                httpClient = service.verifyClient
+                                            )
+                                            body = chRes.text
+                                            quality = ChapterQualityChecker.evaluate(sampleCh.title, body)
                                         }
-                                        // 冲突防护：仅当首章无分页续页时才写入阅读正文缓存，避免半章缓存污染阅读页
+                                        if (body.length < 80 || !quality.isHealthy) {
+                                            throw IllegalStateException("正文异常或疑似防盗占位")
+                                        }
+                                        // 冲突防护：仅当无分页续页时才写入阅读正文缓存，避免半章缓存污染阅读页
                                         if (!chRes.hasMorePages) {
                                             val bookId = service.computeOnlineBookId(detail.item)
-                                            service.memoryChapterCache["$bookId:${firstCh.index}:${firstCh.url}"] = body
+                                            service.memoryChapterCache["$bookId:${sampleCh.index}:${sampleCh.url}"] = body
                                         }
-                                        sampleInfo = "首章 ${body.length} 字"
+                                        val sourceTitleTag = if (detail.item.name.isNotBlank() &&
+                                            detail.item.name.trim() != target.title.trim()
+                                        ) "源名「${detail.item.name.take(10)}」· " else ""
+                                        sampleInfo = "${sourceTitleTag}实测 ${body.length} 字"
                                     }
                                     // 沿用大厂榜单干净作者、高清封面与简介（方案 A），避免野源错抓导航栏污染作者字段
                                     val enrichedItem = detail.item.copy(

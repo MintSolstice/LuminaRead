@@ -114,6 +114,7 @@ internal fun ScrolledReaderContent(
     onTapCharOffsetForTts: ((Int) -> Unit)? = null,
     marginHorizontalDp: Float,
     onResolveImage: (String) -> File?,
+    onImageClick: ((File) -> Unit)? = null,
     onCenterTap: () -> Unit,
     onLongPressText: (TextSelectionRange, Float, Float, SelectionBoundsBox?) -> Unit,
     onStylusCommitText: ((TextSelectionRange, Float, Float, SelectionBoundsBox?) -> Unit)? = null,
@@ -651,6 +652,13 @@ internal fun ScrolledReaderContent(
                                 .fillMaxWidth()
                                 .padding(vertical = 8.dp)
                                 .clip(luminaShape(8.dp))
+                                .then(
+                                    if (onImageClick != null) {
+                                        Modifier.pointerInput(imgFile) {
+                                            detectTapGestures(onTap = { onImageClick(imgFile) })
+                                        }
+                                    } else Modifier
+                                )
                         )
                     }
                 }
