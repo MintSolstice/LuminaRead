@@ -640,7 +640,6 @@ data class ReaderConfig(
     val glassPrismDispersion: Float = 0.90f,
     val glassInnerCausticStrength: Float = 0.85f,
     val glassScrollParallaxStrength: Float = 1.0f,
-    val glassTouchSpecularEnabled: Boolean = true,
     val glassAccentRimTintStrength: Float = 0.55f,
 
     // v3.2.11 四档初始背景质感（纯 DataStore 持久化，仅作用于主壳 LuminaBackdrop，阅读器正文零干扰）

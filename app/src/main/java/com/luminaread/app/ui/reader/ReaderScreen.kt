@@ -1289,8 +1289,8 @@ fun ReaderScreen(
                 }
                 AnimatedVisibility(
                     visible = selection != null && !state.showDictPopup && !isDraggingSelection,
-                    enter = if (LuminaMotion.isMotionDisabled(config)) EnterTransition.None else fadeIn(tween(110)),
-                    exit = if (LuminaMotion.isMotionDisabled(config)) ExitTransition.None else fadeOut(tween(90))
+                    enter = LuminaMotion.pillEnter(config),
+                    exit = LuminaMotion.pillExit(config)
                 ) {
                     val activeSelection = selection ?: cachedSelectionForExit
                     if (activeSelection != null) {

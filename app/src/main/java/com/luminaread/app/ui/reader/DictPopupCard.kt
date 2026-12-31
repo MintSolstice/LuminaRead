@@ -167,7 +167,6 @@ fun TextSelectionActionBar(
 
         GlassSurface(
             tier = GlassTier.SHEET,
-            minTintAlpha = if (palette.isDark) 0.84f else 0.88f,
             modifier = Modifier
                 .width(targetWidthDp)
                 .layout { measurable, constraints ->
@@ -510,10 +509,9 @@ fun DictPopupCard(
         val belowGapPx = with(density) { 22.dp.toPx() }
         val aboveGapPx = with(density) { 16.dp.toPx() }
 
-        // 单帧真实测量定位 + 高不透明度纯霜稳底，杜绝词典卡首帧上下跳位与文字阴影闪烁
+        // 单帧真实测量定位：严格跟随全局材质（液态玻璃 / 轻磨砂 / 纯纸面），且首帧零跳位
         GlassSurface(
             tier = GlassTier.SHEET,
-            minTintAlpha = if (palette.isDark) 0.86f else 0.90f,
             modifier = Modifier
                 .width(cardWidthDp)
                 .heightIn(min = 120.dp, max = 340.dp)

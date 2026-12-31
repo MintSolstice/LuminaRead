@@ -511,15 +511,25 @@ internal fun ReaderBottomControlBar(
     }
     val brightnessPillBg = remember(palette.surface, palette.isDark, config.glassMode) {
         if (config.glassMode == com.luminaread.app.data.prefs.GlassMode.PURE_PAPER) {
-            palette.surface
+            if (palette.isDark) {
+                androidx.compose.ui.graphics.lerp(palette.surface, Color.White, 0.055f)
+            } else {
+                androidx.compose.ui.graphics.lerp(palette.surface, Color.White, 0.56f)
+            }
         } else if (palette.isDark) {
             palette.surface.copy(alpha = 0.92f)
         } else {
             androidx.compose.ui.graphics.lerp(palette.surface, Color.White, 0.45f).copy(alpha = 0.94f)
         }
     }
-    val brightnessPillBorder = remember(palette.isDark, palette.divider) {
-        if (palette.isDark) Color.White.copy(alpha = 0.12f) else palette.divider.copy(alpha = 0.55f)
+    val brightnessPillBorder = remember(palette.isDark, palette.divider, config.glassMode) {
+        if (config.glassMode == com.luminaread.app.data.prefs.GlassMode.PURE_PAPER) {
+            if (palette.isDark) Color.White.copy(alpha = 0.11f) else Color(0xFF2B2620).copy(alpha = 0.095f)
+        } else if (palette.isDark) {
+            Color.White.copy(alpha = 0.12f)
+        } else {
+            palette.divider.copy(alpha = 0.55f)
+        }
     }
 
     AnimatedVisibility(

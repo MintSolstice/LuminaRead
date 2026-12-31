@@ -2326,10 +2326,13 @@ private fun MainAdaptiveGlassShell(
                     val bottomSliderShape = remember(config.cornerRadiusStyle) {
                         luminaShape((glassCornerRadius(GlassTier.CHROME, config.cornerRadiusStyle) - bottomNavInset).coerceAtLeast(8.dp))
                     }
-                    val lightNavWellAlpha = if (!palette.isDark && config.controlSurfaceStyle == com.luminaread.app.data.prefs.ControlSurfaceStyle.FLOATING_WHITE) {
-                        if (config.glassOpacity <= 0.24f) 0.048f else 0.062f
-                    } else {
-                        0f
+                    val lightNavWellAlpha = when {
+                        palette.isDark || config.eInkFastMode -> 0f
+                        config.glassMode == com.luminaread.app.data.prefs.GlassMode.PURE_PAPER -> 0f
+                        config.controlSurfaceStyle != com.luminaread.app.data.prefs.ControlSurfaceStyle.FLOATING_WHITE -> 0f
+                        config.glassMode == com.luminaread.app.data.prefs.GlassMode.FROSTED_LITE -> 0.025f
+                        config.glassOpacity <= 0.24f -> 0.048f
+                        else -> 0.062f
                     }
                     if (navVisibleProgress > 0.01f) {
                         val navScope = rememberCoroutineScope()

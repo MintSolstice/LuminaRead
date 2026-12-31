@@ -126,7 +126,7 @@ class V392VisualSyncAndPolishContractTest {
         assertTrue("LuminaGlass must provide CachedGlassOuterShadow", glassSrc.contains("object CachedGlassOuterShadow"))
         assertTrue("LuminaGlass AGSL glint must include 360° SDF inner depth layer", glassSrc.contains("层 5：360° 实时 SDF 玻璃内壁立体厚光深层"))
         assertTrue("LuminaGlass must support preferDepthEffect on compact chrome", glassSrc.contains("preferDepthEffect: Boolean = false"))
-        assertTrue("LuminaGlass must draw touch edge reveal after drawContent on cards", glassSrc.contains("drawGlassTouchEdgeReveal("))
+        // v3.9.3: 指尖触控聚光反光模块已按用户要求彻底移除，由 V393VisualRefinementAndThemeParityTest 守护
 
         val mainSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/MainActivity.kt").readText()
         assertTrue("MainActivity bottom nav must opt into preferDepthEffect", mainSrc.contains("preferDepthEffect = true"))

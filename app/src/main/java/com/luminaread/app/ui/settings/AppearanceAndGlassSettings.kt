@@ -127,14 +127,24 @@ internal fun GlassRefractionPreviewCard(
             .clip(cardShape)
             .border(0.75.dp, palette.divider.copy(alpha = 0.85f), cardShape)
     ) {
-        val stageBgBrush = remember(palette.background, palette.surfaceVariant, palette.isDark) {
-            Brush.linearGradient(
-                colors = listOf(
-                    palette.background,
-                    palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.92f else 0.72f),
-                    palette.background
+        val isPurePaperPreview = config.eInkFastMode || config.glassMode == GlassMode.PURE_PAPER
+        val stageBgBrush = remember(palette.background, palette.surfaceVariant, palette.isDark, isPurePaperPreview) {
+            if (isPurePaperPreview) {
+                Brush.verticalGradient(
+                    colors = listOf(
+                        palette.background,
+                        palette.background
+                    )
                 )
-            )
+            } else {
+                Brush.linearGradient(
+                    colors = listOf(
+                        palette.background,
+                        palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.92f else 0.72f),
+                        palette.background
+                    )
+                )
+            }
         }
         Box(
             modifier = Modifier
@@ -146,8 +156,13 @@ internal fun GlassRefractionPreviewCard(
                 modifier = Modifier
                     .fillMaxSize()
                     .drawWithCache {
-                        val orbBase1 = (0.10f + 0.52f * glowS).coerceIn(0f, 0.74f)
-                        val orbBase2 = (0.08f + 0.44f * glowS).coerceIn(0f, 0.64f)
+                        val previewGlowScale = when {
+                            isPurePaperPreview -> 0f
+                            config.glassMode == GlassMode.FROSTED_LITE -> 0.58f
+                            else -> 1f
+                        }
+                        val orbBase1 = ((0.10f + 0.52f * glowS) * previewGlowScale).coerceIn(0f, 0.74f)
+                        val orbBase2 = ((0.08f + 0.44f * glowS) * previewGlowScale).coerceIn(0f, 0.64f)
                         val orb1Center = Offset(size.width * 0.20f, size.height * 0.22f)
                         val orb1Radius = size.height * 0.95f
                         val orb1Brush = Brush.radialGradient(
@@ -189,8 +204,12 @@ internal fun GlassRefractionPreviewCard(
                         val bar1H = 3.dp.toPx()
                         val bar2H = 2.5.dp.toPx()
                         onDrawBehind {
-                            drawCircle(brush = orb1Brush, radius = orb1Radius, center = orb1Center)
-                            drawCircle(brush = orb2Brush, radius = orb2Radius, center = orb2Center)
+                            if (orbBase1 > 0.005f) {
+                                drawCircle(brush = orb1Brush, radius = orb1Radius, center = orb1Center)
+                            }
+                            if (orbBase2 > 0.005f) {
+                                drawCircle(brush = orb2Brush, radius = orb2Radius, center = orb2Center)
+                            }
                             drawRoundRect(
                                 brush = coverBrush,
                                 topLeft = Offset(coverLeft, coverTop),
@@ -283,15 +302,19 @@ internal fun GlassRefractionPreviewCard(
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
-                            text = "液态玻璃 · 实时效果",
+                            text = when (config.glassMode) {
+                                GlassMode.PURE_PAPER -> "纯纸面 · 实时效果"
+                                GlassMode.FROSTED_LITE -> "轻磨砂 · 实时效果"
+                                GlassMode.LIQUID_BLUR -> "液态玻璃 · 实时效果"
+                            },
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = palette.textPrimary,
                             maxLines = 1
                         )
                         Text(
                             text = when (config.glassMode) {
-                                GlassMode.PURE_PAPER -> "纯纸面实底 · 防透字遮罩"
-                                GlassMode.FROSTED_LITE -> "轻磨砂 · 透 ${(config.glassOpacity * 100).roundToInt()}% · 光晕 ${(glowS * 100).roundToInt()}%"
+                                GlassMode.PURE_PAPER -> "温润出版纸感 · 零透底遮罩"
+                                GlassMode.FROSTED_LITE -> "清爽空气轻磨砂 · 透 ${(config.glassOpacity * 100).roundToInt()}% · 零模糊满帧"
                                 GlassMode.LIQUID_BLUR -> {
                                     val lensPart = if (config.glassLensEnabled) " · 折射 ${(config.glassLensStrength * 100).roundToInt()}%" else ""
                                     "真模糊 ${config.glassBlurDp.roundToInt()}dp · 透 ${(config.glassOpacity * 100).roundToInt()}%$lensPart"
@@ -536,7 +559,7 @@ internal fun AppearanceThemeAndAccentCard(
                 }
             )
 
-            if (!config.eInkFastMode) {
+            if (!config.eInkFastMode && config.glassMode != GlassMode.PURE_PAPER) {
                 HorizontalDivider(color = palette.divider.copy(alpha = 0.36f))
                 SafeSettingsSlider(
                     label = "强调色背景氛围",
@@ -1031,83 +1054,126 @@ internal fun LiquidGlassMaterialAndGlowCard(
                     )
                 }
                 HorizontalDivider(color = palette.divider.copy(alpha = 0.40f))
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SettingsFieldLabel(title = "背景质感", trailingHint = config.backdropTextureStyle.desc)
-                    val backdropTextureOptions = remember {
-                        BackdropTextureStyle.entries.map { it to it.label }
+                if (config.glassMode == GlassMode.PURE_PAPER) {
+                    val paperBackdropOptions = remember {
+                        listOf(
+                            BackdropTextureStyle.PURE to "温润纯纸",
+                            BackdropTextureStyle.SKY_GRAIN to "宣纸纤纹"
+                        )
                     }
-                    GlassSegmentedControl(
-                        options = backdropTextureOptions,
-                        selected = config.backdropTextureStyle,
-                        onSelect = { style ->
-                            if (canInteract()) {
-                                onPreviewChange { it.copy(backdropTextureStyle = style) }
-                                onUpdateGlobal { it.copy(backdropTextureStyle = style) }
+                    val activePaperBackdrop = if (config.backdropTextureStyle == BackdropTextureStyle.SKY_GRAIN) {
+                        BackdropTextureStyle.SKY_GRAIN
+                    } else {
+                        BackdropTextureStyle.PURE
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SettingsFieldLabel(title = "纸面底纹", trailingHint = "纯纸面自动收起玻璃光雾")
+                        GlassSegmentedControl(
+                            options = paperBackdropOptions,
+                            selected = activePaperBackdrop,
+                            onSelect = { style ->
+                                if (canInteract()) {
+                                    onPreviewChange { it.copy(backdropTextureStyle = style) }
+                                    onUpdateGlobal { it.copy(backdropTextureStyle = style) }
+                                }
                             }
-                        }
-                    )
-                }
-                if (config.backdropTextureStyle != BackdropTextureStyle.PURE) {
-                    SafeSettingsSlider(
-                        label = "质感强度",
-                        value = config.backdropTextureStrength,
-                        range = 0.15f..1f,
-                        step = 0.05f,
-                        formatValue = { "${(it * 100f).roundToInt()}%" },
-                        canInteract = canInteract,
-                        onValuePreview = { v ->
-                            onPreviewChange { it.copy(backdropTextureStrength = v) }
-                        },
-                        onValueCommit = { v ->
-                            onUpdateGlobal { it.copy(backdropTextureStrength = v) }
-                        }
-                    )
-                }
-                SafeSettingsSlider(
-                    label = "强调色天光微染",
-                    value = config.accentBackdropTintStrength.coerceIn(0f, 1f),
-                    range = 0f..1f,
-                    step = 0.05f,
-                    formatValue = {
-                        val pct = (it * 100f).roundToInt()
-                        if (pct <= 0) "关闭" else "$pct%"
-                    },
-                    canInteract = canInteract,
-                    onValuePreview = { v ->
-                        onPreviewChange { it.copy(accentBackdropTintStrength = v) }
-                    },
-                    onValueCommit = { v ->
-                        onUpdateGlobal { it.copy(accentBackdropTintStrength = v) }
+                        )
                     }
-                )
-                if (config.backdropTextureStyle == BackdropTextureStyle.PURE) {
-                    MiniSwitch("纸面柔和微光", config.ambientGlowEnabled, canInteract) { v ->
-                        val updater: (ReaderConfig) -> ReaderConfig = {
-                            GlassPresetProfiles.updateActivePresetParams(it) { c ->
-                                c.copy(
-                                    ambientGlowEnabled = v,
-                                    ambientGlowStrength = if (v && c.ambientGlowStrength < 0.1f) 0.65f else c.ambientGlowStrength
-                                )
-                            }
-                        }
-                        onPreviewChange(updater)
-                        onUpdateGlobal(updater)
-                    }
-                    if (config.ambientGlowEnabled) {
+                    if (activePaperBackdrop == BackdropTextureStyle.SKY_GRAIN) {
                         SafeSettingsSlider(
-                            label = "微光强度",
-                            value = config.ambientGlowStrength,
-                            range = 0f..1f,
+                            label = "纸纹强度",
+                            value = config.backdropTextureStrength,
+                            range = 0.15f..1f,
                             step = 0.05f,
                             formatValue = { "${(it * 100f).roundToInt()}%" },
                             canInteract = canInteract,
                             onValuePreview = { v ->
-                                onPreviewChange { GlassPresetProfiles.updateActivePresetParams(it) { c -> c.copy(ambientGlowStrength = v) } }
+                                onPreviewChange { it.copy(backdropTextureStrength = v) }
                             },
                             onValueCommit = { v ->
-                                onUpdateGlobal { GlassPresetProfiles.updateActivePresetParams(it) { c -> c.copy(ambientGlowStrength = v) } }
+                                onUpdateGlobal { it.copy(backdropTextureStrength = v) }
                             }
                         )
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SettingsFieldLabel(title = "背景质感", trailingHint = config.backdropTextureStyle.desc)
+                        val backdropTextureOptions = remember {
+                            BackdropTextureStyle.entries.map { it to it.label }
+                        }
+                        GlassSegmentedControl(
+                            options = backdropTextureOptions,
+                            selected = config.backdropTextureStyle,
+                            onSelect = { style ->
+                                if (canInteract()) {
+                                    onPreviewChange { it.copy(backdropTextureStyle = style) }
+                                    onUpdateGlobal { it.copy(backdropTextureStyle = style) }
+                                }
+                            }
+                        )
+                    }
+                    if (config.backdropTextureStyle != BackdropTextureStyle.PURE) {
+                        SafeSettingsSlider(
+                            label = "质感强度",
+                            value = config.backdropTextureStrength,
+                            range = 0.15f..1f,
+                            step = 0.05f,
+                            formatValue = { "${(it * 100f).roundToInt()}%" },
+                            canInteract = canInteract,
+                            onValuePreview = { v ->
+                                onPreviewChange { it.copy(backdropTextureStrength = v) }
+                            },
+                            onValueCommit = { v ->
+                                onUpdateGlobal { it.copy(backdropTextureStrength = v) }
+                            }
+                        )
+                    }
+                    SafeSettingsSlider(
+                        label = "强调色天光微染",
+                        value = config.accentBackdropTintStrength.coerceIn(0f, 1f),
+                        range = 0f..1f,
+                        step = 0.05f,
+                        formatValue = {
+                            val pct = (it * 100f).roundToInt()
+                            if (pct <= 0) "关闭" else "$pct%"
+                        },
+                        canInteract = canInteract,
+                        onValuePreview = { v ->
+                            onPreviewChange { it.copy(accentBackdropTintStrength = v) }
+                        },
+                        onValueCommit = { v ->
+                            onUpdateGlobal { it.copy(accentBackdropTintStrength = v) }
+                        }
+                    )
+                    if (config.backdropTextureStyle == BackdropTextureStyle.PURE) {
+                        MiniSwitch("纸面柔和微光", config.ambientGlowEnabled, canInteract) { v ->
+                            val updater: (ReaderConfig) -> ReaderConfig = {
+                                GlassPresetProfiles.updateActivePresetParams(it) { c ->
+                                    c.copy(
+                                        ambientGlowEnabled = v,
+                                        ambientGlowStrength = if (v && c.ambientGlowStrength < 0.1f) 0.65f else c.ambientGlowStrength
+                                    )
+                                }
+                            }
+                            onPreviewChange(updater)
+                            onUpdateGlobal(updater)
+                        }
+                        if (config.ambientGlowEnabled) {
+                            SafeSettingsSlider(
+                                label = "微光强度",
+                                value = config.ambientGlowStrength,
+                                range = 0f..1f,
+                                step = 0.05f,
+                                formatValue = { "${(it * 100f).roundToInt()}%" },
+                                canInteract = canInteract,
+                                onValuePreview = { v ->
+                                    onPreviewChange { GlassPresetProfiles.updateActivePresetParams(it) { c -> c.copy(ambientGlowStrength = v) } }
+                                },
+                                onValueCommit = { v ->
+                                    onUpdateGlobal { GlassPresetProfiles.updateActivePresetParams(it) { c -> c.copy(ambientGlowStrength = v) } }
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -1132,7 +1198,6 @@ internal fun LiquidGlassLightFieldCard(
         config.glassInnerCausticStrength,
         config.glassScrollParallaxStrength,
         config.glassTiltHighlightEnabled,
-        config.glassTouchSpecularEnabled,
         config.glassAccentRimTintStrength
     ) {
         config.glassLightFieldTier != GlassLightFieldTier.STANDARD ||
@@ -1141,7 +1206,6 @@ internal fun LiquidGlassLightFieldCard(
             kotlin.math.abs(config.glassInnerCausticStrength - 0.85f) >= 0.02f ||
             kotlin.math.abs(config.glassScrollParallaxStrength - 1.0f) >= 0.02f ||
             !config.glassTiltHighlightEnabled ||
-            !config.glassTouchSpecularEnabled ||
             kotlin.math.abs(config.glassAccentRimTintStrength - 0.55f) >= 0.02f
     }
     val resetChipShape = remember(config.cornerRadiusStyle) {
@@ -1184,7 +1248,6 @@ internal fun LiquidGlassLightFieldCard(
                                 glassInnerCausticStrength = 0.85f,
                                 glassScrollParallaxStrength = 1.0f,
                                 glassTiltHighlightEnabled = true,
-                                glassTouchSpecularEnabled = true,
                                 glassAccentRimTintStrength = 0.55f
                             )
                         }
@@ -1296,12 +1359,6 @@ internal fun LiquidGlassLightFieldCard(
 
             MiniSwitch("手持微倾流动高光", config.glassTiltHighlightEnabled, canInteract) { v ->
                 val updater: (ReaderConfig) -> ReaderConfig = { it.copy(glassTiltHighlightEnabled = v) }
-                onPreviewChange(updater)
-                onUpdateGlobal(updater)
-            }
-
-            MiniSwitch("指尖触控聚光反光", config.glassTouchSpecularEnabled, canInteract) { v ->
-                val updater: (ReaderConfig) -> ReaderConfig = { it.copy(glassTouchSpecularEnabled = v) }
                 onPreviewChange(updater)
                 onUpdateGlobal(updater)
             }
@@ -1575,15 +1632,19 @@ internal fun ShelfShowcaseSettingsCard(
                             height = 36.dp
                         )
                     }
-                    MiniSwitch("续读岛封面流光", config.shelfStudyHeroEnabled, canInteract) { v ->
-                        onUpdateGlobal { it.copy(shelfStudyHeroEnabled = v) }
+                    if (config.glassMode != GlassMode.PURE_PAPER && !config.eInkFastMode) {
+                        MiniSwitch("续读岛封面流光", config.shelfStudyHeroEnabled, canInteract) { v ->
+                            onUpdateGlobal { it.copy(shelfStudyHeroEnabled = v) }
+                        }
                     }
                 }
             }
 
-            // 6. 动态氛围弥散背景与低清封面相框
-            MiniSwitch("动态氛围弥散背景", config.ambientShelfCanvas, canInteract) { v ->
-                onUpdateGlobal { it.copy(ambientShelfCanvas = v) }
+            // 6. 动态氛围弥散背景与低清封面相框（纯纸面自动保持纯净纸底，隐藏玻璃氛围开关）
+            if (config.glassMode != GlassMode.PURE_PAPER && !config.eInkFastMode) {
+                MiniSwitch("动态氛围弥散背景", config.ambientShelfCanvas, canInteract) { v ->
+                    onUpdateGlobal { it.copy(ambientShelfCanvas = v) }
+                }
             }
             MiniSwitch("低清封面相框", config.smartCoverFraming, canInteract) { v ->
                 onUpdateGlobal { it.copy(smartCoverFraming = v) }

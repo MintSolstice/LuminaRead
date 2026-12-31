@@ -454,8 +454,7 @@ internal fun ReaderSyncAutoJumpUndoBanner(
             }
             val canUndo = info.previousChapterIndex >= 0
             GlassSurface(
-                tier = GlassTier.PILL,
-                minTintAlpha = if (palette.isDark) 0.84f else 0.88f
+                tier = GlassTier.PILL
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),

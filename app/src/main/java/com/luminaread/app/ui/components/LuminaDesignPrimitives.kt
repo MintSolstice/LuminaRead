@@ -86,19 +86,25 @@ fun LuminaSubCard(
         GlassPresetProfiles.resolveActivePresetId(config)
     }
     val isCrystalPreset = isGlassStyle && activePresetId == GlassPresetProfiles.PRESET_CRYSTAL
+    val isLitePreset = isGlassStyle && activePresetId == GlassPresetProfiles.PRESET_LITE
 
     val resolvedBg = containerColor ?: when {
-        selected -> palette.accent.copy(alpha = if (palette.isDark) 0.14f else 0.07f)
+        selected -> palette.accent.copy(alpha = if (palette.isDark) 0.14f else 0.075f)
         isCrystalPreset -> if (palette.isDark) Color.White.copy(alpha = 0.075f) else Color.White.copy(alpha = 0.44f)
+        isLitePreset -> if (palette.isDark) Color.White.copy(alpha = 0.09f) else Color.White.copy(alpha = 0.62f)
         isGlassStyle -> palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.44f else 0.56f)
-        else -> palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.72f else 0.78f)
+        palette.isDark -> androidx.compose.ui.graphics.lerp(palette.surface, Color.White, 0.045f)
+        else -> androidx.compose.ui.graphics.lerp(palette.surface, Color(0xFF2B2620), 0.032f)
     }
 
-    val resolvedBorderBrush = remember(borderColor, selected, isGlassStyle, isCrystalPreset, palette.isDark, palette.divider, palette.accent) {
+    val resolvedBorderBrush = remember(borderColor, selected, isGlassStyle, isCrystalPreset, isLitePreset, palette.isDark, palette.divider, palette.accent) {
         when {
             borderColor != null -> SolidColor(borderColor)
             selected -> SolidColor(palette.accent.copy(alpha = if (palette.isDark) 0.34f else 0.24f))
-            !isGlassStyle -> SolidColor(palette.divider.copy(alpha = 0.75f))
+            !isGlassStyle -> SolidColor(
+                if (palette.isDark) Color.White.copy(alpha = 0.085f)
+                else Color(0xFF2B2620).copy(alpha = 0.08f)
+            )
             isCrystalPreset && palette.isDark -> Brush.verticalGradient(
                 0f to Color(0xFFEAF2FF).copy(alpha = 0.22f),
                 0.45f to Color.White.copy(alpha = 0.09f),
@@ -108,6 +114,16 @@ fun LuminaSubCard(
                 0f to Color.White.copy(alpha = 0.90f),
                 0.45f to Color.White.copy(alpha = 0.40f),
                 1f to Color(0xFF0F172A).copy(alpha = 0.08f)
+            )
+            isLitePreset && palette.isDark -> Brush.verticalGradient(
+                0f to Color(0xFFEAF2FF).copy(alpha = 0.18f),
+                0.45f to Color.White.copy(alpha = 0.08f),
+                1f to Color.White.copy(alpha = 0.045f)
+            )
+            isLitePreset -> Brush.verticalGradient(
+                0f to Color.White.copy(alpha = 0.88f),
+                0.45f to Color.White.copy(alpha = 0.36f),
+                1f to Color(0xFF0F172A).copy(alpha = 0.065f)
             )
             palette.isDark -> Brush.verticalGradient(
                 0f to Color.White.copy(alpha = 0.14f),

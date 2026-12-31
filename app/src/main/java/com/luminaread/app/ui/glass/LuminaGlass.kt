@@ -483,7 +483,7 @@ internal fun resolveCardSurfaceAlpha(
     return when (GlassPresetProfiles.resolveActivePresetId(config)) {
         GlassPresetProfiles.PRESET_CRYSTAL -> if (isDark) 0.38f + 0.26f * t else 0.48f + 0.26f * t
         GlassPresetProfiles.PRESET_BALANCED -> if (isDark) 0.62f + 0.18f * t else 0.76f + 0.14f * t
-        GlassPresetProfiles.PRESET_LITE -> if (isDark) 0.54f + 0.24f * t else 0.64f + 0.24f * t
+        GlassPresetProfiles.PRESET_LITE -> if (isDark) 0.50f + 0.22f * t else 0.56f + 0.24f * t
         else -> 1f
     }.coerceIn(0.36f, 1f)
 }
@@ -938,9 +938,13 @@ object AccentGlazeTokens {
 
         if (config.controlSurfaceStyle == ControlSurfaceStyle.FLOATING_WHITE) {
             if (flatSurface) {
-                val fillColor = if (isDark) Color(0xFF2D333E) else lerp(Color.White, baseSurface, 0.08f)
+                val fillColor = if (isDark) {
+                    lerp(baseSurface, Color.White, 0.11f)
+                } else {
+                    lerp(Color.White, baseSurface, 0.06f)
+                }
                 val contentColor = highContrastAccentOn(accent, fillColor, isDark, textPrimary)
-                val flatBorder = if (isDark) Color.White.copy(alpha = 0.22f) else Color(0xFF0F172A).copy(alpha = 0.16f)
+                val flatBorder = if (isDark) Color.White.copy(alpha = 0.14f) else Color(0xFF2B2620).copy(alpha = 0.11f)
                 return AccentGlazeStyle(
                     fillBrush = SolidColor(fillColor),
                     specularBrush = SolidColor(Color.Transparent),
@@ -1120,9 +1124,13 @@ object AccentGlazeTokens {
 
         if (config.controlSurfaceStyle == ControlSurfaceStyle.FLOATING_WHITE) {
             if (flatSurface) {
-                val flatFill = if (isDark) Color(0xFF2D333E) else lerp(Color.White, baseSurface, 0.08f)
+                val flatFill = if (isDark) {
+                    lerp(baseSurface, accent, 0.18f)
+                } else {
+                    lerp(baseSurface, accent, 0.10f)
+                }
                 val contentColor = highContrastAccentOn(accent, flatFill, isDark = isDark, textPrimary = textPrimary)
-                val flatBorder = if (isDark) Color.White.copy(alpha = 0.22f) else Color(0xFF0F172A).copy(alpha = 0.18f)
+                val flatBorder = if (isDark) accent.copy(alpha = 0.30f) else accent.copy(alpha = 0.22f)
                 return AccentGlazeStyle(
                     fillBrush = SolidColor(flatFill),
                     specularBrush = SolidColor(Color.Transparent),
@@ -1290,10 +1298,14 @@ object AccentGlazeTokens {
 
         if (config.controlSurfaceStyle == ControlSurfaceStyle.FLOATING_WHITE) {
             if (flatSurface) {
-                val flatFill = if (isDark) Color.White.copy(alpha = 0.145f) else lerp(Color.White, baseSurface, 0.08f)
-                val estimatedBg = if (isDark) lerp(baseSurface, Color.White, 0.145f) else flatFill
-                val contentColor = highContrastAccentOn(accent, estimatedBg, isDark = isDark, textPrimary = textPrimary)
-                val flatBorder = if (isDark) Color.White.copy(alpha = 0.22f) else Color(0xFF0F172A).copy(alpha = 0.15f)
+                // 纯纸面导航胶囊：告别突兀白方块与生硬黑框，改用温润出版纸墨淡色胶囊 + 极细强调色压边
+                val flatFill = if (isDark) {
+                    lerp(baseSurface, accent, 0.20f)
+                } else {
+                    lerp(lerp(baseSurface, Color.White, 0.45f), accent, 0.11f)
+                }
+                val contentColor = highContrastAccentOn(accent, flatFill, isDark = isDark, textPrimary = textPrimary)
+                val flatBorder = if (isDark) accent.copy(alpha = 0.28f) else accent.copy(alpha = 0.18f)
                 return AccentGlazeStyle(
                     fillBrush = SolidColor(flatFill),
                     specularBrush = SolidColor(Color.Transparent),
@@ -1745,11 +1757,57 @@ fun LuminaBackdrop(
             .fillMaxSize()
             .background(palette.background)
     ) {
-        // v3.2.11 四档可选零分配背景质感（纯净 / 天光纸纹 / 光学点阵 / 弥散光雾）：
-        // 仅作用于主壳 LuminaBackdrop，阅读器正文区 100% 保持纯净护眼零纹理干扰。
+        // v3.2.11 四档可选零分配背景质感 + v3.9.3 材质严格联动：
+        // - 纯纸面（PURE_PAPER）：彻底收起冷蓝玻璃弥散光雾与点阵，保持温润出版纸底（仅选天光纸纹时保留克制宣纸纤纹）；
+        // - 轻磨砂（FROSTED_LITE）：背景光雾柔和收敛至 0.62x，衬托清爽空气磨砂绝不发灰；
+        // - 仅作用于主壳 LuminaBackdrop，阅读器正文区 100% 保持纯净护眼零纹理干扰。
+        val isPurePaperBackdrop = config.glassMode == GlassMode.PURE_PAPER
+        val liteBackdropScale = if (config.glassMode == GlassMode.FROSTED_LITE) 0.62f else 1f
         val texStyle = config.backdropTextureStyle
         val texStrength = config.backdropTextureStrength.coerceIn(0f, 1f)
-        if (!config.eInkFastMode && texStyle != BackdropTextureStyle.PURE && texStrength > 0.01f) {
+        if (!config.eInkFastMode && isPurePaperBackdrop) {
+            if (texStyle == BackdropTextureStyle.SKY_GRAIN && texStrength > 0.01f) {
+                val isDark = palette.isDark
+                val grainBitmap = remember(context, isDark) { resolveBackdropPaperGrainBitmap(context, isDark) }
+                val grainAlpha = ((if (isDark) 0.34f else 0.42f) * texStrength).coerceIn(0f, 0.50f)
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            val grainPaint = android.graphics.Paint().apply {
+                                isFilterBitmap = false
+                                shader = BitmapShader(grainBitmap, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+                                alpha = (grainAlpha * 255f).toInt().coerceIn(0, 255)
+                            }
+                            onDrawBehind {
+                                drawIntoCanvas { canvas ->
+                                    canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, grainPaint)
+                                }
+                            }
+                        }
+                )
+            } else {
+                // 纯纸面极轻微纸张明暗呼吸（无冷蓝雾、无炫光，温润耐看）
+                val isDark = palette.isDark
+                val topWarm = if (isDark) Color.White.copy(alpha = 0.025f) else Color.White.copy(alpha = 0.24f)
+                val botShade = if (isDark) Color.Black.copy(alpha = 0.08f) else Color(0xFF2B2620).copy(alpha = 0.022f)
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            val paperBreath = Brush.verticalGradient(
+                                0.00f to topWarm,
+                                0.32f to Color.Transparent,
+                                0.78f to Color.Transparent,
+                                1.00f to botShade
+                            )
+                            onDrawBehind {
+                                drawRect(brush = paperBreath)
+                            }
+                        }
+                )
+            }
+        } else if (!config.eInkFastMode && texStyle != BackdropTextureStyle.PURE && texStrength > 0.01f) {
             when (texStyle) {
                 BackdropTextureStyle.DIFFUSED_MIST -> {
                     val isDark = palette.isDark
@@ -1770,11 +1828,11 @@ fun LuminaBackdrop(
                     } else {
                         lerp(Color(0xFFE6EEF8), gem, 0.32f)
                     }
-                    val warmAlpha = (if (isDark) 0.36f else 0.58f) * texStrength
-                    val coolAlpha = (if (isDark) 0.34f else 0.60f) * texStrength
-                    val sheenAlpha = (if (isDark) 0.20f else 0.36f) * texStrength
+                    val warmAlpha = (if (isDark) 0.36f else 0.58f) * texStrength * liteBackdropScale
+                    val coolAlpha = (if (isDark) 0.34f else 0.60f) * texStrength * liteBackdropScale
+                    val sheenAlpha = (if (isDark) 0.20f else 0.36f) * texStrength * liteBackdropScale
                     val topWash = if (isDark) Color(0xFFE6F0FA) else Color.White
-                    val topWashAlpha = (if (isDark) 0.08f else 0.18f) * texStrength
+                    val topWashAlpha = (if (isDark) 0.08f else 0.18f) * texStrength * liteBackdropScale
                     Spacer(
                         modifier = Modifier
                             .fillMaxSize()
@@ -1912,10 +1970,9 @@ fun LuminaBackdrop(
         }
 
         // v3.3.1 全背景质感联动「强调色天光微染」：
-        // 无论选用天光纸纹 / 光学点阵 / 弥散光雾 / 纯净，均由顶部与对角柔柔漫射强调色清透天光，
-        // 上方的液态玻璃通过实时 backdrop 折射自然“吸”进这抹色温，浑然一体且由独立滑块控制浓度（0%~100%）。
+        // 纯纸面模式自动关闭玻璃冷雾天光，轻磨砂温和收敛至 0.62x，确保三类材质气质纯粹统一。
         val accentBackdropStrength = config.accentBackdropTintStrength.coerceIn(0f, 1f)
-        if (!config.eInkFastMode && accentBackdropStrength > 0.01f) {
+        if (!config.eInkFastMode && !isPurePaperBackdrop && accentBackdropStrength > 0.01f) {
             val isDark = palette.isDark
             val accent = palette.accent
             val maxC = maxOf(accent.red, accent.green, accent.blue)
@@ -1938,8 +1995,8 @@ fun LuminaBackdrop(
                 lerp(gem, Color(0xFFFFF5E8), 0.30f)
             }
             val neutralScale = if (isNeutralAccent) 0.42f else 1f
-            val topPeak = (if (isDark) 0.23f else 0.165f) * accentBackdropStrength * neutralScale
-            val cornerPeak = (if (isDark) 0.14f else 0.10f) * accentBackdropStrength * neutralScale
+            val topPeak = (if (isDark) 0.23f else 0.165f) * accentBackdropStrength * neutralScale * liteBackdropScale
+            val cornerPeak = (if (isDark) 0.14f else 0.10f) * accentBackdropStrength * neutralScale * liteBackdropScale
             Spacer(
                 modifier = Modifier
                     .fillMaxSize()
@@ -2142,10 +2199,10 @@ fun GlassSurface(
     val rawAlpha = when (config.glassMode) {
         GlassMode.PURE_PAPER -> 1f
         GlassMode.FROSTED_LITE -> when (tier) {
-            GlassTier.CHROME -> 0.54f + 0.34f * t
-            GlassTier.SHEET -> 0.62f + 0.34f * t
+            GlassTier.CHROME -> 0.48f + 0.32f * t
+            GlassTier.SHEET -> 0.56f + 0.30f * t
             GlassTier.CARD -> resolveCardSurfaceAlpha(config, palette.isDark)
-            GlassTier.PILL -> 0.52f + 0.38f * t
+            GlassTier.PILL -> 0.42f + 0.34f * t
         }
         GlassMode.LIQUID_BLUR -> resolveAgslTintAlpha(
             tier = tier,
@@ -2158,7 +2215,34 @@ fun GlassSurface(
 
     val hasExplicitTranslucentTint = tintOverride != null && tintOverride.alpha < 0.99f
     val isSolidTint = tintOverride != null && tintOverride.alpha >= 0.99f
-    val baseFillColor = baseColorOverride ?: palette.surface
+    val baseFillColor = when {
+        baseColorOverride != null -> baseColorOverride
+        config.glassMode == GlassMode.PURE_PAPER && !config.eInkFastMode -> when (tier) {
+            // 出版物精装纸阶：顶底栏/弹窗亮半阶、卡片温润分层、胶囊微凹纸槽
+            GlassTier.CHROME, GlassTier.SHEET -> if (palette.isDark) {
+                lerp(palette.surface, Color.White, 0.055f)
+            } else {
+                lerp(palette.surface, Color.White, 0.56f)
+            }
+            GlassTier.CARD -> if (palette.isDark) {
+                lerp(palette.surface, Color.White, 0.035f)
+            } else {
+                lerp(palette.surface, Color.White, 0.34f)
+            }
+            GlassTier.PILL -> if (palette.isDark) {
+                lerp(palette.surface, Color.White, 0.07f)
+            } else {
+                lerp(palette.surface, Color(0xFF2B2620), 0.042f)
+            }
+        }
+        config.glassMode == GlassMode.FROSTED_LITE && !config.eInkFastMode -> if (palette.isDark) {
+            lerp(palette.surface, Color(0xFF1D2430), 0.35f)
+        } else {
+            // 轻磨砂浅色提亮去灰，呈现空气雾面质感
+            lerp(palette.surface, Color.White, 0.58f)
+        }
+        else -> palette.surface
+    }
     val surfaceColor = when {
         hasExplicitTranslucentTint -> tintOverride
         isSolidTint -> tintOverride
@@ -2187,17 +2271,18 @@ fun GlassSurface(
     val effectiveNoBlurAlpha = when (tier) {
         GlassTier.CHROME -> when {
             config.glassMode == GlassMode.PURE_PAPER || config.eInkFastMode -> 1f
-            config.glassMode == GlassMode.FROSTED_LITE -> computedAlpha.coerceIn(0.54f, 0.94f)
+            config.glassMode == GlassMode.FROSTED_LITE -> computedAlpha.coerceIn(0.48f, 0.90f)
             else -> maxOf(computedAlpha, if (palette.isDark) 0.90f else 0.92f)
         }
         GlassTier.SHEET -> when {
             config.glassMode == GlassMode.PURE_PAPER || config.eInkFastMode -> 1f
-            config.glassMode == GlassMode.FROSTED_LITE -> computedAlpha.coerceIn(0.62f, 0.94f)
+            config.glassMode == GlassMode.FROSTED_LITE -> computedAlpha.coerceIn(0.56f, 0.92f)
             else -> if (palette.isDark) 0.90f else 0.93f
         }
         GlassTier.PILL -> when {
             config.glassMode == GlassMode.PURE_PAPER -> 1f
-            insideGlassContainer -> if (palette.isDark) 0.30f + 0.28f * t else 0.42f + 0.30f * t
+            insideGlassContainer -> if (palette.isDark) 0.28f + 0.26f * t else 0.42f + 0.28f * t
+            config.glassMode == GlassMode.FROSTED_LITE -> computedAlpha.coerceIn(0.42f, 0.84f)
             else -> maxOf(computedAlpha, if (palette.isDark) 0.72f else 0.80f)
         }
         GlassTier.CARD -> resolveCardSurfaceAlpha(config, palette.isDark)
@@ -2211,9 +2296,14 @@ fun GlassSurface(
     }
 
     val opticalPlan = resolveGlassOpticalPlan(config, pureFrostOnText, tier)
-    val outerBorder = borderColorOverride ?: remember(config.glassMode, palette.isDark, palette.divider, tier, pureFrostOnText) {
+    val outerBorder = borderColorOverride ?: remember(config.glassMode, config.eInkFastMode, palette.isDark, palette.divider, tier, pureFrostOnText) {
         when {
-            config.glassMode == GlassMode.PURE_PAPER -> palette.divider
+            config.eInkFastMode -> palette.divider
+            config.glassMode == GlassMode.PURE_PAPER -> if (palette.isDark) {
+                Color.White.copy(alpha = if (tier == GlassTier.CHROME || tier == GlassTier.SHEET) 0.11f else 0.08f)
+            } else {
+                Color(0xFF2B2620).copy(alpha = if (tier == GlassTier.CHROME || tier == GlassTier.SHEET) 0.095f else 0.075f)
+            }
             palette.isDark && pureFrostOnText -> Color.White.copy(alpha = 0.12f)
             palette.isDark -> Color.White.copy(alpha = if (tier == GlassTier.CHROME || tier == GlassTier.SHEET) 0.20f else 0.14f)
             pureFrostOnText -> Color.White.copy(alpha = if (tier == GlassTier.PILL) 0.82f else 0.74f)
@@ -2221,8 +2311,13 @@ fun GlassSurface(
         }
     }
 
-    val shadowColor = remember(palette.isDark, pureFrostOnText, tier) {
+    val shadowColor = remember(palette.isDark, pureFrostOnText, tier, config.glassMode) {
         when {
+            config.glassMode == GlassMode.PURE_PAPER -> if (palette.isDark) {
+                Color.Black.copy(alpha = if (tier == GlassTier.SHEET) 0.34f else 0.22f)
+            } else {
+                Color(0xFF2B2620).copy(alpha = if (tier == GlassTier.SHEET) 0.085f else 0.055f)
+            }
             palette.isDark -> Color.Black.copy(alpha = if (pureFrostOnText) 0.40f else if (tier == GlassTier.CARD) 0.22f else 0.30f)
             pureFrostOnText -> Color(0xFF0F172A).copy(alpha = if (tier == GlassTier.PILL) 0.10f else 0.08f)
             tier == GlassTier.CARD -> Color(0xFF0F172A).copy(alpha = 0.055f)
@@ -2290,15 +2385,6 @@ fun GlassSurface(
         val agslSpatialAnchor = remember { SpatialWindowAnchor() }
         val agslGlintCache = remember { SpatialGlintDrawCache() }
         val agslSweepCache = remember { SpatialSweepDrawCache() }
-        val agslTouchState = remember { TouchSpecularHighlightState() }
-        val agslTouchScope = androidx.compose.runtime.rememberCoroutineScope()
-        val enableAgslTouchSpecular = isActiveTab &&
-            !pureFrostOnText &&
-            !config.eInkFastMode &&
-            config.glassMode != GlassMode.PURE_PAPER &&
-            config.glassTouchSpecularEnabled &&
-            !LuminaMotion.isMotionDisabled(config) &&
-            (tier == GlassTier.CHROME || tier == GlassTier.SHEET)
         val agslHostView = LocalView.current
         val agslTabRootHolder = LocalTabRootCoordinates.current
         val staticHighlight = remember(tier, palette.isDark, pureFrostOnText) {
@@ -2401,11 +2487,6 @@ fun GlassSurface(
                         } else {
                             Modifier
                         }
-                    )
-                    .glassTouchSpecular(
-                        enabled = enableAgslTouchSpecular,
-                        state = agslTouchState,
-                        scope = agslTouchScope
                     )
                     .then(agslBorderModifier)
             ) {
@@ -2529,7 +2610,7 @@ fun GlassSurface(
                         )
                 )
 
-                // Layer 2：独立流光/呼吸/触控反光叠加层（挂独立轻量 graphicsLayer DisplayList 隔离，0 额外离屏 FBO 且不脏染 Layer 1）
+                // Layer 2：独立流光/呼吸叠加层（挂独立轻量 graphicsLayer DisplayList 隔离，0 额外离屏 FBO 且不脏染 Layer 1）
                 if (tintOverride == null && useTiltSpecular && (tier == GlassTier.CHROME || tier == GlassTier.SHEET)) {
                     Spacer(
                         modifier = Modifier
@@ -2613,16 +2694,6 @@ fun GlassSurface(
                                     sweepBoost = coupledBoost,
                                     cache = agslGlintCache
                                 )
-                                if (enableAgslTouchSpecular) {
-                                    drawGlassTouchSpecularOverlay(
-                                        state = agslTouchState,
-                                        cornerRadiusPx = cornerPx,
-                                        isDark = palette.isDark,
-                                        accent = palette.accent,
-                                        accentTintStrength = config.glassAccentRimTintStrength,
-                                        intensity = lightFieldMultiplier
-                                    )
-                                }
                             }
                     )
                 }
@@ -2678,30 +2749,44 @@ fun GlassSurface(
         GlassPresetProfiles.resolveActivePresetId(config)
     }
     val isCrystalCard = activePresetId == GlassPresetProfiles.PRESET_CRYSTAL
+    val isFrostedLite = config.glassMode == GlassMode.FROSTED_LITE
 
-    val fallbackTopGlowBrush = remember(palette.isDark, tier, isCrystalCard) {
+    val fallbackTopGlowBrush = remember(palette.isDark, tier, isCrystalCard, isFrostedLite) {
         val topRimAlpha = if (palette.isDark) {
             when (tier) {
-                GlassTier.CHROME, GlassTier.SHEET -> 0.10f
-                GlassTier.CARD -> if (isCrystalCard) 0.08f else 0.04f
+                GlassTier.CHROME, GlassTier.SHEET -> if (isFrostedLite) 0.13f else 0.10f
+                GlassTier.CARD -> if (isCrystalCard || isFrostedLite) 0.08f else 0.04f
                 GlassTier.PILL -> 0.06f
             }
         } else {
             when (tier) {
-                GlassTier.CHROME, GlassTier.SHEET -> 0.24f
-                GlassTier.CARD -> if (isCrystalCard) 0.26f else 0.14f
-                GlassTier.PILL -> 0.18f
+                GlassTier.CHROME, GlassTier.SHEET -> if (isFrostedLite) 0.38f else 0.24f
+                GlassTier.CARD -> if (isCrystalCard || isFrostedLite) 0.28f else 0.14f
+                GlassTier.PILL -> if (isFrostedLite) 0.26f else 0.18f
             }
         }
         Brush.verticalGradient(
             0f to Color.White.copy(alpha = topRimAlpha),
-            if (isCrystalCard && tier == GlassTier.CARD) 0.28f to Color.Transparent else 0.18f to Color.Transparent
+            if ((isCrystalCard || isFrostedLite) && tier != GlassTier.PILL) 0.30f to Color.Transparent else 0.18f to Color.Transparent
         )
     }
 
-    val fallbackBorderBrush = remember(outerBorder, config.glassMode, palette.isDark, borderColorOverride, tier, pureFrostOnText, isCrystalCard) {
+    val fallbackBorderBrush = remember(outerBorder, config.glassMode, palette.isDark, borderColorOverride, tier, pureFrostOnText, isCrystalCard, isFrostedLite) {
         when {
             borderColorOverride != null || config.glassMode == GlassMode.PURE_PAPER -> SolidColor(outerBorder)
+            isFrostedLite -> if (palette.isDark) {
+                Brush.verticalGradient(
+                    0f to Color(0xFFEAF2FF).copy(alpha = if (tier == GlassTier.CHROME || tier == GlassTier.SHEET) 0.24f else 0.18f),
+                    0.48f to Color.White.copy(alpha = 0.09f),
+                    1f to Color.White.copy(alpha = 0.055f)
+                )
+            } else {
+                Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = 0.94f),
+                    0.48f to Color.White.copy(alpha = 0.44f),
+                    1f to Color(0xFF0F172A).copy(alpha = if (tier == GlassTier.CHROME || tier == GlassTier.SHEET) 0.085f else 0.065f)
+                )
+            }
             tier == GlassTier.CARD && isCrystalCard -> if (palette.isDark) {
                 Brush.verticalGradient(
                     0f to Color(0xFFEAF2FF).copy(alpha = 0.26f),
@@ -2746,6 +2831,8 @@ fun GlassSurface(
         }
     }
     val fallbackBorderWidth = when {
+        config.glassMode == GlassMode.PURE_PAPER -> if (tier == GlassTier.CHROME || tier == GlassTier.SHEET) 0.70.dp else 0.60.dp
+        isFrostedLite -> if (tier == GlassTier.CHROME || tier == GlassTier.SHEET) 0.80.dp else 0.70.dp
         tier == GlassTier.CARD && isCrystalCard -> 0.75.dp
         tier == GlassTier.CARD || (palette.isDark && pureFrostOnText) -> 0.5.dp
         else -> 0.6.dp
@@ -2768,25 +2855,27 @@ fun GlassSurface(
         !pureFrostOnText &&
         tier == GlassTier.CARD &&
         !LuminaMotion.isMotionDisabled(config)
-    val enableCardTouchSpecular = useCardSpatialGlint && config.glassTouchSpecularEnabled
     val cardSpatialAnchor = remember { SpatialWindowAnchor() }
     val cardGlintCache = remember { SpatialGlintDrawCache() }
     val cardSweepCache = remember { SpatialSweepDrawCache() }
-    val cardTouchState = remember { TouchSpecularHighlightState() }
-    val cardTouchScope = androidx.compose.runtime.rememberCoroutineScope()
     val cardHostView = LocalView.current
     val cardTabRootHolder = LocalTabRootCoordinates.current
 
-    val fallbackSoftShadowRadius = if (useSoftOuterShadow && !config.eInkFastMode && config.glassMode != GlassMode.PURE_PAPER) {
-        elevation ?: if (palette.isDark) 11.dp else 9.5.dp
-    } else {
-        0.dp
+    val fallbackSoftShadowRadius = when {
+        config.eInkFastMode -> 0.dp
+        config.glassMode == GlassMode.PURE_PAPER -> when {
+            tier == GlassTier.SHEET -> elevation ?: if (palette.isDark) 10.dp else 8.dp
+            tier == GlassTier.CHROME || useSoftOuterShadow -> elevation ?: if (palette.isDark) 8.dp else 6.dp
+            else -> 0.dp
+        }
+        useSoftOuterShadow || (isFrostedLite && (tier == GlassTier.CHROME || tier == GlassTier.SHEET)) ->
+            elevation ?: if (palette.isDark) 11.dp else 9.5.dp
+        else -> 0.dp
     }
     val fallbackCornerRadiusDp = glassCornerRadius(tier, config.cornerRadiusStyle)
 
-    // v3.3.0 彻底消除光效糊字：全部斜光束、边缘因果流光与触控聚光晕严格绘制在 drawContent() 之前，
+    // v3.3.0 彻底消除光效糊字：全部斜光束与边缘因果流光严格绘制在 drawContent() 之前，
     // 100% 保留天窗 2~3 道错落光质感，同时让卡片文字与图标像丝印般锐利浮于最表层；
-    // v3.9.2 指尖触控边框 Edge Reveal（1.35dp 仅描边不盖字）放在 drawContent() 之后，让浅/深模式按下瞬间晶棱可见点亮。
     // v3.4.1 接入 Tab 归位基准坐标锚点（cardTabRootHolder）：滑屏推拉全程卡片相对坐标恒定不变，
     // 首次滑入第 0 帧即命中世界天窗 2~3 道错落彩光，彻底消灭退化居中白光与落停跳光，且 0 脏染 mainBackdrop。
     Box(
@@ -2806,11 +2895,6 @@ fun GlassSurface(
                     )
                 }
             }
-            .glassTouchSpecular(
-                enabled = enableCardTouchSpecular,
-                state = cardTouchState,
-                scope = cardTouchScope
-            )
             .then(
                 if (fallbackSoftShadowRadius > 0.dp) {
                     Modifier.drawBehind {
@@ -2843,7 +2927,6 @@ fun GlassSurface(
                 if (!config.eInkFastMode && config.glassMode != GlassMode.PURE_PAPER && tintOverride == null) {
                     drawRect(brush = fallbackTopGlowBrush)
                 }
-                var resolvedCardCornerPx = 0f
                 if (useCardSpatialGlint) {
                     cardSpatialAnchor.observeDrawTick()
                     val rawAngle = if (config.glassTiltHighlightEnabled && !LuminaMotion.isMotionDisabled(config)) {
@@ -2873,7 +2956,6 @@ fun GlassSurface(
                     val cardCornerPx = glassCornerRadius(GlassTier.CARD, config.cornerRadiusStyle)
                         .toPx()
                         .coerceAtMost(size.minDimension * 0.5f)
-                    resolvedCardCornerPx = cardCornerPx
                     val cardStaggerShift = computeCardOpticalStaggerShift(
                         centerX = cardSpatialAnchor.centerX,
                         centerY = cardSpatialAnchor.centerY,
@@ -2931,27 +3013,8 @@ fun GlassSurface(
                         sweepBoost = cardCoupledBoost * effectiveOpticalRole.rimScale,
                         cache = cardGlintCache
                     )
-                    if (enableCardTouchSpecular) {
-                        drawGlassTouchSpecularHalo(
-                            state = cardTouchState,
-                            isDark = palette.isDark,
-                            accent = palette.accent,
-                            accentTintStrength = config.glassAccentRimTintStrength,
-                            intensity = cardGlintIntensity
-                        )
-                    }
                 }
                 drawContent()
-                if (enableCardTouchSpecular && resolvedCardCornerPx > 0f) {
-                    drawGlassTouchEdgeReveal(
-                        state = cardTouchState,
-                        cornerRadiusPx = resolvedCardCornerPx,
-                        isDark = palette.isDark,
-                        accent = palette.accent,
-                        accentTintStrength = config.glassAccentRimTintStrength,
-                        intensity = cardGlintIntensity
-                    )
-                }
             }
             .border(fallbackBorderWidth, fallbackBorderBrush, effectiveShape),
     ) {

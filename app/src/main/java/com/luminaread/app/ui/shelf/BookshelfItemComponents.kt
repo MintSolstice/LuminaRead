@@ -86,7 +86,10 @@ internal fun CompactContinueBar(
     val palette = LocalReaderPalette.current
     val config = LocalLuminaConfig.current
     val pct = (book.overallProgress * 100f).coerceIn(0f, 100f)
-    val showCoverGlow = config.shelfStudyHeroEnabled && !config.eInkFastMode
+    val showCoverGlow = config.shelfStudyHeroEnabled &&
+        !config.eInkFastMode &&
+        config.glassMode != GlassMode.PURE_PAPER
+    val coverGlowScale = if (config.glassMode == GlassMode.FROSTED_LITE) 0.56f else 1f
     val isDark = palette.isDark
 
     val coverMood = rememberBookCoverMood(
@@ -144,20 +147,20 @@ internal fun CompactContinueBar(
                             val leftRadius = (size.width * 0.56f).coerceAtLeast(150f)
                             val rightRadius = (size.width * 0.48f).coerceAtLeast(130f)
                             val flowBrush = Brush.horizontalGradient(
-                                0.00f to bleedPrimary.copy(alpha = if (isDark) 0.20f else 0.14f),
-                                0.40f to bleedPrimary.copy(alpha = if (isDark) 0.10f else 0.07f),
-                                1.00f to surfaceProtect.copy(alpha = if (isDark) 0.06f else 0.14f)
+                                0.00f to bleedPrimary.copy(alpha = (if (isDark) 0.20f else 0.14f) * coverGlowScale),
+                                0.40f to bleedPrimary.copy(alpha = (if (isDark) 0.10f else 0.07f) * coverGlowScale),
+                                1.00f to surfaceProtect.copy(alpha = (if (isDark) 0.06f else 0.14f) * coverGlowScale)
                             )
                             val leftBrush = Brush.radialGradient(
-                                0.00f to bleedPrimary.copy(alpha = if (isDark) 0.48f else 0.36f),
-                                0.42f to bleedPrimary.copy(alpha = if (isDark) 0.22f else 0.17f),
+                                0.00f to bleedPrimary.copy(alpha = (if (isDark) 0.48f else 0.36f) * coverGlowScale),
+                                0.42f to bleedPrimary.copy(alpha = (if (isDark) 0.22f else 0.17f) * coverGlowScale),
                                 1.00f to Color.Transparent,
                                 center = Offset(size.width * 0.14f, size.height * 0.50f),
                                 radius = leftRadius
                             )
                             val rightBrush = Brush.radialGradient(
-                                0.00f to bleedSecondary.copy(alpha = if (isDark) 0.28f else 0.20f),
-                                0.56f to bleedSecondary.copy(alpha = if (isDark) 0.09f else 0.07f),
+                                0.00f to bleedSecondary.copy(alpha = (if (isDark) 0.28f else 0.20f) * coverGlowScale),
+                                0.56f to bleedSecondary.copy(alpha = (if (isDark) 0.09f else 0.07f) * coverGlowScale),
                                 1.00f to Color.Transparent,
                                 center = Offset(size.width * 0.88f, size.height * 0.20f),
                                 radius = rightRadius
@@ -297,7 +300,6 @@ internal fun ShelfBookCoverSlot(
             decodeHeightPx = if (pureGallery) 588 else 448,
             cornerRadius = if (pureGallery) 11.dp else 8.dp,
             elevation = if (pureGallery) 5.dp else 3.dp,
-            showPageEdgeThickness = !pureGallery,
             ambientTintColor = galleryAmbientTint,
             modifier = Modifier.fillMaxWidth()
         )

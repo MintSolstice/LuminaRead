@@ -187,14 +187,27 @@ fun LuminaToastOverlay(
                 luminaTierShape(GlassTier.PILL, config.cornerRadiusStyle)
             }
             val bgAlpha = resolveOverlayGlassAlpha(config, palette.isDark)
-            val bgColor = if (palette.isDark) {
-                palette.surfaceVariant.copy(alpha = bgAlpha)
-            } else {
-                palette.surface.copy(alpha = bgAlpha)
+            val bgColor = when {
+                !isGlassStyle && !config.eInkFastMode -> if (palette.isDark) {
+                    androidx.compose.ui.graphics.lerp(palette.surface, Color.White, 0.055f)
+                } else {
+                    androidx.compose.ui.graphics.lerp(palette.surface, Color.White, 0.56f)
+                }
+                config.glassMode == GlassMode.FROSTED_LITE -> if (palette.isDark) {
+                    androidx.compose.ui.graphics.lerp(palette.surface, Color(0xFF1D2430), 0.35f).copy(alpha = bgAlpha)
+                } else {
+                    androidx.compose.ui.graphics.lerp(palette.surface, Color.White, 0.58f).copy(alpha = bgAlpha)
+                }
+                palette.isDark -> palette.surfaceVariant.copy(alpha = bgAlpha)
+                else -> palette.surface.copy(alpha = bgAlpha)
             }
-            val borderBrush = remember(palette.isDark, palette.divider, isGlassStyle) {
+            val borderBrush = remember(palette.isDark, palette.divider, isGlassStyle, config.eInkFastMode) {
                 if (!isGlassStyle) {
-                    SolidColor(palette.divider)
+                    SolidColor(
+                        if (config.eInkFastMode) palette.divider
+                        else if (palette.isDark) Color.White.copy(alpha = 0.11f)
+                        else Color(0xFF2B2620).copy(alpha = 0.095f)
+                    )
                 } else if (palette.isDark) {
                     Brush.verticalGradient(
                         0f to Color.White.copy(alpha = 0.28f),

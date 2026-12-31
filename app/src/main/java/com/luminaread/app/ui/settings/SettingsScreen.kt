@@ -833,10 +833,15 @@ private fun SettingsCategoryPane(
     }
     val activeGlassId = com.luminaread.app.data.prefs.GlassPresetProfiles.resolveActivePresetId(config)
     val glassModeLabel = com.luminaread.app.data.prefs.GlassPresetProfiles.labelFor(activeGlassId)
+    val effectiveBackdropLabel = if (config.glassMode == GlassMode.PURE_PAPER) {
+        if (config.backdropTextureStyle == com.luminaread.app.data.prefs.BackdropTextureStyle.SKY_GRAIN) "宣纸纤纹" else "温润纯纸"
+    } else {
+        config.backdropTextureStyle.label
+    }
     val glassSummary = if (config.eInkFastMode) {
         "极速 / 墨水屏模式已开启"
     } else {
-        "$glassModeLabel · ${config.controlSurfaceStyle.label} · ${config.backdropTextureStyle.label}"
+        "$glassModeLabel · ${config.controlSurfaceStyle.label} · $effectiveBackdropLabel"
     }
     val motionLabel = when (config.motionStyle) {
         MotionStyle.OFF -> "无动效"
@@ -966,7 +971,7 @@ private fun SettingsCategoryPane(
             when (category) {
                 SettingsCategory.APPEARANCE -> {
                     overviewTitle = "当前外观状态"
-                    overviewChips = listOf(themeName, accentName, glassModeLabel, config.controlSurfaceStyle.label, config.backdropTextureStyle.label)
+                    overviewChips = listOf(themeName, accentName, glassModeLabel, config.controlSurfaceStyle.label, effectiveBackdropLabel)
                 }
                 SettingsCategory.READING -> {
                     overviewTitle = "当前阅读配置"

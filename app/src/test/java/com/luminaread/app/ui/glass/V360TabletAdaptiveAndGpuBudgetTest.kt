@@ -117,6 +117,6 @@ class V360TabletAdaptiveAndGpuBudgetTest {
 
         val glassSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/glass/LuminaGlass.kt").readText()
         assertTrue("LuminaGlass must apply resolveAdaptiveGlassBudget", glassSrc.contains("resolveAdaptiveGlassBudget("))
-        assertTrue("LuminaGlass must isolate specular layer as sibling node", glassSrc.contains("Layer 2：独立流光/呼吸/触控反光叠加层"))
+        assertTrue("LuminaGlass must isolate specular layer as sibling node", glassSrc.contains("Layer 2：独立流光/呼吸叠加层"))
     }
 }

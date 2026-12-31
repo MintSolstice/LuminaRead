@@ -329,7 +329,11 @@ internal fun BookshelfAmbientCanvas(
 ) {
     val palette = LocalReaderPalette.current
     val config = LocalLuminaConfig.current
-    val enabled = config.ambientShelfCanvas && !config.eInkFastMode && heroBook != null
+    // 纯纸面模式自动收起封面光雾底色，呈现温润纯净的出版纸感书架；轻磨砂适度柔和收敛避免底色发灰
+    val enabled = config.ambientShelfCanvas &&
+        !config.eInkFastMode &&
+        config.glassMode != GlassMode.PURE_PAPER &&
+        heroBook != null
     val mood = rememberBookCoverMood(book = heroBook, isDark = palette.isDark, enabled = enabled)
 
     if (!enabled || mood == null) return
@@ -337,13 +341,14 @@ internal fun BookshelfAmbientCanvas(
     val primary = mood.primaryGlow
     val secondary = lerp(mood.secondaryGlow, palette.accent, 0.22f)
     val isDark = palette.isDark
+    val modeScale = if (config.glassMode == GlassMode.FROSTED_LITE) 0.58f else 1f
 
     Spacer(
         modifier = modifier
             .fillMaxSize()
             .drawWithCache {
-                val primaryAlpha = if (isDark) 0.14f else 0.11f
-                val secondaryAlpha = if (isDark) 0.10f else 0.08f
+                val primaryAlpha = (if (isDark) 0.14f else 0.11f) * modeScale
+                val secondaryAlpha = (if (isDark) 0.10f else 0.08f) * modeScale
                 val radius1 = (size.width * 0.72f).coerceAtLeast(240f)
                 val radius2 = (size.width * 0.60f).coerceAtLeast(200f)
                 val brush1 = Brush.radialGradient(
@@ -493,7 +498,10 @@ private fun StudyHeroSingleCard(
     val palette = LocalReaderPalette.current
     val config = LocalLuminaConfig.current
     val isDark = palette.isDark
-    val showCoverGlow = config.shelfStudyHeroEnabled && !config.eInkFastMode
+    val showCoverGlow = config.shelfStudyHeroEnabled &&
+        !config.eInkFastMode &&
+        config.glassMode != GlassMode.PURE_PAPER
+    val coverGlowScale = if (config.glassMode == GlassMode.FROSTED_LITE) 0.56f else 1f
     val coverMood = rememberBookCoverMood(book = book, isDark = isDark, enabled = showCoverGlow)
     val pct = (book.overallProgress * 100f).coerceIn(0f, 100f)
 
@@ -560,31 +568,31 @@ private fun StudyHeroSingleCard(
                             val auraRadius = (size.width * 0.62f).coerceAtLeast(180f)
                             val spillRadius = (size.width * 0.56f).coerceAtLeast(160f)
                             val coverAura = Brush.radialGradient(
-                                0.00f to bleedPrimary.copy(alpha = if (isDark) 0.52f else 0.40f),
-                                0.38f to bleedPrimary.copy(alpha = if (isDark) 0.28f else 0.22f),
-                                0.72f to bleedPrimary.copy(alpha = if (isDark) 0.09f else 0.07f),
+                                0.00f to bleedPrimary.copy(alpha = (if (isDark) 0.52f else 0.40f) * coverGlowScale),
+                                0.38f to bleedPrimary.copy(alpha = (if (isDark) 0.28f else 0.22f) * coverGlowScale),
+                                0.72f to bleedPrimary.copy(alpha = (if (isDark) 0.09f else 0.07f) * coverGlowScale),
                                 1.00f to Color.Transparent,
                                 center = Offset(size.width * 0.17f, size.height * 0.52f),
                                 radius = auraRadius
                             )
                             val secondarySpill = Brush.radialGradient(
-                                0.00f to bleedSecondary.copy(alpha = if (isDark) 0.32f else 0.24f),
-                                0.52f to bleedSecondary.copy(alpha = if (isDark) 0.11f else 0.09f),
+                                0.00f to bleedSecondary.copy(alpha = (if (isDark) 0.32f else 0.24f) * coverGlowScale),
+                                0.52f to bleedSecondary.copy(alpha = (if (isDark) 0.11f else 0.09f) * coverGlowScale),
                                 1.00f to Color.Transparent,
                                 center = Offset(size.width * 0.86f, size.height * 0.16f),
                                 radius = spillRadius
                             )
                             val horizontalFlow = Brush.horizontalGradient(
-                                0.00f to bleedPrimary.copy(alpha = if (isDark) 0.22f else 0.16f),
-                                0.34f to bleedPrimary.copy(alpha = if (isDark) 0.12f else 0.08f),
-                                0.72f to bleedSecondary.copy(alpha = if (isDark) 0.06f else 0.05f),
-                                1.00f to surfaceProtect.copy(alpha = if (isDark) 0.08f else 0.16f)
+                                0.00f to bleedPrimary.copy(alpha = (if (isDark) 0.22f else 0.16f) * coverGlowScale),
+                                0.34f to bleedPrimary.copy(alpha = (if (isDark) 0.12f else 0.08f) * coverGlowScale),
+                                0.72f to bleedSecondary.copy(alpha = (if (isDark) 0.06f else 0.05f) * coverGlowScale),
+                                1.00f to surfaceProtect.copy(alpha = (if (isDark) 0.08f else 0.16f) * coverGlowScale)
                             )
                             val topRimGlow = Brush.verticalGradient(
-                                0.00f to Color.White.copy(alpha = if (isDark) 0.12f else 0.42f),
+                                0.00f to Color.White.copy(alpha = (if (isDark) 0.12f else 0.42f) * coverGlowScale),
                                 0.22f to Color.Transparent,
                                 0.82f to Color.Transparent,
-                                1.00f to bleedPrimary.copy(alpha = if (isDark) 0.14f else 0.10f)
+                                1.00f to bleedPrimary.copy(alpha = (if (isDark) 0.14f else 0.10f) * coverGlowScale)
                             )
                             onDrawBehind {
                                 drawRect(horizontalFlow)
@@ -1814,28 +1822,30 @@ internal fun BoxScope.BookshelfAestheticsSheet(
                                 )
                             }
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "动态氛围弥散背景",
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                        color = palette.textPrimary
-                                    )
-                                    Text(
-                                        text = "从最近阅读封面提取低饱和双色，柔光晕染书架顶部",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = palette.textSecondary
+                            if (config.glassMode != GlassMode.PURE_PAPER && !config.eInkFastMode) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "动态氛围弥散背景",
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                            color = palette.textPrimary
+                                        )
+                                        Text(
+                                            text = "从最近阅读封面提取低饱和双色，柔光晕染书架顶部",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.textSecondary
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    LuminaSwitch(
+                                        checked = config.ambientShelfCanvas,
+                                        onCheckedChange = onToggleAmbientCanvas
                                     )
                                 }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                LuminaSwitch(
-                                    checked = config.ambientShelfCanvas,
-                                    onCheckedChange = onToggleAmbientCanvas
-                                )
                             }
                         }
                     }
