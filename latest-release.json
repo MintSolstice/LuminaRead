@@ -1,12 +1,12 @@
 {
-  "versionName": "3.10.1",
-  "versionCode": 85,
-  "tagName": "v3.10.1",
+  "versionName": "3.10.2",
+  "versionCode": 86,
+  "tagName": "v3.10.2",
   "publishedAt": "2027-01-01",
-  "apkFileName": "LuminaRead-v3.10.1.apk",
+  "apkFileName": "LuminaRead-v3.10.2.apk",
   "apkSizeBytes": 54854989,
-  "apkSha256": "B7C3A9AE4A0CC1EACEE6258AC4F7068A59F73285B9EEC0283E47E4F421A2396D",
-  "apkDownloadUrl": "https://github.com/MintSolstice/LuminaRead/releases/download/v3.10.1/LuminaRead-v3.10.1.apk",
-  "htmlUrl": "https://github.com/MintSolstice/LuminaRead/releases/tag/v3.10.1",
-  "releaseNotes": "1. 仿真翻页质感全面升级（对标微信读书 / 番茄小说）：采用 Path0/Path1 严格无缝三分区二次贝塞尔弧面裁剪，彻底消除旧版折线切弦漏缝与生硬纸边黑框；\n2. 真实纸背反字与哑光卷弧光影：全纸感主题在 100% 不透明厚纸背上叠加柔和去饱和背面镜像文字与 5 阶指数羽化丝绒投射影，告别空白纯色三角与塑料反光；\n3. 真 2D 跟手拖拽与舒展低弧曲线：单栏点击/音量键升级为宽幅舒展低弧曲线，手指拖拽支持真实 2D 上下提拉跟手、屏幕中段横划自动柔化舒展、左装订边防撕页约束与松手 C1 无缝惯性滑出；\n4. 平板双栏跨书脊整页连续曲线翻页：彻底取消 50% 中缝硬切拼接，整张书页从外角连续优雅跨过书脊落平至对页，纸背通过双重反射定理实时精准呈现下一页对面半页文字并在落平瞬间 0px 无缝重合；\n5. 全程 0 每帧 Shader/位图分配并补齐极端竖直折角安全截断，稳保手机/平板 120Hz 满帧流畅。"
+  "apkSha256": "DF48CA7325320897AF9E62DF7237EDB7869CAD7703B0BC0AA9AC9F56A021F0B4",
+  "apkDownloadUrl": "https://github.com/MintSolstice/LuminaRead/releases/download/v3.10.2/LuminaRead-v3.10.2.apk",
+  "htmlUrl": "https://github.com/MintSolstice/LuminaRead/releases/tag/v3.10.2",
+  "releaseNotes": "1. 仿真翻页全面升级「三区触点联动」（告别只能从右下角掀角）：右上角点/拖从右上掀开，右下角点/拖从右下掀开，屏幕中段（34%~66%）点/拖改走贯穿全页高度的宽幅垂直平卷；\n2. 真正 2D 指尖直驱跟手与零跳变松手：拖拽时自由纸角直接紧贴指尖二维坐标上下左右摆动，中段横划途中手指偏上/偏下可无缝过渡出斜卷倾角，穿过屏幕中线 0px 跳变，松手沿速度连续 Hermite 轨迹丝滑滑出；\n3. 实体装订边防撕页约束与双向跟手：左装订边自带圆弧防撕页限位怎么拉都不穿帮，向右拉回上一页同样紧跟指尖平顺展开；\n4. 平板双栏同步支持三区全位置联动：右半页/左半页的上角、中段、下角均 100% 指哪掀哪，整页连续跨过书脊并以双重反射 0px 落平重合，稳保 120Hz 满帧。"
 }

@@ -26,8 +26,8 @@ android {
         applicationId = "com.luminaread.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 85
-        versionName = "3.10.1"
+        versionCode = 86
+        versionName = "3.10.2"
 
         buildConfigField("String", "BAIDU_APP_KEY", "\"$baiduAppKey\"")
         buildConfigField("String", "UPDATE_GITHUB_REPO", "\"MintSolstice/LuminaRead\"")

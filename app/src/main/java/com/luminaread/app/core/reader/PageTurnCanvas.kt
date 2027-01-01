@@ -252,7 +252,10 @@ fun PageTurnCanvas(
     var isForward by remember { mutableStateOf(true) }
     var touchX by remember { mutableFloatStateOf(-1f) }
     var touchY by remember { mutableFloatStateOf(-1f) }
-    // 2D 跟手权重（拖拽中 = 1f，点击翻页 = 0f，松手惯性滑出期间从 1f 平滑衰减到 0f，零跳变）
+    // 本次翻页落指初始坐标（决定右上/中段平卷/右下三区联动性格与指尖 1:1 贴合锚点）
+    var touchDownX by remember { mutableFloatStateOf(-1f) }
+    var touchDownY by remember { mutableFloatStateOf(-1f) }
+    // 2D 跟手权重（拖拽中 = 1f，点击翻页 = 0f，松手惯性滑出期间沿 Hermite 曲线从 1f 平滑衰减到 0f，零跳变）
     var curlDragBlend by remember { mutableFloatStateOf(0f) }
     var guideCenterY by remember { mutableFloatStateOf(0.46f) }
     // 手指拖选放大镜焦点 & 当前拖拽边界（0=起点左缘，1=终点右缘，-1=长按自由划选）& 触控笔悬停准星（仅 DrawScope 读取，0 重组）
@@ -813,7 +816,7 @@ fun PageTurnCanvas(
                 }
                 visualProgress = from + (to - from) * eased
                 if (startDragBlend > 0f) {
-                    curlDragBlend = startDragBlend * (1f - rawT)
+                    curlDragBlend = startDragBlend * (1f - eased)
                 }
                 if (rawT >= 1f) done = true
             }
@@ -857,6 +860,8 @@ fun PageTurnCanvas(
         }
         touchX = -1f
         touchY = startY
+        touchDownX = -1f
+        touchDownY = startY
         curlDragBlend = 0f
         isForward = forward
         val (tapDurationMs, tapEasing) = when (latestEffect) {
@@ -1320,6 +1325,8 @@ fun PageTurnCanvas(
                                     axis = DragAxis.HORIZONTAL
                                     settleActiveAnimationImmediately()
                                     dragOriginDx = accumDx
+                                    touchDownX = change.position.x
+                                    touchDownY = downPos.y
                                     curlDragBlend = 1f
                                     localForward = accumDx < 0f
                                     isForward = localForward
@@ -1532,8 +1539,9 @@ fun PageTurnCanvas(
                                             while (!done) {
                                                 val frameNanos = withFrameNanos { it }
                                                 val rawT = ((frameNanos - startNanos).toFloat() / durationNanos.toFloat()).coerceIn(0f, 1f)
-                                                visualProgress = curProgress + (1f - curProgress) * evalVelocityMatchedHermite(rawT, slope)
-                                                curlDragBlend = releaseDragBlend * (1f - rawT)
+                                                val eased = evalVelocityMatchedHermite(rawT, slope)
+                                                visualProgress = curProgress + (1f - curProgress) * eased
+                                                curlDragBlend = releaseDragBlend * (1f - eased)
                                                 if (rawT >= 1f) done = true
                                             }
                                             animJob = null
@@ -1615,7 +1623,9 @@ fun PageTurnCanvas(
                 isDualColumn = currentPage.isDualColumn,
                 density = spec.density,
                 touchX = touchX,
-                dragBlend = curlDragBlend
+                dragBlend = curlDragBlend,
+                touchDownX = touchDownX,
+                touchDownY = touchDownY
             )
 
             if (focusGuideEnabled) {

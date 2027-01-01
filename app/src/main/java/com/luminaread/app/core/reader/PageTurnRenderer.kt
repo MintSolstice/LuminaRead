@@ -1205,6 +1205,7 @@ class PageTurnRenderer {
             var ix = 0f; var iy = 0f
             var bell = 0f
             var fromTop = false
+            var isVerticalRoll = false
         }
 
         internal data class BezierCurlSnapshot(
@@ -1272,15 +1273,16 @@ class PageTurnRenderer {
          */
         /**
          * 构造严格无缝互补的 `Path0`（翻起+纸背）与 `Path1`（下层露出区）：
-         * - 当顶部弯弧控制点 `hy`/`jy` 落在安全视口盒 `[-3H, 4H]` 内时，使用精确二次贝塞尔曲线 `quadTo(h, j)`；
-         * - 当折线趋近竖直导致 `hy`/`jy` 飞出 3 倍屏高之外时，沿 `a->k` 与 `d->i` 的解析射线精准截断至安全顶界，
-         *   在 `[0, H]` 屏幕可见区内保持 0.000px 误差，同时彻底杜绝 Skia 硬件 Path 光栅器坐标溢出闪帧。
+         * - 绝对/近垂直平卷（`isVerticalRoll == true`）：精确矩形三分区，与微斜角 0.0px 无缝衔接；
+         * - 常规弯弧：当顶部弯弧控制点落在安全视口盒 `[-3H, 4H]` 内时，使用精确二次贝塞尔曲线 `quadTo(h, j)`；
+         * - 极端近竖直折角：沿 `a->k` 与 `d->i` 解析射线精准截断至安全顶界，屏幕上 `[0, H]` 误差 0.000px，杜绝 Skia 溢出闪帧。
          */
         private fun buildSeamlessCurlPaths(
             curlPath: Path,
             underPath: Path,
             sheetHeight: Float,
             fromTop: Boolean,
+            isVerticalRoll: Boolean,
             ax: Float, ay: Float,
             fx: Float, fy: Float,
             ex: Float, ey: Float,
@@ -1292,6 +1294,20 @@ class PageTurnRenderer {
             dxPt: Float, dyPt: Float,
             ixPt: Float, iyPt: Float
         ) {
+            if (isVerticalRoll) {
+                val curlLeft = min(ax, fx)
+                val curlRight = max(ax, fx)
+                val underLeft = min(dxPt, fx)
+                val underRight = max(dxPt, fx)
+
+                curlPath.reset()
+                curlPath.addRect(curlLeft, 0f, curlRight, sheetHeight, Path.Direction.CW)
+
+                underPath.reset()
+                underPath.addRect(underLeft, 0f, underRight, sheetHeight, Path.Direction.CW)
+                return
+            }
+
             val minSafeY = -sheetHeight * 3f
             val maxSafeY = sheetHeight * 4f
             val topArcOutOfBounds = hy < minSafeY || hy > maxSafeY || jy < minSafeY || jy > maxSafeY ||
@@ -1347,179 +1363,74 @@ class PageTurnRenderer {
             underPath.close()
         }
 
-        internal fun solveBezierCurlPoints(
-            t: Float,
-            width: Float,
-            height: Float,
-            rawTouchY: Float,
-            out: MutableBezierCurlPoints,
-            dragBlend: Float = 0f
+        /**
+         * 将标准右下坐标系下的 `(ax, dyFromCorner)` 与卷弧系数 `armFactor` 统一求成四点二次贝塞尔几何点；
+         * 当 `dyFromCorner <= 1.2f` 时无缝切入绝对垂直平卷解析解（零除零、零大坐标误差，穿过屏幕中线 0px 跳变）。
+         */
+        private fun finalizeCornerGeometry(
+            w: Float,
+            h: Float,
+            ax: Float,
+            dyFromCorner: Float,
+            armFactor: Float,
+            bell: Float,
+            fromTop: Boolean,
+            minSpineX: Float,
+            out: MutableBezierCurlPoints
         ) {
-            val p = t.coerceIn(0.0005f, 0.9995f)
-            val w = width.coerceAtLeast(1f)
-            val h = height.coerceAtLeast(1f)
-            val fromTop = rawTouchY > 0f && rawTouchY < h * 0.42f
-            val bell = sin(p * PI).toFloat().coerceIn(0f, 1f)
-            val blend = dragBlend.coerceIn(0f, 1f)
-
-            // 归一化触点距自由书角比例：0=紧贴上下角（灵动掀角），1=屏幕中线（宽幅舒展平缓卷弧）
-            val localY = if (rawTouchY > 0f) {
-                if (fromTop) rawTouchY else (h - rawTouchY)
-            } else {
-                h * 0.22f
-            }
-            val distFromCornerNorm = (localY / (h * 0.5f)).coerceIn(0.08f, 1f)
-
-            // 始终在标准「掀右下角 f=(w, h)」坐标系求解，fromTop 时最后统一 y -> h - y，100% 镜像对称
             val fx = w
             val fy = h
-            val dxFromCorner = (w * p * 1.92f).coerceAtLeast(1.5f)
-            val ax = fx - dxFromCorner
-
-            // 1. 微信读书风格「自然舒展低弧」基准抬起高度（越靠中线越平缓舒展，越靠角落越灵动）
-            val archRatio = 0.152f - 0.068f * distFromCornerNorm
-            val autoTargetLift = h * archRatio * (0.20f + 0.80f * bell)
-            val minTailLift = min(dxFromCorner * 0.42f, max(16f, h * 0.032f))
-            val autoDy = min(dxFromCorner * 0.56f, max(minTailLift, autoTargetLift)).coerceIn(1.2f, h * 0.44f)
-
-            // 2. 主动拖拽 2D 跟手抬起高度（中段横划自动柔化为宽幅轻卷，角落提拉忠实跟手）
-            var dyFromCorner = autoDy
-            if (blend > 0.001f && rawTouchY > 0f) {
-                val centerBandWeight = evalSmoothStep(0.56f, 0.96f, distFromCornerNorm)
-                val rawFingerLift = localY.coerceIn(1.2f, h * 0.44f)
-                val centerGentleLift = h * (0.055f + 0.045f * bell)
-                val blendedFingerLift = rawFingerLift * (1f - centerBandWeight * 0.72f) + centerGentleLift * (centerBandWeight * 0.72f)
-                val onsetSmooth = evalSmoothStep(0f, max(36f, w * 0.085f), dxFromCorner)
-                val dragTarget = autoDy * (1f - onsetSmooth) + blendedFingerLift * onsetSmooth
-                val dragDy = min(dxFromCorner * 0.62f, max(minTailLift, dragTarget)).coerceIn(1.2f, h * 0.44f)
-                dyFromCorner = autoDy + (dragDy - autoDy) * blend
-            }
-
-            // 3. 拖拽中段防撕页软约束：p < 0.72 时确保装订底角 cx >= 0，不把左边缘纸张撕裂断层
-            if (blend > 0.05f && p < 0.72f) {
-                val safeGx = (ax + fx) * 0.5f
-                val safeDx = (fx - safeGx).coerceAtLeast(1f)
-                // cx = 1.5*ex - 0.5*fx >= 0 <=> ex >= fx / 3 <=> dyCorner^2 / dxCorner <= gx - fx / 3
-                val maxDrop = (safeGx - fx * 0.34f) * safeDx
-                if (maxDrop > 4f) {
-                    val maxSafeDyFromCorner = (2f * sqrt(maxDrop)).coerceAtLeast(minTailLift)
-                    if (dyFromCorner > maxSafeDyFromCorner) {
-                        val clampStrength = blend * (1f - evalSmoothStep(0.58f, 0.72f, p))
-                        dyFromCorner = dyFromCorner * (1f - clampStrength) + maxSafeDyFromCorner * clampStrength
-                    }
-                }
-            }
-
-            val ay = fy - dyFromCorner
-            val gx = (ax + fx) * 0.5f
-            val gy = (ay + fy) * 0.5f
-            val dxCorner = (fx - gx).coerceAtLeast(1f)
-            val dyCorner = (fy - gy).coerceAtLeast(0.8f)
-
-            val ex = gx - (dyCorner * dyCorner) / dxCorner
-            val ey = fy
-            val hx = fx
-            val hy = gy - (dxCorner * dxCorner) / dyCorner
-
-            val cx = ex - (fx - ex) * 0.5f
-            val cy = fy
-            val jx = fx
-            val jy = hy - (fy - hy) * 0.5f
-
-            val bx = lineIntersectionX(ax, ay, ex, ey, cx, cy, jx, jy, (ax + ex) * 0.5f)
-            val by = lineIntersectionY(ax, ay, ex, ey, cx, cy, jx, jy, (ay + ey) * 0.5f)
-            val kx = lineIntersectionX(ax, ay, hx, hy, cx, cy, jx, jy, (ax + hx) * 0.5f)
-            val ky = lineIntersectionY(ax, ay, hx, hy, cx, cy, jx, jy, (ay + hy) * 0.5f)
-
-            val dxPt = (cx + 2f * ex + bx) * 0.25f
-            val dyPt = (cy + 2f * ey + by) * 0.25f
-            val ixPt = (jx + 2f * hx + kx) * 0.25f
-            val iyPt = (jy + 2f * hy + ky) * 0.25f
-
             fun mapY(v: Float): Float = if (fromTop) h - v else v
 
-            out.ax = ax; out.ay = mapY(ay)
-            out.fx = fx; out.fy = mapY(fy)
-            out.ex = ex; out.ey = mapY(ey)
-            out.hx = hx; out.hy = mapY(hy)
-            out.cx = cx; out.cy = mapY(cy)
-            out.jx = jx; out.jy = mapY(jy)
-            out.bx = bx; out.by = mapY(by)
-            out.kx = kx; out.ky = mapY(ky)
-            out.dx = dxPt; out.dy = mapY(dyPt)
-            out.ix = ixPt; out.iy = mapY(iyPt)
-            out.bell = bell
-            out.fromTop = fromTop
-        }
+            if (dyFromCorner <= 1.2f) {
+                val ex = ((ax + fx) * 0.5f).coerceIn(minSpineX, fx - 0.25f)
+                val safeArm = if (minSpineX > 0f) {
+                    min(armFactor, ((ex - minSpineX) / (fx - ex).coerceAtLeast(1f)) * 0.92f).coerceIn(0f, armFactor)
+                } else {
+                    armFactor
+                }
+                val cx = ex - (fx - ex) * safeArm
+                val dxPt = (cx + ex) * 0.5f
+                val farY = 0f
 
-        /**
-         * v3.10.1 平板双栏「整页跨书脊连续 2D 贝塞尔曲线」求解器（Apple Books / 微信读书 iPad 级）：
-         * - 自由书角 `a` 从右外角 `(W, fy)` 沿优雅大弧连续跨过中缝 `midX = W / 2` 精准落平到左外角 `(0, fy)`；
-         * - 严格数学约束 `dyCorner <= 0.40 * W * sqrt(p * (1 - p))` 与 `cx >= midX`，
-         *   100% 保证任何长宽比下折线永不越脊倒折，且在 `p -> 1` 时折线精确收敛为书脊 `x = midX`、卷弧平滑归零。
-         */
-        internal fun solveDualSpreadCurlPoints(
-            t: Float,
-            width: Float,
-            height: Float,
-            rawTouchY: Float,
-            out: MutableBezierCurlPoints,
-            dragBlend: Float = 0f
-        ) {
-            val p = t.coerceIn(0.0005f, 0.9995f)
-            val w = width.coerceAtLeast(2f)
-            val h = height.coerceAtLeast(2f)
-            val midX = w * 0.5f
-            val fromTop = rawTouchY > 0f && rawTouchY < h * 0.42f
-            val bell = sin(p * PI).toFloat().coerceIn(0f, 1f)
-            val blend = dragBlend.coerceIn(0f, 1f)
-
-            val localY = if (rawTouchY > 0f) {
-                if (fromTop) rawTouchY else (h - rawTouchY)
-            } else {
-                h * 0.22f
-            }
-            val distFromCornerNorm = (localY / (h * 0.5f)).coerceIn(0.08f, 1f)
-
-            val fx = w
-            val fy = h
-            val ax = w * (1f - p)
-            val dxFromCorner = (w - ax).coerceAtLeast(1f)
-
-            // 基准舒展低弧 + 拖拽跟手柔化
-            val archRatio = 0.145f - 0.060f * distFromCornerNorm
-            val autoLift = h * archRatio * bell
-            val targetLift = if (blend > 0.001f && rawTouchY > 0f) {
-                val centerW = evalSmoothStep(0.56f, 0.96f, distFromCornerNorm)
-                val fingerLift = (localY.coerceIn(1f, h * 0.34f) * (1f - centerW * 0.70f) + (h * 0.075f * bell) * (centerW * 0.70f)) * bell
-                autoLift + (fingerLift - autoLift) * blend
-            } else {
-                autoLift
+                out.ax = ax; out.ay = mapY(fy)
+                out.fx = fx; out.fy = mapY(fy)
+                out.ex = ex; out.ey = mapY(fy)
+                out.hx = ex; out.hy = mapY(farY)
+                out.cx = cx; out.cy = mapY(fy)
+                out.jx = cx; out.jy = mapY(farY)
+                out.bx = cx; out.by = mapY(fy)
+                out.kx = ax; out.ky = mapY(farY)
+                out.dx = dxPt; out.dy = mapY(fy)
+                out.ix = dxPt; out.iy = mapY(farY)
+                out.bell = bell
+                out.fromTop = fromTop
+                out.isVerticalRoll = true
+                return
             }
 
-            // 数学铁律：保证 ex 严格 > midX 且 p -> 1 时精确收敛至 midX（折线收敛为书脊垂线）
-            val maxSafeDyLift = 0.80f * w * sqrt(p * (1f - p))
-            val dyFromCorner = min(targetLift, min(dxFromCorner * 0.52f, maxSafeDyLift)).coerceIn(0.8f, h * 0.36f)
             val ay = fy - dyFromCorner
-
             val gx = (ax + fx) * 0.5f
             val gy = (ay + fy) * 0.5f
             val dxCorner = (fx - gx).coerceAtLeast(0.5f)
-            val dyCorner = (fy - gy).coerceAtLeast(0.4f)
+            val dyCorner = (fy - gy).coerceAtLeast(0.6f)
 
-            val ex = (gx - (dyCorner * dyCorner) / dxCorner).coerceIn(midX + 0.25f, fx - 0.25f)
+            val rawEx = gx - (dyCorner * dyCorner) / dxCorner
+            val ex = if (minSpineX > 0f) rawEx.coerceIn(minSpineX, fx - 0.25f) else rawEx
             val ey = fy
             val hx = fx
             val hy = gy - (dxCorner * dxCorner) / dyCorner
 
-            // 卷弧控制臂随 sin(πp) 平滑收缩并在贴近中缝时受控于 cx >= midX，保证装订中缝稳如泰山
-            val maxArmBySpine = ((ex - midX) / (fx - ex).coerceAtLeast(1f)) * 0.92f
-            val armFactor = min(0.44f * bell, maxArmBySpine).coerceIn(0f, 0.44f)
+            val safeArm = if (minSpineX > 0f) {
+                min(armFactor, ((ex - minSpineX) / (fx - ex).coerceAtLeast(1f)) * 0.92f).coerceIn(0f, armFactor)
+            } else {
+                armFactor
+            }
 
-            val cx = ex - (fx - ex) * armFactor
+            val cx = ex - (fx - ex) * safeArm
             val cy = fy
             val jx = fx
-            val jy = hy - (fy - hy) * armFactor
+            val jy = hy - (fy - hy) * safeArm
 
             val bx: Float
             val by: Float
@@ -1529,7 +1440,7 @@ class PageTurnRenderer {
             val dyPt: Float
             val ixPt: Float
             val iyPt: Float
-            if (armFactor < 0.004f) {
+            if (safeArm < 0.004f) {
                 bx = ex; by = ey
                 kx = hx; ky = hy
                 dxPt = ex; dyPt = ey
@@ -1545,8 +1456,6 @@ class PageTurnRenderer {
                 iyPt = (jy + 2f * hy + ky) * 0.25f
             }
 
-            fun mapY(v: Float): Float = if (fromTop) h - v else v
-
             out.ax = ax; out.ay = mapY(ay)
             out.fx = fx; out.fy = mapY(fy)
             out.ex = ex; out.ey = mapY(ey)
@@ -1559,6 +1468,259 @@ class PageTurnRenderer {
             out.ix = ixPt; out.iy = mapY(iyPt)
             out.bell = bell
             out.fromTop = fromTop
+            out.isVerticalRoll = false
+        }
+
+        /**
+         * v3.10.2 微信读书/番茄小说级「三区联动 + 真 2D 指尖直驱」单栏仿真曲线求解器：
+         * - 上角区（`y < 34%`）：从右上角自然掀角，拖拽时纸角 1:1 紧跟手指上下左右摆动；
+         * - 下角区（`y > 66%`）：从右下角自然掀角，与上角区严格镜像对称；
+         * - 中段平卷区（`34% <= y <= 66%`）：贯穿整页的宽幅柔卷翻页（不再莫名翘右下角！），
+         *   拖动途中手指偏上/偏下时无缝长出斜卷倾角，穿过中线 `50%` 绝对零跳变；
+         * - 左装订边配备实体圆弧防撕页约束，松手期 `dragBlend` 从 `1->0` 零跳变平滑收尾。
+         */
+        internal fun solveBezierCurlPoints(
+            t: Float,
+            width: Float,
+            height: Float,
+            rawTouchY: Float,
+            out: MutableBezierCurlPoints,
+            dragBlend: Float = 0f,
+            rawTouchX: Float = -1f,
+            rawTouchDownX: Float = -1f,
+            rawTouchDownY: Float = -1f,
+            isBackwardDrag: Boolean = false
+        ) {
+            val p = t.coerceIn(0.0005f, 0.9995f)
+            val w = width.coerceAtLeast(1f)
+            val h = height.coerceAtLeast(1f)
+            val bell = sin(p * PI).toFloat().coerceIn(0f, 1f)
+            val blend = dragBlend.coerceIn(0f, 1f)
+
+            // 1. 三区触点性格判定（点击/起手落点锚定区域，中段拖动随手指偏离无缝过渡至上下掀角）
+            val anchorY = when {
+                rawTouchDownY > 0f -> rawTouchDownY
+                rawTouchY > 0f -> rawTouchY
+                else -> h * 0.78f
+            }
+            val liveY = if (rawTouchY > 0f) rawTouchY else anchorY
+            val anchorFrac = (anchorY / h).coerceIn(0.02f, 0.98f)
+            val liveFrac = (liveY / h).coerceIn(0.02f, 0.98f)
+
+            val isTopZone = anchorFrac < 0.34f
+            val isBottomZone = anchorFrac > 0.66f
+            val isCenterZone = !isTopZone && !isBottomZone
+
+            val centerDelta = liveFrac - 0.5f // 负=偏上，正=偏下
+            val fromTop = when {
+                isTopZone -> true
+                isBottomZone -> false
+                else -> centerDelta < 0f
+            }
+
+            // 2. 自由角横坐标 ax：自动模式走舒展弧轨；主动拖拽按指尖真实位置 1:1 贴合跟手（零起手瞬移、零半屏发飘）
+            val autoDxFromCorner = (w * p * 1.92f).coerceAtLeast(1.5f)
+            val autoAx = w - autoDxFromCorner
+            val ax = if (blend > 0.001f && rawTouchX >= 0f) {
+                val dragAx = if (!isBackwardDrag) {
+                    val downX = if (rawTouchDownX > 0f) rawTouchDownX.coerceIn(w * 0.12f, w) else w
+                    val fingerDragDx = (downX - rawTouchX).coerceAtLeast(0f)
+                    // 从右缘起手时 gain ≈ 1.0（纸角 1:1 咬死指尖），从屏幕中偏左起手时适度增益保证轻快翻过
+                    val gain = (w / downX.coerceAtLeast(w * 0.38f)).coerceIn(1.02f, 1.80f)
+                    val pushExtra = if (rawTouchX < w * 0.18f) ((w * 0.18f - rawTouchX) * 1.6f) else 0f
+                    (w - (fingerDragDx * gain + pushExtra)).coerceIn(-w * 0.92f, w - 1.5f)
+                } else {
+                    // 向右拉回上一页：纸页从左边缘紧跟手指平滑向右铺开
+                    val downX = if (rawTouchDownX > 0f) rawTouchDownX.coerceIn(0f, w * 0.88f) else 0f
+                    val rightDist = (rawTouchX - downX).coerceAtLeast(0f)
+                    val span = (w - downX).coerceAtLeast(w * 0.38f)
+                    val frac = (rightDist / span).coerceIn(0f, 1.15f)
+                    val targetDragAx = (-w * 0.42f + frac * w * 1.42f).coerceIn(-w * 0.92f, w - 1.5f)
+                    val onset = evalSmoothStep(0f, max(36f, w * 0.06f), rightDist)
+                    autoAx + (targetDragAx - autoAx) * onset
+                }
+                autoAx + (dragAx - autoAx) * blend
+            } else {
+                autoAx
+            }
+            val dxFromCorner = (w - ax).coerceAtLeast(1.5f)
+
+            // 3. 自由角纵坐标抬起量 dyFromCorner：三区无缝联动
+            val localAnchorY = if (fromTop) anchorY else (h - anchorY)
+            val localLiveY = if (fromTop) liveY else (h - liveY)
+            val distFromCornerNorm = (localAnchorY / (h * 0.5f)).coerceIn(0.08f, 1f)
+
+            val autoDy = if (isCenterZone) {
+                // 中段点击翻页：贯穿整页的舒展平卷微弧（屏幕正中几乎垂直，越靠 34%/66% 边界越带优雅微倾）
+                val absOffset = abs(anchorFrac - 0.5f) // 0..0.16
+                val tiltFrac = (absOffset / 0.16f).coerceIn(0f, 1f)
+                val targetCenterLift = h * (0.004f + 0.056f * tiltFrac * tiltFrac) * (0.25f + 0.75f * bell)
+                min(dxFromCorner * 0.32f, targetCenterLift).coerceIn(0.4f, h * 0.12f)
+            } else {
+                // 上/下角点击翻页：从对应角优雅掀弧，起手贴角零突跳
+                val archRatio = 0.152f - 0.068f * distFromCornerNorm
+                val targetLift = h * archRatio * (0.20f + 0.80f * bell)
+                val minTailLift = min(dxFromCorner * 0.42f, max(16f, h * 0.032f))
+                min(dxFromCorner * 0.56f, max(minTailLift, targetLift)).coerceIn(1.2f, h * 0.44f)
+            }
+
+            var dyFromCorner = autoDy
+            if (blend > 0.001f && rawTouchY > 0f) {
+                val dragDy = if (isCenterZone) {
+                    val absDelta = abs(centerDelta)
+                    // 屏幕中段 36%..64% 保持贯穿全页平卷（正中 50% 处平滑趋近 0 -> 穿过中线绝对 0 跳变！）
+                    val gentleRollDy = h * 0.024f * ((absDelta / 0.14f).coerceIn(0f, 1f)).let { it * it } * (0.4f + 0.6f * bell)
+                    val cornerPull = evalSmoothStep(0.14f, 0.34f, absDelta)
+                    val cornerTarget = localLiveY.coerceIn(1.2f, h * 0.48f)
+                    val onsetSmooth = evalSmoothStep(0f, max(32f, w * 0.06f), dxFromCorner)
+                    val combined = (gentleRollDy + (cornerTarget - gentleRollDy) * cornerPull) * onsetSmooth
+                    min(dxFromCorner * 0.68f, combined).coerceIn(0.4f, h * 0.48f)
+                } else {
+                    // 上/下角区主动拖拽：纸角真正 1:1 紧跟手指上下提拉摆动！
+                    val rawFingerLift = localLiveY.coerceIn(1.2f, h * 0.62f)
+                    val onsetSmooth = evalSmoothStep(0f, max(38f, w * 0.075f), dxFromCorner)
+                    val target = autoDy * (1f - onsetSmooth) + rawFingerLift * onsetSmooth
+                    val minTail = min(dxFromCorner * 0.38f, max(12f, h * 0.022f))
+                    min(dxFromCorner * 0.78f, max(minTail, target)).coerceIn(1.2f, h * 0.62f)
+                }
+                dyFromCorner = autoDy + (dragDy - autoDy) * blend
+            }
+
+            // 4. 拖拽中左装订边实体圆弧防撕页约束：ax > -0.25W 且拖拽中保证 cx >= 0，不把左装订角撕裂穿帮
+            if (blend > 0.05f && ax > -w * 0.25f && dyFromCorner > 1.2f) {
+                val safeGx = (ax + w) * 0.5f
+                val safeDx = (w - safeGx).coerceAtLeast(1f)
+                val maxDrop = (safeGx - w * 0.336f) * safeDx
+                if (maxDrop > 4f) {
+                    val maxSafeDyFromCorner = (2f * sqrt(maxDrop)).coerceAtLeast(1.2f)
+                    if (dyFromCorner > maxSafeDyFromCorner) {
+                        val clampStrength = blend * (1f - evalSmoothStep(0.62f, 0.78f, p))
+                        dyFromCorner = dyFromCorner * (1f - clampStrength) + maxSafeDyFromCorner * clampStrength
+                    }
+                }
+            }
+
+            finalizeCornerGeometry(
+                w = w,
+                h = h,
+                ax = ax,
+                dyFromCorner = dyFromCorner,
+                armFactor = 0.5f,
+                bell = bell,
+                fromTop = fromTop,
+                minSpineX = -Float.MAX_VALUE,
+                out = out
+            )
+        }
+
+        /**
+         * v3.10.2 平板双栏「三区联动 + 真 2D 跨书脊整页连续曲线」求解器：
+         * - 无论点/拖右上角、右中段还是右下角（以及向后翻左半页的左上/左中/左下），纸页全部 100% 联动真实触点；
+         * - 拖拽时自由角横跨全屏直跟手指过中缝，左/右半屏交界处保持书脊锁定 `ex > midX` & `cx >= midX`，
+         *   落平瞬间折线精准收敛为中缝 `x = midX`、双重反射收敛为单位矩阵 0px 重合。
+         */
+        internal fun solveDualSpreadCurlPoints(
+            t: Float,
+            width: Float,
+            height: Float,
+            rawTouchY: Float,
+            out: MutableBezierCurlPoints,
+            dragBlend: Float = 0f,
+            rawTouchX: Float = -1f,
+            rawTouchDownX: Float = -1f,
+            rawTouchDownY: Float = -1f,
+            mirrorHorizontal: Boolean = false
+        ) {
+            val p = t.coerceIn(0.0005f, 0.9995f)
+            val w = width.coerceAtLeast(2f)
+            val h = height.coerceAtLeast(2f)
+            val midX = w * 0.5f
+            val bell = sin(p * PI).toFloat().coerceIn(0f, 1f)
+            val blend = dragBlend.coerceIn(0f, 1f)
+
+            val anchorY = when {
+                rawTouchDownY > 0f -> rawTouchDownY
+                rawTouchY > 0f -> rawTouchY
+                else -> h * 0.78f
+            }
+            val liveY = if (rawTouchY > 0f) rawTouchY else anchorY
+            val anchorFrac = (anchorY / h).coerceIn(0.02f, 0.98f)
+            val liveFrac = (liveY / h).coerceIn(0.02f, 0.98f)
+
+            val isTopZone = anchorFrac < 0.34f
+            val isBottomZone = anchorFrac > 0.66f
+            val isCenterZone = !isTopZone && !isBottomZone
+
+            val centerDelta = liveFrac - 0.5f
+            val fromTop = when {
+                isTopZone -> true
+                isBottomZone -> false
+                else -> centerDelta < 0f
+            }
+
+            // 自由角横坐标 ax：标准化至「右外角 W -> 左外角 0」坐标系，拖拽时紧跟手指跨越中缝
+            val autoAx = w * (1f - p)
+            val ax = if (blend > 0.001f && rawTouchX >= 0f) {
+                val localX = if (mirrorHorizontal) (w - rawTouchX) else rawTouchX
+                val localDownX = if (rawTouchDownX > 0f) {
+                    if (mirrorHorizontal) (w - rawTouchDownX) else rawTouchDownX
+                } else w
+                val dragDx = (localDownX - localX).coerceAtLeast(0f)
+                val gain = (w / localDownX.coerceAtLeast(w * 0.45f)).coerceIn(1.0f, 1.45f)
+                val dragAx = (w - dragDx * gain).coerceIn(w * 0.001f, w - 1f)
+                autoAx + (dragAx - autoAx) * blend
+            } else {
+                autoAx
+            }
+            val effectiveP = (1f - ax / w).coerceIn(0.0005f, 0.9995f)
+            val effectiveBell = sin(effectiveP * PI).toFloat().coerceIn(0f, 1f)
+            val dxFromCorner = (w - ax).coerceAtLeast(1f)
+
+            val localAnchorY = if (fromTop) anchorY else (h - anchorY)
+            val localLiveY = if (fromTop) liveY else (h - liveY)
+            val distFromCornerNorm = (localAnchorY / (h * 0.5f)).coerceIn(0.08f, 1f)
+
+            val autoLift = if (isCenterZone) {
+                val absOffset = abs(anchorFrac - 0.5f)
+                val tiltFrac = (absOffset / 0.16f).coerceIn(0f, 1f)
+                h * (0.004f + 0.048f * tiltFrac * tiltFrac) * effectiveBell
+            } else {
+                val archRatio = 0.145f - 0.060f * distFromCornerNorm
+                h * archRatio * effectiveBell
+            }
+
+            val targetLift = if (blend > 0.001f && rawTouchY > 0f) {
+                val dragLift = if (isCenterZone) {
+                    val absDelta = abs(centerDelta)
+                    val gentleRoll = h * 0.022f * ((absDelta / 0.14f).coerceIn(0f, 1f)).let { it * it } * effectiveBell
+                    val cornerPull = evalSmoothStep(0.14f, 0.34f, absDelta)
+                    val cornerTarget = localLiveY.coerceIn(0.8f, h * 0.42f) * (0.35f + 0.65f * effectiveBell)
+                    gentleRoll + (cornerTarget - gentleRoll) * cornerPull
+                } else {
+                    val onsetSmooth = evalSmoothStep(0f, max(36f, w * 0.06f), dxFromCorner)
+                    val fingerTarget = localLiveY.coerceIn(0.8f, h * 0.42f) * (0.35f + 0.65f * effectiveBell)
+                    autoLift * (1f - onsetSmooth) + fingerTarget * onsetSmooth
+                }
+                autoLift + (dragLift - autoLift) * blend
+            } else {
+                autoLift
+            }
+
+            // 数学铁律：保证 ex 严格 > midX 且落平时精确收敛至 midX（折线收敛为书脊垂线）
+            val maxSafeDyLift = 0.80f * w * sqrt(effectiveP * (1f - effectiveP))
+            val dyFromCorner = min(targetLift, min(dxFromCorner * 0.54f, maxSafeDyLift)).coerceIn(0.4f, h * 0.40f)
+
+            finalizeCornerGeometry(
+                w = w,
+                h = h,
+                ax = ax,
+                dyFromCorner = dyFromCorner,
+                armFactor = 0.44f * effectiveBell,
+                bell = effectiveBell,
+                fromTop = fromTop,
+                minSpineX = midX + 0.25f,
+                out = out
+            )
         }
 
         internal fun computeBezierCurlSnapshot(
@@ -1566,10 +1728,25 @@ class PageTurnRenderer {
             width: Float,
             height: Float,
             rawTouchY: Float,
-            dragBlend: Float = 0f
+            dragBlend: Float = 0f,
+            rawTouchX: Float = -1f,
+            rawTouchDownX: Float = -1f,
+            rawTouchDownY: Float = -1f,
+            isBackwardDrag: Boolean = false
         ): BezierCurlSnapshot {
             val tmp = MutableBezierCurlPoints()
-            solveBezierCurlPoints(t, width, height, rawTouchY, tmp, dragBlend = dragBlend)
+            solveBezierCurlPoints(
+                t = t,
+                width = width,
+                height = height,
+                rawTouchY = rawTouchY,
+                out = tmp,
+                dragBlend = dragBlend,
+                rawTouchX = rawTouchX,
+                rawTouchDownX = rawTouchDownX,
+                rawTouchDownY = rawTouchDownY,
+                isBackwardDrag = isBackwardDrag
+            )
             return BezierCurlSnapshot(
                 ax = tmp.ax, ay = tmp.ay,
                 ex = tmp.ex, ey = tmp.ey,
@@ -1590,10 +1767,25 @@ class PageTurnRenderer {
             width: Float,
             height: Float,
             rawTouchY: Float,
-            dragBlend: Float = 0f
+            dragBlend: Float = 0f,
+            rawTouchX: Float = -1f,
+            rawTouchDownX: Float = -1f,
+            rawTouchDownY: Float = -1f,
+            mirrorHorizontal: Boolean = false
         ): BezierCurlSnapshot {
             val tmp = MutableBezierCurlPoints()
-            solveDualSpreadCurlPoints(t, width, height, rawTouchY, tmp, dragBlend = dragBlend)
+            solveDualSpreadCurlPoints(
+                t = t,
+                width = width,
+                height = height,
+                rawTouchY = rawTouchY,
+                out = tmp,
+                dragBlend = dragBlend,
+                rawTouchX = rawTouchX,
+                rawTouchDownX = rawTouchDownX,
+                rawTouchDownY = rawTouchDownY,
+                mirrorHorizontal = mirrorHorizontal
+            )
             return BezierCurlSnapshot(
                 ax = tmp.ax, ay = tmp.ay,
                 ex = tmp.ex, ey = tmp.ey,
@@ -1735,7 +1927,9 @@ class PageTurnRenderer {
         isDualColumn: Boolean = false,
         density: Float = 2f,
         touchX: Float = -1f,
-        dragBlend: Float = 0f
+        dragBlend: Float = 0f,
+        touchDownX: Float = -1f,
+        touchDownY: Float = -1f
     ) {
         val p = progress.coerceIn(0f, 1f)
         if (currentBitmap == null || currentBitmap.isRecycled) return
@@ -1784,7 +1978,10 @@ class PageTurnRenderer {
                         targetBitmap = targetBitmap,
                         progress = p,
                         isForward = isForward,
+                        rawTouchX = touchX,
                         rawTouchY = touchY,
+                        rawTouchDownX = touchDownX,
+                        rawTouchDownY = touchDownY,
                         dragBlend = dragBlend,
                         paperColor = paperColor,
                         paperTexture = paperTexture,
@@ -1800,7 +1997,10 @@ class PageTurnRenderer {
                         targetBitmap = targetBitmap,
                         progress = p,
                         isForward = isForward,
+                        rawTouchX = touchX,
                         rawTouchY = touchY,
+                        rawTouchDownX = touchDownX,
+                        rawTouchDownY = touchDownY,
                         dragBlend = dragBlend,
                         paperColor = paperColor,
                         paperTexture = paperTexture,
@@ -1899,7 +2099,10 @@ class PageTurnRenderer {
         targetBitmap: Bitmap,
         progress: Float,
         isForward: Boolean,
+        rawTouchX: Float,
         rawTouchY: Float,
+        rawTouchDownX: Float,
+        rawTouchDownY: Float,
         dragBlend: Float,
         paperColor: Int,
         paperTexture: PaperTextureType,
@@ -1911,6 +2114,7 @@ class PageTurnRenderer {
         val (_, centerSpineWeight) = computeDualFlipShadowWeights(p)
         bitmapPaint.alpha = 255
 
+        val mirrorHorizontal = !isForward
         val pts = reusableCurlPts
         solveDualSpreadCurlPoints(
             t = p,
@@ -1918,10 +2122,13 @@ class PageTurnRenderer {
             height = height,
             rawTouchY = rawTouchY,
             out = pts,
-            dragBlend = dragBlend
+            dragBlend = dragBlend,
+            rawTouchX = rawTouchX,
+            rawTouchDownX = rawTouchDownX,
+            rawTouchDownY = rawTouchDownY,
+            mirrorHorizontal = mirrorHorizontal
         )
 
-        val mirrorHorizontal = !isForward
         fun mx(x: Float): Float = if (mirrorHorizontal) width - x else x
 
         val ax = mx(pts.ax); val ay = pts.ay
@@ -1937,12 +2144,13 @@ class PageTurnRenderer {
         val bell = pts.bell
         val env = smoothStep(0f, 0.06f, p) * smoothStep(0f, 0.06f, 1f - p)
 
-        // 构造严格无缝互补的 Path0（翻起区）与 Path1（下层露出区，含极端竖直折角安全截断防 Skia 溢出）
+        // 构造严格无缝互补的 Path0（翻起区）与 Path1（下层露出区，含垂直平卷解析矩形与极端折角安全截断）
         buildSeamlessCurlPaths(
             curlPath = curlAreaPath,
             underPath = underAreaPath,
             sheetHeight = height,
             fromTop = pts.fromTop,
+            isVerticalRoll = pts.isVerticalRoll,
             ax = ax, ay = ay,
             fx = fx, fy = fy,
             ex = ex, ey = ey,
@@ -2018,13 +2226,20 @@ class PageTurnRenderer {
         canvas.clipOutPath(curlAreaPath)
         canvas.drawBitmap(currentBitmap, 0f, 0f, bitmapPaint)
 
-        val frontShadowW = (18f * density) * (0.28f + 0.72f * bell)
+        val frontShadowW = (if (pts.isVerticalRoll) 22f else 18f) * density * (0.28f + 0.72f * bell)
         val frontShadowAlpha = ((if (isDark) 82f else 44f) * bell * env).toInt().coerceIn(0, 92)
         if (frontShadowAlpha > 0) {
-            val baseDy = jy - cy
-            val baseT = if (abs(baseDy) > 1f) ((midScreenY - cy) / baseDy).coerceIn(0f, 1f) else 0.5f
-            val baseAnchorX = cx + (jx - cx) * baseT
-            val baseAnchorY = cy + baseDy * baseT
+            val baseAnchorX: Float
+            val baseAnchorY: Float
+            if (pts.isVerticalRoll) {
+                baseAnchorX = ax
+                baseAnchorY = midScreenY
+            } else {
+                val baseDy = jy - cy
+                val baseT = if (abs(baseDy) > 1f) ((midScreenY - cy) / baseDy).coerceIn(0f, 1f) else 0.5f
+                baseAnchorX = cx + (jx - cx) * baseT
+                baseAnchorY = cy + baseDy * baseT
+            }
             if (applyUnitLinearGradient(
                     shadowPaint,
                     unitShadowShader,
@@ -2413,8 +2628,12 @@ class PageTurnRenderer {
         underBitmap: Bitmap,
         bitmapOffsetX: Float,
         localT: Float,
+        rawTouchX: Float,
         rawTouchY: Float,
+        rawTouchDownX: Float,
+        rawTouchDownY: Float,
         dragBlend: Float,
+        isBackwardDrag: Boolean,
         paperColor: Int,
         paperTexture: PaperTextureType,
         isDark: Boolean,
@@ -2439,7 +2658,11 @@ class PageTurnRenderer {
             height = sheetHeight,
             rawTouchY = rawTouchY,
             out = pts,
-            dragBlend = dragBlend
+            dragBlend = dragBlend,
+            rawTouchX = rawTouchX,
+            rawTouchDownX = rawTouchDownX,
+            rawTouchDownY = rawTouchDownY,
+            isBackwardDrag = isBackwardDrag
         )
 
         fun mx(x: Float): Float = if (mirrorHorizontal) sheetWidth - x else x
@@ -2457,12 +2680,13 @@ class PageTurnRenderer {
         val bell = pts.bell
         val env = smoothStep(0f, 0.06f, t) * smoothStep(0f, 0.06f, 1f - t)
 
-        // 严格互补三分区 Path0（已掀开+纸背）与 Path1（下层露出区，含极端竖直折角安全截断防 Skia 溢出）
+        // 严格互补三分区 Path0（已掀开+纸背）与 Path1（下层露出区，含垂直平卷与极端折角安全截断）
         buildSeamlessCurlPaths(
             curlPath = curlAreaPath,
             underPath = underAreaPath,
             sheetHeight = sheetHeight,
             fromTop = pts.fromTop,
+            isVerticalRoll = pts.isVerticalRoll,
             ax = ax, ay = ay,
             fx = fx, fy = fy,
             ex = ex, ey = ey,
@@ -2522,13 +2746,21 @@ class PageTurnRenderer {
         canvas.clipOutPath(curlAreaPath)
         canvas.drawBitmap(frontBitmap, bitmapOffsetX, 0f, bitmapPaint)
 
-        val frontShadowW = (18f * density) * (0.30f + 0.70f * bell)
+        // 2b. 翻起纸角/卷边在前页上留下的微弱外沿浮影（平卷模式紧贴自由边 ax 向左洒影）
+        val frontShadowW = (if (pts.isVerticalRoll) 22f else 18f) * density * (0.30f + 0.70f * bell)
         val frontShadowAlpha = ((if (isDark) 84f else 46f) * bell * env).toInt().coerceIn(0, 94)
         if (frontShadowAlpha > 0) {
-            val baseDy = jy - cy
-            val baseT = if (abs(baseDy) > 1f) ((midScreenY - cy) / baseDy).coerceIn(0f, 1f) else 0.5f
-            val baseAnchorX = cx + (jx - cx) * baseT
-            val baseAnchorY = cy + baseDy * baseT
+            val baseAnchorX: Float
+            val baseAnchorY: Float
+            if (pts.isVerticalRoll) {
+                baseAnchorX = ax
+                baseAnchorY = midScreenY
+            } else {
+                val baseDy = jy - cy
+                val baseT = if (abs(baseDy) > 1f) ((midScreenY - cy) / baseDy).coerceIn(0f, 1f) else 0.5f
+                baseAnchorX = cx + (jx - cx) * baseT
+                baseAnchorY = cy + baseDy * baseT
+            }
             if (applyUnitLinearGradient(
                     shadowPaint,
                     unitShadowShader,
@@ -2591,7 +2823,7 @@ class PageTurnRenderer {
     }
 
     /**
-     * v3.10.1 单栏微信读书级 2D 贝塞尔曲线仿真翻页（支持真 2D 跟手拖拽与优雅低弧点击翻页，0 分配 120Hz 满帧）。
+     * v3.10.2 单栏微信读书/番茄级「三区联动 + 真 2D 指尖直驱」曲线仿真翻页（0 分配 120Hz 满帧）。
      */
     private fun drawSingleColumnCurl(
         canvas: Canvas,
@@ -2601,7 +2833,10 @@ class PageTurnRenderer {
         targetBitmap: Bitmap,
         progress: Float,
         isForward: Boolean,
+        rawTouchX: Float,
         rawTouchY: Float,
+        rawTouchDownX: Float,
+        rawTouchDownY: Float,
         dragBlend: Float,
         paperColor: Int,
         paperTexture: PaperTextureType,
@@ -2620,8 +2855,12 @@ class PageTurnRenderer {
             underBitmap = underBmp,
             bitmapOffsetX = 0f,
             localT = t,
+            rawTouchX = rawTouchX,
             rawTouchY = rawTouchY,
+            rawTouchDownX = rawTouchDownX,
+            rawTouchDownY = rawTouchDownY,
             dragBlend = dragBlend,
+            isBackwardDrag = !isForward,
             paperColor = paperColor,
             paperTexture = paperTexture,
             isDark = isDark,
