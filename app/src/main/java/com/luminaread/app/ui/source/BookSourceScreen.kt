@@ -745,13 +745,23 @@ fun BookSourceScreen(
                                     height = 42.dp,
                                     modifier = Modifier.weight(1f)
                                 )
-                                LuminaPrimaryButton(
-                                    onClick = viewModel::searchMainstreamCatalog,
-                                    enabled = state.searchKeyword.isNotBlank(),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(42.dp)
-                                ) {
-                                    Text(if (isComicMode) "搜漫" else "搜书")
+                                if (state.isMetaSearching) {
+                                    com.luminaread.app.ui.components.LuminaSecondaryButton(
+                                        onClick = viewModel::stopSearch,
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(42.dp)
+                                    ) {
+                                        Text("停止")
+                                    }
+                                } else {
+                                    LuminaPrimaryButton(
+                                        onClick = viewModel::searchMainstreamCatalog,
+                                        enabled = state.searchKeyword.isNotBlank(),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(42.dp)
+                                    ) {
+                                        Text(if (isComicMode) "搜漫" else "搜书")
+                                    }
                                 }
                             }
                             MainstreamMetaSearchPane(

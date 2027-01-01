@@ -341,6 +341,12 @@ interface HighlightDao {
     @Query("SELECT COUNT(*) FROM highlights WHERE TRIM(note) != ''")
     fun observeWithNoteCount(): Flow<Int>
 
+    @Query("SELECT COUNT(*) FROM highlights")
+    suspend fun getTotalCount(): Int
+
+    @Query("SELECT COUNT(*) FROM highlights WHERE TRIM(note) != ''")
+    suspend fun getWithNoteCount(): Int
+
     @Query("SELECT * FROM highlights WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): HighlightEntity?
 
@@ -381,6 +387,12 @@ interface HighlightDao {
     suspend fun migrateBookId(oldBookId: String, newBookId: String)
 }
 
+data class BookReadingAggregate(
+    val bookId: String,
+    val totalSeconds: Long,
+    val lastEndedAt: Long
+)
+
 @Dao
 interface ReadingSessionDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -397,6 +409,12 @@ interface ReadingSessionDao {
 
     @Query("SELECT * FROM reading_sessions ORDER BY dateEpochDay DESC")
     suspend fun getAll(): List<ReadingSessionEntity>
+
+    @Query(
+        "SELECT bookId, COALESCE(SUM(durationSeconds), 0) AS totalSeconds, COALESCE(MAX(endedAt), 0) AS lastEndedAt " +
+            "FROM reading_sessions GROUP BY bookId ORDER BY totalSeconds DESC LIMIT :limit"
+    )
+    suspend fun getTopBooksAggregate(limit: Int = 20): List<BookReadingAggregate>
 
     @Query("SELECT COALESCE(SUM(durationSeconds), 0) FROM reading_sessions WHERE dateEpochDay = :epochDay")
     suspend fun getTotalSecondsForDay(epochDay: Long): Long

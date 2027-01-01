@@ -27,6 +27,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -166,16 +167,18 @@ fun BookshelfScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val services = remember(context) { AppServices.get(context) }
-    val syncEngine = services.syncEngine
+    val syncProvider = remember(config.syncProvider) {
+        com.luminaread.app.core.sync.SyncProviderType.parse(config.syncProvider)
+    }
     val globalDlState by services.globalDownloadManager.state.collectAsStateWithLifecycle()
     var offlineCacheTargetBook by remember { mutableStateOf<BookEntity?>(null) }
 
-    val handleOpenBook: (BookEntity) -> Unit = remember(onOpenBook, onShowMessage, syncEngine) {
+    val handleOpenBook: (BookEntity) -> Unit = remember(onOpenBook, onShowMessage, services) {
         { book ->
             if (book.originType == SyncEngine.ORIGIN_CLOUD_PENDING) {
                 onShowMessage("正在从云端下载《${book.title}》…")
                 scope.launch {
-                    val res = syncEngine.downloadCloudBook(book)
+                    val res = services.syncEngine.downloadCloudBook(book)
                     res.fold(
                         onSuccess = { downloadedId -> onOpenBook(downloadedId) },
                         onFailure = { onShowMessage("下载失败：${it.message}") }
@@ -535,18 +538,21 @@ fun BookshelfScreen(
                                 }
                             }
 
-                            BookshelfSyncStatusBadge(
-                                syncEngine = syncEngine,
-                                config = config,
-                                onShowMessage = onShowMessage,
-                                onManualSync = {
-                                    scope.launch {
-                                        val res = syncEngine.syncNow(activeBookId = null, silent = false)
-                                        res.onSuccess { onShowMessage(it) }
-                                            .onFailure { onShowMessage(it.message ?: "云同步失败") }
+                            if (syncProvider != com.luminaread.app.core.sync.SyncProviderType.NONE) {
+                                val activeSyncEngine = remember(services) { services.syncEngine }
+                                BookshelfSyncStatusBadge(
+                                    syncEngine = activeSyncEngine,
+                                    config = config,
+                                    onShowMessage = onShowMessage,
+                                    onManualSync = {
+                                        scope.launch {
+                                            val res = activeSyncEngine.syncNow(activeBookId = null, silent = false)
+                                            res.onSuccess { onShowMessage(it) }
+                                                .onFailure { onShowMessage(it.message ?: "云同步失败") }
+                                        }
                                     }
-                                }
-                            )
+                                )
+                            }
 
                             if (layout.isCompact) {
                                 if (state.isRefreshingUpdates) {
@@ -1139,7 +1145,16 @@ fun BookshelfScreen(
                                     translationY = if (state.isRefreshingUpdates) 0f else (pullFrac.coerceAtMost(1f) - 1f) * 28f
                                 }
                         ) {
-                            GlassSurface(tier = GlassTier.PILL) {
+                            GlassSurface(
+                                tier = GlassTier.PILL,
+                                modifier = if (state.isRefreshingUpdates) {
+                                    Modifier.luminaPressable(pressedScale = 0.96f) {
+                                        viewModel.cancelRefreshOnlineUpdates()
+                                    }
+                                } else {
+                                    Modifier
+                                }
+                            ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1170,6 +1185,13 @@ fun BookshelfScreen(
                                         color = palette.textPrimary,
                                         maxLines = 1
                                     )
+                                    if (state.isRefreshingUpdates) {
+                                        Text(
+                                            text = "停止",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = palette.accent
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1231,6 +1253,40 @@ fun BookshelfScreen(
                             (layout.shelfVerticalGapDp(config.shelfDensity) * 0.72f).coerceAtLeast(10.dp)
                         } else {
                             layout.shelfVerticalGapDp(config.shelfDensity)
+                        }
+
+                        // 长书架拖拽边缘自动滚动：拖入顶/底 76dp 热区平滑滚动，跨屏排位一气呵成
+                        val dragDensity = androidx.compose.ui.platform.LocalDensity.current
+                        LaunchedEffect(isOrganizing, draggingBookId) {
+                            val activeId = draggingBookId
+                            if (!isOrganizing || activeId == null) return@LaunchedEffect
+                            val edgeZonePx = with(dragDensity) { 76.dp.toPx() }
+                            val maxSpeedPxPerFrame = with(dragDensity) { 14.dp.toPx() }
+                            while (isOrganizing && draggingBookId == activeId) {
+                                androidx.compose.runtime.withFrameNanos {}
+                                val layoutInfo = gridState.layoutInfo
+                                val draggedInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == activeId } ?: continue
+                                val centerY = draggedInfo.offset.y + draggedInfo.size.height / 2f + dragTranslation.y
+                                val vpTop = layoutInfo.viewportStartOffset.toFloat()
+                                val vpBottom = layoutInfo.viewportEndOffset.toFloat()
+                                val scrollDelta = when {
+                                    centerY < vpTop + edgeZonePx -> {
+                                        val ratio = ((vpTop + edgeZonePx - centerY) / edgeZonePx).coerceIn(0.15f, 1f)
+                                        -maxSpeedPxPerFrame * ratio
+                                    }
+                                    centerY > vpBottom - edgeZonePx -> {
+                                        val ratio = ((centerY - (vpBottom - edgeZonePx)) / edgeZonePx).coerceIn(0.15f, 1f)
+                                        maxSpeedPxPerFrame * ratio
+                                    }
+                                    else -> 0f
+                                }
+                                if (scrollDelta != 0f) {
+                                    val consumed = gridState.scrollBy(scrollDelta)
+                                    if (consumed != 0f) {
+                                        dragTranslation = Offset(dragTranslation.x, dragTranslation.y + consumed)
+                                    }
+                                }
+                            }
                         }
 
                         LazyVerticalGrid(
@@ -1339,7 +1395,10 @@ fun BookshelfScreen(
                                                             if (targetInfo != null && nowMs - lastSwapAtMs >= 56L) {
                                                                 val fromIdx = organizeOrderList.indexOfFirst { it.bookId == book.bookId }
                                                                 val toIdx = organizeOrderList.indexOfFirst { it.bookId == targetInfo.key }
-                                                                if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx) {
+                                                                // 约束置顶区与普通区同区换位，彻底根治跨区拖拽后松手保存弹回原位的割裂感
+                                                                if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx &&
+                                                                    organizeOrderList[fromIdx].isPinned == organizeOrderList[toIdx].isPinned
+                                                                ) {
                                                                     val mutable = organizeOrderList.toMutableList()
                                                                     val moved = mutable.removeAt(fromIdx)
                                                                     mutable.add(toIdx, moved)

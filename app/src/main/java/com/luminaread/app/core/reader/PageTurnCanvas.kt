@@ -250,6 +250,7 @@ fun PageTurnCanvas(
     // 同步状态机，保证 120Hz 拖拽零协程争抢
     var visualProgress by remember { mutableFloatStateOf(0f) }
     var isForward by remember { mutableStateOf(true) }
+    var touchX by remember { mutableFloatStateOf(-1f) }
     var touchY by remember { mutableFloatStateOf(-1f) }
     var guideCenterY by remember { mutableFloatStateOf(0.46f) }
     // 手指拖选放大镜焦点 & 当前拖拽边界（0=起点左缘，1=终点右缘，-1=长按自由划选）& 触控笔悬停准星（仅 DrawScope 读取，0 重组）
@@ -844,10 +845,11 @@ fun PageTurnCanvas(
             promoteAndCommit(forward)
             return
         }
+        touchX = -1f
         touchY = startY
         isForward = forward
         val (tapDurationMs, tapEasing) = when (latestEffect) {
-            PageTurnEffect.CURL -> 305 to CurlTapEasing
+            PageTurnEffect.CURL -> 350 to CurlTapEasing
             PageTurnEffect.FADE -> 195 to FadeTapEasing
             else -> 240 to CrispTapEasing
         }
@@ -893,7 +895,8 @@ fun PageTurnCanvas(
 
     LaunchedEffect(externalTurnRequest?.first) {
         val req = externalTurnRequest ?: return@LaunchedEffect
-        triggerTurn(forward = req.second, startY = canvasHeightPx * 0.5f)
+        // 音量键/外部翻页默认从右下自然书角起弧，呈现舒展拟人曲线
+        triggerTurn(forward = req.second, startY = canvasHeightPx * 0.78f)
     }
 
     val isDarkBg = remember(spec.backgroundColor) { PageCanvasRenderer.isDarkColor(spec.backgroundColor) }
@@ -1242,6 +1245,7 @@ fun PageTurnCanvas(
                             accumDx += delta.x
                             accumDy += delta.y
                             velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            touchX = change.position.x
                             touchY = change.position.y
 
                             if (longPressTriggered) {
@@ -1591,7 +1595,8 @@ fun PageTurnCanvas(
                 paperColor = spec.backgroundColor,
                 paperTexture = spec.config.paperTexture,
                 isDualColumn = currentPage.isDualColumn,
-                density = spec.density
+                density = spec.density,
+                touchX = touchX
             )
 
             if (focusGuideEnabled) {

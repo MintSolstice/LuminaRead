@@ -137,6 +137,7 @@ internal fun BookDetailPane(
                 author = item.author,
                 currentSourceUrl = item.sourceUrl,
                 mediaType = item.bookSourceType,
+                initialCandidates = remember(item) { listOf(item) + item.alternateSources },
                 onSelectSource = onOpenDetailBook,
                 onDismiss = { showSwitchInDetail = false }
             )

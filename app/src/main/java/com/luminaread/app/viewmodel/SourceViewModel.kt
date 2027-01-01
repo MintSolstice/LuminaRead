@@ -78,6 +78,12 @@ class SourceViewModel(
             didAutoLoadExplore = true
             loadExploreFeed(forceRefresh = false)
         }
+        // 订阅到期自动同步推迟至用户首次真实进入「书源」Tab，守住纯本地阅读冷启动零网络请求
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                services.onlineBookService.syncAllSubscriptions(onlyDueAutoSync = true)
+            }
+        }
     }
 
     init {
@@ -128,9 +134,6 @@ class SourceViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 bootstrapPreloadedSourcesIfPresent()
-            }
-            runCatching {
-                services.onlineBookService.syncAllSubscriptions(onlyDueAutoSync = true)
             }
         }
         viewModelScope.launch {

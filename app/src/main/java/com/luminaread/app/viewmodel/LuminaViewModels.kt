@@ -191,6 +191,9 @@ data class StatsUiState(
     val weekMinutes: Int = 0,
     val last30Days: List<com.luminaread.app.core.model.DailyReadingStat> = emptyList(),
     val last112Days: List<com.luminaread.app.core.model.DailyReadingStat> = emptyList(),
+    val totalNotesCount: Int = 0,
+    val withNoteCount: Int = 0,
+    val rhythmBuckets: List<com.luminaread.app.ui.stats.RhythmBucket> = emptyList(),
     val hasLoadedOnce: Boolean = false,
     val isLoading: Boolean = true
 )

@@ -25,6 +25,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
@@ -33,6 +35,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -2112,6 +2115,7 @@ fun ReaderScreen(
             currentSourceUrl = curBook.sourceUrl,
             mediaType = 0,
             allowReselectCurrent = state.errorMessage != null || state.parsedBook == null,
+            bookId = curBook.bookId,
             onSelectSource = { candidate ->
                 showSwitchSourceDialog = false
                 // 必须使用外层持久存活的 uiScope（绝不能在 if 块内创建局部 rememberCoroutineScope，否则关窗即取消协程导致必报换源失败！）
@@ -2185,7 +2189,12 @@ fun ReaderScreen(
             onDismissRequest = { activeFootnotes = null },
             title = { Text("本页注释（${notes.size} 条）") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
                     notes.forEach { fn ->
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(

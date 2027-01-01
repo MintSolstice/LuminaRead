@@ -1,12 +1,12 @@
 {
-  "versionName": "3.9.3",
-  "versionCode": 83,
-  "tagName": "v3.9.3",
-  "publishedAt": "2026-12-31",
-  "apkFileName": "LuminaRead-v3.9.3.apk",
-  "apkSizeBytes": 54838605,
-  "apkSha256": "F48AD144329CA6DF22101A2DD6393B1B9EA4A5FC66295E82BB9FC1C8C92B759F",
-  "apkDownloadUrl": "https://github.com/MintSolstice/LuminaRead/releases/download/v3.9.3/LuminaRead-v3.9.3.apk",
-  "htmlUrl": "https://github.com/MintSolstice/LuminaRead/releases/tag/v3.9.3",
-  "releaseNotes": "1. 书架封面去白边：彻底移除封面右侧外突的白纸条，保持完整圆角书封、柔和投影、防白底融边内描边与左侧极淡微书脊折痕；\n2. 选字卡恢复弹性动效与通透玻璃：完整还原 LuminaMotion.pillEnter/pillExit 弹出收起动画与通透液态玻璃质感（保留单帧零跳位防闪烁布局），并与词典卡、同步弹条统一跟随当前材质主题联动；\n3. 单栏仿真翻页重构为「拟真 3D 整页书脊翻页」：彻底告别窄竖纸带，整页以左侧书脊为轴自然轻弯掀起、弧面透视收窄并平滑翻离（0 分配纯硬件裁剪 120Hz 满帧），与平板双栏物理翻书手感统一；\n4. 「轻磨砂」与「纯纸面」书架及全站气质分家重塑：纯纸面自动收起冷蓝玻璃光雾与封面荧光漫射，升级温润出版物纸色阶体系与纸墨胶囊导航；轻磨砂提亮去灰并补齐清透微亮边与柔和背景衔接（覆盖手机底栏、平板侧栏、书架、阅读器与设置预览）；\n5. 精简移除「指尖触控聚光反光」模块：彻底清理相关绘制逻辑、配置与设置开关，并完整保留 v3.9.2 的 120Hz 流畅护栏。"
+  "versionName": "3.10.0",
+  "versionCode": 84,
+  "tagName": "v3.10.0",
+  "publishedAt": "2027-01-01",
+  "apkFileName": "LuminaRead-v3.10.0.apk",
+  "apkSizeBytes": 54854989,
+  "apkSha256": "4C1E3B9ED6A1C22A7EB2AE62FC4B3C53AF3B76962AB194A215ECE194CA3BCF8B",
+  "apkDownloadUrl": "https://github.com/MintSolstice/LuminaRead/releases/download/v3.10.0/LuminaRead-v3.10.0.apk",
+  "htmlUrl": "https://github.com/MintSolstice/LuminaRead/releases/tag/v3.10.0",
+  "releaseNotes": "1. 真实 2D 贝塞尔曲线掀角翻页（手机单栏 + 平板双栏同源）：单栏与双栏统一升级为标准四点二次贝塞尔弯弧掀角翻页，起手平滑零突跳、点击/音量键走舒展右下角抛物弧线、配备实心厚纸弧形纸背与沿折线柔影，彻底告别刚性垂直门板；\n2. 设置页归属调匀与全端空间管理：完整保留原有分类格式与推入动效，删去重复的强调色背景氛围滑块、将 9 宫格热区迁回翻页操控旁、拆顺操控三子卡、折叠高级光场并清理多余小字；平板左侧目录树一屏直达、>=1080dp 宽屏自动双列卡片流、中屏 680dp 居中限宽并补齐子页滚动记忆；\n3. 云同步防限流与防强跳页：模块级时间戳短路跳过未变大文件（防 429 限流），正在本机翻页阅读时改走温和确认条不再强行跳走，统一 BookStorageCleaner 删书/墓碑删书彻底清孤儿文件；\n4. 阅读器高频细节与性能补齐：TTS 拔耳机/断蓝牙自动暂停、修复滚动模式分隔线偏移串字与缩进、AI 吐字允许自由上滑回看、长注脚可滚动、中文微排印零 JNI 连续合批提速；\n5. 搜书/换源/追更/冷启/统计/漫画/书架全链路优化：大厂搜书首条 <0.5s 即现+支持停止、换源 0ms 先出已有备源与本地缓存、追更 12s 单本熔断+一键停止+真实失败提示、平板搜书 2 列网格、冷启懒加载隔离书源、统计 SQL 聚合去后台 15s 重算+平板双栏仪表盘、漫画手势跨话与条漫预加载防跳动、长书架拖拽边缘自滚与置顶防弹回。"
 }

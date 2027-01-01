@@ -176,6 +176,7 @@ internal fun ScrolledReaderContent(
                     is ChapterBlock.BlockQuote -> block.text.length + 1
                     is ChapterBlock.ListItem -> block.marker.length + 1 + block.text.length + 1
                     is ChapterBlock.CodeBlock -> block.code.length + 1
+                    is ChapterBlock.Divider -> 1
                     else -> 0
                 }
                 out.add(ScrollBlockItem("b_${ch.chapterIndex}_$idx", ch.chapterIndex, offset, block))
@@ -305,7 +306,11 @@ internal fun ScrolledReaderContent(
                 }
 
                 is ChapterBlock.Paragraph -> {
-                    val indent = if ((block.indentEm ?: config.firstLineIndentEm) > 0f && !block.isFirstInSection) "\u3000\u3000" else ""
+                    val indentEm = block.indentEm ?: config.firstLineIndentEm
+                    val indentCount = if (indentEm > 0.1f && !block.isFirstInSection) {
+                        indentEm.roundToInt().coerceIn(1, 4)
+                    } else 0
+                    val indent = if (indentCount > 0) "\u3000".repeat(indentCount) else ""
                     val fullText = indent + block.text
                     val chapterHls = highlightsByChapter[item.chapterIndex].orEmpty()
                     val annotated = remember(

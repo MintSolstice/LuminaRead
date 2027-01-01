@@ -48,18 +48,30 @@ fun SourceSwitchDialog(
     mediaType: Int, // 0=小说, 2=漫画
     onSelectSource: (OnlineBookItem) -> Unit,
     onDismiss: () -> Unit,
-    allowReselectCurrent: Boolean = false
+    allowReselectCurrent: Boolean = false,
+    initialCandidates: List<OnlineBookItem> = emptyList(),
+    bookId: String? = null
 ) {
     val context = LocalContext.current
     val palette = LocalReaderPalette.current
-    val service = remember(context) { AppServices.get(context).onlineBookService }
+    val services = remember(context) { AppServices.get(context) }
+    val service = services.onlineBookService
 
-    var candidates by remember(title, author, mediaType) { mutableStateOf<List<OnlineBookItem>>(emptyList()) }
+    val initialDeduped = remember(initialCandidates) {
+        initialCandidates.distinctBy { it.sourceUrl }
+    }
+    var candidates by remember(title, author, mediaType, initialDeduped) { mutableStateOf(initialDeduped) }
     var firstSeenMsMap by remember(title, author, mediaType) { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var sourceLatencyMap by remember(title, author, mediaType) { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var isSearching by remember(title, author, mediaType) { mutableStateOf(true) }
+    var searchNonce by remember(title, author, mediaType) { androidx.compose.runtime.mutableIntStateOf(0) }
+    var userStopped by remember(title, author, mediaType) { mutableStateOf(false) }
 
-    LaunchedEffect(title, author, mediaType) {
+    LaunchedEffect(title, author, mediaType, bookId, searchNonce) {
+        if (userStopped) {
+            isSearching = false
+            return@LaunchedEffect
+        }
         isSearching = true
         val startMs = android.os.SystemClock.elapsedRealtime()
         val knownLatencies: Map<String, Long> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -68,6 +80,34 @@ fun SourceSwitchDialog(
             }.getOrDefault(emptyMap())
         }
         sourceLatencyMap = knownLatencies
+
+        // 0ms 优先预置已有备源 + 本地持久化的 book_backup_sources 缓存，无需干等全库盲搜
+        val mergedBySource = LinkedHashMap<String, OnlineBookItem>()
+        initialDeduped.forEach { mergedBySource[it.sourceUrl] = it }
+        if (!bookId.isNullOrBlank()) {
+            val savedBackups = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    services.container.database.bookBackupSourceDao().getForBook(bookId)
+                }.getOrDefault(emptyList())
+            }
+            for (b in savedBackups) {
+                if (b.sourceUrl !in mergedBySource) {
+                    mergedBySource[b.sourceUrl] = OnlineBookItem(
+                        sourceUrl = b.sourceUrl,
+                        sourceName = b.sourceName.ifBlank { b.sourceUrl },
+                        bookSourceType = mediaType,
+                        name = title,
+                        author = author,
+                        bookUrl = b.bookUrl,
+                        latestChapter = b.latestChapter?.takeIf { it.isNotBlank() }
+                    )
+                }
+            }
+        }
+        if (mergedBySource.isNotEmpty()) {
+            candidates = mergedBySource.values.toList()
+        }
+
         val seen = LinkedHashMap<String, Long>()
         service.searchAlternativeSourcesForBook(title, author, mediaType).collect { list ->
             val elapsed = (android.os.SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
@@ -75,10 +115,14 @@ fun SourceSwitchDialog(
                 if (item.sourceUrl !in seen) {
                     seen[item.sourceUrl] = elapsed
                 }
+                val prev = mergedBySource[item.sourceUrl]
+                if (prev == null || (prev.latestChapter.isNullOrBlank() && !item.latestChapter.isNullOrBlank())) {
+                    mergedBySource[item.sourceUrl] = item
+                }
             }
             firstSeenMsMap = seen.toMap()
-            // v3.3.0 智能置顶排序：有最新章节名优先 + 实测响应更快优先
-            candidates = list.sortedWith(
+            // 智能置顶排序：有最新章节名优先 + 实测响应更快优先
+            candidates = mergedBySource.values.sortedWith(
                 compareBy<OnlineBookItem>(
                     { it.latestChapter.isNullOrBlank() },
                     { item -> seen[item.sourceUrl] ?: knownLatencies[item.sourceUrl] ?: 9999L }
@@ -92,7 +136,12 @@ fun SourceSwitchDialog(
         onDismissRequest = onDismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("切换书源 · $title", maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(
+                    text = if (candidates.isNotEmpty()) "切换书源（${candidates.size}）· $title" else "切换书源 · $title",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
                 if (isSearching) {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
                 }
@@ -173,7 +222,17 @@ fun SourceSwitchDialog(
                 }
             }
         },
-        confirmButton = {},
+        confirmButton = {
+            if (isSearching) {
+                LuminaSecondaryButton(
+                    onClick = {
+                        userStopped = true
+                        isSearching = false
+                        searchNonce++
+                    }
+                ) { Text("停止扫描") }
+            }
+        },
         dismissButton = {
             LuminaSecondaryButton(onClick = onDismiss) { Text("关闭") }
         }

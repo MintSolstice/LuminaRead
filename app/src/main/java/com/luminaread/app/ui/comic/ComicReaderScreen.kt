@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -141,6 +142,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -1384,6 +1386,7 @@ fun ComicReaderScreen(
                     currentSourceUrl = curBook.sourceUrl,
                     mediaType = 2,
                     allowReselectCurrent = errorMsg != null || manifest == null,
+                    bookId = bookId,
                     onSelectSource = { candidate ->
                         showSwitchSourceDialog = false
                         scope.launch {
@@ -1513,6 +1516,20 @@ private fun WebtoonScrollViewer(
             }
             scope.launch { listState.animateScrollToItem(target) }
         }
+    }
+
+    // 条漫静默近邻预加载：每滚到新页自动预取后续 3 页进 Coil 缓存，大幅减少高速滑屏黑块转圈
+    LaunchedEffect(listState, pages) {
+        if (pages.size <= 1) return@LaunchedEffect
+        val loader = coil3.SingletonImageLoader.get(context)
+        androidx.compose.runtime.snapshotFlow { listState.firstVisibleItemIndex }
+            .distinctUntilChanged()
+            .collect { firstIdx ->
+                val endIdx = (firstIdx + 3).coerceAtMost(pages.lastIndex)
+                for (i in (firstIdx + 1)..endIdx) {
+                    loader.enqueue(buildComicImageRequest(context, pages[i], 0))
+                }
+            }
     }
 
     BoxWithConstraints(
@@ -1780,10 +1797,13 @@ private fun ComicPagedViewer(
                         }
                     )
                 }
-                .pointerInput(spreadIdx) {
+                .pointerInput(spreadIdx, isRtl, spreads.size) {
+                    val edgePullThresholdPx = 88.dp.toPx()
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
                         var handledTransform = false
+                        var boundaryPullX = 0f
+                        var boundaryTriggered = false
                         do {
                             val event = awaitPointerEvent()
                             val curScale = zoomState
@@ -1811,6 +1831,23 @@ private fun ComicPagedViewer(
                                     offsetXState = nextX
                                     offsetYState = nextY
                                     event.changes.forEach { it.consume() }
+                                }
+                            } else if (event.changes.size == 1 && !boundaryTriggered && !pagerState.isScrollInProgress) {
+                                // 首末页横向过拉自动触发跨话衔接（兼容日漫 RTL 与常规 LTR 方向）
+                                val pan = event.calculatePan()
+                                if (kotlin.math.abs(pan.x) > kotlin.math.abs(pan.y) * 1.25f) {
+                                    boundaryPullX += pan.x
+                                    val atFirst = pagerState.currentPage == 0
+                                    val atLast = pagerState.currentPage == spreads.lastIndex
+                                    val pullingNext = if (isRtl) boundaryPullX > edgePullThresholdPx else boundaryPullX < -edgePullThresholdPx
+                                    val pullingPrev = if (isRtl) boundaryPullX < -edgePullThresholdPx else boundaryPullX > edgePullThresholdPx
+                                    if (atLast && pullingNext) {
+                                        boundaryTriggered = true
+                                        onReachNextChapter()
+                                    } else if (atFirst && pullingPrev) {
+                                        boundaryTriggered = true
+                                        onReachPrevChapter()
+                                    }
                                 }
                             }
                         } while (event.changes.any { it.pressed })
@@ -1893,8 +1930,17 @@ private fun ComicPageImageView(
             }
         },
         loading = {
+            val aspectMod = if (page.width > 0 && page.height > 0) {
+                Modifier
+                    .fillMaxWidth()
+                    .aspectRatio((page.width.toFloat() / page.height.toFloat()).coerceIn(0.25f, 3f))
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .height(260.dp)
+            }
             Box(
-                modifier = Modifier.fillMaxWidth().height(260.dp).background(Color(0xFF15161A)),
+                modifier = aspectMod.background(Color(0xFF15161A)),
                 contentAlignment = Alignment.Center
             ) {
                 CircularProgressIndicator(

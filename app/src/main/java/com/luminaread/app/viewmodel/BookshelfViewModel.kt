@@ -48,6 +48,7 @@ class BookshelfViewModel(
     private val _toastMessage = MutableStateFlow<String?>(null)
     private val _lastImportError = MutableStateFlow<Pair<String, String>?>(null)
     private val _refreshProgress = MutableStateFlow(Triple(false, 0, 0))
+    private var refreshUpdatesJob: kotlinx.coroutines.Job? = null
     private val _isPurifyingWebUrl = MutableStateFlow(false)
     private val chapterCacheDao = services.container.database.chapterCacheDao()
     private val webJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -293,7 +294,7 @@ class BookshelfViewModel(
                         com.luminaread.app.core.sync.SyncEntityTypes.BOOK,
                         syncKey
                     )
-                    cleanupBookArtifacts(book.bookId)
+                    cleanupBookArtifacts(book)
                     bookDao.deleteById(book.bookId)
                 }
             }
@@ -324,20 +325,14 @@ class BookshelfViewModel(
         }
     }
 
-    private suspend fun cleanupBookArtifacts(bookId: String) {
-        services.epubParser.deleteBookFiles(bookId)
-        val comicPageCache = File(appContext.cacheDir, "comic_pages/$bookId")
-        if (comicPageCache.exists()) {
-            runCatching { comicPageCache.deleteRecursively() }
-        }
-        val epubsDir = File(appContext.filesDir, "epubs")
-        if (epubsDir.isDirectory) {
-            epubsDir.listFiles()?.filter { it.name.contains(bookId) }?.forEach { it.delete() }
-        }
-        val coversDir = File(appContext.filesDir, "covers")
-        if (coversDir.isDirectory) {
-            coversDir.listFiles()?.filter { it.name.startsWith("${bookId}_") }?.forEach { it.delete() }
-        }
+    private suspend fun cleanupBookArtifacts(book: BookEntity) {
+        services.epubParser.deleteBookFiles(book.bookId)
+        com.luminaread.app.core.storage.BookStorageCleaner.purgeBookFiles(
+            context = appContext,
+            bookId = book.bookId,
+            coverPath = book.coverPath,
+            syncKey = book.syncKey
+        )
     }
 
     fun setSearchQuery(query: String) {
@@ -629,7 +624,7 @@ class BookshelfViewModel(
                     com.luminaread.app.core.sync.SyncEntityTypes.BOOK,
                     syncKey
                 )
-                cleanupBookArtifacts(book.bookId)
+                cleanupBookArtifacts(book)
                 bookDao.deleteById(book.bookId)
             }
             _toastMessage.value = "已删除《${book.title}》"
@@ -708,12 +703,21 @@ class BookshelfViewModel(
      * 书架在线小说/漫画一键批量刷新追更（4 并发）：
      * 检测到新章节时更新 chapterCount 与 unreadNewChapters 小红点（打开该书自动清零）。
      */
+    fun cancelRefreshOnlineUpdates() {
+        val job = refreshUpdatesJob ?: return
+        job.cancel()
+        refreshUpdatesJob = null
+        _refreshProgress.value = Triple(false, 0, 0)
+        _toastMessage.value = "已停止检查更新"
+    }
+
     fun refreshOnlineBooksUpdates() {
         if (_refreshProgress.value.first) return
-        viewModelScope.launch {
+        refreshUpdatesJob = viewModelScope.launch {
             val onlineBooks = withContext(Dispatchers.IO) { bookDao.getOnlineBooks() }
             if (onlineBooks.isEmpty()) {
                 _toastMessage.value = "书架上暂无在线书籍或漫画"
+                refreshUpdatesJob = null
                 return@launch
             }
             _refreshProgress.value = Triple(true, 0, onlineBooks.size)
@@ -721,65 +725,85 @@ class BookshelfViewModel(
             val doneCounter = java.util.concurrent.atomic.AtomicInteger(0)
             val updatedBooksCount = java.util.concurrent.atomic.AtomicInteger(0)
             val totalNewChapters = java.util.concurrent.atomic.AtomicInteger(0)
+            val failedBooksCount = java.util.concurrent.atomic.AtomicInteger(0)
             val now = System.currentTimeMillis()
-            withContext(Dispatchers.IO) {
-                kotlinx.coroutines.coroutineScope {
-                    onlineBooks.map { book ->
-                        launch(Dispatchers.IO) {
-                            semaphore.acquire()
-                            try {
-                                val res = services.onlineBookService.checkOnlineBookLatestChapters(book)
-                                res.onSuccess { chapters ->
-                                    val newCount = chapters.size
-                                    val delta = (newCount - book.chapterCount).coerceAtLeast(0)
-                                    // 原子累加未读新增章节数，防止追更期间用户进书清零的小红点被旧快照复活
-                                    bookDao.incrementOnlineUpdateInfo(
-                                        bookId = book.bookId,
-                                        chapterCount = maxOf(book.chapterCount, newCount),
-                                        delta = delta,
-                                        lastCheckedAt = now,
-                                        updatedAt = if (delta > 0) now else book.updatedAt
-                                    )
-                                    if (delta > 0) {
-                                        updatedBooksCount.incrementAndGet()
-                                        totalNewChapters.addAndGet(delta)
-                                        if (book.originType == BookOriginType.ONLINE_COMIC.name) {
-                                            val comicChapters = chapters.mapIndexed { idx, ch ->
-                                                com.luminaread.app.core.comic.ComicLocalChapter(
-                                                    index = idx,
-                                                    title = ch.title,
-                                                    onlineChapterUrl = ch.url
+            try {
+                withContext(Dispatchers.IO) {
+                    kotlinx.coroutines.coroutineScope {
+                        onlineBooks.map { book ->
+                            launch(Dispatchers.IO) {
+                                semaphore.acquire()
+                                try {
+                                    // 单本 12 秒熔断超时，防止死源/超多页目录拖死整批追更
+                                    val res = kotlinx.coroutines.withTimeoutOrNull(12_000L) {
+                                        services.onlineBookService.checkOnlineBookLatestChapters(book)
+                                    }
+                                    if (res == null || res.isFailure) {
+                                        failedBooksCount.incrementAndGet()
+                                    } else {
+                                        val chapters = res.getOrDefault(emptyList())
+                                        val newCount = chapters.size
+                                        val delta = (newCount - book.chapterCount).coerceAtLeast(0)
+                                        // 原子累加未读新增章节数，防止追更期间用户进书清零的小红点被旧快照复活
+                                        bookDao.incrementOnlineUpdateInfo(
+                                            bookId = book.bookId,
+                                            chapterCount = maxOf(book.chapterCount, newCount),
+                                            delta = delta,
+                                            lastCheckedAt = now,
+                                            updatedAt = if (delta > 0) now else book.updatedAt
+                                        )
+                                        if (delta > 0) {
+                                            updatedBooksCount.incrementAndGet()
+                                            totalNewChapters.addAndGet(delta)
+                                            if (book.originType == BookOriginType.ONLINE_COMIC.name) {
+                                                val comicChapters = chapters.mapIndexed { idx, ch ->
+                                                    com.luminaread.app.core.comic.ComicLocalChapter(
+                                                        index = idx,
+                                                        title = ch.title,
+                                                        onlineChapterUrl = ch.url
+                                                    )
+                                                }
+                                                com.luminaread.app.core.comic.ComicArchiveParser.saveManifest(
+                                                    appContext,
+                                                    com.luminaread.app.core.comic.ComicManifest(
+                                                        bookId = book.bookId,
+                                                        title = book.title,
+                                                        author = book.author,
+                                                        coverPath = book.coverPath,
+                                                        sourceUrl = book.sourceUrl,
+                                                        chapters = comicChapters
+                                                    )
                                                 )
                                             }
-                                            com.luminaread.app.core.comic.ComicArchiveParser.saveManifest(
-                                                appContext,
-                                                com.luminaread.app.core.comic.ComicManifest(
-                                                    bookId = book.bookId,
-                                                    title = book.title,
-                                                    author = book.author,
-                                                    coverPath = book.coverPath,
-                                                    sourceUrl = book.sourceUrl,
-                                                    chapters = comicChapters
-                                                )
-                                            )
                                         }
                                     }
+                                } finally {
+                                    semaphore.release()
+                                    _refreshProgress.value = Triple(true, doneCounter.incrementAndGet(), onlineBooks.size)
                                 }
-                            } finally {
-                                semaphore.release()
-                                _refreshProgress.value = Triple(true, doneCounter.incrementAndGet(), onlineBooks.size)
                             }
-                        }
-                    }.forEach { it.join() }
+                        }.forEach { it.join() }
+                    }
                 }
-            }
-            _refreshProgress.value = Triple(false, onlineBooks.size, onlineBooks.size)
-            val booksUpd = updatedBooksCount.get()
-            val chUpd = totalNewChapters.get()
-            _toastMessage.value = if (booksUpd > 0) {
-                "追更完成：$booksUpd 本有更新（共 +$chUpd 章）"
-            } else {
-                "追更完成：全部 ${onlineBooks.size} 本均已最新"
+                _refreshProgress.value = Triple(false, onlineBooks.size, onlineBooks.size)
+                val booksUpd = updatedBooksCount.get()
+                val chUpd = totalNewChapters.get()
+                val failed = failedBooksCount.get()
+                _toastMessage.value = when {
+                    booksUpd > 0 && failed > 0 ->
+                        "追更完成：$booksUpd 本有更新（+$chUpd 章），$failed 本检查失败"
+                    booksUpd > 0 ->
+                        "追更完成：$booksUpd 本有更新（共 +$chUpd 章）"
+                    failed > 0 ->
+                        "追更完成：${onlineBooks.size - failed} 本已最新，$failed 本源超时或失效"
+                    else ->
+                        "追更完成：全部 ${onlineBooks.size} 本均已最新"
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                _refreshProgress.value = Triple(false, 0, 0)
+                throw ce
+            } finally {
+                refreshUpdatesJob = null
             }
         }
     }

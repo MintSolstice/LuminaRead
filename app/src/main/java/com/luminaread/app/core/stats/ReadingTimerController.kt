@@ -396,29 +396,22 @@ class ReadingTimerController(
             )
         }
 
-        val allSessions = sessionDao.getAll()
-        val byBookSeconds = mutableMapOf<String, Long>()
-        val byBookLastRead = mutableMapOf<String, Long>()
-        for (s in allSessions) {
-            byBookSeconds[s.bookId] = (byBookSeconds[s.bookId] ?: 0L) + s.durationSeconds
-            val prev = byBookLastRead[s.bookId] ?: 0L
-            if (s.endedAt > prev) byBookLastRead[s.bookId] = s.endedAt
-        }
+        // SQL GROUP BY 直接在引擎层聚合 Top 书籍，彻底淘汰 sessionDao.getAll() 全表扫进 JVM 内存
+        val aggregatedTop = sessionDao.getTopBooksAggregate(limit = 30)
         val filterToKnownShelf = bookTitles.isNotEmpty()
-        val topBooks = byBookSeconds.entries
+        val topBooks = aggregatedTop
             .asSequence()
-            .filter { !filterToKnownShelf || it.key in bookTitles }
-            .sortedByDescending { it.value }
+            .filter { !filterToKnownShelf || it.bookId in bookTitles }
             .take(10)
-            .map { (bookId, secs) ->
+            .map { row ->
                 BookReadingStat(
-                    bookId = bookId,
-                    title = bookTitles[bookId] ?: bookId,
-                    author = bookAuthors[bookId].orEmpty(),
-                    coverPath = bookCovers[bookId],
-                    totalMinutes = (secs / 60L).toInt(),
-                    progress = bookProgress[bookId] ?: 0f,
-                    lastReadAt = byBookLastRead[bookId] ?: 0L
+                    bookId = row.bookId,
+                    title = bookTitles[row.bookId] ?: row.bookId,
+                    author = bookAuthors[row.bookId].orEmpty(),
+                    coverPath = bookCovers[row.bookId],
+                    totalMinutes = (row.totalSeconds / 60L).toInt(),
+                    progress = bookProgress[row.bookId] ?: 0f,
+                    lastReadAt = row.lastEndedAt
                 )
             }
             .toList()

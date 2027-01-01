@@ -2319,7 +2319,7 @@ internal fun MainstreamMetaSearchPane(
     val platformHint = if (isComicMode) "快看 · 腾讯动漫 · 漫客栈 · 咚漫" else "微信读书 · 起点 · 纵横 · 菠萝包 · 晋江"
 
     when {
-        isSearching -> {
+        isSearching && results.isEmpty() -> {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     CircularProgressIndicator(color = palette.accent, strokeWidth = 2.5.dp)
@@ -2425,11 +2425,22 @@ internal fun MainstreamMetaSearchPane(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (isSearching) {
+                            CircularProgressIndicator(
+                                color = palette.accent,
+                                strokeWidth = 1.8.dp,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
                         Text(
-                            text = "大厂目录匹配 ${results.size} 部 · 点击作品自动验货找源",
+                            text = if (isSearching) {
+                                "已找到 ${results.size} 部 · 正在补充更多平台…"
+                            } else {
+                                "大厂目录匹配 ${results.size} 部"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = palette.textSecondary
                         )

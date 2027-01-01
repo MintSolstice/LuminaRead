@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -589,29 +591,40 @@ internal fun SearchBooksTab(
         initialFirstVisibleItemIndex = initialScrollIndex,
         initialFirstVisibleItemScrollOffset = initialScrollOffset
     )
-    androidx.compose.runtime.DisposableEffect(listState) {
+    val gridState = rememberLazyGridState(
+        initialFirstVisibleItemIndex = initialScrollIndex,
+        initialFirstVisibleItemScrollOffset = initialScrollOffset
+    )
+    val isExpanded = com.luminaread.app.ui.adaptive.LocalWindowLayoutState.current.isExpanded
+    androidx.compose.runtime.DisposableEffect(listState, gridState, isExpanded) {
         onDispose {
-            onSaveScroll(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+            if (isExpanded) {
+                onSaveScroll(gridState.firstVisibleItemIndex, gridState.firstVisibleItemScrollOffset)
+            } else {
+                onSaveScroll(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+            }
         }
     }
     var userScrolledAway by remember(searchSessionId) { mutableStateOf(initialScrollIndex > 0 || initialScrollOffset > 40) }
 
-    LaunchedEffect(listState, searchSessionId) {
-        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+    LaunchedEffect(listState, gridState, isExpanded, searchSessionId) {
+        snapshotFlow { if (isExpanded) gridState.isScrollInProgress else listState.isScrollInProgress }.collect { scrolling ->
+            val firstIdx = if (isExpanded) gridState.firstVisibleItemIndex else listState.firstVisibleItemIndex
+            val firstOff = if (isExpanded) gridState.firstVisibleItemScrollOffset else listState.firstVisibleItemScrollOffset
             if (scrolling) {
-                if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 40) {
+                if (firstIdx > 0 || firstOff > 40) {
                     userScrolledAway = true
                 }
-            } else if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
+            } else if (firstIdx == 0 && firstOff == 0) {
                 userScrolledAway = false
             }
         }
     }
 
     val topResultKey = results.firstOrNull()?.let { "${it.sourceUrl}::${it.bookUrl}" }
-    LaunchedEffect(searchSessionId, results.size, topResultKey, isSearching) {
+    LaunchedEffect(searchSessionId, results.size, topResultKey, isSearching, isExpanded) {
         if (!userScrolledAway && (searchSessionId > 0L || results.isNotEmpty())) {
-            listState.scrollToItem(0)
+            if (isExpanded) gridState.scrollToItem(0) else listState.scrollToItem(0)
         }
     }
     Column(modifier = Modifier.fillMaxSize()) {
@@ -804,26 +817,53 @@ internal fun SearchBooksTab(
             val resultKeys = remember(results) {
                 buildUniqueLazyKeys(results) { "${it.sourceUrl}::${it.bookUrl}" }
             }
-            LazyColumn(
-                state = listState,
-                contentPadding = PaddingValues(
-                    start = startPadding,
-                    end = endPadding,
-                    top = 4.dp,
-                    bottom = bottomClearance
-                ),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                itemsIndexed(
-                    items = results,
-                    key = { idx, _ -> resultKeys[idx] },
-                    contentType = { _, _ -> "search_book_card" }
-                ) { _, book ->
-                    OnlineBookCard(
-                        book = book,
-                        onClick = { onSelectBook(book) }
-                    )
+            if (isExpanded) {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    state = gridState,
+                    contentPadding = PaddingValues(
+                        start = startPadding,
+                        end = endPadding,
+                        top = 4.dp,
+                        bottom = bottomClearance
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    gridItemsIndexed(
+                        items = results,
+                        key = { idx, _ -> resultKeys[idx] },
+                        contentType = { _, _ -> "search_book_card" }
+                    ) { _, book ->
+                        OnlineBookCard(
+                            book = book,
+                            onClick = { onSelectBook(book) }
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(
+                        start = startPadding,
+                        end = endPadding,
+                        top = 4.dp,
+                        bottom = bottomClearance
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    itemsIndexed(
+                        items = results,
+                        key = { idx, _ -> resultKeys[idx] },
+                        contentType = { _, _ -> "search_book_card" }
+                    ) { _, book ->
+                        OnlineBookCard(
+                            book = book,
+                            onClick = { onSelectBook(book) }
+                        )
+                    }
                 }
             }
         }

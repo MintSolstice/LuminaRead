@@ -1,5 +1,6 @@
 package com.luminaread.app.core.stats
 
+import com.luminaread.app.data.db.BookReadingAggregate
 import com.luminaread.app.data.db.ReadingSessionDao
 import com.luminaread.app.data.db.ReadingSessionEntity
 import kotlinx.coroutines.flow.Flow
@@ -35,6 +36,19 @@ class ReadingTimerTest {
         }
 
         override suspend fun getAll(): List<ReadingSessionEntity> = synchronized(inserted) { inserted.toList() }
+
+        override suspend fun getTopBooksAggregate(limit: Int): List<BookReadingAggregate> = synchronized(inserted) {
+            inserted.groupBy { it.bookId }
+                .map { (bookId, list) ->
+                    BookReadingAggregate(
+                        bookId = bookId,
+                        totalSeconds = list.sumOf { it.durationSeconds.toLong() },
+                        lastEndedAt = list.maxOfOrNull { it.endedAt } ?: 0L
+                    )
+                }
+                .sortedByDescending { it.totalSeconds }
+                .take(limit)
+        }
 
         override suspend fun getTotalSecondsForDay(epochDay: Long): Long = synchronized(inserted) {
             inserted.filter { it.dateEpochDay == epochDay }.sumOf { it.durationSeconds.toLong() }

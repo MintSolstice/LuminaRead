@@ -558,27 +558,6 @@ internal fun AppearanceThemeAndAccentCard(
                     }
                 }
             )
-
-            if (!config.eInkFastMode && config.glassMode != GlassMode.PURE_PAPER) {
-                HorizontalDivider(color = palette.divider.copy(alpha = 0.36f))
-                SafeSettingsSlider(
-                    label = "强调色背景氛围",
-                    value = config.accentBackdropTintStrength.coerceIn(0f, 1f),
-                    range = 0f..1f,
-                    step = 0.05f,
-                    formatValue = {
-                        val pct = (it * 100f).roundToInt()
-                        if (pct <= 0) "纯原色" else "$pct%"
-                    },
-                    canInteract = canInteract,
-                    onValuePreview = { v ->
-                        onPreviewChange { it.copy(accentBackdropTintStrength = v) }
-                    },
-                    onValueCommit = { v ->
-                        onUpdateGlobal { it.copy(accentBackdropTintStrength = v) }
-                    }
-                )
-            }
         }
     }
 }
@@ -1212,14 +1191,16 @@ internal fun LiquidGlassLightFieldCard(
         com.luminaread.app.ui.glass.luminaTierShape(GlassTier.PILL, config.cornerRadiusStyle)
     }
     val summaryText = if (disabled) {
-        "纯纸面或墨水屏模式下自动关闭"
+        "纯纸面或墨水屏下关闭"
     } else {
-        "${config.glassLightFieldTier.label} · 强度 ${(config.glassLightIntensity * 100f).roundToInt()}% · 棱彩 ${(config.glassPrismDispersion * 100f).roundToInt()}%"
+        "${config.glassLightFieldTier.label} · ${(config.glassLightIntensity * 100f).roundToInt()}% · 棱彩 ${(config.glassPrismDispersion * 100f).roundToInt()}%"
     }
 
-    SettingsSectionCard(
+    CollapsibleSettingsCard(
         title = "玻璃光场与流光",
         summary = summaryText,
+        defaultExpanded = false,
+        canInteract = canInteract,
         trailing = {
             Row(
                 modifier = Modifier

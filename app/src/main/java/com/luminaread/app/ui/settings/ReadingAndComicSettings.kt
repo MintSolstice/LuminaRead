@@ -370,11 +370,9 @@ internal fun PurifyAndGestureSectionContent(
     onShowMessage: (String) -> Unit = {}
 ) {
     run {
-        val palette = LocalReaderPalette.current
         var showReplaceRulesDialog by remember { mutableStateOf(false) }
-        var showTapGridDialog by remember { mutableStateOf(false) }
         SettingsSectionCard(
-            title = "内容净化、智能分段与 9 宫格手势",
+            title = "内容净化与智能分段",
             summary = "${config.textLayoutPreset.label} · ${if (config.textPurifyEnabled) "净化已开" else "净化已关"}"
         ) {
             MiniSwitch("内容净化规则", config.textPurifyEnabled, canInteract) { v ->
@@ -398,22 +396,11 @@ internal fun PurifyAndGestureSectionContent(
                 },
                 modifier = Modifier.fillMaxWidth()
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            LuminaPrimaryButton(
+                onClick = { if (canInteract()) showReplaceRulesDialog = true },
+                modifier = Modifier.fillMaxWidth()
             ) {
-                LuminaPrimaryButton(
-                    onClick = { if (canInteract()) showReplaceRulesDialog = true },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("管理净化规则库", style = MaterialTheme.typography.labelLarge)
-                }
-                LuminaSecondaryButton(
-                    onClick = { if (canInteract()) showTapGridDialog = true },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("9 宫格触控热区", style = MaterialTheme.typography.labelLarge)
-                }
+                Text("管理净化规则库", style = MaterialTheme.typography.labelLarge)
             }
         }
         if (showReplaceRulesDialog) {
@@ -422,6 +409,152 @@ internal fun PurifyAndGestureSectionContent(
                 onShowMessage = onShowMessage
             )
         }
+    }
+}
+
+// ==================== 翻页、触控与屏幕（归属阅读） ====================
+
+@Composable
+internal fun ReadingInteractionSectionContent(
+    config: ReaderConfig,
+    canInteract: () -> Boolean,
+    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit,
+    useWideDualColumn: Boolean = false
+) {
+    run {
+        var showTapGridDialog by remember { mutableStateOf(false) }
+        val tapLabel = if (config.useCustomTapGrid) {
+            "自定义 9 宫格"
+        } else {
+            when (config.tapZoneScheme) {
+                TapZoneScheme.STANDARD_THREE_COL -> "标准"
+                TapZoneScheme.LEFT_HAND -> "左手"
+                TapZoneScheme.RIGHT_HAND -> "右手"
+                TapZoneScheme.EDGE_ONLY -> "边缘"
+                TapZoneScheme.ALL_NEXT -> "全屏下页"
+            }
+        }
+        val statusLabel = when (config.statusBarMode) {
+            StatusBarMode.HIDE_IN_READER -> "阅读隐藏"
+            StatusBarMode.ALWAYS_HIDE -> "全程隐藏"
+            StatusBarMode.ALWAYS_SHOW -> "始终显示"
+        }
+        val tapZoneOptions = remember {
+            listOf(
+                TapZoneScheme.STANDARD_THREE_COL to "标准",
+                TapZoneScheme.LEFT_HAND to "左手",
+                TapZoneScheme.RIGHT_HAND to "右手",
+                TapZoneScheme.EDGE_ONLY to "边缘",
+                TapZoneScheme.ALL_NEXT to "全屏下页"
+            )
+        }
+        val statusBarOptions = remember {
+            listOf(
+                StatusBarMode.HIDE_IN_READER to "阅读隐藏",
+                StatusBarMode.ALWAYS_HIDE to "全程隐藏",
+                StatusBarMode.ALWAYS_SHOW to "始终显示"
+            )
+        }
+
+        val tapAndTurnCard: @Composable () -> Unit = {
+            SettingsSectionCard(
+                title = "翻页与热区",
+                summary = "$tapLabel · ${if (config.volumeKeyTurnPage) "音量翻页" else "触控翻页"}"
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SettingsFieldLabel(
+                        title = "点击翻页区域",
+                        trailingHint = if (config.useCustomTapGrid) "当前用 9 宫格" else ""
+                    )
+                    GlassSegmentedControl(
+                        options = tapZoneOptions,
+                        selected = config.tapZoneScheme,
+                        onSelect = { t ->
+                            if (canInteract()) {
+                                // 切换到预设翻页方案时自动停用自定义 9 宫格，彻底杜绝预设沦为假开关
+                                onUpdateGlobal { it.copy(tapZoneScheme = t, useCustomTapGrid = false) }
+                            }
+                        }
+                    )
+                }
+                LuminaSecondaryButton(
+                    onClick = { if (canInteract()) showTapGridDialog = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        if (config.useCustomTapGrid) "编辑 9 宫格触控热区（已启用）" else "自定义 9 宫格触控热区",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+                MiniSwitch("专注聚光带", config.focusGuideEnabled, canInteract) { v ->
+                    onUpdateGlobal { it.copy(focusGuideEnabled = v) }
+                }
+                MiniSwitch("音量键翻页", config.volumeKeyTurnPage, canInteract) { v ->
+                    onUpdateGlobal { it.copy(volumeKeyTurnPage = v) }
+                }
+                MiniSwitch("在线阅读自动加入书架", config.autoAddOnlineBookToShelf, canInteract) { v ->
+                    onUpdateGlobal { it.copy(autoAddOnlineBookToShelf = v) }
+                }
+            }
+        }
+
+        val stylusCard: @Composable () -> Unit = {
+            SettingsSectionCard(
+                title = "平板触控笔",
+                summary = if (config.stylusDirectHighlightEnabled) "直划高亮已开" else "常规触控"
+            ) {
+                MiniSwitch("笔尖直划即高亮", config.stylusDirectHighlightEnabled, canInteract) { v ->
+                    onUpdateGlobal { it.copy(stylusDirectHighlightEnabled = v) }
+                }
+                MiniSwitch("笔尖悬停准星", config.stylusHoverPreviewEnabled, canInteract) { v ->
+                    onUpdateGlobal { it.copy(stylusHoverPreviewEnabled = v) }
+                }
+                MiniSwitch("侧键 / 方向键翻页", config.stylusSideKeyTurnPage, canInteract) { v ->
+                    onUpdateGlobal { it.copy(stylusSideKeyTurnPage = v) }
+                }
+            }
+        }
+
+        val screenCard: @Composable () -> Unit = {
+            SettingsSectionCard(
+                title = "屏幕与状态栏",
+                summary = "$statusLabel · ${if (config.keepScreenOn) "常亮" else "自动熄屏"}"
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SettingsFieldLabel(title = "顶部状态栏")
+                    GlassSegmentedControl(
+                        options = statusBarOptions,
+                        selected = config.statusBarMode,
+                        onSelect = { m -> if (canInteract()) onUpdateGlobal { it.copy(statusBarMode = m) } }
+                    )
+                }
+                MiniSwitch("屏幕常亮", config.keepScreenOn, canInteract) { v ->
+                    onUpdateGlobal { it.copy(keepScreenOn = v) }
+                }
+                MiniSwitch("铺满挖孔区域", config.extendIntoCutout, canInteract) { v ->
+                    onUpdateGlobal { it.copy(extendIntoCutout = v) }
+                }
+            }
+        }
+
+        if (useWideDualColumn) {
+            SettingsAdaptivePairRow(
+                left = tapAndTurnCard,
+                right = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        stylusCard()
+                        screenCard()
+                    }
+                }
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                tapAndTurnCard()
+                stylusCard()
+                screenCard()
+            }
+        }
+
         if (showTapGridDialog) {
             TapZoneGridEditorDialog(
                 config = config,
@@ -430,117 +563,6 @@ internal fun PurifyAndGestureSectionContent(
                     onUpdateGlobal { it.copy(useCustomTapGrid = useCustom, customTapGridJson = gridJson) }
                 }
             )
-        }
-    }
-}
-
-// ==================== 操控与屏幕（归属阅读） ====================
-
-@Composable
-internal fun ReadingInteractionSectionContent(
-    config: ReaderConfig,
-    canInteract: () -> Boolean,
-    onUpdateGlobal: ((ReaderConfig) -> ReaderConfig) -> Unit
-) {
-    run {
-        val palette = LocalReaderPalette.current
-        val tapLabel = when (config.tapZoneScheme) {
-            TapZoneScheme.STANDARD_THREE_COL -> "标准"
-            TapZoneScheme.LEFT_HAND -> "左手"
-            TapZoneScheme.RIGHT_HAND -> "右手"
-            TapZoneScheme.EDGE_ONLY -> "边缘"
-            TapZoneScheme.ALL_NEXT -> "全屏下页"
-        }
-        val statusLabel = when (config.statusBarMode) {
-            StatusBarMode.HIDE_IN_READER -> "阅读隐藏"
-            StatusBarMode.ALWAYS_HIDE -> "全程隐藏"
-            StatusBarMode.ALWAYS_SHOW -> "始终显示"
-        }
-        SettingsSectionCard(
-            title = "翻页与屏幕",
-            summary = "$tapLabel · ${if (config.volumeKeyTurnPage) "音量翻页" else "触控翻页"} · $statusLabel"
-        ) {
-            val tapZoneOptions = remember {
-                listOf(
-                    TapZoneScheme.STANDARD_THREE_COL to "标准",
-                    TapZoneScheme.LEFT_HAND to "左手",
-                    TapZoneScheme.RIGHT_HAND to "右手",
-                    TapZoneScheme.EDGE_ONLY to "边缘",
-                    TapZoneScheme.ALL_NEXT to "全屏下页"
-                )
-            }
-            val statusDesc = when (config.statusBarMode) {
-                StatusBarMode.HIDE_IN_READER -> "看书时自动隐藏，回到书架恢复显示"
-                StatusBarMode.ALWAYS_HIDE -> "全局隐藏状态栏，界面自动上移腾出空间"
-                StatusBarMode.ALWAYS_SHOW -> "书架与阅读器始终显示时间与电量"
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                SettingsFieldLabel(
-                    title = if (config.useCustomTapGrid) "点击翻页区域（当前已启用自定义 9 宫格）" else "点击翻页区域"
-                )
-                GlassSegmentedControl(
-                    options = tapZoneOptions,
-                    selected = config.tapZoneScheme,
-                    onSelect = { t ->
-                        if (canInteract()) {
-                            // 切换到预设翻页方案时自动停用自定义 9 宫格，彻底杜绝预设沦为假开关
-                            onUpdateGlobal { it.copy(tapZoneScheme = t, useCustomTapGrid = false) }
-                        }
-                    }
-                )
-            }
-            MiniSwitch("专注聚光带", config.focusGuideEnabled, canInteract) { v ->
-                onUpdateGlobal { it.copy(focusGuideEnabled = v) }
-            }
-            MiniSwitch("音量键翻页", config.volumeKeyTurnPage, canInteract) { v ->
-                onUpdateGlobal { it.copy(volumeKeyTurnPage = v) }
-            }
-            MiniSwitch("屏幕常亮", config.keepScreenOn, canInteract) { v ->
-                onUpdateGlobal { it.copy(keepScreenOn = v) }
-            }
-            MiniSwitch("在线阅读自动加入书架", config.autoAddOnlineBookToShelf, canInteract) { v ->
-                onUpdateGlobal { it.copy(autoAddOnlineBookToShelf = v) }
-            }
-            HorizontalDivider(color = palette.divider.copy(alpha = 0.55f))
-            SettingsFieldLabel(title = "平板触控笔适配")
-            MiniSwitch("笔尖直划即高亮（含手掌防误触）", config.stylusDirectHighlightEnabled, canInteract) { v ->
-                onUpdateGlobal { it.copy(stylusDirectHighlightEnabled = v) }
-            }
-            MiniSwitch("笔尖悬停准星预瞄", config.stylusHoverPreviewEnabled, canInteract) { v ->
-                onUpdateGlobal { it.copy(stylusHoverPreviewEnabled = v) }
-            }
-            MiniSwitch("笔身侧键 / 键盘方向键翻页", config.stylusSideKeyTurnPage, canInteract) { v ->
-                onUpdateGlobal { it.copy(stylusSideKeyTurnPage = v) }
-            }
-            Text(
-                text = "笔尖划过即高亮，笔尾或侧键可擦除",
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.textSecondary
-            )
-            HorizontalDivider(color = palette.divider.copy(alpha = 0.55f))
-            val statusBarOptions = remember {
-                listOf(
-                    StatusBarMode.HIDE_IN_READER to "阅读隐藏",
-                    StatusBarMode.ALWAYS_HIDE to "全程隐藏",
-                    StatusBarMode.ALWAYS_SHOW to "始终显示"
-                )
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                SettingsFieldLabel(title = "顶部状态栏")
-                GlassSegmentedControl(
-                    options = statusBarOptions,
-                    selected = config.statusBarMode,
-                    onSelect = { m -> if (canInteract()) onUpdateGlobal { it.copy(statusBarMode = m) } }
-                )
-                Text(
-                    text = statusDesc,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.textSecondary
-                )
-            }
-            MiniSwitch("铺满挖孔区域", config.extendIntoCutout, canInteract) { v ->
-                onUpdateGlobal { it.copy(extendIntoCutout = v) }
-            }
         }
     }
 }

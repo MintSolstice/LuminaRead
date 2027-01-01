@@ -33,6 +33,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
@@ -320,6 +322,16 @@ fun AiCompanionPanel(
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
     val listState = rememberLazyListState()
     val messages = state.aiMessages
+    val isNearBottom by remember(listState) {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            if (total <= 1) return@derivedStateOf true
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible >= total - 2
+        }
+    }
+    var lastMessageCount by remember { mutableIntStateOf(messages.size) }
 
     LaunchedEffect(
         messages.size,
@@ -329,7 +341,10 @@ fun AiCompanionPanel(
         state.aiStreamingToolTraces.size
     ) {
         val total = messages.size + (if (state.aiIsStreaming) 1 else 0)
-        if (total > 0) {
+        val hasNewMessage = messages.size > lastMessageCount
+        lastMessageCount = messages.size
+        // 新发消息自动滚底；流式吐字期间仅当用户在底部附近且未手指拖拽时才跟随，自由上滑回看绝不强拽回底
+        if (total > 0 && (hasNewMessage || (isNearBottom && !listState.isScrollInProgress))) {
             runCatching { listState.scrollToItem(total - 1) }
         }
     }

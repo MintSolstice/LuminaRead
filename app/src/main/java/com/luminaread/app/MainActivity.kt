@@ -393,10 +393,10 @@ class MainActivity : ComponentActivity() {
                 delay(180L)
                 withFrameNanos {}
                 warmupSharedGlassShaders()
+                // 仅静默预热纯本地轻量 Tab（STATS / SETTINGS），严格保持 SOURCE 按首次切入懒加载，守住冷启动零 OnlineBookService / 零网络请求防线
                 val tabsToPrewarm = listOf(
                     LuminaTab.STATS to 300L,
-                    LuminaTab.SETTINGS to 220L,
-                    LuminaTab.SOURCE to 260L
+                    LuminaTab.SETTINGS to 220L
                 )
                 for ((tab, waitMs) in tabsToPrewarm) {
                     delay(waitMs)

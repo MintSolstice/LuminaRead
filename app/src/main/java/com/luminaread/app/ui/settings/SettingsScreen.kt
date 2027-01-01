@@ -189,9 +189,9 @@ internal enum class SettingsSubPage(
     APPEARANCE_GLASS("APPEARANCE", "液态玻璃与光场", "实时预览、控件质感、玻璃材质与光场流光", Icons.Outlined.BlurOn),
     APPEARANCE_MOTION_SHELF("APPEARANCE", "动效与书架陈列", "流体弹性动效、触感反馈、书架样式与续读区形态", Icons.Outlined.Animation),
 
-    READING_TYPO("READING", "小说排版与字体", "字号行距、仿真翻页、自定义字体与护眼暖光", Icons.AutoMirrored.Outlined.MenuBook),
-    READING_PURIFY("READING", "净化、分段与热区", "智能分段预设、防盗净化与 9 宫格自定义手势", Icons.Outlined.AutoFixHigh),
-    READING_CONTROL("READING", "操控与屏幕沉浸", "点击翻页方案、音量键、顶部状态栏与屏幕常亮", Icons.Outlined.TouchApp),
+    READING_TYPO("READING", "小说排版与字体", "字号行距、仿真翻页与自定义字体", Icons.AutoMirrored.Outlined.MenuBook),
+    READING_PURIFY("READING", "净化与智能分段", "内容净化、防盗换源与文体排版", Icons.Outlined.AutoFixHigh),
+    READING_CONTROL("READING", "翻页、触控与屏幕", "点按与 9 宫格、触控笔、音量键与状态栏", Icons.Outlined.TouchApp),
     READING_COMIC("READING", "漫画阅读偏好", "条漫 / 单页 / 日漫方向、平板双页与夜间柔暗", Icons.Outlined.ViewCarousel),
 
     TTS_ENGINE("TTS", "朗读引擎与音色", "微软神经高清、多角色剧场、系统本地与自定义接口", Icons.Outlined.Headphones),
@@ -342,8 +342,8 @@ fun SettingsScreen(
 
                         LazyColumn(
                             state = navListState,
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            contentPadding = PaddingValues(bottom = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            contentPadding = PaddingValues(bottom = 8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
                             SettingsCategory.entries.forEachIndexed { catIdx, cat ->
@@ -358,8 +358,8 @@ fun SettingsScreen(
                                         color = palette.textSecondary.copy(alpha = 0.78f),
                                         modifier = Modifier.padding(
                                             start = 10.dp,
-                                            top = if (catIdx == 0) 2.dp else 12.dp,
-                                            bottom = 4.dp
+                                            top = if (catIdx == 0) 0.dp else 8.dp,
+                                            bottom = 2.dp
                                         )
                                     )
                                 }
@@ -382,7 +382,7 @@ fun SettingsScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(42.dp)
+                                            .height(36.dp)
                                             .then(
                                                 if (selected) {
                                                     Modifier
@@ -398,16 +398,16 @@ fun SettingsScreen(
                                                 selectedCategory = cat
                                                 activeSubPage = sp
                                             }
-                                            .padding(horizontal = 11.dp),
+                                            .padding(horizontal = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(9.dp)
                                     ) {
                                         Icon(
                                             imageVector = sp.icon,
                                             contentDescription = null,
                                             tint = itemTint,
                                             modifier = Modifier
-                                                .size(18.dp)
+                                                .size(17.dp)
                                                 .luminaSelectionPop(selected)
                                         )
                                         Text(
@@ -426,7 +426,9 @@ fun SettingsScreen(
                     }
                 }
 
-                // 右侧宽幅直达真实设置内容区（最大 960dp 舒展铺排，零二次空壳跳转）
+                // 右侧宽幅直达真实设置内容区：>= 1080dp 自动双列卡片流（上限 960dp），窄宽屏居中 680dp 消灭面条行
+                val useWideDualColumn = layout.widthDp >= 1080.dp
+                val detailMaxWidth = if (useWideDualColumn) 960.dp else 680.dp
                 AnimatedContent(
                     targetState = currentExpandedSubPage,
                     transitionSpec = {
@@ -460,18 +462,20 @@ fun SettingsScreen(
                             onCloseSubPage = { activeSubPage = null },
                             showInlineSubPageHeader = true,
                             directDetailOnly = true,
+                            useWideDualColumn = useWideDualColumn,
                             config = config,
                             customFonts = prefState.customFonts,
                             contentPadding = PaddingValues(top = 2.dp, bottom = bottomClearance.coerceAtLeast(36.dp)),
-                            initialScroll = 0 to 0,
-                            onSaveScroll = { _, _ -> },
+                            initialScroll = getCategoryScroll("sub_${targetSubPage.name}"),
+                            onSaveScroll = { i, o -> saveCategoryScroll("sub_${targetSubPage.name}", i, o) },
                             onUpdateGlobal = updateGlobal,
                             onImportFont = onImportFont,
                             onRemoveFont = onRemoveFont,
                             onShowMessage = onShowMessage,
                             modifier = Modifier
                                 .fillMaxHeight()
-                                .widthIn(max = 960.dp)
+                                .widthIn(max = detailMaxWidth)
+                                .fillMaxWidth()
                         )
                     }
                 }
@@ -641,30 +645,39 @@ fun SettingsScreen(
                         label = "settings_mobile_pane",
                         modifier = Modifier.fillMaxSize()
                     ) { cat ->
-                        SettingsCategoryPane(
-                            category = cat,
-                            activeSubPage = activeSubPage?.takeIf { it.categoryName == cat.name },
-                            onOpenSubPage = { activeSubPage = it },
-                            onCloseSubPage = { activeSubPage = null },
-                            showInlineSubPageHeader = false,
-                            config = config,
-                            customFonts = prefState.customFonts,
-                            contentPadding = PaddingValues(
-                                start = startPad,
-                                end = endPad,
-                                top = topHeaderClearance,
-                                bottom = bottomClearance
-                            ),
-                            initialScroll = getCategoryScroll(cat.name),
-                            onSaveScroll = { i, o -> saveCategoryScroll(cat.name, i, o) },
-                            onSyncHeaderOverlap = { idx, off ->
-                                mobileScrollOverlapState.updateFromScroll(idx, off)
-                            },
-                            onUpdateGlobal = updateGlobal,
-                            onImportFont = onImportFont,
-                            onRemoveFont = onRemoveFont,
-                            onShowMessage = onShowMessage
-                        )
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.TopCenter
+                        ) {
+                            SettingsCategoryPane(
+                                category = cat,
+                                activeSubPage = activeSubPage?.takeIf { it.categoryName == cat.name },
+                                onOpenSubPage = { activeSubPage = it },
+                                onCloseSubPage = { activeSubPage = null },
+                                showInlineSubPageHeader = false,
+                                config = config,
+                                customFonts = prefState.customFonts,
+                                contentPadding = PaddingValues(
+                                    start = startPad,
+                                    end = endPad,
+                                    top = topHeaderClearance,
+                                    bottom = bottomClearance
+                                ),
+                                initialScroll = getCategoryScroll(cat.name),
+                                onSaveScroll = { i, o -> saveCategoryScroll(cat.name, i, o) },
+                                onSyncHeaderOverlap = { idx, off ->
+                                    mobileScrollOverlapState.updateFromScroll(idx, off)
+                                },
+                                onUpdateGlobal = updateGlobal,
+                                onImportFont = onImportFont,
+                                onRemoveFont = onRemoveFont,
+                                onShowMessage = onShowMessage,
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .widthIn(max = 680.dp)
+                                    .fillMaxWidth()
+                            )
+                        }
                     }
                 }
             )
@@ -681,6 +694,7 @@ private fun SettingsCategoryPane(
     onCloseSubPage: () -> Unit,
     showInlineSubPageHeader: Boolean,
     directDetailOnly: Boolean = false,
+    useWideDualColumn: Boolean = false,
     config: ReaderConfig,
     customFonts: List<CustomFontEntry>,
     contentPadding: PaddingValues,
@@ -1016,7 +1030,18 @@ private fun SettingsCategoryPane(
                 }
             }
         } else {
-            val subListState = rememberLazyListState(prefetchStrategy = prefetchStrategy)
+            val subListState = rememberLazyListState(
+                initialFirstVisibleItemIndex = if (directDetailOnly) initialScroll.first else 0,
+                initialFirstVisibleItemScrollOffset = if (directDetailOnly) initialScroll.second else 0,
+                prefetchStrategy = prefetchStrategy
+            )
+            if (directDetailOnly) {
+                androidx.compose.runtime.DisposableEffect(subPage, subListState) {
+                    onDispose {
+                        onSaveScroll(subListState.firstVisibleItemIndex, subListState.firstVisibleItemScrollOffset)
+                    }
+                }
+            }
             // 无感分帧挂载消峰：滑入首帧先保 120Hz 丝滑起飞，随后 1~2 帧无感补齐重型实时预览台与滑条卡片（零特效削减）
             var subPageStage by remember(subPage) {
                 mutableIntStateOf(if (LuminaMotion.isMotionDisabled(config)) 2 else 0)
@@ -1138,16 +1163,50 @@ private fun SettingsCategoryPane(
             ) {
                 if (showInlineSubPageHeader) {
                     item(key = "inline_back_${subPage.name}", contentType = "settings_inline_header") {
-                        val backPillShape = remember { CircleShape }
-                        GlassSurface(tier = GlassTier.CARD, modifier = Modifier.fillMaxWidth()) {
+                        if (directDetailOnly) {
+                            // 平板直达详情页头：轻量简洁图标 + 标题行，去掉厚重复卡片与冗余副标题
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    .padding(horizontal = 4.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                if (!directDetailOnly) {
+                                val iconBoxShape = remember { luminaShape(10.dp) }
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(iconBoxShape)
+                                        .background(palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.10f), iconBoxShape)
+                                        .border(0.6.dp, palette.accent.copy(alpha = if (palette.isDark) 0.28f else 0.18f), iconBoxShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = subPage.icon,
+                                        contentDescription = null,
+                                        tint = readableAccentOnGlass(palette.accent, palette.isDark, palette.textPrimary),
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                                Text(
+                                    text = subPage.title,
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 18.sp
+                                    ),
+                                    color = palette.textPrimary
+                                )
+                            }
+                        } else {
+                            val backPillShape = remember { CircleShape }
+                            GlassSurface(tier = GlassTier.CARD, modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
                                     Box(
                                         modifier = Modifier
                                             .size(34.dp)
@@ -1164,39 +1223,14 @@ private fun SettingsCategoryPane(
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
-                                } else {
-                                    val iconBoxShape = remember { luminaShape(12.dp) }
-                                    Box(
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .clip(iconBoxShape)
-                                            .background(palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.11f), iconBoxShape)
-                                            .border(0.65.dp, palette.accent.copy(alpha = if (palette.isDark) 0.32f else 0.20f), iconBoxShape),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = subPage.icon,
-                                            contentDescription = null,
-                                            tint = readableAccentOnGlass(palette.accent, palette.isDark, palette.textPrimary),
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
                                         text = subPage.title,
                                         style = MaterialTheme.typography.titleMedium.copy(
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = if (directDetailOnly) 18.sp else 16.sp
+                                            fontSize = 16.sp
                                         ),
-                                        color = palette.textPrimary
-                                    )
-                                    Text(
-                                        text = subPage.subtitle,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = palette.textSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        color = palette.textPrimary,
+                                        modifier = Modifier.weight(1f)
                                     )
                                 }
                             }
@@ -1229,22 +1263,46 @@ private fun SettingsCategoryPane(
                             }
                         }
                         if (subPageStage >= 2) {
-                            item(key = "paper_wallpaper", contentType = "settings_paper_wallpaper") {
-                                AppearancePaperAndWallpaperCard(
-                                    config = config,
-                                    canInteract = canInteract,
-                                    onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
-                                    onUpdateGlobal = onUpdateGlobal,
-                                    onPickWallpaper = { wallpaperPicker.launch(arrayOf("image/*")) }
-                                )
-                            }
-                            item(key = "hsl_picker", contentType = "settings_collapsible_card") {
-                                AppearanceHslColorPickerCard(
-                                    config = config,
-                                    canInteract = canInteract,
-                                    onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
-                                    onUpdateGlobal = onUpdateGlobal
-                                )
+                            if (useWideDualColumn) {
+                                item(key = "paper_and_hsl_pair", contentType = "settings_dual_pair") {
+                                    SettingsAdaptivePairRow(
+                                        left = {
+                                            AppearancePaperAndWallpaperCard(
+                                                config = config,
+                                                canInteract = canInteract,
+                                                onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
+                                                onUpdateGlobal = onUpdateGlobal,
+                                                onPickWallpaper = { wallpaperPicker.launch(arrayOf("image/*")) }
+                                            )
+                                        },
+                                        right = {
+                                            AppearanceHslColorPickerCard(
+                                                config = config,
+                                                canInteract = canInteract,
+                                                onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
+                                                onUpdateGlobal = onUpdateGlobal
+                                            )
+                                        }
+                                    )
+                                }
+                            } else {
+                                item(key = "paper_wallpaper", contentType = "settings_paper_wallpaper") {
+                                    AppearancePaperAndWallpaperCard(
+                                        config = config,
+                                        canInteract = canInteract,
+                                        onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
+                                        onUpdateGlobal = onUpdateGlobal,
+                                        onPickWallpaper = { wallpaperPicker.launch(arrayOf("image/*")) }
+                                    )
+                                }
+                                item(key = "hsl_picker", contentType = "settings_collapsible_card") {
+                                    AppearanceHslColorPickerCard(
+                                        config = config,
+                                        canInteract = canInteract,
+                                        onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
+                                        onUpdateGlobal = onUpdateGlobal
+                                    )
+                                }
                             }
                         }
                     }
@@ -1268,13 +1326,36 @@ private fun SettingsCategoryPane(
                             }
                         }
                         if (subPageStage >= 1) {
-                            item(key = "glass_control_style", contentType = "settings_card") {
-                                LiquidGlassControlStyleCard(
-                                    config = config,
-                                    canInteract = canInteract,
-                                    onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
-                                    onUpdateGlobal = onUpdateGlobal
-                                )
+                            if (useWideDualColumn) {
+                                item(key = "glass_style_and_eink_pair", contentType = "settings_dual_pair") {
+                                    SettingsAdaptivePairRow(
+                                        left = {
+                                            LiquidGlassControlStyleCard(
+                                                config = config,
+                                                canInteract = canInteract,
+                                                onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
+                                                onUpdateGlobal = onUpdateGlobal
+                                            )
+                                        },
+                                        right = {
+                                            LiquidGlassEInkModeCard(
+                                                config = config,
+                                                canInteract = canInteract,
+                                                onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
+                                                onUpdateGlobal = onUpdateGlobal
+                                            )
+                                        }
+                                    )
+                                }
+                            } else {
+                                item(key = "glass_control_style", contentType = "settings_card") {
+                                    LiquidGlassControlStyleCard(
+                                        config = config,
+                                        canInteract = canInteract,
+                                        onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
+                                        onUpdateGlobal = onUpdateGlobal
+                                    )
+                                }
                             }
                         }
                         if (subPageStage >= 2) {
@@ -1296,62 +1377,117 @@ private fun SettingsCategoryPane(
                                     onShowMessage = onShowMessage
                                 )
                             }
-                            item(key = "glass_eink", contentType = "settings_card") {
-                                LiquidGlassEInkModeCard(
-                                    config = config,
-                                    canInteract = canInteract,
-                                    onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
-                                    onUpdateGlobal = onUpdateGlobal
-                                )
+                            if (!useWideDualColumn) {
+                                item(key = "glass_eink", contentType = "settings_card") {
+                                    LiquidGlassEInkModeCard(
+                                        config = config,
+                                        canInteract = canInteract,
+                                        onPreviewChange = { transform -> glassPreviewConfig = transform(glassPreviewConfig) },
+                                        onUpdateGlobal = onUpdateGlobal
+                                    )
+                                }
                             }
                         }
                     }
 
                     SettingsSubPage.APPEARANCE_MOTION_SHELF -> {
-                        item(key = "motion_fluid", contentType = "settings_card") {
-                            MotionFluidSettingsCard(
-                                config = config,
-                                canInteract = canInteract,
-                                onUpdateGlobal = onUpdateGlobal
-                            )
-                        }
-                        if (subPageStage >= 1) {
-                            item(key = "shelf_showcase", contentType = "settings_card") {
-                                ShelfShowcaseSettingsCard(
+                        if (useWideDualColumn) {
+                            item(key = "motion_and_shelf_pair", contentType = "settings_dual_pair") {
+                                SettingsAdaptivePairRow(
+                                    left = {
+                                        MotionFluidSettingsCard(
+                                            config = config,
+                                            canInteract = canInteract,
+                                            onUpdateGlobal = onUpdateGlobal
+                                        )
+                                    },
+                                    right = {
+                                        ShelfShowcaseSettingsCard(
+                                            config = config,
+                                            canInteract = canInteract,
+                                            onUpdateGlobal = onUpdateGlobal
+                                        )
+                                    }
+                                )
+                            }
+                        } else {
+                            item(key = "motion_fluid", contentType = "settings_card") {
+                                MotionFluidSettingsCard(
                                     config = config,
                                     canInteract = canInteract,
                                     onUpdateGlobal = onUpdateGlobal
                                 )
+                            }
+                            if (subPageStage >= 1) {
+                                item(key = "shelf_showcase", contentType = "settings_card") {
+                                    ShelfShowcaseSettingsCard(
+                                        config = config,
+                                        canInteract = canInteract,
+                                        onUpdateGlobal = onUpdateGlobal
+                                    )
+                                }
                             }
                         }
                     }
 
                     SettingsSubPage.READING_TYPO -> {
-                        item(key = "typo_layout", contentType = "settings_card") {
-                            TypographyLayoutAndTurnCard(
-                                config = config,
-                                canInteract = canInteract,
-                                onUpdateGlobal = onUpdateGlobal
-                            )
-                        }
-                        if (subPageStage >= 1) {
-                            item(key = "typo_fonts", contentType = "settings_collapsible_card") {
-                                TypographyFontsCollapsibleCard(
-                                    context = context,
-                                    config = config,
-                                    customFonts = customFonts,
-                                    canInteract = canInteract,
-                                    onUpdateGlobal = onUpdateGlobal,
-                                    onImportFontClick = { fontPicker.launch(arrayOf("*/*")) },
-                                    onRemoveFont = onRemoveFont
+                        if (useWideDualColumn) {
+                            item(key = "typo_pair", contentType = "settings_dual_pair") {
+                                SettingsAdaptivePairRow(
+                                    left = {
+                                        TypographyLayoutAndTurnCard(
+                                            config = config,
+                                            canInteract = canInteract,
+                                            onUpdateGlobal = onUpdateGlobal
+                                        )
+                                    },
+                                    right = {
+                                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            TypographyTextAndScreenCard(
+                                                config = config,
+                                                canInteract = canInteract,
+                                                onUpdateGlobal = onUpdateGlobal
+                                            )
+                                            TypographyFontsCollapsibleCard(
+                                                context = context,
+                                                config = config,
+                                                customFonts = customFonts,
+                                                canInteract = canInteract,
+                                                onUpdateGlobal = onUpdateGlobal,
+                                                onImportFontClick = { fontPicker.launch(arrayOf("*/*")) },
+                                                onRemoveFont = onRemoveFont
+                                            )
+                                        }
+                                    }
                                 )
                             }
-                            item(key = "typo_text_screen", contentType = "settings_card") {
-                                TypographyTextAndScreenCard(
+                        } else {
+                            item(key = "typo_layout", contentType = "settings_card") {
+                                TypographyLayoutAndTurnCard(
                                     config = config,
                                     canInteract = canInteract,
                                     onUpdateGlobal = onUpdateGlobal
                                 )
+                            }
+                            if (subPageStage >= 1) {
+                                item(key = "typo_fonts", contentType = "settings_collapsible_card") {
+                                    TypographyFontsCollapsibleCard(
+                                        context = context,
+                                        config = config,
+                                        customFonts = customFonts,
+                                        canInteract = canInteract,
+                                        onUpdateGlobal = onUpdateGlobal,
+                                        onImportFontClick = { fontPicker.launch(arrayOf("*/*")) },
+                                        onRemoveFont = onRemoveFont
+                                    )
+                                }
+                                item(key = "typo_text_screen", contentType = "settings_card") {
+                                    TypographyTextAndScreenCard(
+                                        config = config,
+                                        canInteract = canInteract,
+                                        onUpdateGlobal = onUpdateGlobal
+                                    )
+                                }
                             }
                         }
                     }
@@ -1374,13 +1510,12 @@ private fun SettingsCategoryPane(
                     SettingsSubPage.READING_CONTROL -> {
                         if (subPageStage >= 1) {
                             item(key = "body_reading_control", contentType = "settings_sub_body") {
-                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    ReadingInteractionSectionContent(
-                                        config = config,
-                                        canInteract = canInteract,
-                                        onUpdateGlobal = onUpdateGlobal
-                                    )
-                                }
+                                ReadingInteractionSectionContent(
+                                    config = config,
+                                    canInteract = canInteract,
+                                    onUpdateGlobal = onUpdateGlobal,
+                                    useWideDualColumn = useWideDualColumn
+                                )
                             }
                         }
                     }
@@ -1611,7 +1746,7 @@ private fun SettingsCategoryPane(
                     }
 
                     SettingsSubPage.SYS_DICT_LOGS -> {
-                        item(key = "sys_dict", contentType = "settings_collapsible_card") {
+                        val renderDict: @Composable () -> Unit = {
                             SystemOfflineDictCard(
                                 dictReady = dictReady,
                                 testQuery = testQuery,
@@ -1641,12 +1776,20 @@ private fun SettingsCategoryPane(
                                 }
                             )
                         }
-                        item(key = "sys_logs", contentType = "settings_collapsible_card") {
+                        val renderLogs: @Composable () -> Unit = {
                             SystemImportLogsCard(
                                 importEntries = importEntries,
                                 canInteract = canInteract,
                                 onClearLogs = { ImportDiagnostics.clear() }
                             )
+                        }
+                        if (useWideDualColumn) {
+                            item(key = "sys_dict_logs_pair", contentType = "settings_dual_pair") {
+                                SettingsAdaptivePairRow(left = renderDict, right = renderLogs)
+                            }
+                        } else {
+                            item(key = "sys_dict", contentType = "settings_collapsible_card") { renderDict() }
+                            item(key = "sys_logs", contentType = "settings_collapsible_card") { renderLogs() }
                         }
                     }
                 }
@@ -1953,6 +2096,22 @@ internal fun SettingsSectionCard(
             }
             content()
         }
+    }
+}
+
+@Composable
+internal fun SettingsAdaptivePairRow(
+    left: @Composable () -> Unit,
+    right: @Composable () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Box(modifier = Modifier.weight(1f)) { left() }
+        Box(modifier = Modifier.weight(1f)) { right() }
     }
 }
 

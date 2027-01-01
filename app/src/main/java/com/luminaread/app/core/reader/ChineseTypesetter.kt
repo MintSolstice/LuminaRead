@@ -751,6 +751,10 @@ object ChineseTypesetter {
     /**
      * 将 [MicroTypesetLayout] 高性能绘制到 Android [Canvas]，完整保留粗体/斜体/下划线/删线/上下标/代码/高亮 Span。
      */
+    private val tlWorkPaint = ThreadLocal.withInitial { TextPaint() }
+    private val tlDecorPaint = ThreadLocal.withInitial { Paint(Paint.ANTI_ALIAS_FLAG) }
+    private val tlRunBuilder = ThreadLocal.withInitial { StringBuilder(64) }
+
     fun drawLayout(
         canvas: Canvas,
         layout: MicroTypesetLayout,
@@ -761,19 +765,60 @@ object ChineseTypesetter {
     ) {
         if (layout.lines.isEmpty()) return
         val hasSpans = spans.isNotEmpty()
-        val workPaint = if (hasSpans) TextPaint(basePaint) else basePaint
-        val decorPaint = if (hasSpans) Paint(Paint.ANTI_ALIAS_FLAG) else null
+        val workPaint = if (hasSpans) {
+            tlWorkPaint.get()!!.apply { set(basePaint) }
+        } else {
+            basePaint
+        }
+        val decorPaint = if (hasSpans) tlDecorPaint.get() else null
         val baseSize = basePaint.textSize
         val baseColor = basePaint.color
         val baseTypeface = basePaint.typeface
 
         for (line in layout.lines) {
             val baseY = line.baselineY
+            if (!hasSpans) {
+                // 纯文本段落微排印零 JNI 测宽合批：相邻无拉伸/挤压的 CJK 方块字合并为单次 drawText，坐标 100% 像素级不变
+                val sb = tlRunBuilder.get()!!
+                sb.setLength(0)
+                var runStartX = 0f
+                var expectedNextX = 0f
+                var hasRun = false
+                for (g in line.glyphs) {
+                    if (g.text.isEmpty() || g.text == "\n") continue
+                    val canBatchCjk = g.kind == GlyphKind.CJK &&
+                        g.text.length == 1 &&
+                        kotlin.math.abs(g.advance - g.visualWidth) <= 0.08f
+                    val isContiguous = hasRun &&
+                        canBatchCjk &&
+                        kotlin.math.abs(g.drawX - expectedNextX) <= 0.08f
+                    if (isContiguous) {
+                        sb.append(g.text)
+                        expectedNextX = g.drawX + g.visualWidth
+                    } else {
+                        if (hasRun && sb.isNotEmpty()) {
+                            canvas.drawText(sb.toString(), runStartX, baseY, basePaint)
+                            sb.setLength(0)
+                        }
+                        if (canBatchCjk) {
+                            runStartX = g.drawX
+                            sb.append(g.text)
+                            expectedNextX = g.drawX + g.visualWidth
+                            hasRun = true
+                        } else {
+                            canvas.drawText(g.text, g.drawX, baseY, basePaint)
+                            hasRun = false
+                        }
+                    }
+                }
+                if (hasRun && sb.isNotEmpty()) {
+                    canvas.drawText(sb.toString(), runStartX, baseY, basePaint)
+                }
+                continue
+            }
             for (g in line.glyphs) {
                 if (g.text.isEmpty() || g.text == "\n") continue
-                if (!hasSpans) {
-                    canvas.drawText(g.text, g.drawX, baseY, basePaint)
-                } else {
+                run {
                     var bold = false
                     var italic = false
                     var underline = false

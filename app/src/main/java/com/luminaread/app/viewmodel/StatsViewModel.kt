@@ -81,7 +81,10 @@ class StatsViewModel(
                     bookFingerprint = 31L * bookFingerprint + (if (b.isFinished) 1L else 0L)
                     bookFingerprint = 31L * bookFingerprint + b.lastReadAt
                 }
-                val nextSig = "$timerVer|$bookFingerprint|$todayEpoch"
+                val highlightDao = services.container.database.highlightDao()
+                val totalNotes = highlightDao.getTotalCount()
+                val withNotes = highlightDao.getWithNoteCount()
+                val nextSig = "$timerVer|$bookFingerprint|$todayEpoch|$totalNotes|$withNotes"
                 if (!force && prevState.hasLoadedOnce && cachedSig == nextSig) {
                     return@withContext null
                 }
@@ -113,10 +116,19 @@ class StatsViewModel(
                 }
                 val finalSummary = rawSummary.copy(topBooks = cleanTopBooks)
                 val today = LocalDate.now()
-                // 直接汇总近 7 日总秒数再折算分钟，避免单日不足 1 分钟截断导致“总计有分钟、近 7 日为 0”
-                val recent7DaySeconds = services.container.database.readingSessionDao()
-                    .getSince(today.minusDays(6).toEpochDay())
+                // 单次查近 30 天 sessions 同时产出 7 日精确总秒数与 24h 阅读节律，0 后台隐藏 Flow 唤醒
+                val recent30Sessions = services.container.database.readingSessionDao()
+                    .getSince(today.minusDays(29).toEpochDay())
+                val sevenDaysAgoEpoch = today.minusDays(6).toEpochDay()
+                val recent7DaySeconds = recent30Sessions
+                    .filter { it.dateEpochDay >= sevenDaysAgoEpoch }
                     .sumOf { it.durationSeconds.toLong() }
+                val zone = java.time.ZoneId.systemDefault()
+                val rhythmPairs = recent30Sessions.map { s ->
+                    val hour = java.time.Instant.ofEpochMilli(s.startedAt).atZone(zone).hour
+                    hour to s.durationSeconds
+                }
+                val rhythmBuckets = com.luminaread.app.ui.stats.aggregateReadingRhythmBuckets(rhythmPairs)
                 val weekMins = (recent7DaySeconds / 60L).toInt()
                     .coerceAtLeast(finalSummary.weeklyDailyMinutes.takeLast(7).sumOf { it.durationMinutes })
                 val days30 = buildPaddedDailyReadingStats(finalSummary, today, 30)
@@ -127,7 +139,10 @@ class StatsViewModel(
                     bookMap = bookMap,
                     weekMinutes = weekMins,
                     last30Days = days30,
-                    last112Days = days112
+                    last112Days = days112,
+                    totalNotesCount = totalNotes,
+                    withNoteCount = withNotes,
+                    rhythmBuckets = rhythmBuckets
                 )
             }
             if (computed != null) {
@@ -138,6 +153,9 @@ class StatsViewModel(
                         weekMinutes = computed.weekMinutes,
                         last30Days = computed.last30Days,
                         last112Days = computed.last112Days,
+                        totalNotesCount = computed.totalNotesCount,
+                        withNoteCount = computed.withNoteCount,
+                        rhythmBuckets = computed.rhythmBuckets,
                         hasLoadedOnce = true,
                         isLoading = false
                     )
@@ -151,7 +169,10 @@ class StatsViewModel(
         val bookMap: Map<String, com.luminaread.app.data.db.BookEntity>,
         val weekMinutes: Int,
         val last30Days: List<DailyReadingStat>,
-        val last112Days: List<DailyReadingStat>
+        val last112Days: List<DailyReadingStat>,
+        val totalNotesCount: Int,
+        val withNoteCount: Int,
+        val rhythmBuckets: List<com.luminaread.app.ui.stats.RhythmBucket>
     )
 
     companion object {

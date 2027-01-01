@@ -182,7 +182,7 @@ internal fun resolveHeatmapCellColor(
     return lerp(emptyTile, base, t)
 }
 
-internal data class RhythmBucket(
+data class RhythmBucket(
     val id: String,
     val label: String,
     val rangeHint: String,
@@ -232,46 +232,22 @@ fun ReadingStatsScreen(
     val layout = LocalWindowLayoutState.current
     val palette = LocalReaderPalette.current
     val config = LocalLuminaConfig.current
-    val context = LocalContext.current
-    val db = remember(context) { AppServices.get(context).container.database }
-    val highlightDao = remember(db) { db.highlightDao() }
-    val sessionDao = remember(db) { db.readingSessionDao() }
-
-    val totalNotesCount by remember(highlightDao) {
-        highlightDao.observeTotalCount().flowOn(Dispatchers.IO)
-    }.collectAsStateWithLifecycle(initialValue = 0)
-    val withNoteCount by remember(highlightDao) {
-        highlightDao.observeWithNoteCount().flowOn(Dispatchers.IO)
-    }.collectAsStateWithLifecycle(initialValue = 0)
-
     val isActiveTab = com.luminaread.app.ui.glass.LocalIsActiveTab.current
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    var rhythmSinceEpochDay by remember { mutableStateOf(LocalDate.now().minusDays(29).toEpochDay()) }
     val defaultRhythmBuckets = remember { aggregateReadingRhythmBuckets(emptyList()) }
-    val rhythmBuckets by remember(sessionDao, rhythmSinceEpochDay) {
-        sessionDao.observeSince(rhythmSinceEpochDay)
-            .map { sessions ->
-                val zone = ZoneId.systemDefault()
-                val pairs = sessions.map { s ->
-                    val hour = Instant.ofEpochMilli(s.startedAt).atZone(zone).hour
-                    hour to s.durationSeconds
-                }
-                aggregateReadingRhythmBuckets(pairs)
-            }
-            .flowOn(Dispatchers.IO)
-    }.collectAsStateWithLifecycle(initialValue = defaultRhythmBuckets)
+    val totalNotesCount = state.totalNotesCount
+    val withNoteCount = state.withNoteCount
+    val rhythmBuckets = state.rhythmBuckets.ifEmpty { defaultRhythmBuckets }
 
-    // 4 Tab 常驻保活下，每次切回「统计」Tab 或恢复前台自动刷新最新阅读统计与跨日节律窗口
+    // 彻底移除后台常驻 Room Flow 监听：阅读期间每 15 秒刷盘零唤醒统计页，仅切入统计页或回前台时按需签名刷新
     LaunchedEffect(isActiveTab) {
         if (isActiveTab) {
-            rhythmSinceEpochDay = LocalDate.now().minusDays(29).toEpochDay()
             viewModel.refresh()
         }
     }
     androidx.compose.runtime.DisposableEffect(lifecycleOwner, isActiveTab) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && isActiveTab) {
-                rhythmSinceEpochDay = LocalDate.now().minusDays(29).toEpochDay()
                 viewModel.refresh()
             }
         }
@@ -433,22 +409,48 @@ fun ReadingStatsScreen(
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
 
-        // 全书笔记与金句液态玻璃入口卡
-        item(key = "notes_hub_entry", contentType = "notes_hub_entry") {
-            NotesHubEntryCard(
-                totalCount = totalNotesCount,
-                withNoteCount = withNoteCount,
-                onClick = onOpenNotesHub
-            )
-        }
+        // 顶部焦点区：平板宽屏将「今日阅读目标环 + 全书笔记与金句」并排为双栏仪表盘，消除超宽留白
+        if (layout.isExpanded) {
+            item(key = "hero_goal_and_notes_row", contentType = "hero_goal_and_notes_row") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Box(modifier = Modifier.weight(1.15f)) {
+                        DailyGoalRingCard(
+                            todayMinutes = summary.todayMinutes,
+                            goalMinutes = state.dailyGoalMinutes,
+                            onSelectGoal = viewModel::updateDailyGoalMinutes
+                        )
+                    }
+                    Box(modifier = Modifier.weight(0.85f)) {
+                        NotesHubEntryCard(
+                            totalCount = totalNotesCount,
+                            withNoteCount = withNoteCount,
+                            onClick = onOpenNotesHub
+                        )
+                    }
+                }
+            }
+        } else {
+            // 全书笔记与金句液态玻璃入口卡
+            item(key = "notes_hub_entry", contentType = "notes_hub_entry") {
+                NotesHubEntryCard(
+                    totalCount = totalNotesCount,
+                    withNoteCount = withNoteCount,
+                    onClick = onOpenNotesHub
+                )
+            }
 
-        // 今日阅读目标进度环
-        item(key = "daily_goal_ring", contentType = "daily_goal_ring") {
-            DailyGoalRingCard(
-                todayMinutes = summary.todayMinutes,
-                goalMinutes = state.dailyGoalMinutes,
-                onSelectGoal = viewModel::updateDailyGoalMinutes
-            )
+            // 今日阅读目标进度环
+            item(key = "daily_goal_ring", contentType = "daily_goal_ring") {
+                DailyGoalRingCard(
+                    todayMinutes = summary.todayMinutes,
+                    goalMinutes = state.dailyGoalMinutes,
+                    onSelectGoal = viewModel::updateDailyGoalMinutes
+                )
+            }
         }
 
         // 核心大字指标卡
@@ -535,6 +537,33 @@ fun ReadingStatsScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = palette.textSecondary
                         )
+                    }
+                }
+            }
+        } else if (layout.isExpanded) {
+            val topPairs = summary.topBooks.chunked(2)
+            items(
+                items = topPairs,
+                key = { pair -> "top_pair_${pair.first().bookId}" },
+                contentType = { "top_book_pair_row" }
+            ) { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    pair.forEach { item ->
+                        val bookEntity = state.bookProgressMap[item.bookId]
+                        Box(modifier = Modifier.weight(1f)) {
+                            TopBookRow(
+                                stat = item,
+                                coverPath = item.coverPath ?: bookEntity?.coverPath,
+                                progress = bookEntity?.overallProgress ?: item.progress,
+                                onClick = { onOpenBook(item.bookId) }
+                            )
+                        }
+                    }
+                    if (pair.size == 1) {
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
             }
