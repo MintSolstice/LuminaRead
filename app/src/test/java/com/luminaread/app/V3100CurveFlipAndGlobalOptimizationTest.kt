@@ -75,7 +75,7 @@ class V3100CurveFlipAndGlobalOptimizationTest {
         // 1. 单栏 + 平板双栏统一 2D 贝塞尔曲线掀角翻页
         val turnSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/core/reader/PageTurnRenderer.kt").readText()
         assertTrue("PageTurnRenderer must implement drawBezierSheetCurl", turnSrc.contains("private fun drawBezierSheetCurl("))
-        assertTrue("Dual column flip must share drawBezierSheetCurl", turnSrc.contains("mirrorHorizontal = true"))
+        assertTrue("Dual column flip must use continuous cross-spine Bezier curve", turnSrc.contains("solveDualSpreadCurlPoints("))
 
         // 2. 设置页去重、归位、宽屏双列与中屏 680dp 限宽
         val settingsSrc = resolveRepoFile("app/src/main/java/com/luminaread/app/ui/settings/SettingsScreen.kt").readText()

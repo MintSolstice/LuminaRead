@@ -252,6 +252,8 @@ fun PageTurnCanvas(
     var isForward by remember { mutableStateOf(true) }
     var touchX by remember { mutableFloatStateOf(-1f) }
     var touchY by remember { mutableFloatStateOf(-1f) }
+    // 2D 跟手权重（拖拽中 = 1f，点击翻页 = 0f，松手惯性滑出期间从 1f 平滑衰减到 0f，零跳变）
+    var curlDragBlend by remember { mutableFloatStateOf(0f) }
     var guideCenterY by remember { mutableFloatStateOf(0.46f) }
     // 手指拖选放大镜焦点 & 当前拖拽边界（0=起点左缘，1=终点右缘，-1=长按自由划选）& 触控笔悬停准星（仅 DrawScope 读取，0 重组）
     var loupeFocusPos by remember { mutableStateOf<Offset?>(null) }
@@ -750,6 +752,7 @@ fun PageTurnCanvas(
             }
         }
         visualProgress = 0f
+        curlDragBlend = 0f
         pendingCommitDirection = null
         canvasInvalidateVersion++
         notifyCurrBmpUpdated(currBmp)
@@ -777,7 +780,8 @@ fun PageTurnCanvas(
         commitOnEnd: Boolean,
         forward: Boolean,
         hermiteSlope: Float? = null,
-        tapEasing: Easing = CurlTapEasing
+        tapEasing: Easing = CurlTapEasing,
+        initialDragBlend: Float = 0f
     ) {
         animJob?.cancel()
         pendingCommitDirection = if (commitOnEnd) forward else null
@@ -788,11 +792,13 @@ fun PageTurnCanvas(
                 promoteAndCommit(forward)
             } else {
                 visualProgress = to
+                curlDragBlend = 0f
                 pendingCommitDirection = null
             }
             return
         }
 
+        val startDragBlend = initialDragBlend.coerceIn(0f, 1f)
         animJob = scope.launch {
             val startNanos = withFrameNanos { it }
             val durationNanos = durationMs.toLong() * 1_000_000L
@@ -806,9 +812,13 @@ fun PageTurnCanvas(
                     tapEasing.transform(rawT)
                 }
                 visualProgress = from + (to - from) * eased
+                if (startDragBlend > 0f) {
+                    curlDragBlend = startDragBlend * (1f - rawT)
+                }
                 if (rawT >= 1f) done = true
             }
             animJob = null
+            curlDragBlend = 0f
             if (commitOnEnd) {
                 promoteAndCommit(forward)
             } else {
@@ -847,9 +857,10 @@ fun PageTurnCanvas(
         }
         touchX = -1f
         touchY = startY
+        curlDragBlend = 0f
         isForward = forward
         val (tapDurationMs, tapEasing) = when (latestEffect) {
-            PageTurnEffect.CURL -> 350 to CurlTapEasing
+            PageTurnEffect.CURL -> 380 to CurlTapEasing
             PageTurnEffect.FADE -> 195 to FadeTapEasing
             else -> 240 to CrispTapEasing
         }
@@ -895,8 +906,8 @@ fun PageTurnCanvas(
 
     LaunchedEffect(externalTurnRequest?.first) {
         val req = externalTurnRequest ?: return@LaunchedEffect
-        // 音量键/外部翻页默认从右下自然书角起弧，呈现舒展拟人曲线
-        triggerTurn(forward = req.second, startY = canvasHeightPx * 0.78f)
+        // 音量键/外部翻页默认从右下自然书角起弧，呈现微信读书般舒展低弧曲线
+        triggerTurn(forward = req.second, startY = canvasHeightPx * 0.80f)
     }
 
     val isDarkBg = remember(spec.backgroundColor) { PageCanvasRenderer.isDarkColor(spec.backgroundColor) }
@@ -1309,6 +1320,7 @@ fun PageTurnCanvas(
                                     axis = DragAxis.HORIZONTAL
                                     settleActiveAnimationImmediately()
                                     dragOriginDx = accumDx
+                                    curlDragBlend = 1f
                                     localForward = accumDx < 0f
                                     isForward = localForward
                                     // 若起手拖拽瞬间目标页位图尚未就绪（如切后台极速回划），立即后台急补渲染
@@ -1497,17 +1509,20 @@ fun PageTurnCanvas(
                                             durationMs = dur,
                                             commitOnEnd = true,
                                             forward = localForward,
-                                            hermiteSlope = slope
+                                            hermiteSlope = slope,
+                                            initialDragBlend = curlDragBlend
                                         )
                                     } else {
                                         // 拖拽松手时目标页尚未渲染完毕：急补就绪后再平滑接续剩余过渡动画，彻底杜绝无特效硬切
                                         animJob?.cancel()
                                         pendingCommitDirection = localForward
                                         isForward = localForward
+                                        val releaseDragBlend = curlDragBlend
                                         animJob = scope.launch {
                                             val prepared = ensureNeighborBitmapReady(localForward)
                                             if (prepared == null || prepared.isRecycled) {
                                                 animJob = null
+                                                curlDragBlend = 0f
                                                 promoteAndCommit(localForward)
                                                 return@launch
                                             }
@@ -1518,9 +1533,11 @@ fun PageTurnCanvas(
                                                 val frameNanos = withFrameNanos { it }
                                                 val rawT = ((frameNanos - startNanos).toFloat() / durationNanos.toFloat()).coerceIn(0f, 1f)
                                                 visualProgress = curProgress + (1f - curProgress) * evalVelocityMatchedHermite(rawT, slope)
+                                                curlDragBlend = releaseDragBlend * (1f - rawT)
                                                 if (rawT >= 1f) done = true
                                             }
                                             animJob = null
+                                            curlDragBlend = 0f
                                             promoteAndCommit(localForward)
                                         }
                                     }
@@ -1539,7 +1556,8 @@ fun PageTurnCanvas(
                                         durationMs = dur,
                                         commitOnEnd = false,
                                         forward = localForward,
-                                        hermiteSlope = slope
+                                        hermiteSlope = slope,
+                                        initialDragBlend = curlDragBlend
                                     )
                                 }
                             }
@@ -1596,7 +1614,8 @@ fun PageTurnCanvas(
                 paperTexture = spec.config.paperTexture,
                 isDualColumn = currentPage.isDualColumn,
                 density = spec.density,
-                touchX = touchX
+                touchX = touchX,
+                dragBlend = curlDragBlend
             )
 
             if (focusGuideEnabled) {

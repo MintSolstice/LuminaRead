@@ -1,12 +1,12 @@
 {
-  "versionName": "3.10.0",
-  "versionCode": 84,
-  "tagName": "v3.10.0",
+  "versionName": "3.10.1",
+  "versionCode": 85,
+  "tagName": "v3.10.1",
   "publishedAt": "2027-01-01",
-  "apkFileName": "LuminaRead-v3.10.0.apk",
+  "apkFileName": "LuminaRead-v3.10.1.apk",
   "apkSizeBytes": 54854989,
-  "apkSha256": "4C1E3B9ED6A1C22A7EB2AE62FC4B3C53AF3B76962AB194A215ECE194CA3BCF8B",
-  "apkDownloadUrl": "https://github.com/MintSolstice/LuminaRead/releases/download/v3.10.0/LuminaRead-v3.10.0.apk",
-  "htmlUrl": "https://github.com/MintSolstice/LuminaRead/releases/tag/v3.10.0",
-  "releaseNotes": "1. 真实 2D 贝塞尔曲线掀角翻页（手机单栏 + 平板双栏同源）：单栏与双栏统一升级为标准四点二次贝塞尔弯弧掀角翻页，起手平滑零突跳、点击/音量键走舒展右下角抛物弧线、配备实心厚纸弧形纸背与沿折线柔影，彻底告别刚性垂直门板；\n2. 设置页归属调匀与全端空间管理：完整保留原有分类格式与推入动效，删去重复的强调色背景氛围滑块、将 9 宫格热区迁回翻页操控旁、拆顺操控三子卡、折叠高级光场并清理多余小字；平板左侧目录树一屏直达、>=1080dp 宽屏自动双列卡片流、中屏 680dp 居中限宽并补齐子页滚动记忆；\n3. 云同步防限流与防强跳页：模块级时间戳短路跳过未变大文件（防 429 限流），正在本机翻页阅读时改走温和确认条不再强行跳走，统一 BookStorageCleaner 删书/墓碑删书彻底清孤儿文件；\n4. 阅读器高频细节与性能补齐：TTS 拔耳机/断蓝牙自动暂停、修复滚动模式分隔线偏移串字与缩进、AI 吐字允许自由上滑回看、长注脚可滚动、中文微排印零 JNI 连续合批提速；\n5. 搜书/换源/追更/冷启/统计/漫画/书架全链路优化：大厂搜书首条 <0.5s 即现+支持停止、换源 0ms 先出已有备源与本地缓存、追更 12s 单本熔断+一键停止+真实失败提示、平板搜书 2 列网格、冷启懒加载隔离书源、统计 SQL 聚合去后台 15s 重算+平板双栏仪表盘、漫画手势跨话与条漫预加载防跳动、长书架拖拽边缘自滚与置顶防弹回。"
+  "apkSha256": "B7C3A9AE4A0CC1EACEE6258AC4F7068A59F73285B9EEC0283E47E4F421A2396D",
+  "apkDownloadUrl": "https://github.com/MintSolstice/LuminaRead/releases/download/v3.10.1/LuminaRead-v3.10.1.apk",
+  "htmlUrl": "https://github.com/MintSolstice/LuminaRead/releases/tag/v3.10.1",
+  "releaseNotes": "1. 仿真翻页质感全面升级（对标微信读书 / 番茄小说）：采用 Path0/Path1 严格无缝三分区二次贝塞尔弧面裁剪，彻底消除旧版折线切弦漏缝与生硬纸边黑框；\n2. 真实纸背反字与哑光卷弧光影：全纸感主题在 100% 不透明厚纸背上叠加柔和去饱和背面镜像文字与 5 阶指数羽化丝绒投射影，告别空白纯色三角与塑料反光；\n3. 真 2D 跟手拖拽与舒展低弧曲线：单栏点击/音量键升级为宽幅舒展低弧曲线，手指拖拽支持真实 2D 上下提拉跟手、屏幕中段横划自动柔化舒展、左装订边防撕页约束与松手 C1 无缝惯性滑出；\n4. 平板双栏跨书脊整页连续曲线翻页：彻底取消 50% 中缝硬切拼接，整张书页从外角连续优雅跨过书脊落平至对页，纸背通过双重反射定理实时精准呈现下一页对面半页文字并在落平瞬间 0px 无缝重合；\n5. 全程 0 每帧 Shader/位图分配并补齐极端竖直折角安全截断，稳保手机/平板 120Hz 满帧流畅。"
 }

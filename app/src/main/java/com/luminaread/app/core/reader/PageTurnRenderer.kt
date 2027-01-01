@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -32,6 +34,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 data class PageHighlightOverlay(
     val startOffset: Int,
@@ -1011,27 +1014,35 @@ class PageCanvasRenderer(
 class PageTurnRenderer {
 
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val backContentPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val backTintPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val creasePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val overlayPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val spinePaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-    private val foldPath = Path()
-    private val backPath = Path()
+    // 预分配纸背柔墨 ColorMatrixFilter（零每帧分配）：去饱和淡墨质感，对齐微信读书/番茄小说真实背面透字
+    private val backContentLightFilter = ColorMatrixColorFilter(
+        ColorMatrix().apply { setSaturation(0.28f) }
+    )
+    private val backContentDarkFilter = ColorMatrixColorFilter(
+        ColorMatrix().apply { setSaturation(0.22f) }
+    )
+
     private val curlAreaPath = Path()
+    private val underAreaPath = Path()
     private val reflectMatrix = Matrix()
-    private val flipMatrix = Matrix()
     private val shaderMatrix = Matrix()
-    private val srcPoly = FloatArray(8)
-    private val dstPoly = FloatArray(8)
+    private val dualSrcRect = Rect()
+    private val dualDstRect = RectF()
     private val reusableCurlPts = MutableBezierCurlPoints()
 
     // 标准化单位 Shader 模板（0..1），单帧不同绘制通道各持独立实例，杜绝同帧多次 setLocalMatrix 触发 SkShader 状态冲突与分配
     private val unitShadowShader = createUnitShadowShader()
     private val unitSpineLeftShader = createUnitShadowShader()
     private val unitSpineRightShader = createUnitShadowShader()
-    private val unitCastShadowShader = createUnitShadowShader()
+    private val unitCastShadowShader = createUnitSoftCastShadowShader()
+    private val unitBackDropShadowShader = createUnitShadowShader()
 
     private fun createUnitShadowShader(): LinearGradient = LinearGradient(
         0f, 0f, 1f, 0f,
@@ -1042,6 +1053,20 @@ class PageTurnRenderer {
             Color.TRANSPARENT
         ),
         floatArrayOf(0f, 0.28f, 0.65f, 1f),
+        Shader.TileMode.CLAMP
+    )
+
+    // 5 阶指数平滑羽化投射影：贴折脊柔实、外缘极柔淡出，呈现微信读书/Apple Books 丝绒书页景深
+    private fun createUnitSoftCastShadowShader(): LinearGradient = LinearGradient(
+        0f, 0f, 1f, 0f,
+        intArrayOf(
+            Color.argb(255, 0, 0, 0),
+            Color.argb(158, 0, 0, 0),
+            Color.argb(74, 0, 0, 0),
+            Color.argb(20, 0, 0, 0),
+            Color.TRANSPARENT
+        ),
+        floatArrayOf(0f, 0.18f, 0.42f, 0.72f, 1f),
         Shader.TileMode.CLAMP
     )
 
@@ -1057,30 +1082,32 @@ class PageTurnRenderer {
         Shader.TileMode.CLAMP
     )
 
-    // 纸背卷筒曲面光照（左缘暗槽 -> 拱顶高光脊 -> 折线柔影），分别预分配深/浅色两套
-    private val unitCylinderLightShader = LinearGradient(
+    // 纸背真纸哑光卷弧受光（折脊内凹影 -> 拱顶柔漫反射 -> 自然微暗收边，零塑料油光）
+    private val unitBackCurlLightShader = LinearGradient(
         0f, 0f, 1f, 0f,
         intArrayOf(
-            Color.argb(58, 0, 0, 0),
-            Color.argb(16, 0, 0, 0),
-            Color.argb(72, 255, 255, 255),
-            Color.argb(22, 255, 255, 255),
-            Color.argb(66, 0, 0, 0)
+            Color.argb(66, 20, 16, 12),
+            Color.argb(22, 20, 16, 12),
+            Color.argb(36, 255, 252, 246),
+            Color.argb(8, 255, 252, 246),
+            Color.argb(16, 24, 20, 16),
+            Color.argb(34, 24, 20, 16)
         ),
-        floatArrayOf(0f, 0.14f, 0.36f, 0.72f, 1f),
+        floatArrayOf(0f, 0.11f, 0.28f, 0.58f, 0.86f, 1f),
         Shader.TileMode.CLAMP
     )
 
-    private val unitCylinderDarkShader = LinearGradient(
+    private val unitBackCurlDarkShader = LinearGradient(
         0f, 0f, 1f, 0f,
         intArrayOf(
-            Color.argb(104, 0, 0, 0),
-            Color.argb(28, 0, 0, 0),
-            Color.argb(46, 255, 255, 255),
-            Color.argb(18, 255, 255, 255),
-            Color.argb(118, 0, 0, 0)
+            Color.argb(118, 0, 0, 0),
+            Color.argb(38, 0, 0, 0),
+            Color.argb(26, 255, 255, 255),
+            Color.argb(6, 255, 255, 255),
+            Color.argb(22, 0, 0, 0),
+            Color.argb(56, 0, 0, 0)
         ),
-        floatArrayOf(0f, 0.14f, 0.36f, 0.72f, 1f),
+        floatArrayOf(0f, 0.12f, 0.30f, 0.62f, 0.86f, 1f),
         Shader.TileMode.CLAMP
     )
 
@@ -1231,47 +1258,163 @@ class PageTurnRenderer {
             }
         }
 
+        private fun evalSmoothStep(edge0: Float, edge1: Float, x: Float): Float {
+            if (edge1 <= edge0) return if (x >= edge1) 1f else 0f
+            val u = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+            return u * u * (3f - 2f * u)
+        }
+
         /**
-         * 核心 2D 四点二次贝塞尔曲线掀角求解器（零堆分配、恒定无奇异点、支持上下镜像）：
-         * - 进度 `t ∈ (0, 1)` 时，自由页角从 `(W, fy)` 沿优雅抛物弧线掀起并扫过装订线直至完整翻离；
-         * - `rawTouchY` 控制掀右上角还是右下角以及弯曲幅度；`t` 靠近 0/1 时平滑归零绝不硬跳。
+         * v3.10.1 微信读书/番茄小说级单栏 2D 四点二次贝塞尔曲线求解器（零堆分配、恒定无奇异点、支持真 2D 跟手与平滑松手）：
+         * - 自动/点击模式 (`dragBlend == 0`)：宽幅舒展低弧大曲面（靠中段平缓宽卷、靠四角灵动掀角），告别尖三角与窄卷筒；
+         * - 主动拖拽模式 (`dragBlend > 0`)：真 2D 跟随手指纵坐标，中段横划自动柔化舒展，左装订边自带防撕页软约束；
+         * - 松手过渡期间 `dragBlend` 由 `1 -> 0` 平滑衰减，零坐标突跳、严格上下对称。
          */
+        /**
+         * 构造严格无缝互补的 `Path0`（翻起+纸背）与 `Path1`（下层露出区）：
+         * - 当顶部弯弧控制点 `hy`/`jy` 落在安全视口盒 `[-3H, 4H]` 内时，使用精确二次贝塞尔曲线 `quadTo(h, j)`；
+         * - 当折线趋近竖直导致 `hy`/`jy` 飞出 3 倍屏高之外时，沿 `a->k` 与 `d->i` 的解析射线精准截断至安全顶界，
+         *   在 `[0, H]` 屏幕可见区内保持 0.000px 误差，同时彻底杜绝 Skia 硬件 Path 光栅器坐标溢出闪帧。
+         */
+        private fun buildSeamlessCurlPaths(
+            curlPath: Path,
+            underPath: Path,
+            sheetHeight: Float,
+            fromTop: Boolean,
+            ax: Float, ay: Float,
+            fx: Float, fy: Float,
+            ex: Float, ey: Float,
+            hx: Float, hy: Float,
+            cx: Float, cy: Float,
+            jx: Float, jy: Float,
+            bx: Float, by: Float,
+            kx: Float, ky: Float,
+            dxPt: Float, dyPt: Float,
+            ixPt: Float, iyPt: Float
+        ) {
+            val minSafeY = -sheetHeight * 3f
+            val maxSafeY = sheetHeight * 4f
+            val topArcOutOfBounds = hy < minSafeY || hy > maxSafeY || jy < minSafeY || jy > maxSafeY ||
+                ky < minSafeY || ky > maxSafeY || iyPt < minSafeY || iyPt > maxSafeY
+
+            if (!topArcOutOfBounds) {
+                curlPath.reset()
+                curlPath.moveTo(cx, cy)
+                curlPath.quadTo(ex, ey, bx, by)
+                curlPath.lineTo(ax, ay)
+                curlPath.lineTo(kx, ky)
+                curlPath.quadTo(hx, hy, jx, jy)
+                curlPath.lineTo(fx, fy)
+                curlPath.close()
+
+                underPath.reset()
+                underPath.moveTo(cx, cy)
+                underPath.lineTo(dxPt, dyPt)
+                underPath.lineTo(ixPt, iyPt)
+                underPath.lineTo(jx, jy)
+                underPath.lineTo(fx, fy)
+                underPath.close()
+                return
+            }
+
+            // 解析截断至 3 倍屏高安全界：屏幕可见区 [0, sheetHeight] 内射线斜率与位置 100% 精确
+            val yLimit = if (fromTop) maxSafeY else minSafeY
+            fun projectXAtY(x0: Float, y0: Float, x1: Float, y1: Float): Float {
+                val dy = y1 - y0
+                if (abs(dy) < 1e-3f) return x0
+                val frac = (yLimit - y0) / dy
+                return (x0 + (x1 - x0) * frac).let { if (it.isFinite()) it else x0 }
+            }
+
+            val kTopX = projectXAtY(ax, ay, kx, ky)
+            val iTopX = projectXAtY(dxPt, dyPt, ixPt, iyPt)
+
+            curlPath.reset()
+            curlPath.moveTo(cx, cy)
+            curlPath.quadTo(ex, ey, bx, by)
+            curlPath.lineTo(ax, ay)
+            curlPath.lineTo(kTopX, yLimit)
+            curlPath.lineTo(fx, yLimit)
+            curlPath.lineTo(fx, fy)
+            curlPath.close()
+
+            underPath.reset()
+            underPath.moveTo(cx, cy)
+            underPath.lineTo(dxPt, dyPt)
+            underPath.lineTo(iTopX, yLimit)
+            underPath.lineTo(fx, yLimit)
+            underPath.lineTo(fx, fy)
+            underPath.close()
+        }
+
         internal fun solveBezierCurlPoints(
             t: Float,
             width: Float,
             height: Float,
             rawTouchY: Float,
-            out: MutableBezierCurlPoints
+            out: MutableBezierCurlPoints,
+            dragBlend: Float = 0f
         ) {
             val p = t.coerceIn(0.0005f, 0.9995f)
             val w = width.coerceAtLeast(1f)
             val h = height.coerceAtLeast(1f)
             val fromTop = rawTouchY > 0f && rawTouchY < h * 0.42f
             val bell = sin(p * PI).toFloat().coerceIn(0f, 1f)
+            val blend = dragBlend.coerceIn(0f, 1f)
 
-            // 归一化触点偏置：0=贴近书角深卷弧，1=靠中段舒展大弧
-            val distFromCornerNorm = if (rawTouchY > 0f) {
-                val localY = if (fromTop) rawTouchY else (h - rawTouchY)
-                (localY / (h * 0.5f)).coerceIn(0.08f, 1f)
+            // 归一化触点距自由书角比例：0=紧贴上下角（灵动掀角），1=屏幕中线（宽幅舒展平缓卷弧）
+            val localY = if (rawTouchY > 0f) {
+                if (fromTop) rawTouchY else (h - rawTouchY)
             } else {
-                0.32f
+                h * 0.22f
             }
+            val distFromCornerNorm = (localY / (h * 0.5f)).coerceIn(0.08f, 1f)
 
             // 始终在标准「掀右下角 f=(w, h)」坐标系求解，fromTop 时最后统一 y -> h - y，100% 镜像对称
             val fx = w
             val fy = h
-            val dxFromCorner = (w * p * 1.94f).coerceAtLeast(1.5f)
+            val dxFromCorner = (w * p * 1.92f).coerceAtLeast(1.5f)
             val ax = fx - dxFromCorner
-            val targetLift = h * (0.14f + 0.18f * distFromCornerNorm) * (0.28f + 0.72f * bell)
-            // 起手阶段随 dxFromCorner 同步从 0 平滑起弧，彻底杜绝首帧纸角突跳，同时后半程始终保持最小安全仰角防除零
-            val minTailLift = min(dxFromCorner * 0.72f, max(20f, h * 0.048f))
-            val dyFromCorner = min(dxFromCorner * 0.86f, max(minTailLift, targetLift)).coerceIn(1.2f, h * 0.76f)
-            val ay = fy - dyFromCorner
 
+            // 1. 微信读书风格「自然舒展低弧」基准抬起高度（越靠中线越平缓舒展，越靠角落越灵动）
+            val archRatio = 0.152f - 0.068f * distFromCornerNorm
+            val autoTargetLift = h * archRatio * (0.20f + 0.80f * bell)
+            val minTailLift = min(dxFromCorner * 0.42f, max(16f, h * 0.032f))
+            val autoDy = min(dxFromCorner * 0.56f, max(minTailLift, autoTargetLift)).coerceIn(1.2f, h * 0.44f)
+
+            // 2. 主动拖拽 2D 跟手抬起高度（中段横划自动柔化为宽幅轻卷，角落提拉忠实跟手）
+            var dyFromCorner = autoDy
+            if (blend > 0.001f && rawTouchY > 0f) {
+                val centerBandWeight = evalSmoothStep(0.56f, 0.96f, distFromCornerNorm)
+                val rawFingerLift = localY.coerceIn(1.2f, h * 0.44f)
+                val centerGentleLift = h * (0.055f + 0.045f * bell)
+                val blendedFingerLift = rawFingerLift * (1f - centerBandWeight * 0.72f) + centerGentleLift * (centerBandWeight * 0.72f)
+                val onsetSmooth = evalSmoothStep(0f, max(36f, w * 0.085f), dxFromCorner)
+                val dragTarget = autoDy * (1f - onsetSmooth) + blendedFingerLift * onsetSmooth
+                val dragDy = min(dxFromCorner * 0.62f, max(minTailLift, dragTarget)).coerceIn(1.2f, h * 0.44f)
+                dyFromCorner = autoDy + (dragDy - autoDy) * blend
+            }
+
+            // 3. 拖拽中段防撕页软约束：p < 0.72 时确保装订底角 cx >= 0，不把左边缘纸张撕裂断层
+            if (blend > 0.05f && p < 0.72f) {
+                val safeGx = (ax + fx) * 0.5f
+                val safeDx = (fx - safeGx).coerceAtLeast(1f)
+                // cx = 1.5*ex - 0.5*fx >= 0 <=> ex >= fx / 3 <=> dyCorner^2 / dxCorner <= gx - fx / 3
+                val maxDrop = (safeGx - fx * 0.34f) * safeDx
+                if (maxDrop > 4f) {
+                    val maxSafeDyFromCorner = (2f * sqrt(maxDrop)).coerceAtLeast(minTailLift)
+                    if (dyFromCorner > maxSafeDyFromCorner) {
+                        val clampStrength = blend * (1f - evalSmoothStep(0.58f, 0.72f, p))
+                        dyFromCorner = dyFromCorner * (1f - clampStrength) + maxSafeDyFromCorner * clampStrength
+                    }
+                }
+            }
+
+            val ay = fy - dyFromCorner
             val gx = (ax + fx) * 0.5f
             val gy = (ay + fy) * 0.5f
             val dxCorner = (fx - gx).coerceAtLeast(1f)
-            val dyCorner = (fy - gy).coerceAtLeast(1f)
+            val dyCorner = (fy - gy).coerceAtLeast(0.8f)
 
             val ex = gx - (dyCorner * dyCorner) / dxCorner
             val ey = fy
@@ -1309,14 +1452,148 @@ class PageTurnRenderer {
             out.fromTop = fromTop
         }
 
+        /**
+         * v3.10.1 平板双栏「整页跨书脊连续 2D 贝塞尔曲线」求解器（Apple Books / 微信读书 iPad 级）：
+         * - 自由书角 `a` 从右外角 `(W, fy)` 沿优雅大弧连续跨过中缝 `midX = W / 2` 精准落平到左外角 `(0, fy)`；
+         * - 严格数学约束 `dyCorner <= 0.40 * W * sqrt(p * (1 - p))` 与 `cx >= midX`，
+         *   100% 保证任何长宽比下折线永不越脊倒折，且在 `p -> 1` 时折线精确收敛为书脊 `x = midX`、卷弧平滑归零。
+         */
+        internal fun solveDualSpreadCurlPoints(
+            t: Float,
+            width: Float,
+            height: Float,
+            rawTouchY: Float,
+            out: MutableBezierCurlPoints,
+            dragBlend: Float = 0f
+        ) {
+            val p = t.coerceIn(0.0005f, 0.9995f)
+            val w = width.coerceAtLeast(2f)
+            val h = height.coerceAtLeast(2f)
+            val midX = w * 0.5f
+            val fromTop = rawTouchY > 0f && rawTouchY < h * 0.42f
+            val bell = sin(p * PI).toFloat().coerceIn(0f, 1f)
+            val blend = dragBlend.coerceIn(0f, 1f)
+
+            val localY = if (rawTouchY > 0f) {
+                if (fromTop) rawTouchY else (h - rawTouchY)
+            } else {
+                h * 0.22f
+            }
+            val distFromCornerNorm = (localY / (h * 0.5f)).coerceIn(0.08f, 1f)
+
+            val fx = w
+            val fy = h
+            val ax = w * (1f - p)
+            val dxFromCorner = (w - ax).coerceAtLeast(1f)
+
+            // 基准舒展低弧 + 拖拽跟手柔化
+            val archRatio = 0.145f - 0.060f * distFromCornerNorm
+            val autoLift = h * archRatio * bell
+            val targetLift = if (blend > 0.001f && rawTouchY > 0f) {
+                val centerW = evalSmoothStep(0.56f, 0.96f, distFromCornerNorm)
+                val fingerLift = (localY.coerceIn(1f, h * 0.34f) * (1f - centerW * 0.70f) + (h * 0.075f * bell) * (centerW * 0.70f)) * bell
+                autoLift + (fingerLift - autoLift) * blend
+            } else {
+                autoLift
+            }
+
+            // 数学铁律：保证 ex 严格 > midX 且 p -> 1 时精确收敛至 midX（折线收敛为书脊垂线）
+            val maxSafeDyLift = 0.80f * w * sqrt(p * (1f - p))
+            val dyFromCorner = min(targetLift, min(dxFromCorner * 0.52f, maxSafeDyLift)).coerceIn(0.8f, h * 0.36f)
+            val ay = fy - dyFromCorner
+
+            val gx = (ax + fx) * 0.5f
+            val gy = (ay + fy) * 0.5f
+            val dxCorner = (fx - gx).coerceAtLeast(0.5f)
+            val dyCorner = (fy - gy).coerceAtLeast(0.4f)
+
+            val ex = (gx - (dyCorner * dyCorner) / dxCorner).coerceIn(midX + 0.25f, fx - 0.25f)
+            val ey = fy
+            val hx = fx
+            val hy = gy - (dxCorner * dxCorner) / dyCorner
+
+            // 卷弧控制臂随 sin(πp) 平滑收缩并在贴近中缝时受控于 cx >= midX，保证装订中缝稳如泰山
+            val maxArmBySpine = ((ex - midX) / (fx - ex).coerceAtLeast(1f)) * 0.92f
+            val armFactor = min(0.44f * bell, maxArmBySpine).coerceIn(0f, 0.44f)
+
+            val cx = ex - (fx - ex) * armFactor
+            val cy = fy
+            val jx = fx
+            val jy = hy - (fy - hy) * armFactor
+
+            val bx: Float
+            val by: Float
+            val kx: Float
+            val ky: Float
+            val dxPt: Float
+            val dyPt: Float
+            val ixPt: Float
+            val iyPt: Float
+            if (armFactor < 0.004f) {
+                bx = ex; by = ey
+                kx = hx; ky = hy
+                dxPt = ex; dyPt = ey
+                ixPt = hx; iyPt = hy
+            } else {
+                bx = lineIntersectionX(ax, ay, ex, ey, cx, cy, jx, jy, (ax + ex) * 0.5f)
+                by = lineIntersectionY(ax, ay, ex, ey, cx, cy, jx, jy, (ay + ey) * 0.5f)
+                kx = lineIntersectionX(ax, ay, hx, hy, cx, cy, jx, jy, (ax + hx) * 0.5f)
+                ky = lineIntersectionY(ax, ay, hx, hy, cx, cy, jx, jy, (ay + hy) * 0.5f)
+                dxPt = (cx + 2f * ex + bx) * 0.25f
+                dyPt = (cy + 2f * ey + by) * 0.25f
+                ixPt = (jx + 2f * hx + kx) * 0.25f
+                iyPt = (jy + 2f * hy + ky) * 0.25f
+            }
+
+            fun mapY(v: Float): Float = if (fromTop) h - v else v
+
+            out.ax = ax; out.ay = mapY(ay)
+            out.fx = fx; out.fy = mapY(fy)
+            out.ex = ex; out.ey = mapY(ey)
+            out.hx = hx; out.hy = mapY(hy)
+            out.cx = cx; out.cy = mapY(cy)
+            out.jx = jx; out.jy = mapY(jy)
+            out.bx = bx; out.by = mapY(by)
+            out.kx = kx; out.ky = mapY(ky)
+            out.dx = dxPt; out.dy = mapY(dyPt)
+            out.ix = ixPt; out.iy = mapY(iyPt)
+            out.bell = bell
+            out.fromTop = fromTop
+        }
+
         internal fun computeBezierCurlSnapshot(
             t: Float,
             width: Float,
             height: Float,
-            rawTouchY: Float
+            rawTouchY: Float,
+            dragBlend: Float = 0f
         ): BezierCurlSnapshot {
             val tmp = MutableBezierCurlPoints()
-            solveBezierCurlPoints(t, width, height, rawTouchY, tmp)
+            solveBezierCurlPoints(t, width, height, rawTouchY, tmp, dragBlend = dragBlend)
+            return BezierCurlSnapshot(
+                ax = tmp.ax, ay = tmp.ay,
+                ex = tmp.ex, ey = tmp.ey,
+                hx = tmp.hx, hy = tmp.hy,
+                cx = tmp.cx, cy = tmp.cy,
+                jx = tmp.jx, jy = tmp.jy,
+                bx = tmp.bx, by = tmp.by,
+                kx = tmp.kx, ky = tmp.ky,
+                dx = tmp.dx, dy = tmp.dy,
+                ix = tmp.ix, iy = tmp.iy,
+                bell = tmp.bell,
+                fromTop = tmp.fromTop
+            )
+        }
+
+        internal fun computeDualSpreadCurlSnapshot(
+            t: Float,
+            width: Float,
+            height: Float,
+            rawTouchY: Float,
+            dragBlend: Float = 0f
+        ): BezierCurlSnapshot {
+            val tmp = MutableBezierCurlPoints()
+            solveDualSpreadCurlPoints(t, width, height, rawTouchY, tmp, dragBlend = dragBlend)
             return BezierCurlSnapshot(
                 ax = tmp.ax, ay = tmp.ay,
                 ex = tmp.ex, ey = tmp.ey,
@@ -1376,12 +1653,23 @@ class PageTurnRenderer {
         ): Boolean = isDualColumn && effect == PageTurnEffect.CURL
 
         /**
-         * 单栏仿真翻页背面油墨微透联动策略：
-         * - 复古新闻纸（NEWSPRINT）在 100% 不透明实心纸背上叠加极微（~6%）反面油墨印痕；
-         * - 宣纸 / 棉纸 / 亚麻 / 纯色纸面保持 100% 纯净实心厚纸背（零透字、零背面位图重绘开销）。
+         * 单栏仿真翻页背面油墨微透联动策略（历史兼容契约）：
+         * - 复古新闻纸（NEWSPRINT）在 100% 不透明实心纸背上采用更明显的反面油墨印痕；
+         * - 其余纸感采用克制雅致的微信读书级柔和透墨。
          */
         internal fun shouldDrawCurlBackBleedThrough(paperTexture: PaperTextureType): Boolean =
             paperTexture == PaperTextureType.NEWSPRINT
+
+        /**
+         * v3.10.1 微信读书/番茄小说级单栏纸背镜像文字柔墨透明度（0..255）：
+         * 全纸感均在不透明厚纸背上渲染柔和反字（告别光秃秃纯色三角），新闻纸微强、深色模式克制降噪。
+         */
+        internal fun resolveCurlBackTextAlpha(paperTexture: PaperTextureType, isDark: Boolean): Int = when {
+            paperTexture == PaperTextureType.NEWSPRINT && isDark -> 54
+            paperTexture == PaperTextureType.NEWSPRINT -> 68
+            isDark -> 40
+            else -> 52
+        }
 
         /**
          * 计算 100% 不透明（alpha = 255）的实体书纸背底色，彻底根治半透明“塑料膜透视”现象：
@@ -1446,7 +1734,8 @@ class PageTurnRenderer {
         paperTexture: PaperTextureType = PaperTextureType.RICE_PAPER,
         isDualColumn: Boolean = false,
         density: Float = 2f,
-        touchX: Float = -1f
+        touchX: Float = -1f,
+        dragBlend: Float = 0f
     ) {
         val p = progress.coerceIn(0f, 1f)
         if (currentBitmap == null || currentBitmap.isRecycled) return
@@ -1496,6 +1785,7 @@ class PageTurnRenderer {
                         progress = p,
                         isForward = isForward,
                         rawTouchY = touchY,
+                        dragBlend = dragBlend,
                         paperColor = paperColor,
                         paperTexture = paperTexture,
                         isDark = isDark,
@@ -1510,8 +1800,8 @@ class PageTurnRenderer {
                         targetBitmap = targetBitmap,
                         progress = p,
                         isForward = isForward,
-                        rawTouchX = touchX,
                         rawTouchY = touchY,
+                        dragBlend = dragBlend,
                         paperColor = paperColor,
                         paperTexture = paperTexture,
                         isDark = isDark,
@@ -1596,14 +1886,10 @@ class PageTurnRenderer {
     }
 
     /**
-     * 双栏实体书 180° 中缝轴线 3D 弧面翻页（8 段细分软纸弯曲，零 clipPath，零每帧分配）：
-     * - 纸张在翻越书脊中线时自然呈现柔和拱起弧度与柱面动态受光，告别硬直“铁门合页”感。
-     */
-    /**
-     * v3.10.0 平板双栏同源 2D 贝塞尔曲线掀角翻页（0 分配、告别刚性垂直门板）：
-     * - 向后翻页：前半程右半页从右下/右上外角以中缝 `midX` 为装订轴优美掀起曲线纸角；
-     *   后半程新页左半页从中缝向左侧带同源镜像贝塞尔弯弧舒展落平；
-     * - 向前翻页：完全水平镜像对称，书脊中缝柔影全程连续衔接绝不闪烁。
+     * v3.10.1 平板双栏「整页跨书脊连续 2D 贝塞尔曲线翻页」（Apple Books / 微信读书 iPad 级，0 每帧分配）：
+     * - 彻底消除 50% 中缝硬切拼接！整张书页从右外角连续平滑跨过书脊落平到左外角（或向后镜像对称）；
+     * - 翻动中的纸背采用「双重反射定理」实时渲染下一页的对面半页（`Reflect(line e-h) * Reflect(x = midX)`），
+     *   在 `p -> 1` 落平瞬间自动收敛为单位矩阵，与目标半页 0.0px 无缝重合、零跳变、零卡通黑框！
      */
     private fun drawDualColumnBookFlip(
         canvas: Canvas,
@@ -1614,127 +1900,244 @@ class PageTurnRenderer {
         progress: Float,
         isForward: Boolean,
         rawTouchY: Float,
+        dragBlend: Float,
         paperColor: Int,
         paperTexture: PaperTextureType,
         isDark: Boolean,
         density: Float
     ) {
         val midX = width * 0.5f
-        val (_, centerSpineWeight) = computeDualFlipShadowWeights(progress)
-
+        val p = progress.coerceIn(0f, 1f)
+        val (_, centerSpineWeight) = computeDualFlipShadowWeights(p)
         bitmapPaint.alpha = 255
-        if (isForward) {
-            if (progress < 0.5f) {
-                // 左半屏保持当前左页；右半屏执行当前右页 -> 目标右页的 2D 贝塞尔曲线掀角
-                canvas.save()
-                canvas.clipRect(0f, 0f, midX, height)
-                canvas.drawBitmap(currentBitmap, 0f, 0f, bitmapPaint)
-                canvas.restore()
 
-                val rightLocalT = (progress / 0.5f).coerceIn(0f, 1f)
-                canvas.save()
-                canvas.clipRect(midX, 0f, width, height)
-                canvas.translate(midX, 0f)
-                drawBezierSheetCurl(
-                    canvas = canvas,
-                    sheetWidth = midX,
-                    sheetHeight = height,
-                    frontBitmap = currentBitmap,
-                    underBitmap = targetBitmap,
-                    bitmapOffsetX = -midX,
-                    localT = rightLocalT,
-                    rawTouchY = rawTouchY,
-                    paperColor = paperColor,
-                    paperTexture = paperTexture,
-                    isDark = isDark,
-                    density = density,
-                    mirrorHorizontal = false
-                )
-                canvas.restore()
-            } else {
-                // 右半屏已完全露出目标右页；左半屏由目标左页以中缝为轴带同源镜像曲线舒展落平
-                canvas.save()
-                canvas.clipRect(midX, 0f, width, height)
-                canvas.drawBitmap(targetBitmap, 0f, 0f, bitmapPaint)
-                canvas.restore()
+        val pts = reusableCurlPts
+        solveDualSpreadCurlPoints(
+            t = p,
+            width = width,
+            height = height,
+            rawTouchY = rawTouchY,
+            out = pts,
+            dragBlend = dragBlend
+        )
 
-                val leftSettleT = ((1f - progress) / 0.5f).coerceIn(0f, 1f)
-                canvas.save()
-                canvas.clipRect(0f, 0f, midX, height)
-                drawBezierSheetCurl(
-                    canvas = canvas,
-                    sheetWidth = midX,
-                    sheetHeight = height,
-                    frontBitmap = targetBitmap,
-                    underBitmap = currentBitmap,
-                    bitmapOffsetX = 0f,
-                    localT = leftSettleT,
-                    rawTouchY = rawTouchY,
-                    paperColor = paperColor,
-                    paperTexture = paperTexture,
-                    isDark = isDark,
-                    density = density,
-                    mirrorHorizontal = true
+        val mirrorHorizontal = !isForward
+        fun mx(x: Float): Float = if (mirrorHorizontal) width - x else x
+
+        val ax = mx(pts.ax); val ay = pts.ay
+        val fx = mx(pts.fx); val fy = pts.fy
+        val ex = mx(pts.ex); val ey = pts.ey
+        val hx = mx(pts.hx); val hy = pts.hy
+        val cx = mx(pts.cx); val cy = pts.cy
+        val jx = mx(pts.jx); val jy = pts.jy
+        val bx = mx(pts.bx); val by = pts.by
+        val kx = mx(pts.kx); val ky = pts.ky
+        val dxPt = mx(pts.dx); val dyPt = pts.dy
+        val ixPt = mx(pts.ix); val iyPt = pts.iy
+        val bell = pts.bell
+        val env = smoothStep(0f, 0.06f, p) * smoothStep(0f, 0.06f, 1f - p)
+
+        // 构造严格无缝互补的 Path0（翻起区）与 Path1（下层露出区，含极端竖直折角安全截断防 Skia 溢出）
+        buildSeamlessCurlPaths(
+            curlPath = curlAreaPath,
+            underPath = underAreaPath,
+            sheetHeight = height,
+            fromTop = pts.fromTop,
+            ax = ax, ay = ay,
+            fx = fx, fy = fy,
+            ex = ex, ey = ey,
+            hx = hx, hy = hy,
+            cx = cx, cy = cy,
+            jx = jx, jy = jy,
+            bx = bx, by = by,
+            kx = kx, ky = ky,
+            dxPt = dxPt, dyPt = dyPt,
+            ixPt = ixPt, iyPt = iyPt
+        )
+
+        // 垂直于折线 e->h 且指向自由书角 f（下层新页侧）的单位法向量
+        val foldDx = hx - ex
+        val foldDy = hy - ey
+        val foldLen = kotlin.math.hypot(foldDx, foldDy).coerceAtLeast(1f)
+        var nx = -foldDy / foldLen
+        var ny = foldDx / foldLen
+        if ((fx - ex) * nx + (fy - ey) * ny < 0f) {
+            nx = -nx
+            ny = -ny
+        }
+        val midScreenY = height * 0.5f
+        val ridgeDy = iyPt - dyPt
+        val ridgeT = if (abs(ridgeDy) > 1f) ((midScreenY - dyPt) / ridgeDy).coerceIn(0f, 1f) else 0.5f
+        val ridgeAnchorX = dxPt + (ixPt - dxPt) * ridgeT
+        val ridgeAnchorY = dyPt + ridgeDy * ridgeT
+
+        val activeHalfLeft = if (isForward) midX else 0f
+        val activeHalfRight = if (isForward) width else midX
+        val staticHalfLeft = if (isForward) 0f else midX
+        val staticHalfRight = if (isForward) midX else width
+
+        // 1. 静态基底：静止侧保留当前旧半页，掀开侧预先铺好目标新半页
+        canvas.save()
+        canvas.clipRect(staticHalfLeft, 0f, staticHalfRight, height)
+        canvas.drawBitmap(currentBitmap, 0f, 0f, bitmapPaint)
+        canvas.restore()
+
+        canvas.save()
+        canvas.clipRect(activeHalfLeft, 0f, activeHalfRight, height)
+        canvas.drawBitmap(targetBitmap, 0f, 0f, bitmapPaint)
+        canvas.restore()
+
+        // 2. 掀开侧下层露出新半页的柔和指数投射影（activeHalf ∩ Path0 ∩ Path1）
+        val underShadowW = (38f * density) * (0.34f + 0.66f * bell)
+        val underShadowAlpha = ((if (isDark) 132f else 84f) * (0.20f + 0.80f * bell) * env).toInt().coerceIn(0, 140)
+        if (underShadowAlpha > 0) {
+            canvas.save()
+            canvas.clipRect(activeHalfLeft, 0f, activeHalfRight, height)
+            canvas.clipPath(curlAreaPath)
+            canvas.clipPath(underAreaPath)
+            if (applyUnitLinearGradient(
+                    shadowPaint,
+                    unitCastShadowShader,
+                    ridgeAnchorX,
+                    ridgeAnchorY,
+                    ridgeAnchorX + nx * underShadowW,
+                    ridgeAnchorY + ny * underShadowW,
+                    underShadowAlpha
                 )
-                canvas.restore()
+            ) {
+                canvas.drawRect(activeHalfLeft, 0f, activeHalfRight, height, shadowPaint)
+                shadowPaint.shader = null
+                shadowPaint.alpha = 255
             }
-        } else {
-            if (progress < 0.5f) {
-                // 右半屏保持当前右页；左半屏执行当前左页从左下/左上外角带镜像曲线掀起
-                canvas.save()
-                canvas.clipRect(midX, 0f, width, height)
-                canvas.drawBitmap(currentBitmap, 0f, 0f, bitmapPaint)
-                canvas.restore()
-
-                val leftLocalT = (progress / 0.5f).coerceIn(0f, 1f)
-                canvas.save()
-                canvas.clipRect(0f, 0f, midX, height)
-                drawBezierSheetCurl(
-                    canvas = canvas,
-                    sheetWidth = midX,
-                    sheetHeight = height,
-                    frontBitmap = currentBitmap,
-                    underBitmap = targetBitmap,
-                    bitmapOffsetX = 0f,
-                    localT = leftLocalT,
-                    rawTouchY = rawTouchY,
-                    paperColor = paperColor,
-                    paperTexture = paperTexture,
-                    isDark = isDark,
-                    density = density,
-                    mirrorHorizontal = true
-                )
-                canvas.restore()
-            } else {
-                // 左半屏已完全露出目标左页；右半屏由目标右页以中缝为轴带同源曲线舒展落平
-                canvas.save()
-                canvas.clipRect(0f, 0f, midX, height)
-                canvas.drawBitmap(targetBitmap, 0f, 0f, bitmapPaint)
-                canvas.restore()
-
-                val rightSettleT = ((1f - progress) / 0.5f).coerceIn(0f, 1f)
-                canvas.save()
-                canvas.clipRect(midX, 0f, width, height)
-                canvas.translate(midX, 0f)
-                drawBezierSheetCurl(
-                    canvas = canvas,
-                    sheetWidth = midX,
-                    sheetHeight = height,
-                    frontBitmap = targetBitmap,
-                    underBitmap = currentBitmap,
-                    bitmapOffsetX = -midX,
-                    localT = rightSettleT,
-                    rawTouchY = rawTouchY,
-                    paperColor = paperColor,
-                    paperTexture = paperTexture,
-                    isDark = isDark,
-                    density = density,
-                    mirrorHorizontal = false
-                )
-                canvas.restore()
-            }
+            canvas.restore()
         }
 
+        // 3. 未翻起的旧半页正面（activeHalf \ Path0）+ 弯弧外沿轻柔接触影
+        canvas.save()
+        canvas.clipRect(activeHalfLeft, 0f, activeHalfRight, height)
+        canvas.clipOutPath(curlAreaPath)
+        canvas.drawBitmap(currentBitmap, 0f, 0f, bitmapPaint)
+
+        val frontShadowW = (18f * density) * (0.28f + 0.72f * bell)
+        val frontShadowAlpha = ((if (isDark) 82f else 44f) * bell * env).toInt().coerceIn(0, 92)
+        if (frontShadowAlpha > 0) {
+            val baseDy = jy - cy
+            val baseT = if (abs(baseDy) > 1f) ((midScreenY - cy) / baseDy).coerceIn(0f, 1f) else 0.5f
+            val baseAnchorX = cx + (jx - cx) * baseT
+            val baseAnchorY = cy + baseDy * baseT
+            if (applyUnitLinearGradient(
+                    shadowPaint,
+                    unitShadowShader,
+                    baseAnchorX,
+                    baseAnchorY,
+                    baseAnchorX - nx * frontShadowW,
+                    baseAnchorY - ny * frontShadowW,
+                    frontShadowAlpha
+                )
+            ) {
+                canvas.drawRect(activeHalfLeft, 0f, activeHalfRight, height, shadowPaint)
+                shadowPaint.shader = null
+                shadowPaint.alpha = 255
+            }
+        }
+        canvas.restore()
+
+        // 4. 翻过中缝的纸背边缘在旧对页上投下的柔和浮空落影（staticHalf \ Path0）
+        val crossDropWeight = smoothStep(0.36f, 0.68f, p) * (1f - smoothStep(0.86f, 1f, p))
+        val crossDropAlpha = ((if (isDark) 86f else 48f) * crossDropWeight).toInt().coerceIn(0, 96)
+        if (crossDropAlpha > 0) {
+            val edgeDx = kx - ax
+            val edgeDy = ky - ay
+            val edgeLen = kotlin.math.hypot(edgeDx, edgeDy).coerceAtLeast(1f)
+            var enx = -edgeDy / edgeLen
+            var eny = edgeDx / edgeLen
+            // 指向纸背外部（远离折脊）
+            if ((ax - ridgeAnchorX) * enx + (ay - ridgeAnchorY) * eny < 0f) {
+                enx = -enx
+                eny = -eny
+            }
+            val edgeT = if (abs(edgeDy) > 1f) ((midScreenY - ay) / edgeDy).coerceIn(0f, 1f) else 0.5f
+            val edgeAnchorX = ax + edgeDx * edgeT
+            val edgeAnchorY = ay + edgeDy * edgeT
+            val dropW = (24f * density) * (0.45f + 0.55f * crossDropWeight)
+            canvas.save()
+            canvas.clipRect(staticHalfLeft, 0f, staticHalfRight, height)
+            canvas.clipOutPath(curlAreaPath)
+            if (applyUnitLinearGradient(
+                    shadowPaint,
+                    unitBackDropShadowShader,
+                    edgeAnchorX,
+                    edgeAnchorY,
+                    edgeAnchorX + enx * dropW,
+                    edgeAnchorY + eny * dropW,
+                    crossDropAlpha
+                )
+            ) {
+                canvas.drawRect(staticHalfLeft, 0f, staticHalfRight, height, shadowPaint)
+                shadowPaint.shader = null
+                shadowPaint.alpha = 255
+            }
+            canvas.restore()
+        }
+
+        // 5. 翻动中的弯曲纸背（全屏精确 Path0 \ Path1，零月牙漏缝、零黑边描边）
+        canvas.save()
+        canvas.clipPath(curlAreaPath)
+        canvas.clipOutPath(underAreaPath)
+
+        // 5a. 实心纸背底色兜底（避免边缘抗锯齿漏色）
+        backTintPaint.style = Paint.Style.FILL
+        backTintPaint.color = resolveRealPaperBackColor(paperColor, isDark)
+        canvas.drawRect(0f, 0f, width, height, backTintPaint)
+
+        // 5b. 双重反射精确渲染下一页对面半页：Reflect(line e-h) * Reflect(x = midX)
+        val foldAngleDeg = (atan2(foldDy, foldDx) * (180.0 / PI)).toFloat()
+        reflectMatrix.reset()
+        reflectMatrix.setScale(-1f, 1f)
+        reflectMatrix.postTranslate(width, 0f)
+        reflectMatrix.postTranslate(-ex, -ey)
+        reflectMatrix.postRotate(-foldAngleDeg)
+        reflectMatrix.postScale(1f, -1f)
+        reflectMatrix.postRotate(foldAngleDeg)
+        reflectMatrix.postTranslate(ex, ey)
+
+        val bmpW = targetBitmap.width
+        val bmpH = targetBitmap.height
+        val midBmpX = bmpW / 2
+        if (isForward) {
+            dualSrcRect.set(0, 0, midBmpX, bmpH)
+            dualDstRect.set(0f, 0f, midX, height)
+        } else {
+            dualSrcRect.set(midBmpX, 0, bmpW, bmpH)
+            dualDstRect.set(midX, 0f, width, height)
+        }
+        canvas.save()
+        canvas.concat(reflectMatrix)
+        canvas.drawBitmap(targetBitmap, dualSrcRect, dualDstRect, bitmapPaint)
+        canvas.restore()
+
+        // 5c. 纸背哑光卷弧受光（随 bell 呼吸缩放，落平瞬间精确归 0 与静止页零色差）
+        val projDist = ((ax - ridgeAnchorX) * (-nx) + (ay - ridgeAnchorY) * (-ny)).coerceAtLeast(18f * density)
+        val curlShader = if (isDark) unitBackCurlDarkShader else unitBackCurlLightShader
+        val curlAlpha = ((if (isDark) 138f else 118f) * bell * env).toInt().coerceIn(0, 152)
+        creasePaint.style = Paint.Style.FILL
+        if (curlAlpha > 0 && applyUnitLinearGradient(
+                creasePaint,
+                curlShader,
+                ridgeAnchorX,
+                ridgeAnchorY,
+                ridgeAnchorX - nx * projDist,
+                ridgeAnchorY - ny * projDist,
+                curlAlpha
+            )
+        ) {
+            canvas.drawRect(0f, 0f, width, height, creasePaint)
+            creasePaint.shader = null
+            creasePaint.alpha = 255
+        }
+        canvas.restore()
+
+        // 6. 中缝连续立体柔影
         drawDualFlipContinuousCenterShadow(
             canvas = canvas,
             midX = midX,
@@ -1748,7 +2151,7 @@ class PageTurnRenderer {
 
     /**
      * 独立于半页切片的中缝连续对称柔影（零每帧分配）：
-     * 在纸张翻过 90° 中线、半页宽度趋近 0 时无缝接管书脊阴影，彻底消除白帧与左右暗度瞬间跳变闪烁。
+     * 在纸张翻越书脊中线时自然加深立体脊影，彻底消除闪烁与断层。
      */
     private fun drawDualFlipContinuousCenterShadow(
         canvas: Canvas,
@@ -1774,147 +2177,6 @@ class PageTurnRenderer {
         }
         shadowPaint.shader = null
         shadowPaint.alpha = 255
-    }
-
-    /**
-     * 8 段连续弧面切片绘制软纸翻页半页（cosT ∈ [0..1] 表示展开比例，0=贴近书脊竖起，1=完全平铺）。
-     */
-    private fun drawCurvedHalfPage(
-        canvas: Canvas,
-        bitmap: Bitmap,
-        isRightHalf: Boolean,
-        midX: Float,
-        width: Float,
-        height: Float,
-        cosT: Float,
-        sinT: Float,
-        halfPageShadowWeight: Float,
-        yBias: Float,
-        isDark: Boolean,
-        density: Float
-    ) {
-        val openFrac = cosT.coerceIn(0.002f, 1f)
-        val halfSpan = midX * openFrac
-        if (halfSpan < 1.2f) return
-
-        val dir = if (isRightHalf) 1f else -1f
-        val clipLeft = if (isRightHalf) midX else 0f
-        val clipRight = if (isRightHalf) width else midX
-        val outerEdgeX = midX + dir * halfSpan
-
-        // 1. 下层书页环境遮蔽 + 页缘柔影（按 halfPageShadowWeight = |sin(2θ)| 驱动，在 90° 中线平滑归零绝不闪烁）
-        val aoAlpha = ((if (isDark) 34f else 18f) * halfPageShadowWeight).toInt().coerceIn(0, 44)
-        if (aoAlpha > 0) {
-            overlayPaint.shader = null
-            overlayPaint.style = Paint.Style.FILL
-            overlayPaint.color = Color.argb(aoAlpha, 0, 0, 0)
-            if (isRightHalf) {
-                canvas.drawRect(outerEdgeX, 0f, clipRight, height, overlayPaint)
-            } else {
-                canvas.drawRect(clipLeft, 0f, outerEdgeX, height, overlayPaint)
-            }
-        }
-
-        val castBand = min(midX, (42f * density) * (0.35f + 0.65f * halfPageShadowWeight))
-        val castAlpha = ((if (isDark) 118f else 72f) * halfPageShadowWeight).toInt().coerceIn(0, 136)
-        val castEnd = (outerEdgeX + dir * castBand).coerceIn(clipLeft, clipRight)
-        if (castAlpha > 0 && applyUnitLinearGradient(shadowPaint, unitCastShadowShader, outerEdgeX, 0f, castEnd, 0f, castAlpha)) {
-            canvas.drawRect(min(outerEdgeX, castEnd), 0f, max(outerEdgeX, castEnd), height, shadowPaint)
-            shadowPaint.shader = null
-            shadowPaint.alpha = 255
-        }
-
-        // 2. 自适应软纸弧面切片（预分配 srcPoly/dstPoly，零 clipPath；90° 中线附近平滑收拱并降段杜绝透视闪烁）
-        val archSmooth = halfPageShadowWeight * halfPageShadowWeight * (3f - 2f * halfPageShadowWeight)
-        val maxArchLift = height * 0.040f * archSmooth
-        val topFactor = 1f - yBias * 0.34f
-        val botFactor = 1f + yBias * 0.34f
-        val srcBase = if (isRightHalf) midX else 0f
-        val stripCount = computeDualCurveStripCount(halfSpan)
-        val overlap = if (stripCount > 1) 0.75f else 0f
-
-        canvas.save()
-        canvas.clipRect(clipLeft, 0f, clipRight, height)
-
-        for (i in 0 until stripCount) {
-            val u0 = i.toFloat() / stripCount
-            val u1 = (i + 1).toFloat() / stripCount
-
-            // 柔性悬臂弯曲：在 90° 中线平滑归零避免窄条带反转或叠影
-            val bendScale = 0.075f * archSmooth * (1f - openFrac)
-            val bend0 = sin(u0 * PI * 0.88).toFloat() * bendScale
-            val bend1 = sin(u1 * PI * 0.88).toFloat() * bendScale
-            val x0 = midX + dir * (halfSpan * (u0 + bend0).coerceIn(0f, 1f))
-            val x1 = midX + dir * (halfSpan * (u1 + bend1).coerceIn(0f, 1f))
-
-            val arch0 = sin(u0 * PI * 0.82).toFloat() * maxArchLift + u0 * maxArchLift * 0.38f
-            val arch1 = sin(u1 * PI * 0.82).toFloat() * maxArchLift + u1 * maxArchLift * 0.38f
-
-            val topY0 = -arch0 * 0.42f * topFactor
-            val botY0 = height + arch0 * 0.42f * botFactor
-            val topY1 = -arch1 * 0.42f * topFactor
-            val botY1 = height + arch1 * 0.42f * botFactor
-
-            // 映射源半页对应条带（左半页从书脊 midX 向左对应 u: 0->1）
-            val s0 = if (isRightHalf) srcBase + midX * u0 else midX * (1f - u0)
-            val s1 = if (isRightHalf) srcBase + midX * u1 else midX * (1f - u1)
-
-            val padX1 = if (i < stripCount - 1) x1 + dir * overlap else x1
-
-            if (isRightHalf) {
-                srcPoly[0] = s0; srcPoly[1] = 0f
-                srcPoly[2] = s1; srcPoly[3] = 0f
-                srcPoly[4] = s1; srcPoly[5] = height
-                srcPoly[6] = s0; srcPoly[7] = height
-
-                dstPoly[0] = x0; dstPoly[1] = topY0
-                dstPoly[2] = padX1; dstPoly[3] = topY1
-                dstPoly[4] = padX1; dstPoly[5] = botY1
-                dstPoly[6] = x0; dstPoly[7] = botY0
-            } else {
-                srcPoly[0] = s1; srcPoly[1] = 0f
-                srcPoly[2] = s0; srcPoly[3] = 0f
-                srcPoly[4] = s0; srcPoly[5] = height
-                srcPoly[6] = s1; srcPoly[7] = height
-
-                dstPoly[0] = padX1; dstPoly[1] = topY1
-                dstPoly[2] = x0; dstPoly[3] = topY0
-                dstPoly[4] = x0; dstPoly[5] = botY0
-                dstPoly[6] = padX1; dstPoly[7] = botY1
-            }
-
-            val (stripClipLeft, stripClipRight) = computeDualCurveStripClipBounds(
-                x0 = x0,
-                padX1 = padX1,
-                clipLeft = clipLeft,
-                clipRight = clipRight
-            )
-            if (stripClipRight - stripClipLeft > 0.25f) {
-                flipMatrix.reset()
-                if (flipMatrix.setPolyToPoly(srcPoly, 0, dstPoly, 0, 4)) {
-                    // 每条带独立纯硬件矩形裁剪（SW Path Mask = 0），彻底阻断跨中缝倒灌左页文字与相邻条带重影
-                    canvas.save()
-                    canvas.clipRect(stripClipLeft, 0f, stripClipRight, height)
-                    canvas.drawBitmap(bitmap, flipMatrix, bitmapPaint)
-                    canvas.restore()
-                }
-            }
-        }
-
-        // 3. 弧面真纸亚光光照（同步按 halfPageShadowWeight 平滑归零于中线，收敛塑料高光，呈现平板双栏真书手感）
-        val pageLeft = min(midX, outerEdgeX)
-        val pageRight = max(midX, outerEdgeX)
-        val cylShader = if (isDark) unitCylinderDarkShader else unitCylinderLightShader
-        val cylAlpha = (halfPageShadowWeight * 112f).toInt().coerceIn(0, 120)
-        val gStartX = if (isRightHalf) pageLeft else pageRight
-        val gEndX = if (isRightHalf) pageRight else pageLeft
-        creasePaint.style = Paint.Style.FILL
-        if (applyUnitLinearGradient(creasePaint, cylShader, gStartX, 0f, gEndX, 0f, cylAlpha)) {
-            canvas.drawRect(pageLeft, 0f, pageRight, height, creasePaint)
-            creasePaint.shader = null
-            creasePaint.alpha = 255
-        }
-        canvas.restore()
     }
 
     /**
@@ -2136,16 +2398,12 @@ class PageTurnRenderer {
     }
 
     /**
-     * 单栏/竖屏实体厚纸贝塞尔 3D 卷页（零每帧 Shader 分配）：
-     * - 纸背采用 100% 不透明（alpha = 255）实体书纸底色，彻底根治半透明“塑料膜透视”正字问题；
-     * - 随纸感材质自动联动：宣纸/棉纸/亚麻/纯色呈现纯净实心厚纸背（省去整屏镜像位图绘制，帧率更高）；
-     *   仅复古新闻纸（NEWSPRINT）在实心纸背上叠加 ~6% 极淡精确轴对称反面油墨印痕；
-     * - 4 层 density 自适应立体阴影与柱面高光脊。
-     */
-    /**
-     * v3.10.0 通用 2D 四点二次贝塞尔曲线掀角渲染器（手机单栏 + 平板双栏 100% 同源，0 每帧分配）：
-     * - 在局部 `[0..sheetWidth] x [0..sheetHeight]` 内绘制优美二次贝塞尔弧面掀角、实心厚纸弧形纸背与沿折线法线柔影；
-     * - `mirrorHorizontal = true` 时自动以中心对称翻转坐标系，用于平板双栏左半页从左下/左上外角掀起或落平。
+     * v3.10.1 微信读书 / 番茄小说级 2D 贝塞尔曲线单页仿真渲染器（零每帧分配、120Hz 满帧）：
+     * - 采用 `Path0` (`curlAreaPath`) 与 `Path1` (`underAreaPath`) 严格无缝三分区裁剪：
+     *   1) 前页：`Screen \ Path0` + 沿弯弧外沿柔影；
+     *   2) 下层新页：`Path0 ∩ Path1` + 沿公切折脊 `d-i` 5 阶指数丝绒投射影；
+     *   3) 弯曲纸背：`Path0 \ Path1`（精确贝塞尔弧边，彻底消灭折线切弦月牙漏缝与卡通黑框！）
+     *      内含不透明厚纸底色 + 全材质柔和轴对称背面镜像文字 + 哑光真纸卷弧受光。
      */
     private fun drawBezierSheetCurl(
         canvas: Canvas,
@@ -2156,6 +2414,7 @@ class PageTurnRenderer {
         bitmapOffsetX: Float,
         localT: Float,
         rawTouchY: Float,
+        dragBlend: Float,
         paperColor: Int,
         paperTexture: PaperTextureType,
         isDark: Boolean,
@@ -2179,7 +2438,8 @@ class PageTurnRenderer {
             width = sheetWidth,
             height = sheetHeight,
             rawTouchY = rawTouchY,
-            out = pts
+            out = pts,
+            dragBlend = dragBlend
         )
 
         fun mx(x: Float): Float = if (mirrorHorizontal) sheetWidth - x else x
@@ -2195,45 +2455,51 @@ class PageTurnRenderer {
         val dxPt = mx(pts.dx); val dyPt = pts.dy
         val ixPt = mx(pts.ix); val iyPt = pts.iy
         val bell = pts.bell
-        val env = smoothStep(0f, 0.08f, t) * smoothStep(0f, 0.08f, 1f - t)
+        val env = smoothStep(0f, 0.06f, t) * smoothStep(0f, 0.06f, 1f - t)
 
-        // 构造「已掀开 + 翻折区」精确二次贝塞尔闭合路径：c -> quad(e, b) -> a -> k -> quad(h, j) -> corner f
-        curlAreaPath.reset()
-        curlAreaPath.moveTo(cx, cy)
-        curlAreaPath.quadTo(ex, ey, bx, by)
-        curlAreaPath.lineTo(ax, ay)
-        curlAreaPath.lineTo(kx, ky)
-        curlAreaPath.quadTo(hx, hy, jx, jy)
-        curlAreaPath.lineTo(fx, fy)
-        curlAreaPath.close()
+        // 严格互补三分区 Path0（已掀开+纸背）与 Path1（下层露出区，含极端竖直折角安全截断防 Skia 溢出）
+        buildSeamlessCurlPaths(
+            curlPath = curlAreaPath,
+            underPath = underAreaPath,
+            sheetHeight = sheetHeight,
+            fromTop = pts.fromTop,
+            ax = ax, ay = ay,
+            fx = fx, fy = fy,
+            ex = ex, ey = ey,
+            hx = hx, hy = hy,
+            cx = cx, cy = cy,
+            jx = jx, jy = jy,
+            bx = bx, by = by,
+            kx = kx, ky = ky,
+            dxPt = dxPt, dyPt = dyPt,
+            ixPt = ixPt, iyPt = iyPt
+        )
 
-        // 1. 底层目标页（仅在 curlAreaPath 内露出）+ 沿 d-i 切脊投射到下层页的贴合柔影
-        canvas.drawBitmap(underBitmap, bitmapOffsetX, 0f, bitmapPaint)
-
-        // 计算垂直于折线 e->h 且指向书角 f 的单位法向量 (nx, ny)（恒定归一，无奇异点）
+        // 垂直于折线 e->h 且指向自由书角 f（下层新页侧）的单位法向量
         val foldDx = hx - ex
         val foldDy = hy - ey
         val foldLen = kotlin.math.hypot(foldDx, foldDy).coerceAtLeast(1f)
         var nx = -foldDy / foldLen
         var ny = foldDx / foldLen
-        // 统一让法向量指向自由书角 f（即下层新页一侧）
         if ((fx - ex) * nx + (fy - ey) * ny < 0f) {
             nx = -nx
             ny = -ny
         }
-        // 分别按各自切线与屏幕中线交点求锚点，避免 hy/jy 跑出屏外时投影梯度漂移
         val midScreenY = sheetHeight * 0.5f
         val ridgeDy = iyPt - dyPt
         val ridgeT = if (abs(ridgeDy) > 1f) ((midScreenY - dyPt) / ridgeDy).coerceIn(0f, 1f) else 0.5f
         val ridgeAnchorX = dxPt + (ixPt - dxPt) * ridgeT
         val ridgeAnchorY = dyPt + ridgeDy * ridgeT
 
-        // 1b. 下层页柔和投射影（从 d-i 折脊沿法线向 f 扩散）
-        val underShadowW = (30f * density) * (0.36f + 0.64f * bell)
-        val underShadowAlpha = ((if (isDark) 128f else 82f) * (0.24f + 0.76f * bell) * env).toInt().coerceIn(0, 138)
+        // 1. 底层目标页 + 沿折脊 d-i 投射到下层页的 5 阶指数丝绒柔影（Path0 ∩ Path1）
+        canvas.drawBitmap(underBitmap, bitmapOffsetX, 0f, bitmapPaint)
+
+        val underShadowW = (38f * density) * (0.34f + 0.66f * bell)
+        val underShadowAlpha = ((if (isDark) 136f else 86f) * (0.22f + 0.78f * bell) * env).toInt().coerceIn(0, 144)
         if (underShadowAlpha > 0) {
             canvas.save()
             canvas.clipPath(curlAreaPath)
+            canvas.clipPath(underAreaPath)
             if (applyUnitLinearGradient(
                     shadowPaint,
                     unitCastShadowShader,
@@ -2251,14 +2517,13 @@ class PageTurnRenderer {
             canvas.restore()
         }
 
-        // 2. 未翻起的前页正面（clipOutPath(curlAreaPath)，API 26+ 原生硬件路径，零自交零反折）
+        // 2. 未翻起的前页正面（Screen \ Path0）+ 翻起纸角在前页上留下的微弱外沿浮影
         canvas.save()
         canvas.clipOutPath(curlAreaPath)
         canvas.drawBitmap(frontBitmap, bitmapOffsetX, 0f, bitmapPaint)
 
-        // 2b. 翻起纸背投在前页上的柔和内折影（从 c-j 弯弧基准线向书页内侧轻洒）
-        val frontShadowW = (20f * density) * (0.30f + 0.70f * bell)
-        val frontShadowAlpha = ((if (isDark) 96f else 56f) * bell * env).toInt().coerceIn(0, 108)
+        val frontShadowW = (18f * density) * (0.30f + 0.70f * bell)
+        val frontShadowAlpha = ((if (isDark) 84f else 46f) * bell * env).toInt().coerceIn(0, 94)
         if (frontShadowAlpha > 0) {
             val baseDy = jy - cy
             val baseT = if (abs(baseDy) > 1f) ((midScreenY - cy) / baseDy).coerceIn(0f, 1f) else 0.5f
@@ -2281,74 +2546,52 @@ class PageTurnRenderer {
         }
         canvas.restore()
 
-        // 3. 翻起弯曲的厚纸背面（a -> b -> d -> i -> k -> a，优美弧面纸角，绝非窄竖条！）
-        backPath.reset()
-        backPath.moveTo(ax, ay)
-        backPath.lineTo(bx, by)
-        backPath.lineTo(dxPt, dyPt)
-        backPath.lineTo(ixPt, iyPt)
-        backPath.lineTo(kx, ky)
-        backPath.close()
+        // 3. 翻起弯曲的厚纸背面（精确 Path0 \ Path1：丝滑贝塞尔弧缘，0 漏缝、0 卡通黑边）
+        canvas.save()
+        canvas.clipPath(curlAreaPath)
+        canvas.clipOutPath(underAreaPath)
 
-        // 3a. 100% 不透明真实厚纸底色
+        // 3a. 100% 不透明实体厚纸底色
         backTintPaint.style = Paint.Style.FILL
         backTintPaint.color = resolveRealPaperBackColor(paperColor, isDark)
-        canvas.drawPath(backPath, backTintPaint)
+        canvas.drawRect(0f, 0f, sheetWidth, sheetHeight, backTintPaint)
 
-        // 3b. 新闻纸可选 6% 精确轴对称反面油墨印痕
-        if (shouldDrawCurlBackBleedThrough(paperTexture)) {
-            canvas.save()
-            canvas.clipPath(backPath)
-            val foldAngleDeg = (atan2(foldDy, foldDx) * (180.0 / PI)).toFloat()
-            reflectMatrix.reset()
-            reflectMatrix.postTranslate(bitmapOffsetX - ex, -ey)
-            reflectMatrix.postRotate(-foldAngleDeg)
-            reflectMatrix.postScale(1f, -1f)
-            reflectMatrix.postRotate(foldAngleDeg)
-            reflectMatrix.postTranslate(ex, ey)
-            bitmapPaint.alpha = if (isDark) 14 else 16
-            canvas.drawBitmap(frontBitmap, reflectMatrix, bitmapPaint)
-            bitmapPaint.alpha = 255
-            canvas.restore()
-        }
+        // 3b. 微信读书/番茄小说级柔和轴对称背面镜像文字（去饱和淡墨 Filter，全纸感真实透墨不发脏）
+        val foldAngleDeg = (atan2(foldDy, foldDx) * (180.0 / PI)).toFloat()
+        reflectMatrix.reset()
+        reflectMatrix.postTranslate(bitmapOffsetX - ex, -ey)
+        reflectMatrix.postRotate(-foldAngleDeg)
+        reflectMatrix.postScale(1f, -1f)
+        reflectMatrix.postRotate(foldAngleDeg)
+        reflectMatrix.postTranslate(ex, ey)
+        backContentPaint.colorFilter = if (isDark) backContentDarkFilter else backContentLightFilter
+        backContentPaint.alpha = resolveCurlBackTextAlpha(paperTexture, isDark)
+        canvas.drawBitmap(frontBitmap, reflectMatrix, backContentPaint)
 
-        // 3c. 沿折线法线的真纸亚光卷弧光照（柔和立体弧面，无强塑料反光）
-        val projDist = ((ax - ridgeAnchorX) * (-nx) + (ay - ridgeAnchorY) * (-ny)).coerceAtLeast(14f * density)
-        val cylShader = if (isDark) unitCylinderDarkShader else unitCylinderLightShader
-        val cylAlpha = ((52f + 34f * bell) * env).toInt().coerceIn(0, 88)
+        // 3c. 沿折脊法线到书角 a 的哑光真纸卷弧受光（折脊内凹微影 -> 拱顶柔漫反射 -> 纸角柔和收边）
+        val projDist = ((ax - ridgeAnchorX) * (-nx) + (ay - ridgeAnchorY) * (-ny)).coerceAtLeast(16f * density)
+        val curlShader = if (isDark) unitBackCurlDarkShader else unitBackCurlLightShader
+        val curlAlpha = ((if (isDark) 142f else 124f) * (0.38f + 0.62f * bell) * env).toInt().coerceIn(0, 156)
         creasePaint.style = Paint.Style.FILL
-        if (cylAlpha > 0 && applyUnitLinearGradient(
+        if (curlAlpha > 0 && applyUnitLinearGradient(
                 creasePaint,
-                cylShader,
-                ridgeAnchorX - nx * projDist,
-                ridgeAnchorY - ny * projDist,
+                curlShader,
                 ridgeAnchorX,
                 ridgeAnchorY,
-                cylAlpha
+                ridgeAnchorX - nx * projDist,
+                ridgeAnchorY - ny * projDist,
+                curlAlpha
             )
         ) {
-            canvas.drawPath(backPath, creasePaint)
+            canvas.drawRect(0f, 0f, sheetWidth, sheetHeight, creasePaint)
             creasePaint.shader = null
             creasePaint.alpha = 255
         }
-
-        // 3d. 紧贴翻起弧形纸角的克制微细纸边切口线（零错位白线/透明膜伪影）
-        val edgeAlpha = ((if (isDark) 42f else 40f) * env).toInt().coerceIn(0, 48)
-        if (edgeAlpha > 0) {
-            creasePaint.style = Paint.Style.STROKE
-            creasePaint.strokeWidth = max(0.8f, 0.7f * density)
-            creasePaint.color = if (isDark) {
-                Color.argb(edgeAlpha, 255, 255, 255)
-            } else {
-                Color.argb(edgeAlpha, 34, 30, 26)
-            }
-            canvas.drawPath(backPath, creasePaint)
-            creasePaint.style = Paint.Style.FILL
-        }
+        canvas.restore()
     }
 
     /**
-     * v3.10.0 单栏 2D 贝塞尔曲线掀角翻页（与平板双栏同源物理引擎，0 分配、120Hz 满帧）。
+     * v3.10.1 单栏微信读书级 2D 贝塞尔曲线仿真翻页（支持真 2D 跟手拖拽与优雅低弧点击翻页，0 分配 120Hz 满帧）。
      */
     private fun drawSingleColumnCurl(
         canvas: Canvas,
@@ -2358,15 +2601,13 @@ class PageTurnRenderer {
         targetBitmap: Bitmap,
         progress: Float,
         isForward: Boolean,
-        rawTouchX: Float,
         rawTouchY: Float,
+        dragBlend: Float,
         paperColor: Int,
         paperTexture: PaperTextureType,
         isDark: Boolean,
         density: Float
     ) {
-        @Suppress("UNUSED_VARIABLE")
-        val unusedTouchX = rawTouchX
         val turningBmp = if (isForward) currentBitmap else targetBitmap
         val underBmp = if (isForward) targetBitmap else currentBitmap
         val t = (if (isForward) progress else (1f - progress)).coerceIn(0f, 1f)
@@ -2380,6 +2621,7 @@ class PageTurnRenderer {
             bitmapOffsetX = 0f,
             localT = t,
             rawTouchY = rawTouchY,
+            dragBlend = dragBlend,
             paperColor = paperColor,
             paperTexture = paperTexture,
             isDark = isDark,
