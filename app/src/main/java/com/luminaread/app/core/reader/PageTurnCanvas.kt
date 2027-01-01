@@ -1315,7 +1315,7 @@ fun PageTurnCanvas(
                                 if (ignoredSystemSwipe) {
                                     continue
                                 }
-                                if (absX > touchSlop && absX > absY * 1.15f) {
+                                if (absX > touchSlop && absX > absY * 0.72f) {
                                     longPressJob?.cancel()
                                     if (activeSel != null) {
                                         // 已有选区时阻止误翻页

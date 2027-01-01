@@ -14,6 +14,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.os.Build
 import android.text.StaticLayout
 import android.util.LruCache
 import com.luminaread.app.core.model.BlockAlign
@@ -1036,6 +1037,13 @@ class PageTurnRenderer {
     private val dualSrcRect = Rect()
     private val dualDstRect = RectF()
     private val reusableCurlPts = MutableBezierCurlPoints()
+    private val reusableCylinderParams = MutableCylinderCurlParams()
+    private val agslCylinderRenderer: AgslCylinderPageCurlRenderer? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            runCatching { AgslCylinderPageCurlRenderer() }.getOrNull()
+        } else {
+            null
+        }
 
     // 标准化单位 Shader 模板（0..1），单帧不同绘制通道各持独立实例，杜绝同帧多次 setLocalMatrix 触发 SkShader 状态冲突与分配
     private val unitShadowShader = createUnitShadowShader()
@@ -2114,6 +2122,45 @@ class PageTurnRenderer {
         val (_, centerSpineWeight) = computeDualFlipShadowWeights(p)
         bitmapPaint.alpha = 255
 
+        // Android 13+（API 33+）优先走真 3D 虚拟圆柱卷页 GPU AGSL Shader（1 次 DrawCall，Apple Books iPad 级立体翻书）
+        val cylinderGpu = agslCylinderRenderer
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && cylinderGpu != null) {
+            CylinderCurlSolver.solveDualColumn(
+                progress = p,
+                isForward = isForward,
+                width = width,
+                height = height,
+                rawTouchX = rawTouchX,
+                rawTouchY = rawTouchY,
+                rawTouchDownX = rawTouchDownX,
+                rawTouchDownY = rawTouchDownY,
+                dragBlend = dragBlend,
+                out = reusableCylinderParams
+            )
+            cylinderGpu.draw(
+                canvas = canvas,
+                width = width,
+                height = height,
+                frontBitmap = currentBitmap,
+                underBitmap = targetBitmap,
+                params = reusableCylinderParams,
+                paperBackColor = resolveRealPaperBackColor(paperColor, isDark),
+                backTextAlpha = resolveCurlBackTextAlpha(paperTexture, isDark),
+                isDark = isDark,
+                density = density
+            )
+            drawDualFlipContinuousCenterShadow(
+                canvas = canvas,
+                midX = midX,
+                width = width,
+                height = height,
+                centerSpineWeight = centerSpineWeight,
+                isDark = isDark,
+                density = density
+            )
+            return
+        }
+
         val mirrorHorizontal = !isForward
         val pts = reusableCurlPts
         solveDualSpreadCurlPoints(
@@ -2846,6 +2893,36 @@ class PageTurnRenderer {
         val turningBmp = if (isForward) currentBitmap else targetBitmap
         val underBmp = if (isForward) targetBitmap else currentBitmap
         val t = (if (isForward) progress else (1f - progress)).coerceIn(0f, 1f)
+
+        // Android 13+（API 33+）优先走真 3D 虚拟圆柱卷页 GPU AGSL Shader（支持全屏任意位置滑动、正中真3D平卷、四角斜卷，1 次 DrawCall 满帧 120Hz）
+        val cylinderGpu = agslCylinderRenderer
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && cylinderGpu != null) {
+            CylinderCurlSolver.solveSingleColumn(
+                t = t,
+                width = width,
+                height = height,
+                rawTouchX = rawTouchX,
+                rawTouchY = rawTouchY,
+                rawTouchDownX = rawTouchDownX,
+                rawTouchDownY = rawTouchDownY,
+                dragBlend = dragBlend,
+                isBackwardDrag = !isForward,
+                out = reusableCylinderParams
+            )
+            cylinderGpu.draw(
+                canvas = canvas,
+                width = width,
+                height = height,
+                frontBitmap = turningBmp,
+                underBitmap = underBmp,
+                params = reusableCylinderParams,
+                paperBackColor = resolveRealPaperBackColor(paperColor, isDark),
+                backTextAlpha = resolveCurlBackTextAlpha(paperTexture, isDark),
+                isDark = isDark,
+                density = density
+            )
+            return
+        }
 
         drawBezierSheetCurl(
             canvas = canvas,

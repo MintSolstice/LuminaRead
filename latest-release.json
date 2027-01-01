@@ -1,12 +1,12 @@
 {
-  "versionName": "3.10.2",
-  "versionCode": 86,
-  "tagName": "v3.10.2",
+  "versionName": "3.10.3",
+  "versionCode": 87,
+  "tagName": "v3.10.3",
   "publishedAt": "2027-01-01",
-  "apkFileName": "LuminaRead-v3.10.2.apk",
+  "apkFileName": "LuminaRead-v3.10.3.apk",
   "apkSizeBytes": 54854989,
-  "apkSha256": "DF48CA7325320897AF9E62DF7237EDB7869CAD7703B0BC0AA9AC9F56A021F0B4",
-  "apkDownloadUrl": "https://github.com/MintSolstice/LuminaRead/releases/download/v3.10.2/LuminaRead-v3.10.2.apk",
-  "htmlUrl": "https://github.com/MintSolstice/LuminaRead/releases/tag/v3.10.2",
-  "releaseNotes": "1. 仿真翻页全面升级「三区触点联动」（告别只能从右下角掀角）：右上角点/拖从右上掀开，右下角点/拖从右下掀开，屏幕中段（34%~66%）点/拖改走贯穿全页高度的宽幅垂直平卷；\n2. 真正 2D 指尖直驱跟手与零跳变松手：拖拽时自由纸角直接紧贴指尖二维坐标上下左右摆动，中段横划途中手指偏上/偏下可无缝过渡出斜卷倾角，穿过屏幕中线 0px 跳变，松手沿速度连续 Hermite 轨迹丝滑滑出；\n3. 实体装订边防撕页约束与双向跟手：左装订边自带圆弧防撕页限位怎么拉都不穿帮，向右拉回上一页同样紧跟指尖平顺展开；\n4. 平板双栏同步支持三区全位置联动：右半页/左半页的上角、中段、下角均 100% 指哪掀哪，整页连续跨过书脊并以双重反射 0px 落平重合，稳保 120Hz 满帧。"
+  "apkSha256": "9CF80EFDB47D4558E7704EB0B4DAAE07448F0EEBE8ECEE00F5962E3934CD568A",
+  "apkDownloadUrl": "https://github.com/MintSolstice/LuminaRead/releases/download/v3.10.3/LuminaRead-v3.10.3.apk",
+  "htmlUrl": "https://github.com/MintSolstice/LuminaRead/releases/tag/v3.10.3",
+  "releaseNotes": "1. 全新真 3D 虚拟圆柱卷页 GPU 引擎（对标 Apple Books / 微信读书）：Android 13+ 升级为纯 GPU AGSL RuntimeShader 逐像素 3D 圆柱逆投影渲染，正面文字与背面反字均沿 3D 圆柱弧面真实弯曲变形，彻底告别平面 2D 折纸贴片感（Android 8~12 自动无缝兼容 2D 贝塞尔引擎）；\n2. 完美解决「屏幕正中间滑动」与全屏任意位置手势联动：屏幕中间水平滑动呈现饱满立体的 3D 圆柱滚筒翻页（绝非硬直长方形条，也不再强行翘右下角）；中间斜着划或中途上下拐弯时，圆柱滚轴随手指施力方向实时无级旋转；右上/右下起手顺滑斜卷并放宽斜向手势判定；\n3. 2px 亚像素抗锯齿与三层 3D 真实光学：底层页指数衰减投影 + 圆柱弧面哑光漫反射 + 悬空纸背四周丝绒落影，零锯齿、零黑框、零每帧对象分配，1 次 GPU DrawCall 稳锁 120Hz；\n4. 平板双栏 Apple Books iPad 级整页跨书脊 3D 翻书：零拷贝双采样直接呈现下一页对面半页 3D 弯曲卷过中缝，全高书脊锁死不撕脱，落平瞬间半径与倾角归零 0px 精准重合。"
 }
